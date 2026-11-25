@@ -639,6 +639,100 @@ assert.ok(Math.abs(importedRect.y - 36) < 0.01, 'source widget y is preserved')
 assert.ok(Math.abs(importedRect.width - 72) < 0.01, 'source widget width is preserved')
 assert.ok(Math.abs(importedRect.height - 14.4) < 0.01, 'source widget height is preserved')
 
+// Revealed imported checkboxes and radio buttons become real AcroForm buttons.
+const importedCheckboxLayer = makeLayer({
+  kind: 'shape',
+  name: 'PDF P1 · Checkbox: Terms',
+  shape: makeShape({
+    shape: 'rect', x: 20, y: 30, w: 12, h: 12,
+    fill: '#333333', stroke: '#333333', strokeWidth: 1,
+  }),
+  pdfSource: {
+    sourceFormat: 'pdf',
+    editableObject: 'formCheckbox',
+    sourceFieldName: 'Terms',
+    buttonValue: 'Yes',
+    checked: true,
+    readOnlyField: true,
+  },
+})
+const importedCheckboxResult = await documentToVectorPdf(
+  makeDoc([importedCheckboxLayer]), { ...options(), textFields: true })
+assert.equal(importedCheckboxResult.buttonFields, 1)
+assert.equal(importedCheckboxResult.textFields, 0)
+assert.equal(importedCheckboxResult.vectorLayers, 0)
+const importedCheckboxDoc = await loadPdf(importedCheckboxResult.blob)
+const importedCheckbox = importedCheckboxDoc.getForm().getCheckBox('Terms')
+assert.equal(importedCheckbox.isChecked(), true)
+assert.equal(importedCheckbox.isReadOnly(), true)
+const [importedCheckboxWidget] = importedCheckbox.acroField.getWidgets()
+assert.ok((importedCheckboxWidget.getFlags() & 4) === 4, 'checkbox widget is printable')
+assert.ok(importedCheckboxWidget.dict.get(PDFName.of('OC')),
+  'checkbox visibility follows the layer group')
+const importedCheckboxRect = importedCheckboxWidget.getRectangle()
+assert.ok(Math.abs(importedCheckboxRect.x - 14.4) < 0.01, 'checkbox x matches the placeholder')
+assert.ok(Math.abs(importedCheckboxRect.y - 41.76) < 0.01, 'checkbox y matches the placeholder')
+assert.ok(Math.abs(importedCheckboxRect.width - 8.64) < 0.01)
+assert.ok(Math.abs(importedCheckboxRect.height - 8.64) < 0.01)
+const importedCheckboxAnnotations = await pdfjsAnnotations(importedCheckboxResult.blob)
+assert.equal(importedCheckboxAnnotations.length, 1)
+assert.equal(importedCheckboxAnnotations[0].fieldType, 'Btn')
+assert.equal(importedCheckboxAnnotations[0].fieldName, 'Terms')
+
+const importedRadioResult = await documentToVectorPdf(makeDoc([
+  makeLayer({
+    kind: 'shape',
+    name: 'PDF P1 · Radio: Plan · Basic',
+    shape: makeShape({
+      shape: 'ellipse', x: 20, y: 20, w: 12, h: 12,
+      fill: '#ffffff', stroke: '#333333', strokeWidth: 1,
+    }),
+    pdfSource: {
+      sourceFormat: 'pdf',
+      editableObject: 'formRadio',
+      sourceFieldName: 'Plan',
+      buttonValue: 'Basic',
+      checked: true,
+    },
+  }),
+  makeLayer({
+    kind: 'shape',
+    name: 'PDF P1 · Radio: Plan · Pro',
+    shape: makeShape({
+      shape: 'ellipse', x: 40, y: 20, w: 12, h: 12,
+      fill: '#ffffff', stroke: '#333333', strokeWidth: 1,
+    }),
+    pdfSource: {
+      sourceFormat: 'pdf',
+      editableObject: 'formRadio',
+      sourceFieldName: 'Plan',
+      buttonValue: 'Pro',
+      checked: false,
+    },
+  }),
+]), { ...options(), textFields: true })
+assert.equal(importedRadioResult.buttonFields, 1, 'radio widgets share one field')
+assert.equal(importedRadioResult.layerGroups, 2, 'each radio widget keeps its layer group')
+const importedRadioDoc = await loadPdf(importedRadioResult.blob)
+const importedRadio = importedRadioDoc.getForm().getRadioGroup('Plan')
+assert.deepEqual(importedRadio.getOptions().sort(), ['Basic', 'Pro'])
+assert.equal(importedRadio.getSelected(), 'Basic')
+assert.equal(importedRadio.acroField.getWidgets().length, 2)
+for (const radioWidget of importedRadio.acroField.getWidgets()) {
+  assert.ok(radioWidget.dict.get(PDFName.of('OC')),
+    'each radio widget follows its own layer group')
+}
+const importedRadioAnnotations = await pdfjsAnnotations(importedRadioResult.blob)
+assert.equal(importedRadioAnnotations.filter(entry => entry.fieldType === 'Btn').length, 2)
+
+// Without the opt-in, imported buttons stay ordinary vector placeholders.
+const staticButtonResult = await documentToVectorPdf(
+  makeDoc([importedCheckboxLayer]), options())
+assert.equal(staticButtonResult.buttonFields, 0)
+assert.equal(staticButtonResult.vectorLayers, 1)
+assert.equal((await loadPdf(staticButtonResult.blob)).catalog.get(PDFName.of('AcroForm')),
+  undefined, 'static button placeholders do not create an AcroForm')
+
 // Decorated or translucent text is not editable; it stays static real text.
 const ineligibleFieldResult = await documentToVectorPdf(makeDoc([
   makeLayer({ kind: 'text', text: makeText({ underline: true }) }),

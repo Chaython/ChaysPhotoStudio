@@ -15,9 +15,10 @@
  * document. Each exported layer is wrapped in an optional-content group so
  * viewers can toggle it in their Layers panel. Eligible text can optionally be
  * written as AcroForm text fields instead of static text, and an optional
- * signature widget can be added. Imported PDF form text stays a hidden native
- * layer by default; revealing one lets the field writer re-register the
- * original field name, rectangle and flags.
+ * signature widget can be added. Imported PDF form controls stay hidden native
+ * layers by default; revealing one lets the field writer re-register the
+ * original field name, rectangle, value and flags. Revealed checkboxes and
+ * radio buttons become real AcroForm button fields rather than placeholders.
  */
 import {
   BlendMode as PdfBlendMode,
@@ -45,8 +46,10 @@ import {
   setLineWidth,
   setStrokingRgbColor,
   stroke,
+  type PDFCheckBox,
   type PDFFont,
   type PDFPage,
+  type PDFRadioGroup,
   type PDFRef,
 } from 'pdf-lib'
 import type { BlendMode, Layer, PsDocument, ShapeSpec, TextSpec } from '../types'
@@ -89,7 +92,10 @@ export interface VectorPdfOptions {
   flatten: () => HTMLCanvasElement
   /** Override for the bundled PDF font loader; used by validation harnesses. */
   fontLoader?: PdfFontLoader
-  /** Write eligible text layers as fillable AcroForm text fields. */
+  /**
+   * Write eligible text layers as fillable AcroForm text fields and re-register
+   * revealed imported PDF checkboxes and radio buttons as button fields.
+   */
   textFields?: boolean
   /** Add an empty AcroForm signature widget so the export can be signed. */
   signatureField?: boolean | PdfSignatureFieldOptions
@@ -103,6 +109,8 @@ export interface VectorPdfResult {
   textLayers: number
   /** Text layers written as fillable AcroForm text fields. */
   textFields: number
+  /** Imported checkboxes/radio buttons re-registered as AcroForm button fields. */
+  buttonFields: number
   /** Layers embedded as transparent raster images. */
   rasterLayers: number
   /** Toggleable optional-content groups written for the exported layers. */
@@ -452,6 +460,221 @@ function pdfTextFieldSource(layer: Layer): PdfTextFieldSource {
     multiline: source.sourceMultiline === true,
     readOnly: source.readOnlyField === true,
   }
+}
+
+interface PdfButtonSource {
+  kind: 'checkbox' | 'radio'
+  fieldName?: string
+  buttonValue?: string
+  checked: boolean
+  readOnly: boolean
+  bounds: TextFieldBounds
+}
+
+/**
+ * Recovered PDF button widgets keep their source field name, value and flags in
+ * `layer.pdfSource`. The shape geometry is authoritative so a moved or resized
+ * placeholder exports at its edited position.
+ */
+function pdfButtonSource(layer: Layer): PdfButtonSource | null {
+  const source = layer.pdfSource
+  const spec = layer.shape
+  if (!source || source.sourceFormat !== 'pdf' || !spec) return null
+  const kind = source.editableObject === 'formRadio'
+    ? 'radio'
+    : source.editableObject === 'formCheckbox' ? 'checkbox' : null
+  if (!kind) return null
+  const x = Math.min(spec.x, spec.x + spec.w)
+  const top = Math.min(spec.y, spec.y + spec.h)
+  const width = Math.abs(spec.w)
+  const height = Math.abs(spec.h)
+  if (![x, top, width, height].every(Number.isFinite) ||
+      width < 3 || height < 3) return null
+  const fieldName = typeof source.sourceFieldName === 'string' && source.sourceFieldName.trim()
+    ? source.sourceFieldName.trim()
+    : undefined
+  const buttonValue = typeof source.buttonValue === 'string' && source.buttonValue.trim()
+    ? source.buttonValue.trim()
+    : undefined
+  return {
+    kind,
+    fieldName,
+    buttonValue,
+    checked: source.checked === true,
+    readOnly: source.readOnlyField === true,
+    bounds: { x, top, width, height },
+  }
+}
+
+/**
+ * A revealed imported checkbox/radio placeholder can be re-registered as a real
+ * AcroForm button field. Fields regenerate their appearance from `/DA`, so
+ * masks, effects, translucency and non-normal blends keep the placeholder
+ * raster/vector instead.
+ */
+function canBecomeButtonField(layer: Layer): layer is Layer & { shape: ShapeSpec } {
+  if (layer.kind !== 'shape' || !layer.shape) return false
+  if (!pdfButtonSource(layer)) return false
+  if ((layer.opacity ?? 100) < 100) return false
+  if ((layer.blendMode ?? 'normal') !== 'normal') return false
+  if (layer.maskEnabled && layer.mask) return false
+  if (layer.vectorMask && layer.vectorMask.enabled !== false) return false
+  if (layer.fx) return false
+  if (layer.smartFilters?.length) return false
+  if (layer.shape.shape === 'line') return false
+  const spec = layer.shape
+  const fillVisible = !!spec.fill && !isNoColor(spec.fill) && (spec.fillOpacity ?? 100) > 0
+  const strokeVisible = !!spec.stroke && !isNoColor(spec.stroke) &&
+    (spec.strokeWidth ?? 0) > 0 && (spec.strokeOpacity ?? 100) > 0
+  return fillVisible || strokeVisible
+}
+
+interface PdfButtonFieldPlan {
+  kind: 'checkbox' | 'radio'
+  fieldName?: string
+  readOnly: boolean
+  field?: PDFCheckBox | PDFRadioGroup
+  optionByLayer: Map<Layer, string>
+  usedOptions: Set<string>
+  addedCheckedLayer?: Layer
+}
+
+/**
+ * Group widgets by source field name so a radio group remains one mutually
+ * exclusive field after export. Checkboxes with the same source name are
+ * grouped too, mirroring a PDF field rendered at multiple locations.
+ */
+function planButtonFields(layers: readonly Layer[]): {
+  byLayer: Map<Layer, PdfButtonFieldPlan>
+  plans: PdfButtonFieldPlan[]
+} {
+  const byKey = new Map<string, PdfButtonFieldPlan>()
+  const byLayer = new Map<Layer, PdfButtonFieldPlan>()
+  const plans: PdfButtonFieldPlan[] = []
+  for (const [index, layer] of layers.entries()) {
+    if (!canBecomeButtonField(layer)) continue
+    const source = pdfButtonSource(layer)
+    if (!source) continue
+    const key = source.fieldName
+      ? `${source.kind}:${source.fieldName}`
+      : `${source.kind}:layer:${layer.id}:${index}`
+    let plan = byKey.get(key)
+    if (!plan) {
+      plan = {
+        kind: source.kind,
+        fieldName: source.fieldName,
+        readOnly: source.readOnly,
+        optionByLayer: new Map(),
+        usedOptions: new Set(),
+      }
+      byKey.set(key, plan)
+      plans.push(plan)
+    }
+    plan.readOnly ||= source.readOnly
+    byLayer.set(layer, plan)
+  }
+  return { byLayer, plans }
+}
+
+function buttonOption(
+  plan: PdfButtonFieldPlan,
+  layer: Layer,
+  source: PdfButtonSource,
+): string {
+  const existing = plan.optionByLayer.get(layer)
+  if (existing) return existing
+  const preferred = source.buttonValue && source.buttonValue !== 'Off'
+    ? source.buttonValue
+    : `Option ${plan.optionByLayer.size + 1}`
+  let option = preferred
+  let suffix = 2
+  while (plan.usedOptions.has(option)) option = `${preferred} ${suffix++}`
+  plan.usedOptions.add(option)
+  plan.optionByLayer.set(layer, option)
+  return option
+}
+
+function createButtonField(
+  pdf: PDFDocument,
+  plan: PdfButtonFieldPlan,
+  layer: Layer,
+): PDFCheckBox | PDFRadioGroup {
+  const form = pdf.getForm()
+  const name = uniqueFieldName(
+    pdf, plan.fieldName ?? layer.name, plan.kind === 'radio' ? 'Radio' : 'Checkbox')
+  const field = plan.kind === 'radio'
+    ? form.createRadioGroup(name)
+    : form.createCheckBox(name)
+  if (plan.readOnly) field.enableReadOnly()
+  return field
+}
+
+function addButtonWidget(
+  page: PDFPage,
+  plan: PdfButtonFieldPlan,
+  layer: Layer,
+  groupRef: PDFRef,
+  pageHeight: number,
+  pointsPerPixel: number,
+): void {
+  const source = pdfButtonSource(layer)
+  const field = plan.field
+  const shape = layer.shape
+  if (!source || !field || !shape) return
+  const bounds = source.bounds
+  const rectX = bounds.x * pointsPerPixel
+  const rectY = pageHeight - (bounds.top + bounds.height) * pointsPerPixel
+  const rectWidth = bounds.width * pointsPerPixel
+  const rectHeight = bounds.height * pointsPerPixel
+  // createWidget expands the rect by borderWidth and offsets it by half a
+  // border; compensate so the widget occupies the exact canvas placeholder.
+  const borderWidth = Math.min(1, Math.min(rectWidth, rectHeight) / 4)
+  if (!(rectWidth > borderWidth && rectHeight > borderWidth) || borderWidth <= 0) return
+  const paint = parsePdfColor(shape.stroke || shape.fill || '')
+  const color = paint && paint.alpha > 0 ? paint.color : rgb(0, 0, 0)
+  const options = {
+    x: rectX + borderWidth / 2,
+    y: rectY + borderWidth / 2,
+    width: rectWidth - borderWidth,
+    height: rectHeight - borderWidth,
+    textColor: rgb(0, 0, 0),
+    backgroundColor: rgb(1, 1, 1),
+    borderColor: color,
+    borderWidth,
+    rotate: degrees(0),
+  }
+  if (plan.kind === 'radio') {
+    (field as PDFRadioGroup).addOptionToPage(
+      buttonOption(plan, layer, source), page, options)
+  } else {
+    (field as PDFCheckBox).addToPage(page, options)
+  }
+  const widget = field.acroField.getWidgets().at(-1)
+  if (!widget) return
+  // Annotation visibility follows the same optional-content group as the layer.
+  widget.dict.set(PDFName.of('OC'), groupRef)
+  if (source.checked && !plan.addedCheckedLayer) plan.addedCheckedLayer = layer
+}
+
+function finalizeButtonField(plan: PdfButtonFieldPlan): void {
+  const field = plan.field
+  if (!field) return
+  if (plan.kind === 'radio') {
+    const radio = field as PDFRadioGroup
+    const option = plan.addedCheckedLayer
+      ? plan.optionByLayer.get(plan.addedCheckedLayer)
+      : undefined
+    if (option) radio.select(option)
+    else radio.clear()
+  } else {
+    const checkbox = field as PDFCheckBox
+    if (plan.addedCheckedLayer) checkbox.check()
+    else checkbox.uncheck()
+  }
+  // check()/select() mark the field dirty. The appearance streams generated by
+  // addToPage/addOptionToPage already reflect the placeholder, and saves disable
+  // pdf-lib's default-appearance regeneration.
+  field.doc.getForm().markFieldAsClean(field.ref)
 }
 
 function sanitizedFieldBase(name: string, fallback: string): string {
@@ -1181,8 +1404,8 @@ async function flattenedPdf(
     signatureFields = 1
   }
   return {
-    blob: signedBlob, vectorLayers: 0, textLayers: 0, textFields: 0, rasterLayers: 0,
-    layerGroups: 0, signatureFields, flattened: true, reason,
+    blob: signedBlob, vectorLayers: 0, textLayers: 0, textFields: 0, buttonFields: 0,
+    rasterLayers: 0, layerGroups: 0, signatureFields, flattened: true, reason,
   }
 }
 
@@ -1230,10 +1453,12 @@ export async function documentToVectorPdf(
   page.pushOperators(setLineJoin(LineJoinStyle.Round))
   page.drawRectangle({ x: 0, y: 0, width, height, color: rgb(1, 1, 1) })
   const fonts = new PdfFontProvider(pdf, options.fontLoader)
+  const buttonPlans = options.textFields ? planButtonFields(layers) : null
 
   let vectorLayers = 0
   let textLayers = 0
   let textFields = 0
+  let buttonFields = 0
   let rasterLayers = 0
   const layerGroups: PdfLayerGroup[] = []
   for (const [layerIndex, layer] of layers.entries()) {
@@ -1247,6 +1472,20 @@ export async function documentToVectorPdf(
         width, height, ppi, quality, options)
     }
     const drawBlend = blend === PdfBlendMode.Normal ? undefined : blend
+
+    const buttonPlan = buttonPlans?.byLayer.get(layer)
+    if (buttonPlan) {
+      const group = createLayerGroup(pdf, layerGroupName(layer, layerIndex), layerGroups.length)
+      layerGroups.push(group)
+      beginLayerGroup(page, group)
+      if (!buttonPlan.field) {
+        buttonPlan.field = createButtonField(pdf, buttonPlan, layer)
+        buttonFields++
+      }
+      addButtonWidget(page, buttonPlan, layer, group.ref, height, pointsPerPixel)
+      endLayerGroup(page)
+      continue
+    }
 
     if (isVectorShapeLayer(layer)) {
       const group = createLayerGroup(pdf, layerGroupName(layer, layerIndex), layerGroups.length)
@@ -1292,8 +1531,10 @@ export async function documentToVectorPdf(
     rasterLayers++
   }
 
-  if (vectorLayers === 0 && textLayers === 0) {
-    return flattenedPdf(doc, 'no visible layer could be written as vector or text',
+  if (buttonPlans) for (const plan of buttonPlans.plans) finalizeButtonField(plan)
+
+  if (vectorLayers === 0 && textLayers === 0 && buttonFields === 0) {
+    return flattenedPdf(doc, 'no visible layer could be written as vector, text or form field',
       width, height, ppi, quality, options)
   }
 
@@ -1321,6 +1562,7 @@ export async function documentToVectorPdf(
     vectorLayers,
     textLayers,
     textFields,
+    buttonFields,
     rasterLayers,
     layerGroups: layerGroups.length,
     signatureFields,
