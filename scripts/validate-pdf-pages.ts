@@ -1,8 +1,11 @@
 import { strict as assert } from 'node:assert'
-import { PDFDocument } from 'pdf-lib'
 import {
-  assertPdfBytes, deletePdfPages, extractPdfPages, insertPdfPages, mergePdfDocuments,
-  applyPdfMetadata, readPdfInfo, reorderPdfPages, rotatePdfPages, updatePdfMetadata,
+  PDFArray, PDFDict, PDFDocument, PDFName, PDFSignature, PDFString, PDFTextField,
+} from 'pdf-lib'
+import {
+  assertPdfBytes, deletePdfPages, extractPdfPages, insertPdfPages, loadPdfDocument,
+  mergePdfDocuments, applyPdfMetadata, readPdfInfo, reorderPdfPages, rotatePdfPages,
+  updatePdfMetadata,
 } from '../src/editor/formats/pdf-pages'
 
 async function makePdf(sizes: Array<[number, number]>, title: string): Promise<Uint8Array> {
@@ -12,6 +15,79 @@ async function makePdf(sizes: Array<[number, number]>, title: string): Promise<U
   applyPdfMetadata(doc, { keywords: ['one', 'two'] })
   for (const [width, height] of sizes) doc.addPage([width, height])
   return doc.save()
+}
+
+async function makeFormPdf(name: string, value: string, pages = 1): Promise<Uint8Array> {
+  const doc = await PDFDocument.create()
+  for (let index = 0; index < pages; index++) doc.addPage([200, 200])
+  const field = doc.getForm().createTextField(name)
+  field.setText(value)
+  field.addToPage(doc.getPage(0), { x: 20, y: 20, width: 120, height: 24 })
+  return doc.save()
+}
+
+async function makeMultiWidgetFormPdf(): Promise<Uint8Array> {
+  const doc = await PDFDocument.create()
+  const first = doc.addPage([200, 200])
+  const second = doc.addPage([200, 200])
+  const field = doc.getForm().createTextField('Shared')
+  field.setText('Both')
+  field.addToPage(first, { x: 20, y: 20, width: 120, height: 24 })
+  field.addToPage(second, { x: 20, y: 60, width: 120, height: 24 })
+  return doc.save()
+}
+
+async function makeSignaturePdf(): Promise<Uint8Array> {
+  const doc = await PDFDocument.create()
+  const page = doc.addPage([200, 200])
+  const widget = doc.context.obj({
+    Type: 'Annot',
+    Subtype: 'Widget',
+    FT: 'Sig',
+    Rect: [20, 20, 180, 70],
+    T: PDFString.of('Signature'),
+    F: 4,
+    P: page.ref,
+  })
+  const widgetRef = doc.context.register(widget)
+  page.node.addAnnot(widgetRef)
+  const acroForm = doc.getForm().acroForm
+  acroForm.addField(widgetRef)
+  acroForm.dict.set(PDFName.of('SigFlags'), doc.context.obj(1))
+  return doc.save()
+}
+
+async function makeNestedFormPdf(value: string): Promise<Uint8Array> {
+  const doc = await PDFDocument.create()
+  const page = doc.addPage([200, 200])
+  const context = doc.context
+  const widgetRef = context.nextRef()
+  const childRef = context.nextRef()
+  const rootRef = context.nextRef()
+  context.assign(widgetRef, context.obj({
+    Type: 'Annot', Subtype: 'Widget', Rect: [20, 20, 140, 44], F: 4,
+    P: page.ref, Parent: childRef,
+  }))
+  context.assign(childRef, context.obj({
+    T: PDFString.of('child'), FT: 'Tx', V: PDFString.of(value),
+    Kids: [widgetRef], Parent: rootRef,
+  }))
+  context.assign(rootRef, context.obj({
+    T: PDFString.of('form'), Kids: [childRef],
+  }))
+  page.node.addAnnot(widgetRef)
+  doc.getForm().acroForm.addField(rootRef)
+  return doc.save()
+}
+
+function fieldNames(doc: PDFDocument): string[] {
+  return doc.getForm().getFields().map(field => field.getName()).sort()
+}
+
+function fieldText(doc: PDFDocument, name: string): string {
+  const field = doc.getForm().getField(name)
+  assert.ok(field instanceof PDFTextField, `${name} is a text field`)
+  return field.getText() ?? ''
 }
 
 const base = await makePdf([[100, 200], [300, 400], [500, 600]], 'Source PDF')
@@ -82,4 +158,77 @@ const manyPages = (count: number) => Array.from({ length: count }, () => [10, 10
 const bigA = await makePdf(manyPages(257), 'Big A')
 const bigB = await makePdf(manyPages(257), 'Big B')
 await assert.rejects(insertPdfPages(bigA, bigB, 0), /limited to 512 pages/)
+
+// ---------- AcroForm fields survive page operations ----------
+const formPdf = await makeFormPdf('Name', 'Alice')
+const extractedForm = await loadPdfDocument(await extractPdfPages(formPdf, [0]))
+assert.deepEqual(fieldNames(extractedForm), ['Name'])
+assert.equal(fieldText(extractedForm, 'Name'), 'Alice')
+const extractedWidget = extractedForm.getForm().getField('Name').acroField.getWidgets()[0]
+assert.equal(extractedWidget.P()?.toString(), extractedForm.getPages()[0].ref.toString(),
+  'copied widget points at its new page')
+
+const reorderedForm = await loadPdfDocument(
+  await reorderPdfPages(await makeFormPdf('Name', 'Alice', 2), [1, 0]))
+assert.deepEqual(fieldNames(reorderedForm), ['Name'])
+assert.equal(fieldText(reorderedForm, 'Name'), 'Alice')
+
+const deletedForm = await loadPdfDocument(
+  await deletePdfPages(await makeFormPdf('Name', 'Alice', 2), [0]))
+// Check before getForm(), which lazily creates an empty AcroForm in memory.
+assert.equal(deletedForm.catalog.get(PDFName.of('AcroForm')), undefined,
+  'no empty AcroForm is written')
+assert.deepEqual(fieldNames(deletedForm), [], 'deleting the widget page drops the field')
+
+const insertedForm = await loadPdfDocument(
+  await insertPdfPages(formPdf, await makeFormPdf('Other', 'Bob'), 0))
+assert.deepEqual(fieldNames(insertedForm), ['Name', 'Other'])
+assert.equal(fieldText(insertedForm, 'Name'), 'Alice')
+assert.equal(fieldText(insertedForm, 'Other'), 'Bob')
+
+const mergedForm = await loadPdfDocument(await mergePdfDocuments([formPdf, formPdf]))
+assert.deepEqual(fieldNames(mergedForm), ['Name', 'Name_2'],
+  'merged documents keep independent fields with unique names')
+assert.equal(fieldText(mergedForm, 'Name'), 'Alice')
+assert.equal(fieldText(mergedForm, 'Name_2'), 'Alice')
+
+// A field whose widgets span pages stays one field when pages are reordered or
+// when an inserted page splits the document.
+const reorderedShared = await loadPdfDocument(
+  await reorderPdfPages(await makeMultiWidgetFormPdf(), [1, 0]))
+assert.deepEqual(fieldNames(reorderedShared), ['Shared'])
+assert.equal(reorderedShared.getForm().getField('Shared').acroField.getWidgets().length, 2)
+const insertedShared = await loadPdfDocument(await insertPdfPages(
+  await makeMultiWidgetFormPdf(), await makePdf([[10, 10]], 'Inserted'), 1))
+assert.deepEqual(fieldNames(insertedShared), ['Shared'])
+assert.equal(insertedShared.getForm().getField('Shared').acroField.getWidgets().length, 2,
+  'inserting between widget pages keeps one shared field')
+
+// Signature widgets keep their field type and signable flags.
+const extractedSignature = await loadPdfDocument(await extractPdfPages(await makeSignaturePdf(), [0]))
+const signatureFields = extractedSignature.getForm().getFields()
+assert.equal(signatureFields.length, 1)
+assert.ok(signatureFields[0] instanceof PDFSignature)
+assert.equal(signatureFields[0].getName(), 'Signature')
+assert.equal(
+  extractedSignature.getForm().acroForm.dict.lookup(PDFName.of('SigFlags'))?.toString(), '1')
+
+// Nested fields keep their hierarchy: only the root is registered in Fields,
+// and the child remains addressable by its fully qualified name.
+const nested = await loadPdfDocument(await extractPdfPages(await makeNestedFormPdf('Nested'), [0]))
+const nestedAcroForm = nested.catalog.lookupMaybe(PDFName.of('AcroForm'), PDFDict)
+const nestedFields = nestedAcroForm?.lookupMaybe(PDFName.of('Fields'), PDFArray)
+assert.equal(nestedFields?.size(), 1, 'AcroForm.Fields has one root entry')
+const nestedRoot = nested.context.lookup(nestedFields?.get(0), PDFDict)
+const nestedRootName = nestedRoot?.get(PDFName.of('T'))
+assert.ok(nestedRootName instanceof PDFString)
+assert.equal(nestedRootName.decodeText(), 'form')
+assert.deepEqual(fieldNames(nested), ['form.child'],
+  'pdf-lib exposes the terminal field by its fully qualified name')
+const nestedChild = nested.getForm().getField('form.child')
+assert.ok(nestedChild instanceof PDFTextField)
+assert.equal(nestedChild.getText(), 'Nested')
+assert.equal(nestedChild.acroField.getWidgets()[0].P()?.toString(),
+  nested.getPages()[0].ref.toString())
+
 console.log('PDF page operations validation passed')

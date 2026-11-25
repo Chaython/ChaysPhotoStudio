@@ -292,6 +292,7 @@ export function ExportDialog({ onClose }: DialogProps) {
   const [name, setName] = useState(doc?.name ?? 'export')
   const [includeMetadata, setIncludeMetadata] = useState(true)
   const [keepVectors, setKeepVectors] = useState(true)
+  const [signatureField, setSignatureField] = useState(false)
   const [busy, setBusy] = useState(false)
 
   const info = FORMAT_INFO.find(f => f.id === format) ?? FORMAT_INFO[0]
@@ -329,11 +330,23 @@ export function ExportDialog({ onClose }: DialogProps) {
           metadata: includeMetadata ? pdfMetadataForDocument(outName, doc.metadata) : undefined,
           prepareLayer: layer => engine.preparedLayerCanvas(layer.id),
           flatten: () => compositeDocument(doc),
+          signatureField,
         })
         downloadBlob(result.blob, `${outName}.pdf`)
+        const parts = [
+          `${result.vectorLayers} vector shape layer${result.vectorLayers === 1 ? '' : 's'}`,
+          `${result.textLayers} selectable text layer${result.textLayers === 1 ? '' : 's'}`,
+          `${result.rasterLayers} rasterized`,
+        ]
+        if (result.layerGroups) {
+          parts.push(`${result.layerGroups} toggleable PDF layer${result.layerGroups === 1 ? '' : 's'}`)
+        }
+        if (result.signatureFields) {
+          parts.push(`${result.signatureFields} signature field${result.signatureFields === 1 ? '' : 's'}`)
+        }
         store.pushToast(result.flattened
-          ? `Exported ${outName}.pdf — flattened because ${result.reason}`
-          : `Exported ${outName}.pdf — ${result.vectorLayers} vector shape layer${result.vectorLayers === 1 ? '' : 's'}, ${result.rasterLayers} rasterized`,
+          ? `Exported ${outName}.pdf - flattened because ${result.reason}`
+          : `Exported ${outName}.pdf - ${parts.join(', ')}`,
           result.flattened ? 'info' : 'success')
         onClose()
         return
@@ -601,11 +614,26 @@ export function ExportDialog({ onClose }: DialogProps) {
                 onChange={e => setKeepVectors(e.target.checked)}
                 className="accent-primary"
               />
-              Keep shape layers as vector paths
+              Keep shapes vector and text selectable
             </label>
             <div className="text-[9px] text-muted-foreground pl-5">
-              Shapes stay sharp and editable in vector apps. Text stays raster because the editor uses system fonts;
-              masks, effects, clipped groups and adjustment layers rasterize or trigger a flattened fallback.
+              Shapes stay sharp and editable in vector apps. Text becomes real PDF text with embedded substitute
+              fonts, so it can be selected, copied, searched and edited by PDF tools. Every layer is grouped as a
+              toggleable PDF layer. Warped or vertical text, masks, effects, clipped groups and adjustment layers
+              rasterize or trigger a flattened fallback.
+            </div>
+            <label className="flex items-center gap-2 text-[11px] cursor-pointer pt-1">
+              <input
+                type="checkbox"
+                checked={signatureField}
+                onChange={e => setSignatureField(e.target.checked)}
+                className="accent-primary"
+              />
+              Add a signature field
+            </label>
+            <div className="text-[9px] text-muted-foreground pl-5">
+              Places an empty AcroForm signature widget in the bottom-right corner so certificate signing tools
+              can sign the export. The signature stays a separate object instead of being flattened into the page.
             </div>
           </div>
         )}

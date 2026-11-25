@@ -2,11 +2,25 @@
  * PDF page operations backed by pdf-lib. Unlike the visual-reference exporter,
  * these functions copy the original page objects, so untouched text, vectors,
  * images and annotation appearances survive reordering, extraction and merging.
- * pdf-lib does not re-register copied widget annotations in the AcroForm field
- * tree, so interactive form fields should be flattened before page operations.
- * All inputs are validated before pdf-lib sees them.
+ * pdf-lib copies widget annotations with their parent field dictionaries but
+ * does not rebuild the AcroForm field tree; `restoreCopiedAcroForm` re-registers
+ * those fields so imported text fields, checkboxes and signature widgets remain
+ * fillable and signable after page operations. All inputs are validated before
+ * pdf-lib sees them.
  */
-import { degrees, PDFDocument, PDFHexString, PDFName, type PDFDict } from 'pdf-lib'
+import {
+  degrees,
+  PDFArray,
+  PDFBool,
+  PDFDict,
+  PDFDocument,
+  PDFHexString,
+  PDFName,
+  PDFNumber,
+  PDFObjectCopier,
+  PDFRef,
+  PDFString,
+} from 'pdf-lib'
 import { MAX_PDF_BYTES } from './pdf-import-plan'
 
 export const MAX_PDF_OPERATION_PAGES = 512
@@ -187,6 +201,165 @@ function copyMetadata(source: PDFDocument, target: PDFDocument): void {
   if (modified) target.setModificationDate(modified)
 }
 
+function fieldPartialName(dict: PDFDict): string | null {
+  const name = dict.get(PDFName.of('T'))
+  if (name instanceof PDFString || name instanceof PDFHexString) return name.decodeText()
+  return null
+}
+
+/** Fully qualified parent name, excluding the terminal field's partial name. */
+function fieldNamePrefix(doc: PDFDocument, field: PDFDict): string {
+  const parts: string[] = []
+  let parent = field.get(PDFName.of('Parent'))
+  for (let depth = 0; depth < 32 && parent instanceof PDFRef; depth++) {
+    const dict = doc.context.lookup(parent, PDFDict)
+    if (!dict) break
+    const name = fieldPartialName(dict)
+    if (name) parts.unshift(name)
+    parent = dict.get(PDFName.of('Parent'))
+  }
+  return parts.join('.')
+}
+
+/**
+ * Re-register copied widget annotations in a new AcroForm. `copyPages` carries
+ * the widget and parent field dictionaries (including values, flags and
+ * appearance streams), but not the source catalog's AcroForm entry. This also
+ * prunes widgets whose pages were not copied and renames duplicate field names
+ * when several source PDFs are merged.
+ */
+function restoreCopiedAcroForm(out: PDFDocument, sources: readonly PDFDocument[]): void {
+  const presentWidgets = new Set<string>()
+  /** Terminal fields (the dictionaries that own FT) reached from live widgets. */
+  const terminalFields = new Map<string, PDFRef>()
+  /** Every field dictionary on a live widget's parent chain, including roots. */
+  const liveFields = new Map<string, PDFRef>()
+  /** Root fields, which are the entries that belong in AcroForm.Fields. */
+  const rootFields = new Map<string, PDFRef>()
+
+  for (const page of out.getPages()) {
+    const annots = page.node.Annots()
+    if (!annots) continue
+    for (let index = 0; index < annots.size(); index++) {
+      const annotRef = annots.get(index)
+      if (!(annotRef instanceof PDFRef)) continue
+      const annot = out.context.lookup(annotRef, PDFDict)
+      if (!annot || annot.get(PDFName.of('Subtype'))?.toString() !== '/Widget') continue
+      presentWidgets.add(annotRef.toString())
+      annot.set(PDFName.of('P'), page.ref)
+
+      // A widget can be a merged field/widget (FT on the widget) or a kid of a
+      // terminal field. Walk up until the dictionary that owns FT.
+      let terminalRef = annotRef
+      let terminal = annot
+      let hasFieldType = !!terminal.get(PDFName.of('FT'))
+      for (let depth = 0; depth < 32 && !hasFieldType; depth++) {
+        const parent = terminal.get(PDFName.of('Parent'))
+        if (!(parent instanceof PDFRef)) break
+        const parentDict = out.context.lookup(parent, PDFDict)
+        if (!parentDict) break
+        terminalRef = parent
+        terminal = parentDict
+        hasFieldType = !!terminal.get(PDFName.of('FT'))
+      }
+      if (!hasFieldType) continue
+      terminalFields.set(terminalRef.toString(), terminalRef)
+      liveFields.set(terminalRef.toString(), terminalRef)
+
+      // AcroForm.Fields contains roots only; child fields stay reachable
+      // through their parent's Kids array.
+      let rootRef = terminalRef
+      let root = terminal
+      for (let depth = 0; depth < 32; depth++) {
+        const parent = root.get(PDFName.of('Parent'))
+        if (!(parent instanceof PDFRef)) break
+        const parentDict = out.context.lookup(parent, PDFDict)
+        if (!parentDict) break
+        rootRef = parent
+        root = parentDict
+        liveFields.set(rootRef.toString(), rootRef)
+      }
+      rootFields.set(rootRef.toString(), rootRef)
+    }
+  }
+  if (!rootFields.size) return
+
+  // Keep only kids that are widgets on a copied page or child fields that
+  // still lead to one. This drops widgets from pages that were deleted or not
+  // selected, along with field branches that became empty.
+  for (const ref of liveFields.values()) {
+    const field = out.context.lookup(ref, PDFDict)
+    if (!field) continue
+    const kids = field.lookupMaybe(PDFName.of('Kids'), PDFArray)
+    if (!kids) continue
+    const kept = kids.asArray().filter(kid => kid instanceof PDFRef &&
+      (presentWidgets.has(kid.toString()) || liveFields.has(kid.toString())))
+    if (kept.length === kids.size()) continue
+    while (kids.size()) kids.remove(kids.size() - 1)
+    for (const kid of kept) kids.push(kid)
+  }
+
+  // Merging documents commonly produces fields with identical names; suffix
+  // the terminal names so viewers do not link unrelated fields into one value.
+  const usedNames = new Set<string>()
+  for (const ref of terminalFields.values()) {
+    const field = out.context.lookup(ref, PDFDict)
+    if (!field) continue
+    const base = fieldPartialName(field)
+    if (base === null) continue
+    const prefix = fieldNamePrefix(out, field)
+    let name = base
+    let full = prefix ? `${prefix}.${name}` : name
+    let suffix = 2
+    while (usedNames.has(full)) {
+      name = `${base}_${suffix++}`
+      full = prefix ? `${prefix}.${name}` : name
+    }
+    if (name !== base) field.set(PDFName.of('T'), PDFHexString.fromText(name))
+    usedNames.add(full)
+  }
+
+  const acroForm = out.getForm().acroForm
+  for (const ref of rootFields.values()) acroForm.addField(ref)
+
+  let sigFlags = 0
+  let needAppearances = false
+  let copiedDefaultAppearance = false
+  for (const source of sources) {
+    const sourceAcroForm = source.catalog.lookupMaybe(PDFName.of('AcroForm'), PDFDict)
+    if (!sourceAcroForm) continue
+    const flags = sourceAcroForm.lookupMaybe(PDFName.of('SigFlags'), PDFNumber)
+    if (flags) sigFlags |= flags.asNumber()
+    if (sourceAcroForm.lookupMaybe(PDFName.of('NeedAppearances'), PDFBool)?.asBoolean()) {
+      needAppearances = true
+    }
+
+    const resources = sourceAcroForm.lookupMaybe(PDFName.of('DR'), PDFDict)
+    if (resources) {
+      let target = acroForm.dict.lookupMaybe(PDFName.of('DR'), PDFDict)
+      if (!target) {
+        target = out.context.obj({})
+        acroForm.dict.set(PDFName.of('DR'), target)
+      }
+      const copier = PDFObjectCopier.for(source.context, out.context)
+      for (const [key, value] of resources.entries()) {
+        if (!target.get(key)) target.set(key, copier.copy(value))
+      }
+    }
+
+    if (!copiedDefaultAppearance) {
+      const appearance = sourceAcroForm.get(PDFName.of('DA'))
+      if (appearance) {
+        acroForm.dict.set(PDFName.of('DA'),
+          PDFObjectCopier.for(source.context, out.context).copy(appearance))
+        copiedDefaultAppearance = true
+      }
+    }
+  }
+  if (sigFlags) acroForm.dict.set(PDFName.of('SigFlags'), PDFNumber.of(sigFlags))
+  if (needAppearances) acroForm.dict.set(PDFName.of('NeedAppearances'), PDFBool.True)
+}
+
 export function applyPdfMetadata(doc: PDFDocument, metadata?: PdfMetadata): void {
   if (!metadata) return
   if (metadata.title !== undefined) doc.setTitle(metadata.title)
@@ -222,6 +395,7 @@ async function copyPagesToNewDocument(
     if (rotation !== undefined) page.setRotation(degrees(normalizeRotation(rotation)))
     out.addPage(page)
   }
+  restoreCopiedAcroForm(out, [source])
   return out
 }
 
@@ -302,12 +476,16 @@ export async function insertPdfPages(
   const out = await PDFDocument.create()
   copyMetadata(base, out)
   applyPdfMetadata(out, metadata)
-  const before = await out.copyPages(base, Array.from({ length: atIndex }, (_, index) => index))
-  before.forEach(page => out.addPage(page))
-  const added = await out.copyPages(inserted, Array.from({ length: inserted.getPageCount() }, (_, index) => index))
+  // Copy every base page in one pass so a field whose widgets span the insert
+  // position keeps a single shared field dictionary instead of being split.
+  const basePages = await out.copyPages(
+    base, Array.from({ length: baseCount }, (_, index) => index))
+  const added = await out.copyPages(
+    inserted, Array.from({ length: insertedCount }, (_, index) => index))
+  basePages.slice(0, atIndex).forEach(page => out.addPage(page))
   added.forEach(page => out.addPage(page))
-  const after = await out.copyPages(base, Array.from({ length: baseCount - atIndex }, (_, index) => atIndex + index))
-  after.forEach(page => out.addPage(page))
+  basePages.slice(atIndex).forEach(page => out.addPage(page))
+  restoreCopiedAcroForm(out, [base, inserted])
   return savePdfDocument(out)
 }
 
@@ -328,6 +506,7 @@ export async function mergePdfDocuments(
     const copied = await out.copyPages(doc, indices)
     copied.forEach(page => out.addPage(page))
   }
+  restoreCopiedAcroForm(out, docs)
   return savePdfDocument(out)
 }
 

@@ -1,11 +1,15 @@
 import { strict as assert } from 'node:assert'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import {
-  PDFDict, PDFDocument, PDFName, PDFRawStream, decodePDFRawStream, type PDFPage,
+  PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFRawStream, PDFString,
+  decodePDFRawStream, type PDFPage,
 } from 'pdf-lib'
 import {
-  documentToVectorPdf, pdfBlendModeFor, shapePathData, type VectorPdfOptions,
+  documentToVectorPdf, isStructuredTextLayer, pdfBlendModeFor, shapePathData,
+  type PdfFontLoader, type VectorPdfOptions,
 } from '../src/editor/formats/pdf-export'
-import type { BlendIfSettings, Layer, PsDocument, ShapeSpec } from '../src/editor/types'
+import type { BlendIfSettings, Layer, PsDocument, ShapeSpec, TextSpec } from '../src/editor/types'
 
 // Real 1x1 payloads: pdf-lib validates the JPEG SOI/EOI and PNG signature.
 const jpeg = Uint8Array.from(Buffer.from(
@@ -92,6 +96,31 @@ function makeShape(partial: Partial<ShapeSpec> = {}): ShapeSpec {
   }
 }
 
+function makeText(partial: Partial<TextSpec> = {}): TextSpec {
+  return {
+    content: 'Hello PDF',
+    fontFamily: 'Arial',
+    fontSize: 20,
+    color: '#112233',
+    bold: false,
+    italic: false,
+    align: 'left',
+    lineHeight: 1.2,
+    tracking: 0,
+    x: 10,
+    y: 10,
+    ...partial,
+  }
+}
+
+const pdfFontLoader: PdfFontLoader = async (_role, _style, fileName) => {
+  try {
+    return new Uint8Array(readFileSync(join('public', 'fonts', fileName)))
+  } catch {
+    return null
+  }
+}
+
 function makeDoc(layers: Layer[], extra: Partial<PsDocument> = {}): PsDocument {
   return {
     width: 200,
@@ -113,6 +142,63 @@ async function loadPdf(blob: Blob): Promise<PDFDocument> {
   return PDFDocument.load(new Uint8Array(await blob.arrayBuffer()), { updateMetadata: false })
 }
 
+async function pdfjsAnnotations(blob: Blob): Promise<Array<{
+  subtype?: string
+  fieldType?: string
+  fieldName?: string
+}>> {
+  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs')
+  const task = pdfjs.getDocument({
+    data: new Uint8Array(await blob.arrayBuffer()),
+    useWorkerFetch: false,
+    isEvalSupported: false,
+    disableFontFace: true,
+  } as never)
+  const pdf = await task.promise
+  try {
+    const page = await pdf.getPage(1)
+    return await page.getAnnotations() as never
+  } finally {
+    await task.destroy()
+  }
+}
+
+async function pdfjsLayerNames(blob: Blob): Promise<string[]> {
+  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs')
+  const task = pdfjs.getDocument({
+    data: new Uint8Array(await blob.arrayBuffer()),
+    useWorkerFetch: false,
+    isEvalSupported: false,
+    disableFontFace: true,
+  } as never)
+  const pdf = await task.promise
+  try {
+    const config = await pdf.getOptionalContentConfig()
+    return [...config].map(([, group]) => group.name).sort()
+  } finally {
+    await task.destroy()
+  }
+}
+
+/** Extract text the way a viewer's copy/search feature does. */
+async function extractedText(blob: Blob): Promise<string> {
+  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs')
+  const task = pdfjs.getDocument({
+    data: new Uint8Array(await blob.arrayBuffer()),
+    useWorkerFetch: false,
+    isEvalSupported: false,
+    disableFontFace: true,
+  } as never)
+  const pdf = await task.promise
+  try {
+    const page = await pdf.getPage(1)
+    const content = await page.getTextContent()
+    return content.items.map(item => ('str' in item ? item.str : '')).join(' ')
+  } finally {
+    await task.destroy()
+  }
+}
+
 function imageXObjectCount(page: PDFPage): number {
   const resources = page.node.Resources()
   if (!resources) return 0
@@ -125,6 +211,19 @@ function imageXObjectCount(page: PDFPage): number {
         object.dict.lookup(PDFName.of('Subtype'))?.toString() === '/Image') count++
   }
   return count
+}
+
+function fontDictionaries(page: PDFPage): PDFDict[] {
+  const resources = page.node.Resources()
+  if (!resources) return []
+  const fonts = resources.lookupMaybe(PDFName.of('Font'), PDFDict)
+  if (!fonts) return []
+  const out: PDFDict[] = []
+  for (const [, ref] of fonts.entries()) {
+    const object = page.doc.context.lookup(ref)
+    if (object instanceof PDFDict) out.push(object)
+  }
+  return out
 }
 
 function contentStream(page: PDFPage): string {
@@ -181,6 +280,7 @@ const options = (prepareLayer: VectorPdfOptions['prepareLayer'] = () => null): V
   metadata: { title: 'Vector Page', author: 'Studio' },
   prepareLayer,
   flatten: () => fakeCanvas(200, 100),
+  fontLoader: pdfFontLoader,
 })
 
 // ---------- vector-only page ----------
@@ -192,7 +292,9 @@ const vectorResult = await documentToVectorPdf(makeDoc([shapeLayer]), {
 })
 assert.equal(vectorResult.flattened, false)
 assert.equal(vectorResult.vectorLayers, 1)
+assert.equal(vectorResult.textLayers, 0)
 assert.equal(vectorResult.rasterLayers, 0)
+assert.equal(vectorResult.signatureFields, 0)
 assert.equal(prepareCalled, false)
 assert.equal(flattenCalled, false)
 const vectorDoc = await loadPdf(vectorResult.blob)
@@ -228,11 +330,226 @@ const mixedResult = await documentToVectorPdf(mixedDoc, options(layer => {
 }))
 assert.equal(mixedResult.flattened, false)
 assert.equal(mixedResult.vectorLayers, 1)
+assert.equal(mixedResult.textLayers, 0)
 assert.equal(mixedResult.rasterLayers, 2)
 assert.equal(preparedLayers, 1)
 const mixedPage = (await loadPdf(mixedResult.blob)).getPages()[0]
 assert.equal(imageXObjectCount(mixedPage), 2)
 assert.match(contentStream(mixedPage), / Do\b/)
+
+// ---------- exported layers become toggleable PDF optional-content groups ----------
+const groupedResult = await documentToVectorPdf(makeDoc([
+  makeLayer({ kind: 'shape', shape: makeShape(), name: 'Background Shape' }),
+  makeLayer({ kind: 'text', text: makeText({ content: 'Grouped text' }), name: 'Headline' }),
+  makeLayer({ kind: 'raster', canvas: fakeCanvas(20, 10), name: 'Texture' }),
+]), options(() => fakeCanvas(20, 10)))
+assert.equal(groupedResult.flattened, false)
+assert.equal(groupedResult.layerGroups, 3)
+const groupedDoc = await loadPdf(groupedResult.blob)
+const groupedPage = groupedDoc.getPages()[0]
+const ocProperties = groupedDoc.catalog.lookupMaybe(PDFName.of('OCProperties'), PDFDict)
+assert.ok(ocProperties, 'catalog carries optional-content properties')
+const ocgs = ocProperties.lookupMaybe(PDFName.of('OCGs'), PDFArray)
+assert.equal(ocgs?.size(), 3)
+const defaultConfig = ocProperties.lookupMaybe(PDFName.of('D'), PDFDict)
+assert.equal(defaultConfig?.lookupMaybe(PDFName.of('ON'), PDFArray)?.size(), 3,
+  'every exported layer is visible by default')
+assert.equal(defaultConfig?.lookupMaybe(PDFName.of('Order'), PDFArray)?.size(), 3)
+const ocgNames = (ocgs?.asArray() ?? []).map(ref => {
+  const ocg = groupedDoc.context.lookup(ref, PDFDict)
+  const name = ocg?.get(PDFName.of('Name'))
+  assert.ok(name instanceof PDFString || name instanceof PDFHexString)
+  return name.decodeText()
+})
+assert.deepEqual(ocgNames, ['Background Shape', 'Headline', 'Texture'])
+const pageProperties = groupedPage.node.normalizedEntries().Resources
+  .lookupMaybe(PDFName.of('Properties'), PDFDict)
+assert.equal(pageProperties?.entries().length, 3, 'page resources map /OC names to OCGs')
+const groupedContent = contentStream(groupedPage)
+for (let index = 0; index < 3; index++) {
+  assert.ok(groupedContent.includes(`/OC /ZPL${index} BDC`), `layer ${index} opens /ZPL${index}`)
+}
+assert.equal((groupedContent.match(/ BDC\b/g) ?? []).length, 3,
+  'each exported layer opens exactly one marked-content sequence')
+assert.equal((groupedContent.match(/\bEMC\b/g) ?? []).length, 3,
+  'each marked-content sequence is closed')
+assert.deepEqual(await pdfjsLayerNames(groupedResult.blob),
+  ['Background Shape', 'Headline', 'Texture'].sort(),
+  'PDF.js exposes the exported layers in its optional-content config')
+
+// ---------- simple text becomes selectable PDF text with an embedded font ----------
+const textLayer = makeLayer({ kind: 'text', text: makeText() })
+assert.equal(isStructuredTextLayer(textLayer), true)
+assert.equal(isStructuredTextLayer(makeLayer({
+  kind: 'text', text: makeText({ direction: 'vertical' }),
+})), false)
+assert.equal(isStructuredTextLayer(makeLayer({
+  kind: 'text', text: makeText({ warpStyle: 'arc' }),
+})), false)
+assert.equal(isStructuredTextLayer(makeLayer({
+  kind: 'text', text: makeText({ smallCaps: true }),
+})), false)
+assert.equal(isStructuredTextLayer(makeLayer({
+  kind: 'text', text: makeText({ fontStretch: 'condensed' }),
+})), false)
+assert.equal(isStructuredTextLayer(makeLayer({
+  kind: 'text', text: makeText({ kerning: false }),
+})), false)
+assert.equal(isStructuredTextLayer(makeLayer({
+  kind: 'text', text: makeText({ ligatures: false }),
+})), false)
+assert.equal(isStructuredTextLayer(makeLayer({
+  kind: 'text', text: makeText({ fontWeight: 300 }),
+})), false)
+assert.equal(isStructuredTextLayer(makeLayer({
+  kind: 'text', text: makeText({ underline: true }),
+})), true)
+assert.equal(isStructuredTextLayer(makeLayer({
+  kind: 'text', text: makeText({ underline: true }), opacity: 60,
+})), false)
+
+const textResult = await documentToVectorPdf(makeDoc([textLayer]), options())
+assert.equal(textResult.flattened, false)
+assert.equal(textResult.vectorLayers, 0)
+assert.equal(textResult.textLayers, 1)
+assert.equal(textResult.rasterLayers, 0)
+const textPage = (await loadPdf(textResult.blob)).getPages()[0]
+assert.equal(imageXObjectCount(textPage), 0)
+const textContent = contentStream(textPage)
+assert.match(textContent, /BT/)
+assert.match(textContent, /Tj/)
+const textFonts = fontDictionaries(textPage)
+assert.equal(textFonts.length, 1)
+assert.equal(textFonts[0].lookup(PDFName.of('Subtype'))?.toString(), '/Type0')
+assert.ok(textFonts[0].lookup(PDFName.of('ToUnicode')), 'text font carries a ToUnicode map')
+assert.ok(textFonts[0].lookup(PDFName.of('DescendantFonts')), 'text font has a CID descendant')
+assert.equal(await extractedText(textResult.blob), 'Hello PDF', 'text is copyable and searchable')
+
+// CRLF and tabs from pasted content are normalized to real PDF whitespace.
+const whitespaceResult = await documentToVectorPdf(makeDoc([
+  makeLayer({ kind: 'text', text: makeText({ content: 'one\r\ntwo\tthree' }) }),
+]), options())
+assert.equal(whitespaceResult.textLayers, 1)
+assert.equal((await extractedText(whitespaceResult.blob)).replace(/\s+/g, ' ').trim(),
+  'one two three')
+
+// Wrapping uses the PDF font metrics and emits one text run per wrapped line.
+const wrappedResult = await documentToVectorPdf(makeDoc([
+  makeLayer({
+    kind: 'text',
+    text: makeText({
+      content: 'one two three four five six seven eight',
+      boxWidth: 70, boxHeight: 100, align: 'center',
+    }),
+  }),
+]), options())
+assert.equal(wrappedResult.textLayers, 1)
+const wrappedContent = contentStream((await loadPdf(wrappedResult.blob)).getPages()[0])
+assert.ok((wrappedContent.match(/ Tm\n/g) ?? []).length >= 2, 'wrapped text uses multiple baselines')
+
+// Tracking and word spacing are emitted glyph by glyph, matching canvas advances.
+const trackedResult = await documentToVectorPdf(makeDoc([
+  makeLayer({
+    kind: 'text',
+    text: makeText({ content: 'Track me', tracking: 2, wordSpacing: 3 }),
+  }),
+]), options())
+assert.equal(trackedResult.textLayers, 1)
+const trackedPage = (await loadPdf(trackedResult.blob)).getPages()[0]
+const trackedContent = contentStream(trackedPage)
+assert.ok((trackedContent.match(/Tj/g) ?? []).length >= 'Track me'.length, 'tracked text is positioned per glyph')
+assert.equal(fontDictionaries(trackedPage)[0]?.lookup(PDFName.of('Subtype'))?.toString(), '/Type0',
+  'later exports in the same session also embed custom fonts')
+
+// ---------- text that needs browser-only layout rasterizes individually ----------
+const textFallbackCases: Array<[string, TextSpec]> = [
+  ['vertical', makeText({ direction: 'vertical' })],
+  ['warped', makeText({ warpStyle: 'arc', warpBend: 30 })],
+  ['small caps', makeText({ smallCaps: true })],
+  ['no kerning', makeText({ kerning: false })],
+  ['no ligatures', makeText({ ligatures: false })],
+  ['custom weight', makeText({ fontWeight: 300 })],
+  ['unsupported glyphs', makeText({ content: '漢字' })],
+]
+for (const [name, text] of textFallbackCases) {
+  let fallbackPrepared = 0
+  const result = await documentToVectorPdf(makeDoc([
+    shapeLayer,
+    makeLayer({ kind: 'text', text }),
+  ]), options(() => {
+    fallbackPrepared++
+    return fakeCanvas(200, 100)
+  }))
+  assert.equal(result.flattened, false, name)
+  assert.equal(result.vectorLayers, 1, name)
+  assert.equal(result.textLayers, 0, name)
+  assert.equal(result.rasterLayers, 1, name)
+  assert.equal(fallbackPrepared, 1, name)
+}
+
+// Opaque decorations are vector lines inside the same text layer. Translucent
+// decorations rasterize because the canvas flattens glyphs and lines before
+// applying layer opacity.
+const decoratedTextResult = await documentToVectorPdf(makeDoc([
+  makeLayer({ kind: 'text', text: makeText({ underline: true, strikethrough: true }) }),
+]), options())
+assert.equal(decoratedTextResult.textLayers, 1)
+assert.equal(decoratedTextResult.rasterLayers, 0)
+const translucentDecorated = await documentToVectorPdf(makeDoc([
+  shapeLayer,
+  makeLayer({ kind: 'text', text: makeText({ underline: true }), opacity: 60 }),
+]), options(() => fakeCanvas(200, 100)))
+assert.equal(translucentDecorated.textLayers, 0)
+assert.equal(translucentDecorated.rasterLayers, 1)
+
+// Text with a supported blend mode stays text: one paint operation per line.
+const blendedTextResult = await documentToVectorPdf(makeDoc([
+  makeLayer({ kind: 'text', text: makeText(), opacity: 60, blendMode: 'multiply' }),
+]), options())
+assert.equal(blendedTextResult.textLayers, 1)
+assert.equal(blendedTextResult.rasterLayers, 0)
+
+// ---------- optional signature widget is a real AcroForm field ----------
+const signedResult = await documentToVectorPdf(makeDoc([shapeLayer]), {
+  ...options(),
+  signatureField: { name: 'Approval', width: 160, height: 48, margin: 12 },
+})
+assert.equal(signedResult.flattened, false)
+assert.equal(signedResult.signatureFields, 1)
+const signedDoc = await loadPdf(signedResult.blob)
+const signedPage = signedDoc.getPages()[0]
+const annots = signedPage.node.Annots()
+assert.ok(annots, 'signature widget is attached to the page')
+assert.equal(annots.size(), 1)
+const widget = signedDoc.context.lookup(annots.get(0), PDFDict)
+assert.ok(widget, 'signature widget dictionary is present')
+assert.equal(widget.get(PDFName.of('FT'))?.toString(), '/Sig')
+const fieldName = widget.get(PDFName.of('T'))
+assert.ok(fieldName instanceof PDFString, 'signature field name is a PDF string')
+assert.equal(fieldName.decodeText(), 'Approval')
+assert.equal(widget.get(PDFName.of('F'))?.toString(), '4', 'signature widget is printable')
+assert.ok(widget.lookup(PDFName.of('AP'), PDFDict)?.get(PDFName.of('N')), 'signature widget has an appearance')
+const signatureForm = signedDoc.getForm().acroForm
+assert.equal(signatureForm.getFields().length, 1, 'signature field is registered in AcroForm')
+assert.equal(signatureForm.dict.lookup(PDFName.of('SigFlags'))?.toString(), '1', 'AcroForm marks signatures as present')
+const signatureAnnotations = await pdfjsAnnotations(signedResult.blob)
+assert.equal(signatureAnnotations.length, 1)
+assert.equal(signatureAnnotations[0].subtype, 'Widget')
+assert.equal(signatureAnnotations[0].fieldType, 'Sig')
+assert.equal(signatureAnnotations[0].fieldName, 'Approval')
+
+// A flattened fallback can still carry the signature widget.
+const flattenedSignedResult = await documentToVectorPdf(makeDoc([
+  makeLayer({ kind: 'adjustment', adjustment: { type: 'brightness-contrast', params: {} } }),
+]), { ...options(), signatureField: true })
+assert.equal(flattenedSignedResult.flattened, true)
+assert.equal(flattenedSignedResult.signatureFields, 1)
+assert.equal(flattenedSignedResult.layerGroups, 0, 'flattened pages have no optional-content layers')
+const flattenedSignedDoc = await loadPdf(flattenedSignedResult.blob)
+const flattenedSignedPage = flattenedSignedDoc.getPages()[0]
+assert.equal(flattenedSignedPage.node.Annots()?.size(), 1, 'flattened page carries the signature widget')
+assert.equal(flattenedSignedDoc.catalog.get(PDFName.of('OCProperties')), undefined)
+assert.deepEqual(await pdfjsLayerNames(flattenedSignedResult.blob), [])
 
 // ---------- a masked shape rasterizes while another shape stays vector ----------
 let maskedPrepared = 0
@@ -311,7 +628,7 @@ const insideResult = await documentToVectorPdf(makeDoc([
   makeLayer({ kind: 'shape', shape: makeShape({ strokeAlign: 'inside' }) }),
 ]), options(() => fakeCanvas(200, 100)))
 assert.equal(insideResult.flattened, true)
-assert.match(insideResult.reason ?? '', /no visible shape layer/)
+assert.match(insideResult.reason ?? '', /no visible layer/)
 
 // ---------- compositing constructs force a flattened fallback ----------
 const blendIf: BlendIfSettings = {
@@ -349,13 +666,13 @@ const hiddenResult = await documentToVectorPdf(makeDoc([
   makeLayer({ kind: 'shape', shape: makeShape(), visible: false }),
 ]), options())
 assert.equal(hiddenResult.flattened, true)
-assert.match(hiddenResult.reason ?? '', /no visible shape layer/)
+assert.match(hiddenResult.reason ?? '', /no visible layer/)
 
 const artboardResult = await documentToVectorPdf(makeDoc([
   makeLayer({ kind: 'shape', shape: makeShape(), artboardId: 'other' }),
 ], { activeArtboardId: 'current' }), options())
 assert.equal(artboardResult.flattened, true)
-assert.match(artboardResult.reason ?? '', /no visible shape layer/)
+assert.match(artboardResult.reason ?? '', /no visible layer/)
 
 // ---------- validation ----------
 await assert.rejects(

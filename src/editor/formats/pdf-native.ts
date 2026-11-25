@@ -346,6 +346,28 @@ export interface PdfTextWidget {
   checkBox?: boolean
   radioButton?: boolean
   buttonValue?: string
+  /** PDF.js resolves URI actions to `url`; `unsafeUrl` retains the source. */
+  url?: string
+  unsafeUrl?: string
+  /** Internal link destination (array or named destination). */
+  dest?: unknown
+}
+
+/** Document-space widget/link rectangle retained for structured PDF export. */
+function widgetRect(
+  annotation: PdfTextWidget, viewport: PdfMatrix,
+): { x: number; y: number; w: number; h: number } | null {
+  const rect = annotation.rect
+  if (!Array.isArray(rect) || rect.length !== 4 ||
+      !rect.every(v => typeof v === 'number' && Number.isFinite(v))) return null
+  if (Math.abs(viewport[1]) > 0.0001 || Math.abs(viewport[2]) > 0.0001) return null
+  const [x0, y0, x1, y1] = rect as [number, number, number, number]
+  if (x1 <= x0 || y1 <= y0) return null
+  const a = pt(viewport, x0, y0), b = pt(viewport, x1, y1)
+  const x = Math.min(a.x, b.x), y = Math.min(a.y, b.y)
+  const w = Math.abs(b.x - a.x), h = Math.abs(b.y - a.y)
+  if (!Number.isFinite(x) || !Number.isFinite(y) || w < 1 || h < 1) return null
+  return { x, y, w, h }
 }
 export function pdfEditableTextWidgets(
   annotations: readonly PdfTextWidget[], viewport: PdfMatrix,
@@ -360,22 +382,16 @@ export function pdfEditableTextWidgets(
         annotation.fieldValue.length === 0 || annotation.fieldValue.length > 2000 ||
         !Array.isArray(annotation.rect) || annotation.rect.length !== 4 ||
         !annotation.rect.every(v => typeof v === 'number' && Number.isFinite(v))) continue
-    const [x0, y0, x1, y1] = annotation.rect
-    if (x1 <= x0 || y1 <= y0) continue
-    // Rotated/sheared widgets are not safely representable by TextSpec.
-    if (Math.abs(viewport[1]) > 0.0001 || Math.abs(viewport[2]) > 0.0001) continue
-    const a = pt(viewport, x0, y0), b = pt(viewport, x1, y1)
-    const left = Math.min(a.x, b.x), top = Math.min(a.y, b.y)
-    const boxHeight = Math.abs(b.y - a.y)
-    if (!bounded(left, top, width, height) || !Number.isFinite(boxHeight) || boxHeight < 3) continue
-    const fontSize = Math.max(4, Math.min(96, boxHeight * (annotation.multiLine ? 0.55 : 0.7)))
+    const rect = widgetRect(annotation, viewport)
+    if (!rect || !bounded(rect.x, rect.y, width, height) || rect.h < 3) continue
+    const fontSize = Math.max(4, Math.min(96, rect.h * (annotation.multiLine ? 0.55 : 0.7)))
     const value = annotation.fieldValue
     layers.push({
       kind: 'text',
       name: `PDF P${pageNumber} · Field: ${(annotation.fieldName || 'Text').slice(0, 50)}`,
       visible: false,
       text: {
-        content: value, x: left + 2, y: top + 2, fontSize, fontFamily: 'Arial',
+        content: value, x: rect.x + 2, y: rect.y + 2, fontSize, fontFamily: 'Arial',
         color: '#000000', bold: false, italic: false, align: 'left',
         lineHeight: 1.2, tracking: 0,
       },
@@ -384,6 +400,8 @@ export function pdfEditableTextWidgets(
         sourceObjectKey: `pdf:p${pageNumber}:widget:${index}`,
         sourceWidgetIndex: index, sourceWidgetId: annotation.id ?? '',
         sourceFieldName: annotation.fieldName ?? '', sourceText: value,
+        sourceWidgetRect: [rect.x, rect.y, rect.w, rect.h],
+        sourceMultiline: annotation.multiLine === true,
         readOnlyField: annotation.readOnly === true, approximateAppearance: true,
       },
     })

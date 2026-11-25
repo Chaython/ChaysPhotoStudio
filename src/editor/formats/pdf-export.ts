@@ -3,8 +3,19 @@ import type { PdfMetadata } from './pdf-pages'
 import type { ImageMetadata } from '../types'
 export { canvasPagesToPdf, canvasPageSourcesToPdf } from './pdf-multipage-export'
 export type { PdfExportOptions, PdfPageSource } from './pdf-multipage-export'
-export { documentToVectorPdf, isVectorShapeLayer, pdfBlendModeFor, shapePathData } from './pdf-vector-export'
-export type { VectorPdfOptions, VectorPdfResult } from './pdf-vector-export'
+export {
+  documentToVectorPdf,
+  isStructuredTextLayer,
+  isVectorShapeLayer,
+  pdfBlendModeFor,
+  shapePathData,
+} from './pdf-vector-export'
+export type {
+  PdfSignatureFieldOptions,
+  VectorPdfOptions,
+  VectorPdfResult,
+} from './pdf-vector-export'
+export type { PdfFontLoader, PdfFontRole, PdfFontStyle } from './pdf-fonts'
 export type { PdfMetadata } from './pdf-pages'
 
 /** Map editable File Info into standard PDF Info-dictionary fields. */

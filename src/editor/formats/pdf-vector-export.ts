@@ -1,33 +1,74 @@
 /**
  * Vector-preserving PDF export.
  *
- * Shape layers with native geometry are emitted as real PDF paths. Text,
- * Smart Objects, rasters and effect-baked shapes are embedded as transparent
- * PNG layers. A document whose appearance depends on adjustment layers,
- * clipping groups, Blend If, a channel target or a blend mode PDF cannot
- * express falls back to the flattened page writer.
+ * Shape layers with native geometry are emitted as real PDF paths. Simple
+ * horizontal text is emitted as real, selectable PDF text using bundled
+ * metric-compatible fonts (see `pdf-fonts.ts`). Smart Objects, rasters,
+ * effect-baked shapes and text that needs browser-only layout are embedded as
+ * transparent PNG layers. A document whose appearance depends on adjustment
+ * layers, clipping groups, Blend If, a channel target or a blend mode PDF
+ * cannot express falls back to the flattened page writer.
  *
  * PDF has no notion of the editor's live layer objects, so this is a visual
- * export: the paths are editable in vector tools, but they are not linked back
- * to the document. Text remains raster because the editor uses system fonts
- * and does not bundle embeddable font files.
+ * export: the paths are editable in vector tools and the text is copyable,
+ * searchable and writable by PDF tools, but neither is linked back to the
+ * document. Each exported layer is wrapped in an optional-content group so
+ * viewers can toggle it in their Layers panel. An optional AcroForm signature
+ * widget can be added; re-emitting fillable fields for imported PDF forms
+ * remains a later layer because the PDF.js reference raster already contains
+ * their original appearance.
  */
 import {
   BlendMode as PdfBlendMode,
   LineCapStyle,
   LineJoinStyle,
+  PDFDict,
   PDFDocument,
+  PDFHexString,
+  PDFName,
+  PDFOperator,
+  PDFOperatorNames,
+  PDFString,
+  clip,
+  endPath,
+  popGraphicsState,
+  pushGraphicsState,
+  rectangle,
   rgb,
+  setDashPattern,
   setLineJoin,
+  setLineWidth,
+  setStrokingRgbColor,
+  stroke,
+  type PDFFont,
   type PDFPage,
+  type PDFRef,
 } from 'pdf-lib'
-import type { BlendMode, Layer, PsDocument, ShapeSpec } from '../types'
+import type { BlendMode, Layer, PsDocument, ShapeSpec, TextSpec } from '../types'
 import { applyPdfMetadata, MAX_PDF_PAGE_POINTS, type PdfMetadata } from './pdf-pages'
 import { canvasPageSourcesToPdf, defaultPdfMetadata } from './pdf-multipage-export'
+import {
+  PdfFontProvider,
+  pdfFontCanEncode,
+  pdfFontRoleFor,
+  pdfFontStyleFor,
+  type PdfFontLoader,
+} from './pdf-fonts'
 
 const MAX_LAYER_PIXELS = 100_000_000
 /** Standard cubic approximation of a quarter circle. */
 const KAPPA = 0.5522847498307936
+
+export interface PdfSignatureFieldOptions {
+  /** Fully qualified AcroForm field name; defaults to "Signature". */
+  name?: string
+  /** Widget width in PDF points; defaults to 180. */
+  width?: number
+  /** Widget height in PDF points; defaults to 54. */
+  height?: number
+  /** Margin from the page's right and bottom edges in PDF points; defaults to 18. */
+  margin?: number
+}
 
 export interface VectorPdfOptions {
   metadata?: PdfMetadata
@@ -41,14 +82,24 @@ export interface VectorPdfOptions {
   prepareLayer: (layer: Layer) => HTMLCanvasElement | null
   /** Full flattened composite, used only when vectors cannot be preserved. */
   flatten: () => HTMLCanvasElement
+  /** Override for the bundled PDF font loader; used by validation harnesses. */
+  fontLoader?: PdfFontLoader
+  /** Add an empty AcroForm signature widget so the export can be signed. */
+  signatureField?: boolean | PdfSignatureFieldOptions
 }
 
 export interface VectorPdfResult {
   blob: Blob
-  /** Layers emitted as native PDF vector paths. */
+  /** Shape layers emitted as native PDF vector paths. */
   vectorLayers: number
+  /** Text layers emitted as selectable PDF text with an embedded font. */
+  textLayers: number
   /** Layers embedded as transparent raster images. */
   rasterLayers: number
+  /** Toggleable optional-content groups written for the exported layers. */
+  layerGroups: number
+  /** AcroForm signature widgets added to the page. */
+  signatureFields: number
   /** True when the whole page had to be flattened. */
   flattened: boolean
   /** Human-readable reason for a flattened fallback. */
@@ -133,6 +184,226 @@ export function isVectorShapeLayer(layer: Layer): layer is Layer & { shape: Shap
   if (paintsFill && paintsStroke && ((layer.opacity ?? 100) < 100 || layer.blendMode !== 'normal')) {
     return false
   }
+  return true
+}
+
+/**
+ * True when a text layer can be emitted as real PDF text without losing
+ * browser-only layout. Vertical text, warped text, small caps, font-stretch and
+ * decoration-only layouts alter glyph placement in ways this writer does not
+ * reproduce, so those layers stay raster. Glyph coverage is checked separately
+ * once the embedded face is loaded.
+ */
+export function isStructuredTextLayer(layer: Layer): layer is Layer & { text: TextSpec } {
+  if (layer.kind !== 'text' || !layer.text) return false
+  const spec = layer.text
+  if (!spec.content || !Number.isFinite(spec.fontSize) || spec.fontSize <= 0) return false
+  if (spec.direction === 'vertical') return false
+  if (spec.warpStyle && spec.warpStyle !== 'none') return false
+  if (Math.abs(Number(spec.warpBend) || 0) > 0.001) return false
+  if (Math.abs(Number(spec.warpHorizontal) || 0) > 0.001) return false
+  if (Math.abs(Number(spec.warpVertical) || 0) > 0.001) return false
+  if (spec.smallCaps) return false
+  if ((spec.fontStretch ?? 'normal') !== 'normal') return false
+  // The bundled faces only have regular and bold weights; other numeric
+  // weights would silently snap to one of them and change the layout.
+  const weight = Math.round(Number(spec.fontWeight) || (spec.bold ? 700 : 400))
+  if (weight !== 400 && weight !== 700) return false
+  // pdf-lib shapes text with fontkit's default kerning/ligatures. Canvas can
+  // disable them per layer, which the PDF writer cannot mirror.
+  if (spec.kerning === false || spec.ligatures === false) return false
+  if (layer.maskEnabled && layer.mask) return false
+  if (layer.vectorMask && layer.vectorMask.enabled !== false) return false
+  if (layer.fx) return false
+  if (layer.smartFilters?.length) return false
+  // Unsupported CSS color syntax must rasterize rather than render black.
+  const color = parsePdfColor(spec.color)
+  if (!color) return false
+  // The canvas flattens decorations and glyphs inside the layer before layer
+  // opacity/blend is applied. Separate PDF paint operations would composite
+  // twice where a strike-through crosses a glyph.
+  if ((spec.underline || spec.strikethrough) &&
+      (color.alpha < 1 || (layer.opacity ?? 100) < 100 ||
+       (layer.blendMode ?? 'normal') !== 'normal')) return false
+  return true
+}
+
+/** Normalize editor whitespace for a PDF text run. */
+function pdfTextContent(spec: TextSpec): string {
+  return (spec.content || '').replace(/\r\n?/g, '\n').replace(/\t/g, ' ')
+}
+
+function pdfTextWidth(
+  font: PDFFont,
+  text: string,
+  fontSize: number,
+  tracking: number,
+  wordSpacing: number,
+): number {
+  let spaces = 0
+  for (const ch of text) if (/\s/.test(ch)) spaces++
+  return font.widthOfTextAtSize(text, fontSize) +
+    Math.max(0, text.length - 1) * tracking +
+    spaces * wordSpacing
+}
+
+/** Mirror `wrapTextRows` from the canvas renderer using PDF font metrics. */
+function wrapPdfTextRows(font: PDFFont, spec: TextSpec, content: string): string[] {
+  const raw = content.split('\n')
+  const width = spec.boxWidth
+  if (!width || width <= 1) return raw
+  const tracking = Number(spec.tracking) || 0
+  const wordSpacing = Number(spec.wordSpacing) || 0
+  const measure = (text: string) => pdfTextWidth(font, text, spec.fontSize, tracking, wordSpacing)
+  const out: string[] = []
+  const pushLongWord = (word: string) => {
+    let part = ''
+    for (const ch of word) {
+      const next = part + ch
+      if (part && measure(next) > width) {
+        out.push(part)
+        part = ch
+      } else part = next
+    }
+    if (part) out.push(part)
+  }
+
+  for (const paragraph of raw) {
+    if (!paragraph) { out.push(''); continue }
+    const words = paragraph.trim().split(/\s+/)
+    let line = ''
+    for (const word of words) {
+      const candidate = line ? line + ' ' + word : word
+      if (measure(candidate) <= width) {
+        line = candidate
+        continue
+      }
+      if (line) out.push(line)
+      if (measure(word) > width) {
+        pushLongWord(word)
+        line = ''
+      } else line = word
+    }
+    if (line) out.push(line)
+  }
+  return out.length ? out : ['']
+}
+
+function pdfTextColor(spec: TextSpec): PdfColor | null {
+  return parsePdfColor(spec.color)
+}
+
+/**
+ * Draw one text layer as real PDF text. Returns false when the bundled face
+ * cannot encode the content, in which case the caller rasterizes the layer.
+ */
+async function drawStructuredText(
+  page: PDFPage,
+  layer: Layer & { text: TextSpec },
+  provider: PdfFontProvider,
+  pageHeight: number,
+  pointsPerPixel: number,
+  opacity: number,
+  blendMode: PdfBlendMode | undefined,
+): Promise<boolean> {
+  const spec = layer.text
+  const content = pdfTextContent(spec)
+  if (!content) return true
+  const weight = Math.max(100, Math.min(900,
+    Math.round(Number(spec.fontWeight) || (spec.bold ? 700 : 400))))
+  const role = pdfFontRoleFor(spec.fontFamily)
+  const style = pdfFontStyleFor(spec.bold || weight >= 600, spec.italic)
+  const font = await provider.get(role, style)
+  if (!pdfFontCanEncode(font, content)) return false
+  const fill = pdfTextColor(spec)
+  if (!fill) return false
+  const fillOpacity = clamp01(fill.alpha * opacity)
+  if (fillOpacity <= 0) return true
+
+  const fontSize = spec.fontSize
+  const tracking = Number(spec.tracking) || 0
+  const wordSpacing = Number(spec.wordSpacing) || 0
+  const baselineShift = Number(spec.baselineShift) || 0
+  const lineHeight = fontSize * (spec.lineHeight || 1.2)
+  const lines = wrapPdfTextRows(font, spec, content)
+  const widths = lines.map(line => pdfTextWidth(font, line, fontSize, tracking, wordSpacing))
+  const maxWidth = Math.max(...widths, 1)
+  const areaWidth = Math.max(1, spec.boxWidth ?? maxWidth)
+  const sizePdf = fontSize * pointsPerPixel
+  const alignX = (lineWidth: number) => {
+    if (spec.align === 'center') return spec.x + (areaWidth - lineWidth) / 2
+    if (spec.align === 'right') return spec.x + (areaWidth - lineWidth)
+    return spec.x
+  }
+
+  const clipped = !!(spec.boxWidth && spec.boxHeight)
+  if (clipped) {
+    page.pushOperators(
+      pushGraphicsState(),
+      rectangle(
+        spec.x * pointsPerPixel,
+        pageHeight - (spec.y + spec.boxHeight!) * pointsPerPixel,
+        spec.boxWidth! * pointsPerPixel,
+        spec.boxHeight! * pointsPerPixel,
+      ),
+      clip(),
+      endPath(),
+    )
+  }
+
+  const drawTextOptions = {
+    size: sizePdf,
+    font,
+    color: fill.color,
+    opacity: fillOpacity < 1 ? fillOpacity : undefined,
+    blendMode,
+  }
+  for (let li = 0; li < lines.length; li++) {
+    const line = lines[li]
+    if (!line) continue
+    const x = alignX(widths[li]) * pointsPerPixel
+    const baseline = spec.y + fontSize * 0.85 + li * lineHeight - baselineShift
+    const y = pageHeight - baseline * pointsPerPixel
+    if (!tracking && !wordSpacing) {
+      page.drawText(line, { ...drawTextOptions, x, y })
+      continue
+    }
+    // Canvas draws one glyph at a time when tracking or word spacing is set;
+    // mirror that so advances, alignment and wrapping match the editor.
+    const chars = Array.from(line)
+    let cursor = x
+    for (let ci = 0; ci < chars.length; ci++) {
+      const ch = chars[ci]
+      page.drawText(ch, { ...drawTextOptions, x: cursor, y })
+      cursor += font.widthOfTextAtSize(ch, sizePdf)
+      if (ci < chars.length - 1) cursor += tracking * pointsPerPixel
+      if (/\s/.test(ch)) cursor += wordSpacing * pointsPerPixel
+    }
+  }
+
+  if (spec.underline || spec.strikethrough) {
+    const thickness = Math.max(1, fontSize / 18) * pointsPerPixel
+    for (let li = 0; li < lines.length; li++) {
+      if (!lines[li]) continue
+      const x = alignX(widths[li]) * pointsPerPixel
+      const width = widths[li] * pointsPerPixel
+      const baseline = spec.y + fontSize * 0.85 + li * lineHeight - baselineShift
+      const drawDecoration = (yDoc: number) => {
+        page.drawLine({
+          start: { x, y: pageHeight - yDoc * pointsPerPixel },
+          end: { x: x + width, y: pageHeight - yDoc * pointsPerPixel },
+          thickness,
+          color: fill.color,
+          opacity: fillOpacity < 1 ? fillOpacity : undefined,
+          blendMode,
+        })
+      }
+      if (spec.underline) drawDecoration(baseline + Math.max(1, fontSize * 0.08))
+      if (spec.strikethrough) drawDecoration(baseline - fontSize * 0.30)
+    }
+  }
+
+  if (clipped) page.pushOperators(popGraphicsState())
   return true
 }
 
@@ -388,6 +659,69 @@ function drawVectorShape(
   })
 }
 
+interface PdfLayerGroup {
+  /** Page resource name used by the `/OC` marked-content property list. */
+  key: string
+  ref: PDFRef
+}
+
+function layerGroupName(layer: Layer, index: number): string {
+  const fallback = `Layer ${index + 1}`
+  const name = (layer.name || fallback).replace(/[\r\n\t]+/g, ' ').trim()
+  return (name || fallback).slice(0, 200)
+}
+
+function createLayerGroup(pdf: PDFDocument, name: string, index: number): PdfLayerGroup {
+  // ZPL avoids collisions with pdf-lib's own page resource names.
+  const key = `ZPL${index}`
+  const ref = pdf.context.register(pdf.context.obj({
+    Type: 'OCG',
+    Name: PDFHexString.fromText(name),
+  }))
+  return { key, ref }
+}
+
+function beginLayerGroup(page: PDFPage, group: PdfLayerGroup): void {
+  page.pushOperators(PDFOperator.of(
+    PDFOperatorNames.BeginMarkedContentSequence,
+    [PDFName.of('OC'), PDFName.of(group.key)],
+  ))
+}
+
+function endLayerGroup(page: PDFPage): void {
+  page.pushOperators(PDFOperator.of(PDFOperatorNames.EndMarkedContent))
+}
+
+/**
+ * Register the layer groups on the page and catalog. Viewers show the OCGs in
+ * their Layers panel; content order and default visibility are unchanged.
+ */
+function registerLayerGroups(
+  pdf: PDFDocument,
+  page: PDFPage,
+  groups: readonly PdfLayerGroup[],
+): void {
+  if (!groups.length) return
+  const resources = page.node.normalizedEntries().Resources
+  let properties = resources.lookupMaybe(PDFName.of('Properties'), PDFDict)
+  if (!properties) {
+    properties = pdf.context.obj({})
+    resources.set(PDFName.of('Properties'), properties)
+  }
+  for (const group of groups) properties.set(PDFName.of(group.key), group.ref)
+
+  const refs = groups.map(group => group.ref)
+  pdf.catalog.set(PDFName.of('OCProperties'), pdf.context.obj({
+    OCGs: refs,
+    D: pdf.context.obj({
+      // The Layers panel is conventionally topmost-first; content order is
+      // bottom-to-top, so reverse only the panel order.
+      Order: [...refs].reverse(),
+      ON: refs,
+    }),
+  }))
+}
+
 function surfaceFor(
   layer: Layer,
   prepareLayer: (layer: Layer) => HTMLCanvasElement | null,
@@ -432,6 +766,53 @@ function assertPageSize(width: number, height: number): void {
   }
 }
 
+/**
+ * Add an empty AcroForm signature widget. The widget has a dashed appearance
+ * stream so readers show a signable area; signing replaces that appearance with
+ * the signer's signature without touching the page content.
+ */
+function addSignatureField(
+  pdf: PDFDocument,
+  page: PDFPage,
+  pageWidth: number,
+  pageHeight: number,
+  options: PdfSignatureFieldOptions,
+): void {
+  const width = Math.max(12, Math.min(options.width ?? 180, pageWidth * 0.8))
+  const height = Math.max(12, Math.min(options.height ?? 54, pageHeight * 0.5))
+  const margin = Math.max(0, Math.min(options.margin ?? 18, Math.min(pageWidth, pageHeight) / 4))
+  const x = pageWidth - width - margin
+  const y = margin
+
+  const appearance = pdf.context.formXObject([
+    pushGraphicsState(),
+    setStrokingRgbColor(0.55, 0.55, 0.55),
+    setLineWidth(0.75),
+    setDashPattern([4, 3], 0),
+    rectangle(0.5, 0.5, Math.max(0.1, width - 1), Math.max(0.1, height - 1)),
+    stroke(),
+    popGraphicsState(),
+  ], { BBox: [0, 0, width, height] })
+  const appearanceRef = pdf.context.register(appearance)
+
+  const widget = pdf.context.obj({
+    Type: 'Annot',
+    Subtype: 'Widget',
+    FT: 'Sig',
+    Rect: [x, y, x + width, y + height],
+    T: PDFString.of(options.name?.trim() || 'Signature'),
+    F: 4, // Print
+    P: page.ref,
+    AP: { N: appearanceRef },
+  })
+  const widgetRef = pdf.context.register(widget)
+  page.node.addAnnot(widgetRef)
+  const form = pdf.getForm()
+  form.acroForm.addField(widgetRef)
+  // SignaturesExist; signing tools may add their own append-only flag later.
+  form.acroForm.dict.set(PDFName.of('SigFlags'), pdf.context.obj(1))
+}
+
 async function encodePng(canvas: HTMLCanvasElement): Promise<Uint8Array> {
   const blob = await new Promise<Blob>((resolve, reject) => {
     canvas.toBlob(value => value ? resolve(value) : reject(new Error('PNG encoding failed')), 'image/png')
@@ -442,6 +823,31 @@ async function encodePng(canvas: HTMLCanvasElement): Promise<Uint8Array> {
     throw new Error('Invalid PNG for PDF layer')
   }
   return bytes
+}
+
+async function drawLayerSurface(
+  pdf: PDFDocument,
+  page: PDFPage,
+  surface: LayerSurface,
+  pageHeight: number,
+  pointsPerPixel: number,
+  opacity: number,
+  blendMode: PdfBlendMode | undefined,
+): Promise<void> {
+  const canvas = surface.canvas
+  if (!canvas.width || !canvas.height || canvas.width * canvas.height > MAX_LAYER_PIXELS) {
+    throw new Error('A layer is too large for PDF export')
+  }
+  const png = await encodePng(canvas)
+  const image = await pdf.embedPng(png)
+  page.drawImage(image, {
+    x: surface.x * pointsPerPixel,
+    y: pageHeight - (surface.y + canvas.height) * pointsPerPixel,
+    width: canvas.width * pointsPerPixel,
+    height: canvas.height * pointsPerPixel,
+    opacity: opacity < 1 ? opacity : undefined,
+    blendMode,
+  })
 }
 
 async function flattenedPdf(
@@ -458,7 +864,24 @@ async function flattenedPdf(
   const blob = await canvasPageSourcesToPdf([{ canvas, width, height }], ppi, quality, {
     metadata: options.metadata,
   })
-  return { blob, vectorLayers: 0, rasterLayers: 0, flattened: true, reason }
+  let signedBlob = blob
+  let signatureFields = 0
+  if (options.signatureField) {
+    const pdf = await PDFDocument.load(
+      new Uint8Array(await blob.arrayBuffer()), { updateMetadata: false })
+    const [page] = pdf.getPages()
+    addSignatureField(pdf, page, page.getWidth(), page.getHeight(),
+      typeof options.signatureField === 'object' ? options.signatureField : {})
+    const bytes = await pdf.save({ useObjectStreams: true, addDefaultPage: false })
+    const buffer = bytes.buffer.slice(
+      bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer
+    signedBlob = new Blob([buffer], { type: 'application/pdf' })
+    signatureFields = 1
+  }
+  return {
+    blob: signedBlob, vectorLayers: 0, textLayers: 0, rasterLayers: 0,
+    layerGroups: 0, signatureFields, flattened: true, reason,
+  }
 }
 
 /**
@@ -492,8 +915,11 @@ export async function documentToVectorPdf(
     : doc.layers
   const reason = fallbackReason(doc, layers)
   if (reason) return flattenedPdf(doc, reason, width, height, ppi, quality, options)
-  if (!layers.some(layer => layer.visible && (layer.opacity ?? 100) > 0 && isVectorShapeLayer(layer))) {
-    return flattenedPdf(doc, 'no visible shape layer has native vector geometry', width, height, ppi, quality, options)
+  const structural = layers.some(layer => layer.visible && (layer.opacity ?? 100) > 0 &&
+    (isVectorShapeLayer(layer) || isStructuredTextLayer(layer)))
+  if (!structural) {
+    return flattenedPdf(doc, 'no visible layer has native vector or text geometry',
+      width, height, ppi, quality, options)
   }
 
   const pdf = await PDFDocument.create()
@@ -501,10 +927,13 @@ export async function documentToVectorPdf(
   // Closed shapes are stroked with round joins in the canvas renderer.
   page.pushOperators(setLineJoin(LineJoinStyle.Round))
   page.drawRectangle({ x: 0, y: 0, width, height, color: rgb(1, 1, 1) })
+  const fonts = new PdfFontProvider(pdf, options.fontLoader)
 
   let vectorLayers = 0
+  let textLayers = 0
   let rasterLayers = 0
-  for (const layer of layers) {
+  const layerGroups: PdfLayerGroup[] = []
+  for (const [layerIndex, layer] of layers.entries()) {
     if (!layer.visible) continue
     const opacity = clamp01((layer.opacity ?? 100) / 100)
     if (opacity <= 0) continue
@@ -517,30 +946,59 @@ export async function documentToVectorPdf(
     const drawBlend = blend === PdfBlendMode.Normal ? undefined : blend
 
     if (isVectorShapeLayer(layer)) {
+      const group = createLayerGroup(pdf, layerGroupName(layer, layerIndex), layerGroups.length)
+      layerGroups.push(group)
+      beginLayerGroup(page, group)
       drawVectorShape(page, layer.shape, opacity, drawBlend, height, pointsPerPixel)
+      endLayerGroup(page)
       vectorLayers++
+      continue
+    }
+
+    if (isStructuredTextLayer(layer)) {
+      const group = createLayerGroup(pdf, layerGroupName(layer, layerIndex), layerGroups.length)
+      layerGroups.push(group)
+      beginLayerGroup(page, group)
+      const written = await drawStructuredText(
+        page, layer, fonts, height, pointsPerPixel, opacity, drawBlend)
+      if (written) {
+        endLayerGroup(page)
+        textLayers++
+        continue
+      }
+      // A font without the needed glyphs rasterizes inside the same group.
+      const surface = surfaceFor(layer, options.prepareLayer)
+      if (surface) {
+        await drawLayerSurface(
+          pdf, page, surface, height, pointsPerPixel, opacity, drawBlend)
+        rasterLayers++
+      }
+      endLayerGroup(page)
       continue
     }
 
     const surface = surfaceFor(layer, options.prepareLayer)
     if (!surface) continue
-    const canvas = surface.canvas
-    if (!canvas.width || !canvas.height || canvas.width * canvas.height > MAX_LAYER_PIXELS) {
-      throw new Error('A layer is too large for PDF export')
-    }
-    const png = await encodePng(canvas)
-    const image = await pdf.embedPng(png)
-    const drawWidth = canvas.width * pointsPerPixel
-    const drawHeight = canvas.height * pointsPerPixel
-    page.drawImage(image, {
-      x: surface.x * pointsPerPixel,
-      y: height - (surface.y + canvas.height) * pointsPerPixel,
-      width: drawWidth,
-      height: drawHeight,
-      opacity: opacity < 1 ? opacity : undefined,
-      blendMode: drawBlend,
-    })
+    const group = createLayerGroup(pdf, layerGroupName(layer, layerIndex), layerGroups.length)
+    layerGroups.push(group)
+    beginLayerGroup(page, group)
+    await drawLayerSurface(pdf, page, surface, height, pointsPerPixel, opacity, drawBlend)
+    endLayerGroup(page)
     rasterLayers++
+  }
+
+  if (vectorLayers === 0 && textLayers === 0) {
+    return flattenedPdf(doc, 'no visible layer could be written as vector or text',
+      width, height, ppi, quality, options)
+  }
+
+  registerLayerGroups(pdf, page, layerGroups)
+
+  let signatureFields = 0
+  if (options.signatureField) {
+    addSignatureField(pdf, page, width, height,
+      typeof options.signatureField === 'object' ? options.signatureField : {})
+    signatureFields = 1
   }
 
   applyPdfMetadata(pdf, defaultPdfMetadata(options.metadata))
@@ -549,7 +1007,10 @@ export async function documentToVectorPdf(
   return {
     blob: new Blob([buffer], { type: 'application/pdf' }),
     vectorLayers,
+    textLayers,
     rasterLayers,
+    layerGroups: layerGroups.length,
+    signatureFields,
     flattened: false,
   }
 }
