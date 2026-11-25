@@ -6,6 +6,7 @@ import type {
   AdjustmentType, AnimFrame, BlendIfSettings, DialogType, ExportOptions, FilterType, Layer, LayerFX, LayerKind,
   PsDocument, PsAction, ActionStep, Rect, SelectionCombine, SelectionState, SavedChannel, HistoryState, ShapeSpec, TextSpec, ImageMetadata, ProofSettings,
   ChannelView, ChannelTarget, BrushSettings, BlendMode, SavedPath, PathAnchor, LayerComp, LayerCompOptions, LayerCompLayerState, HistorySnapshot, HistorySnapshotAutoPolicy, TransformWarpSpec, TransformSpec,
+  PdfSourceFile,
 } from '../types'
 import { TOOL_MAP, BLEND_GCO } from '../constants/tools'
 import {
@@ -541,7 +542,7 @@ export class Engine {
   addCanvasDocument(
     canvas: HTMLCanvasElement,
     name: string,
-    meta: { sourceBitDepth?: number; workingBitDepth?: 8 | 16 | 32; workingColorSpace?: 'srgb' | 'display-p3'; resolutionPpi?: number; hdrPixels?: Float32Array; metadata?: ImageMetadata; psdImageResources?: string[]; psdGlobalLayerMaskData?: string; psdGlobalAdditionalInfo?: string[]; psdGlobalOpaqueTail?: string; psdSourceColorMode?: number; psdColorModeData?: string; psdExtraMergedChannels?: string[] } = {},
+    meta: { sourceBitDepth?: number; workingBitDepth?: 8 | 16 | 32; workingColorSpace?: 'srgb' | 'display-p3'; resolutionPpi?: number; hdrPixels?: Float32Array; metadata?: ImageMetadata; pdfSource?: PdfSourceFile; psdImageResources?: string[]; psdGlobalLayerMaskData?: string; psdGlobalAdditionalInfo?: string[]; psdGlobalOpaqueTail?: string; psdSourceColorMode?: number; psdColorModeData?: string; psdExtraMergedChannels?: string[] } = {},
   ): PsDocument {
     const incoming = canvasProfile(canvas)
     const requestedDepth = meta.workingBitDepth ?? incoming.bitDepth
@@ -566,6 +567,7 @@ export class Engine {
       psdExtraMergedChannels: meta.psdExtraMergedChannels ? [...meta.psdExtraMergedChannels] : undefined,
       workingColorSpace: profile.colorSpace,
       metadata: meta.metadata ? structuredClone(meta.metadata) : undefined,
+      pdfSource: meta.pdfSource,
       layers: [], activeLayerId: null,
       selection: null, channelView: 'rgb', channelTarget: 'composite', channelEditingTarget: null, savedChannels: [],
       view: { zoom: 1, panX: 0, panY: 0 },
@@ -692,6 +694,7 @@ export class Engine {
       psdSectionMarkers: src.psdSectionMarkers ? structuredClone(src.psdSectionMarkers) : undefined,
       psdSectionLayerOrder: src.psdSectionLayerOrder?.map(id => layerIds.get(id) ?? id),
       metadata: src.metadata ? structuredClone(src.metadata) : undefined,
+      pdfSource: src.pdfSource,
       proof: src.proof ? structuredClone(src.proof) : undefined,
       layers,
       linkedDesignStyles: src.linkedDesignStyles?.map(t => structuredClone(t)),
@@ -6942,8 +6945,12 @@ export class Engine {
       c.drawImage(flat, 0, 0, w, h)
     }
     if (opts.format === 'pdf') {
-      const { canvasToPdf } = await import('../formats/pdf-export')
-      const blob = await canvasToPdf(out, doc.resolutionPpi ?? 72, opts.quality / 100)
+      const { canvasToPdf, pdfMetadataForDocument } = await import('../formats/pdf-export')
+      const blob = await canvasToPdf(out, doc.resolutionPpi ?? 72, opts.quality / 100, {
+        metadata: opts.includeMetadata === false
+          ? undefined
+          : pdfMetadataForDocument(opts.fileName || doc.name, doc.metadata),
+      })
       downloadBlob(blob, `${opts.fileName || doc.name}.pdf`)
       return
     }

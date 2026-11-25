@@ -1,63 +1,96 @@
 import { strict as assert } from 'node:assert'
-import { canvasToPdf, canvasPagesToPdf } from '../src/editor/formats/pdf-export'
+import { PDFDocument } from 'pdf-lib'
+import { canvasToPdf, canvasPagesToPdf, canvasPageSourcesToPdf, pdfMetadataForDocument } from '../src/editor/formats/pdf-export'
 
-// Mock only the browser image encoder; validate generated PDF structure and offsets.
-const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 0, 0xff, 0xd9])
-const canvas = {
-  width: 144, height: 72,
-  toBlob(cb: (blob: Blob) => void, type: string) {
-    assert.equal(type, 'image/jpeg')
-    cb(new Blob([jpeg], { type: 'image/jpeg' }))
-  },
-} as unknown as HTMLCanvasElement
+// A real 1x1 baseline JPEG. pdf-lib validates the SOI/EOI markers, so the old
+// fake 8-byte payload cannot be used to exercise the writer.
+const jpeg = Uint8Array.from(Buffer.from(
+  '/9j/2wBDAAMCAgMCAgMDAwMEAwMEBQgFBQQEBQoHBwYIDAoMDAsKCwsNDhIQDQ4RDgsLEBYQERMUFRUVDA8XGBYUGBIUFRT/2wBDAQMEBAUEBQkFBQkUDQsNFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBT/wAARCAABAAEDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAn/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFAEBAAAAAAAAAAAAAAAAAAAAAP/EABQRAQAAAAAAAAAAAAAAAAAAAAD/2gAMAwEAAhEDEQA/AKpgA//Z',
+  'base64',
+))
+
 let filled = false
 let drawn = false
 const opaqueCanvas = {
-  width: 0, height: 0,
+  width: 0,
+  height: 0,
   getContext: () => ({
     set fillStyle(_: string) {},
     fillRect: () => { filled = true },
     drawImage: () => { drawn = true },
   }),
-  toBlob: (canvas as unknown as { toBlob: Function }).toBlob,
+  toBlob(cb: (blob: Blob) => void, type: string) {
+    assert.equal(type, 'image/jpeg')
+    cb(new Blob([jpeg], { type: 'image/jpeg' }))
+  },
 }
+const canvas = { width: 144, height: 72 } as unknown as HTMLCanvasElement
 Object.defineProperty(globalThis, 'document', {
   configurable: true,
-  value: { createElement: (tag: string) => {
-    assert.equal(tag, 'canvas')
-    return opaqueCanvas
-  } },
+  value: {
+    createElement: (tag: string) => {
+      assert.equal(tag, 'canvas')
+      return opaqueCanvas
+    },
+  },
 })
+
 const pdf = new Uint8Array(await (await canvasToPdf(canvas, 72)).arrayBuffer())
 assert.ok(filled && drawn, 'transparent source composited onto white before export')
-const text = new TextDecoder('latin1').decode(pdf)
-assert.ok(text.startsWith('%PDF-1.4'))
-assert.ok(text.includes('/MediaBox [0 0 144 72]'))
-assert.ok(text.includes('/Subtype /Image /Width 144 /Height 72'))
-assert.ok(text.includes('/Filter /DCTDecode /Length 8'))
-assert.ok(text.includes('/Contents 5 0 R'))
-const xref = Number(text.match(/startxref\n(\d+)\n%%EOF/)?.[1])
-assert.equal(text.slice(xref, xref + 4), 'xref')
-const lines = text.slice(xref).split('\n')
-assert.equal(lines[1], '0 6')
-for (let id = 1; id <= 5; id++) {
-  const byteOffset = Number(lines[id + 2].slice(0, 10))
-  assert.ok(byteOffset > 0)
-  assert.equal(text.slice(byteOffset, byteOffset + 8), `${id} 0 obj\n`)
-}
-assert.equal(pdf.findIndex((x, i) => x === 0xff && pdf[i + 1] === 0xd8), text.indexOf('stream\n') + 7)
-await assert.rejects(canvasToPdf(canvas, 0), /resolution/)
-console.log('PDF export validation passed')
+assert.equal(new TextDecoder().decode(pdf.subarray(0, 5)), '%PDF-')
+// updateMetadata:false keeps pdf-lib from replacing our Producer field while loading.
+const loaded = await PDFDocument.load(pdf, { updateMetadata: false })
+assert.equal(loaded.getPageCount(), 1)
+const [page] = loaded.getPages()
+assert.deepEqual(page.getSize(), { width: 144, height: 72 })
+assert.equal(loaded.getCreator(), "Chay's Photo Studio")
+assert.equal(loaded.getProducer(), "Chay's Photo Studio")
+assert.ok(loaded.getCreationDate() instanceof Date)
 
-const multi = new Uint8Array(await (await canvasPagesToPdf([canvas, canvas], 72)).arrayBuffer())
-const multiText = new TextDecoder('latin1').decode(multi)
-assert.ok(multiText.includes('/Kids [3 0 R 6 0 R] /Count 2'), 'multi-page PDF has both page references')
-assert.ok(multiText.includes('6 0 obj\n<< /Type /Page /Parent 2 0 R'), 'second page is in page tree')
-const multiXref = Number(multiText.match(/startxref\n(\d+)\n%%EOF/)?.[1])
-assert.equal(multiText.slice(multiXref, multiXref + 9), 'xref\n0 9\n')
-const multiLines = multiText.slice(multiXref).split('\n')
-for (let id = 1; id <= 8; id++) {
-  const byteOffset = Number(multiLines[id + 2].slice(0, 10))
-  assert.equal(multiText.slice(byteOffset, byteOffset + `${id} 0 obj\n`.length), `${id} 0 obj\n`)
-}
+const multi = new Uint8Array(await (await canvasPagesToPdf([canvas, canvas], 72, 0.8)).arrayBuffer())
+const multiDoc = await PDFDocument.load(multi)
+assert.equal(multiDoc.getPageCount(), 2)
+assert.deepEqual(multiDoc.getPages().map(p => p.getSize()), [
+  { width: 144, height: 72 },
+  { width: 144, height: 72 },
+])
+
+const explicit = new Uint8Array(await (await canvasPageSourcesToPdf([
+  { canvas, width: 200, height: 300, rotation: 90 },
+  { canvas, width: 300, height: 200, rotation: 270 },
+], 72, 0.9, { metadata: { title: 'Page Layout', author: 'Studio' } })).arrayBuffer())
+const explicitDoc = await PDFDocument.load(explicit)
+assert.equal(explicitDoc.getPageCount(), 2)
+assert.deepEqual(explicitDoc.getPages().map(p => p.getSize()), [
+  { width: 200, height: 300 },
+  { width: 300, height: 200 },
+])
+assert.deepEqual(explicitDoc.getPages().map(p => p.getRotation().angle), [90, 270])
+assert.equal(explicitDoc.getTitle(), 'Page Layout')
+assert.equal(explicitDoc.getAuthor(), 'Studio')
+
+const mapped = pdfMetadataForDocument('Fallback', {
+  fileName: 'photo.jpg',
+  mimeType: 'image/jpeg',
+  fileSize: 1,
+  format: 'jpeg',
+  fields: [],
+  editable: {
+    title: 'Editable Title',
+    author: 'Ada Lovelace',
+    description: 'A description',
+    keywords: ['alpha', 'beta'],
+    credit: 'Studio Credit',
+  },
+})
+assert.equal(mapped.title, 'Editable Title')
+assert.equal(mapped.author, 'Ada Lovelace')
+assert.equal(mapped.subject, 'A description')
+assert.deepEqual(mapped.keywords, ['alpha', 'beta'])
+assert.equal(mapped.creator, 'Studio Credit')
+
+await assert.rejects(canvasToPdf(canvas, 0), /resolution/)
 await assert.rejects(canvasPagesToPdf([]), /1–256 pages/)
+await assert.rejects(canvasPageSourcesToPdf([{ canvas, width: 0, height: 10 }]), /page dimensions/)
+await assert.rejects(canvasPageSourcesToPdf([{ canvas, rotation: 45 }]), /multiple of 90/)
+console.log('PDF export validation passed')

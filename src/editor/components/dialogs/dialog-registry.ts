@@ -48,6 +48,7 @@ const DuplicateLayerDialog = deferredDialog(() => import('./duplicate-layer-dial
 const StrokeSelectionDialog = deferredDialog(() => import('./stroke-selection-dialog').then(m => ({ default: m.StrokeSelectionDialog })))
 const HelpGuideDialog = deferredDialog(() => import('./help-guide-dialog').then(m => ({ default: m.HelpGuideDialog })))
 const ProofSetupDialog = deferredDialog(() => import('./proof-setup-dialog').then(m => ({ default: m.ProofSetupDialog })))
+const PdfPagesDialog = deferredDialog(() => import('./pdf-pages-dialog').then(m => ({ default: m.PdfPagesDialog })))
 const PuppetWarpDialog = deferredDialog(() => import('./puppet-warp-dialog').then(m => ({ default: m.PuppetWarpDialog })))
 const VanishingPointDialog = deferredDialog(() => import('./vanishing-point-dialog').then(m => ({ default: m.VanishingPointDialog })))
 const BlurGalleryDialog = deferredDialog(() => import('./blur-gallery-dialog').then(m => ({ default: m.BlurGalleryDialog })))
@@ -109,6 +110,7 @@ export const DIALOG_COMPONENTS: Partial<Record<DialogType, (props: DialogProps) 
   'stroke-selection': StrokeSelectionDialog,
   'help-guide': HelpGuideDialog,
   'proof-setup': ProofSetupDialog,
+  'pdf-pages': PdfPagesDialog,
   'puppet-warp': PuppetWarpDialog,
   'vanishing-point': VanishingPointDialog,
   'blur-gallery': BlurGalleryDialog,

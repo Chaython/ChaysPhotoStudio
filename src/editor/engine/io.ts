@@ -328,6 +328,7 @@ function addStructuredDocument(name: string, decoded: DecodedImage, metadata?: I
     sourceBitDepth: decoded.sourceBitDepth ?? 8,
     workingColorSpace: 'srgb',
     metadata: metadata ? structuredClone(metadata) : undefined,
+    pdfSource: decoded.pdfSource,
     layers: [], activeLayerId: null,
     selection: null, channelView: 'rgb', channelTarget: 'composite', channelEditingTarget: null, savedChannels: [],
     guides: [],
@@ -346,6 +347,7 @@ function addStructuredDocument(name: string, decoded: DecodedImage, metadata?: I
     workingBitDepth: canvasProfile(decoded.canvas).bitDepth,
     resolutionPpi: decoded.resolutionPpi ?? metadataResolutionPpi(metadata),
     metadata,
+    pdfSource: decoded.pdfSource,
   })
   doc.activeLayerId = doc.layers[doc.layers.length - 1].id
   engine.docs.push(doc)

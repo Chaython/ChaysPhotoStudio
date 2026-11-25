@@ -1,6 +1,39 @@
-import { canvasPagesToPdf } from './pdf-multipage-export'
-export { canvasPagesToPdf } from './pdf-multipage-export'
+import { canvasPagesToPdf, canvasPageSourcesToPdf, type PdfExportOptions } from './pdf-multipage-export'
+import type { PdfMetadata } from './pdf-pages'
+import type { ImageMetadata } from '../types'
+export { canvasPagesToPdf, canvasPageSourcesToPdf } from './pdf-multipage-export'
+export type { PdfExportOptions, PdfPageSource } from './pdf-multipage-export'
+export type { PdfMetadata } from './pdf-pages'
+
+/** Map editable File Info into standard PDF Info-dictionary fields. */
+export function pdfMetadataForDocument(fallbackTitle: string, metadata?: ImageMetadata): PdfMetadata {
+  const editable = metadata?.editable
+  const field = (...labels: string[]) => metadata?.fields?.find(entry =>
+    labels.some(label => entry.label.toLowerCase() === label.toLowerCase()))?.value?.trim() || undefined
+  const title = editable?.title?.trim() || field('title', 'document title') || fallbackTitle || undefined
+  const author = editable?.author?.trim() || field('author', 'artist', 'creator') || undefined
+  const subject = editable?.description?.trim() || editable?.headline?.trim() ||
+    field('description', 'caption', 'image description') || undefined
+  const keywords = editable?.keywords?.map(value => value.trim()).filter(Boolean)
+  const lastModified = metadata?.lastModified ? new Date(metadata.lastModified) : null
+  return {
+    title,
+    author,
+    subject,
+    keywords: keywords?.length ? keywords : undefined,
+    creator: editable?.credit?.trim() || "Chay's Photo Studio",
+    producer: "Chay's Photo Studio",
+    creationDate: lastModified && Number.isFinite(lastModified.getTime()) ? lastModified : undefined,
+    modificationDate: new Date(),
+  }
+}
+
 /** Flat single-page PDF export; retained for existing callers. */
-export function canvasToPdf(canvas: HTMLCanvasElement, ppi = 72, quality = 0.92): Promise<Blob> {
-  return canvasPagesToPdf([canvas], ppi, quality)
+export function canvasToPdf(
+  canvas: HTMLCanvasElement,
+  ppi = 72,
+  quality = 0.92,
+  options?: PdfExportOptions,
+): Promise<Blob> {
+  return canvasPagesToPdf([canvas], ppi, quality, options)
 }

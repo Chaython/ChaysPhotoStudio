@@ -26,7 +26,7 @@ import { decodeFits } from './scientific-fits'
 import { decodeDicom } from './scientific-dicom'
 import type { RawDevelopSettings } from './raw-develop'
 import type { ParsedDocumentLayer } from './document-parser-types'
-import type { BlendIfSettings, ImageMetadata, LayerFX } from '../types'
+import type { BlendIfSettings, ImageMetadata, LayerFX, PdfSourceFile } from '../types'
 import { buildWritableXmp, embedRasterMetadata } from './metadata-write'
 
 export type { ImportFormatId, RawImage } from './decoders'
@@ -67,6 +67,8 @@ export interface DecodedImage {
   sourceColorSpace?: 'srgb' | 'linear-srgb'
   /** Semantic layers supplied by dedicated non-PSD document parsers. */
   documentLayers?: ParsedDocumentLayer[]
+  /** Original PDF bytes for lossless page operations. */
+  pdfSource?: PdfSourceFile
   warnings?: string[]
   psdImageResources?: Uint8Array[]
   /** Native editable guides imported from Photoshop resource 1032. */
@@ -260,6 +262,7 @@ export async function decodeFile(file: File | Blob, options?: { rawSettings?: Ra
         sourceBitDepth: parsed.sourceBitDepth ?? 8,
         resolutionPpi: parsed.resolutionPpi,
         documentLayers: parsed.layers,
+        pdfSource: parsed.pdfSource,
         warnings: parsed.warnings,
       }
     }
@@ -515,6 +518,7 @@ export interface ExportFormatInfo {
 export const FORMAT_INFO: ExportFormatInfo[] = [
   { id: 'png', label: 'PNG', ext: 'png', alpha: true, options: [], hint: 'PNG — lossless, alpha' },
   { id: 'jpeg', label: 'JPEG', ext: 'jpg', alpha: false, options: ['quality', 'background'], hint: 'JPEG — lossy, no alpha (flattened)' },
+  { id: 'pdf', label: 'PDF', ext: 'pdf', alpha: false, options: ['quality'], hint: 'PDF — pdf-lib page writer, flattened page images' },
   { id: 'webp', label: 'WebP', ext: 'webp', alpha: true, options: ['quality'], hint: 'WebP — lossy, alpha' },
   { id: 'tiff', label: 'TIFF', ext: 'tif', alpha: true, options: ['tiffCompression', 'tiffBitDepth'], hint: 'TIFF — 8/16-bit RGBA, LZW lossless, alpha' },
   { id: 'bmp', label: 'BMP', ext: 'bmp', alpha: true, options: ['background'], hint: 'BMP — 24/32-bit (alpha kept when present)' },
@@ -533,8 +537,10 @@ export interface EncodeCanvasOptions {
   metadata?: ImageMetadata
   /** False strips editable File Info while still retaining non-personal print resolution. */
   includeMetadata?: boolean
-  /** Physical document resolution embedded into PNG/JPEG/WebP/TIFF. */
+  /** Physical document resolution embedded into PNG/JPEG/WebP/TIFF/PDF. */
   resolutionPpi?: number
+  /** Export name used as the PDF title fallback when File Info has no title. */
+  fileName?: string
   /** flatten color (#rrggbb) for formats without alpha — default #ffffff */
   background?: string
   /** ICO entry sizes, constrained to ICO_SIZE_POOL */
@@ -598,6 +604,15 @@ export async function encodeCanvas(
         height: h,
         hasAlpha: false,
       })
+    }
+    case 'pdf': {
+      const { canvasPageSourcesToPdf, pdfMetadataForDocument } = await import('./pdf-export')
+      return canvasPageSourcesToPdf([{ canvas }], opts.resolutionPpi ?? 72,
+        Math.min(1, Math.max(0.01, (opts.quality ?? 92) / 100)), {
+          metadata: opts.includeMetadata === false
+            ? undefined
+            : pdfMetadataForDocument(opts.fileName || opts.metadata?.fileName || 'Untitled', opts.metadata),
+        })
     }
     case 'webp': {
       const blob = await canvasToBlob(canvas, 'image/webp', Math.min(1, Math.max(0.01, (opts.quality ?? 92) / 100)))

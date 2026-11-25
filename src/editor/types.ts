@@ -653,6 +653,17 @@ export interface EditableImageMetadata {
   rating?: number
 }
 
+/** Original PDF container retained in memory for lossless page operations.
+ *  Deliberately excluded from project serialization: the raster layers remain
+ *  the editable source of truth, while this preserves untouched pages. */
+export interface PdfSourceFile {
+  bytes: Uint8Array
+  fileName: string
+  pageCount: number
+  /** Zero-based page indices rendered into this document. */
+  importedPages: number[]
+}
+
 export interface ImageMetadata {
   fileName: string
   mimeType: string
@@ -762,6 +773,8 @@ export interface PsDocument {
   psdSectionLayerOrder?: string[]
   /** Source-file EXIF/XMP/IPTC/ICC/container metadata captured before decoding. */
   metadata?: ImageMetadata
+  /** Original PDF bytes for lossless page operations. Not serialized. */
+  pdfSource?: PdfSourceFile
   /** Working canvas color space. The current default is sRGB; Display-P3 is
    * capability-probed separately before any future wide-gamut migration. */
   workingColorSpace?: 'srgb' | 'display-p3'
@@ -927,7 +940,7 @@ export interface ToolDef {
 
 // ---------- Dialogs ----------
 export type DialogType =
-  | 'help-guide' | 'new-doc' | 'image-size' | 'canvas-size' | 'export' | 'export-layers' | 'web-assets' | 'artboards' | 'raw-batch-export' | 'photo-library' | 'design-library' | 'bulk-design' | 'duplicate-layer' | 'stroke-selection' | 'transform' | 'puppet-warp' | 'apply-image' | 'calculations' | 'proof-setup'
+  | 'help-guide' | 'new-doc' | 'image-size' | 'canvas-size' | 'export' | 'export-layers' | 'web-assets' | 'artboards' | 'raw-batch-export' | 'photo-library' | 'design-library' | 'bulk-design' | 'duplicate-layer' | 'stroke-selection' | 'transform' | 'puppet-warp' | 'apply-image' | 'calculations' | 'proof-setup' | 'pdf-pages'
   | 'curves' | 'levels' | 'brightness-contrast' | 'exposure' | 'vibrance'
   | 'hue-saturation' | 'color-balance' | 'black-white' | 'photo-filter'
   | 'channel-mixer' | 'selective-color' | 'gradient-map' | 'posterize'

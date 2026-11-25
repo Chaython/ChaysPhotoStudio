@@ -1,4 +1,4 @@
-import type { BlendMode, ShapeSpec, TextSpec, TransformSpec } from '../types'
+import type { BlendMode, PdfSourceFile, ShapeSpec, TextSpec, TransformSpec } from '../types'
 
 export type ParsedLayerKind = 'raster' | 'smart' | 'text' | 'shape'
 
@@ -30,4 +30,6 @@ export interface ParsedDocument {
   layers: ParsedDocumentLayer[]
   composite?: HTMLCanvasElement | null
   warnings?: string[]
+  /** Set by PDF-family parsers so page operations can copy original pages. */
+  pdfSource?: PdfSourceFile
 }

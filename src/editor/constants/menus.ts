@@ -325,20 +325,39 @@ export const MENUS: MenuItem[][] = [
       const doc = engine.activeDoc
       if (doc) await engine.exportActive({ format: 'jpeg', quality: 92, scale: 1, fileName: exportBaseName(doc.name) })
     } },
-    { id: 'file-export-pdf-pages', label: 'Export Original PDF Pages (Flattened)…',
-      enabled: () => (engine.activeDoc?.layers.filter(layer =>
-        layer.pdfSource?.sourceFormat === 'pdf' && layer.pdfSource?.visualReference === true &&
-        layer.kind === 'raster' && !!layer.canvas).length ?? 0) > 1,
+    { id: 'file-pdf-page-manager', label: 'PDF Page Manager…',
+      enabled: () => !!engine.activeDoc,
+      run: () => openDlg('pdf-pages'),
+    },
+    { id: 'file-export-pdf-pages', label: 'Export Original PDF Pages (Preserved)…',
+      enabled: () => {
+        const doc = engine.activeDoc
+        if (!doc) return false
+        if (doc.pdfSource) return doc.pdfSource.importedPages.length > 0
+        return doc.layers.filter(layer =>
+          layer.pdfSource?.sourceFormat === 'pdf' && layer.pdfSource?.visualReference === true &&
+          layer.kind === 'raster' && !!layer.canvas).length > 1
+      },
       run: async () => {
         const doc = engine.activeDoc
         if (!doc) return
+        const { downloadBlob } = await import('../utils/canvas')
+        if (doc.pdfSource) {
+          const { extractPdfPages } = await import('../formats/pdf-pages')
+          // No metadata override: extractPdfPages copies the source Info dictionary.
+          const bytes = await extractPdfPages(doc.pdfSource.bytes, doc.pdfSource.importedPages)
+          const buffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer
+          downloadBlob(new Blob([buffer], { type: 'application/pdf' }),
+            exportBaseName(doc.name) + '-original-pages.pdf')
+          store().pushToast('Exported imported pages with the original PDF text, vectors and metadata.', 'success')
+          return
+        }
         const references = doc.layers.filter(layer =>
           layer.pdfSource?.sourceFormat === 'pdf' && layer.pdfSource?.visualReference === true &&
           layer.kind === 'raster' && !!layer.canvas)
         references.sort((a, b) => Number(a.pdfSource?.pageNumber) - Number(b.pdfSource?.pageNumber))
         if (references.length < 2) return
         const { canvasPagesToPdf } = await import('../formats/pdf-export')
-        const { downloadBlob } = await import('../utils/canvas')
         const blob = await canvasPagesToPdf(references.map(layer => layer.canvas!), doc.resolutionPpi ?? 72, 0.92)
         downloadBlob(blob, exportBaseName(doc.name) + '-original-pages.pdf')
         store().pushToast('Exported original PDF page references (edits and overlays are not included).', 'success')

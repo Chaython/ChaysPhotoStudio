@@ -120,9 +120,18 @@ export async function renderPdfPages(bytes: Uint8Array, fileName: string): Promi
     return {
       name: fileName, width, height, composite, layers,
       sourceBitDepth: 8, resolutionPpi: Math.round(firstScale * 72),
+      pdfSource: {
+        // PDF.js received a copy above, so this original buffer stays intact
+        // for page operations without retaining a third full-size copy.
+        bytes,
+        fileName,
+        pageCount: pdf.numPages,
+        importedPages: indices,
+      },
       warnings: [
         `Recovered ${recoveredText} editable text runs/fields and ${recoveredVectors} editable vector paths. Hidden native layers can be revealed in Layers; hide the PDF visual reference to replace its contents.`,
         'Original PDF page renderings remain the authoritative visible reference. Native text uses substitute fonts where necessary; complex PDF effects, clipping, images and shapes may remain raster-only.',
+        'The original PDF bytes are retained in memory for PDF Page Manager; page reorder, rotation, deletion, extraction and merging preserve untouched PDF text, vectors, images and annotation appearances. Interactive AcroForm fields are not re-registered by pdf-lib.',
         ...(truncatedObjects ? ['Editable PDF extraction exceeded the 512-object document limit. Remaining content stays in the original page reference.'] : []),
         ...(pdf.numPages > 1 ? [`Imported ${indices.length} of ${pdf.numPages} PDF pages. Only the first visual reference is initially visible.`] : []),
         ...(firstScale < 2 ? ['Page raster size was reduced to fit the safe import memory limit.'] : []),

@@ -526,6 +526,7 @@ export function ExportDialog({ onClose }: DialogProps) {
           metadata: doc.metadata,
           includeMetadata,
           resolutionPpi: doc.resolutionPpi ?? 72,
+          fileName: outName,
         })
         downloadBlob(blob, `${outName}.${info.ext}`)
         store.pushToast(`Exported ${outName}.${info.ext}`, 'success')
@@ -569,7 +570,7 @@ export function ExportDialog({ onClose }: DialogProps) {
         </div>
         <div className="text-[10px] text-muted-foreground -mt-1.5">{format === 'psb' ? 'PSB v2 large-document layered export (8/16/32-bit RGB). Advanced Photoshop layer objects require compatibility rasterization.' : info.hint}</div>
 
-        {['png', 'jpeg', 'webp', 'tiff', 'psd'].includes(info.id) || format === 'psb' && (
+        {['png', 'jpeg', 'webp', 'tiff', 'pdf', 'psd'].includes(info.id) || format === 'psb' && (
           <div className="rounded border border-border/60 p-2 space-y-1">
             <label className="flex items-center gap-2 text-[11px] cursor-pointer">
               <input
@@ -581,7 +582,8 @@ export function ExportDialog({ onClose }: DialogProps) {
               Include File Info metadata
             </label>
             <div className="text-[9px] text-muted-foreground pl-5">
-              Writes editable XMP/IPTC plus document resolution. Source GPS/camera EXIF stays view-only after editing.
+              Writes document metadata and resolution. Raster formats use XMP/IPTC; PDF uses Info fields.
+              Source GPS/camera EXIF stays view-only after editing.
             </div>
           </div>
         )}
