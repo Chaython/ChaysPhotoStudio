@@ -162,16 +162,16 @@ export class PdfFontProvider {
     this.loader = loader
   }
 
-  get(role: PdfFontRole, style: PdfFontStyle): Promise<PDFFont> {
-    const key = `${role}:${style}`
+  get(role: PdfFontRole, style: PdfFontStyle, subset = true): Promise<PDFFont> {
+    const key = `${role}:${style}:${subset ? 'subset' : 'full'}`
     const cached = this.cache.get(key)
     if (cached) return cached
-    const request = this.load(role, style)
+    const request = this.load(role, style, subset)
     this.cache.set(key, request)
     return request
   }
 
-  private async load(role: PdfFontRole, style: PdfFontStyle): Promise<PDFFont> {
+  private async load(role: PdfFontRole, style: PdfFontStyle, subset: boolean): Promise<PDFFont> {
     const fileName = FONT_FILES[role][style]
     try {
       const bytes = await this.loader(role, style, fileName)
@@ -182,7 +182,7 @@ export class PdfFontProvider {
         // @pdf-lib/fontkit; the bundled declaration file needs a structural
         // cast because it does not type the default export.
         this.pdf.registerFontkit(fontkit as unknown as Parameters<PDFDocument['registerFontkit']>[0])
-        return await this.pdf.embedFont(bytes, { subset: true })
+        return await this.pdf.embedFont(bytes, { subset })
       }
     } catch {
       // A missing or malformed font must not abort the export. Fall through to

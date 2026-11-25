@@ -13,10 +13,11 @@
  * export: the paths are editable in vector tools and the text is copyable,
  * searchable and writable by PDF tools, but neither is linked back to the
  * document. Each exported layer is wrapped in an optional-content group so
- * viewers can toggle it in their Layers panel. An optional AcroForm signature
- * widget can be added; re-emitting fillable fields for imported PDF forms
- * remains a later layer because the PDF.js reference raster already contains
- * their original appearance.
+ * viewers can toggle it in their Layers panel. Eligible text can optionally be
+ * written as AcroForm text fields instead of static text, and an optional
+ * signature widget can be added. Imported PDF form text stays a hidden native
+ * layer by default; revealing one lets the field writer re-register the
+ * original field name, rectangle and flags.
  */
 import {
   BlendMode as PdfBlendMode,
@@ -29,13 +30,17 @@ import {
   PDFOperator,
   PDFOperatorNames,
   PDFString,
+  TextAlignment,
   clip,
+  degrees,
+  drawText,
   endPath,
   popGraphicsState,
   pushGraphicsState,
   rectangle,
   rgb,
   setDashPattern,
+  setFillingColor,
   setLineJoin,
   setLineWidth,
   setStrokingRgbColor,
@@ -84,6 +89,8 @@ export interface VectorPdfOptions {
   flatten: () => HTMLCanvasElement
   /** Override for the bundled PDF font loader; used by validation harnesses. */
   fontLoader?: PdfFontLoader
+  /** Write eligible text layers as fillable AcroForm text fields. */
+  textFields?: boolean
   /** Add an empty AcroForm signature widget so the export can be signed. */
   signatureField?: boolean | PdfSignatureFieldOptions
 }
@@ -94,6 +101,8 @@ export interface VectorPdfResult {
   vectorLayers: number
   /** Text layers emitted as selectable PDF text with an embedded font. */
   textLayers: number
+  /** Text layers written as fillable AcroForm text fields. */
+  textFields: number
   /** Layers embedded as transparent raster images. */
   rasterLayers: number
   /** Toggleable optional-content groups written for the exported layers. */
@@ -294,32 +303,55 @@ function pdfTextColor(spec: TextSpec): PdfColor | null {
 }
 
 /**
- * Draw one text layer as real PDF text. Returns false when the bundled face
- * cannot encode the content, in which case the caller rasterizes the layer.
+ * True when an eligible text layer can become a fillable field. Fields are
+ * regenerated from `/DA` after a viewer edits them, which cannot carry
+ * per-layer opacity, blend modes or decorations, so those stay static text.
  */
-async function drawStructuredText(
-  page: PDFPage,
+function canBecomeTextField(layer: Layer & { text: TextSpec }): boolean {
+  const spec = layer.text
+  if (spec.underline || spec.strikethrough) return false
+  if ((layer.opacity ?? 100) < 100) return false
+  if ((layer.blendMode ?? 'normal') !== 'normal') return false
+  const fill = parsePdfColor(spec.color)
+  return !!fill && fill.alpha >= 1
+}
+
+interface StructuredTextLayout {
+  spec: TextSpec
+  content: string
+  font: PDFFont
+  fill: PdfColor
+  lines: string[]
+  widths: number[]
+  fontSize: number
+  sizePdf: number
+  tracking: number
+  wordSpacing: number
+  baselineShift: number
+  lineHeight: number
+  areaWidth: number
+  alignX: (lineWidth: number) => number
+}
+
+async function layoutStructuredText(
   layer: Layer & { text: TextSpec },
   provider: PdfFontProvider,
-  pageHeight: number,
   pointsPerPixel: number,
-  opacity: number,
-  blendMode: PdfBlendMode | undefined,
-): Promise<boolean> {
+  asField: boolean,
+): Promise<StructuredTextLayout | null> {
   const spec = layer.text
   const content = pdfTextContent(spec)
-  if (!content) return true
+  if (!content) return null
   const weight = Math.max(100, Math.min(900,
     Math.round(Number(spec.fontWeight) || (spec.bold ? 700 : 400))))
   const role = pdfFontRoleFor(spec.fontFamily)
   const style = pdfFontStyleFor(spec.bold || weight >= 600, spec.italic)
-  const font = await provider.get(role, style)
-  if (!pdfFontCanEncode(font, content)) return false
+  // Fillable fields are meant to be edited, so embed the whole face rather
+  // than a subset. A subset would miss glyphs typed after export.
+  const font = await provider.get(role, style, !asField)
+  if (!pdfFontCanEncode(font, content)) return null
   const fill = pdfTextColor(spec)
-  if (!fill) return false
-  const fillOpacity = clamp01(fill.alpha * opacity)
-  if (fillOpacity <= 0) return true
-
+  if (!fill) return null
   const fontSize = spec.fontSize
   const tracking = Number(spec.tracking) || 0
   const wordSpacing = Number(spec.wordSpacing) || 0
@@ -335,7 +367,244 @@ async function drawStructuredText(
     if (spec.align === 'right') return spec.x + (areaWidth - lineWidth)
     return spec.x
   }
+  return {
+    spec, content, font, fill, lines, widths, fontSize, sizePdf,
+    tracking, wordSpacing, baselineShift, lineHeight, areaWidth, alignX,
+  }
+}
 
+/** Page-space origin and baseline of one laid-out line, in PDF points. */
+function textLinePosition(
+  layout: StructuredTextLayout,
+  lineIndex: number,
+  pageHeight: number,
+  pointsPerPixel: number,
+): { x: number; y: number } {
+  const baseline = layout.spec.y + layout.fontSize * 0.85 +
+    lineIndex * layout.lineHeight - layout.baselineShift
+  return {
+    x: layout.alignX(layout.widths[lineIndex]) * pointsPerPixel,
+    y: pageHeight - baseline * pointsPerPixel,
+  }
+}
+
+interface TextFieldBounds {
+  x: number
+  top: number
+  width: number
+  height: number
+}
+
+/** Document-space widget box. Boxed text keeps its exact clip rectangle. */
+function textFieldBounds(layout: StructuredTextLayout): TextFieldBounds {
+  const spec = layout.spec
+  if (spec.boxWidth && spec.boxHeight) {
+    return {
+      x: spec.x,
+      top: spec.y,
+      width: Math.max(1, spec.boxWidth),
+      height: Math.max(1, spec.boxHeight),
+    }
+  }
+  return {
+    x: spec.x,
+    // Unboxed canvas text is not clipped to the nominal line box; leave room
+    // for ascenders and a baseline shift so the widget's BBox cannot cut
+    // glyph tops or descend below the first baseline.
+    top: spec.y - layout.fontSize * 0.12 - layout.baselineShift,
+    width: Math.max(1, spec.boxWidth ?? layout.areaWidth),
+    height: layout.fontSize * 1.24 +
+      Math.max(0, layout.lines.length - 1) * layout.lineHeight,
+  }
+}
+
+interface PdfTextFieldSource {
+  fieldName?: string
+  bounds?: TextFieldBounds
+  multiline: boolean
+  readOnly: boolean
+}
+
+/**
+ * Recovered PDF text widgets keep their source geometry and field flags in
+ * `layer.pdfSource`. When such a hidden native layer is revealed, exporting
+ * with `textFields` can re-register the original field instead of only writing
+ * an approximate static copy.
+ */
+function pdfTextFieldSource(layer: Layer): PdfTextFieldSource {
+  const source = layer.pdfSource
+  if (!source || source.sourceFormat !== 'pdf' || source.editableObject !== 'formText') {
+    return { multiline: false, readOnly: false }
+  }
+  const fieldName = typeof source.sourceFieldName === 'string' && source.sourceFieldName.trim()
+    ? source.sourceFieldName
+    : undefined
+  const raw = source.sourceWidgetRect
+  let bounds: TextFieldBounds | undefined
+  if (Array.isArray(raw) && raw.length === 4 &&
+      raw.every(value => typeof value === 'number' && Number.isFinite(value))) {
+    const [x, y, width, height] = raw as number[]
+    if (width >= 1 && height >= 1) bounds = { x, top: y, width, height }
+  }
+  return {
+    fieldName,
+    bounds,
+    multiline: source.sourceMultiline === true,
+    readOnly: source.readOnlyField === true,
+  }
+}
+
+function sanitizedFieldBase(name: string, fallback: string): string {
+  const cleaned = (name || '')
+    .replace(/[\u0000-\u001f.]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 120)
+  return cleaned || fallback
+}
+
+/** Field names must be unique; dots would create an unintended hierarchy. */
+function uniqueFieldName(pdf: PDFDocument, preferred: string, fallback: string): string {
+  const used = new Set(pdf.getForm().getFields().map(field => field.getName()))
+  const base = sanitizedFieldBase(preferred, fallback)
+  let name = base
+  let suffix = 2
+  while (used.has(name)) name = `${base} ${suffix++}`
+  return name
+}
+
+/** Make an embedded face available to viewers that regenerate field text. */
+function registerFormFont(pdf: PDFDocument, font: PDFFont): void {
+  const acroForm = pdf.getForm().acroForm.dict
+  let resources = acroForm.lookupMaybe(PDFName.of('DR'), PDFDict)
+  if (!resources) {
+    resources = pdf.context.obj({})
+    acroForm.set(PDFName.of('DR'), resources)
+  }
+  let fonts = resources.lookupMaybe(PDFName.of('Font'), PDFDict)
+  if (!fonts) {
+    fonts = pdf.context.obj({})
+    resources.set(PDFName.of('Font'), fonts)
+  }
+  if (!fonts.has(PDFName.of(font.name))) fonts.set(PDFName.of(font.name), font.ref)
+}
+
+function textFieldAppearanceOperators(
+  layout: StructuredTextLayout,
+  bounds: TextFieldBounds,
+  pageHeight: number,
+  pointsPerPixel: number,
+): PDFOperator[] {
+  const originX = bounds.x * pointsPerPixel
+  const originY = pageHeight - (bounds.top + bounds.height) * pointsPerPixel
+  const options = {
+    color: layout.fill.color,
+    font: layout.font.name,
+    size: layout.sizePdf,
+    rotate: degrees(0),
+    xSkew: degrees(0),
+    ySkew: degrees(0),
+  }
+  const operators: PDFOperator[] = []
+  for (let li = 0; li < layout.lines.length; li++) {
+    const line = layout.lines[li]
+    if (!line) continue
+    const position = textLinePosition(layout, li, pageHeight, pointsPerPixel)
+    const x = position.x - originX
+    const y = position.y - originY
+    if (!layout.tracking && !layout.wordSpacing) {
+      operators.push(...drawText(layout.font.encodeText(line), { ...options, x, y }))
+      continue
+    }
+    const chars = Array.from(line)
+    let cursor = x
+    for (let ci = 0; ci < chars.length; ci++) {
+      const ch = chars[ci]
+      operators.push(...drawText(layout.font.encodeText(ch), { ...options, x: cursor, y }))
+      cursor += layout.font.widthOfTextAtSize(ch, layout.sizePdf)
+      if (ci < chars.length - 1) cursor += layout.tracking * pointsPerPixel
+      if (/\s/.test(ch)) cursor += layout.wordSpacing * pointsPerPixel
+    }
+  }
+  return operators
+}
+
+/**
+ * Replace one text layer with an AcroForm text field. The initial appearance
+ * reuses the static writer's exact layout, while `/DA` and the form's `/DR`
+ * resources let viewers regenerate edited values with the same embedded face.
+ */
+function drawTextFormField(
+  page: PDFPage,
+  layer: Layer & { text: TextSpec },
+  layout: StructuredTextLayout,
+  pageHeight: number,
+  pointsPerPixel: number,
+  groupRef: PDFRef,
+): boolean {
+  const pdf = page.doc
+  const form = pdf.getForm()
+  const source = pdfTextFieldSource(layer)
+  const bounds = layout.spec.boxWidth && layout.spec.boxHeight
+    ? textFieldBounds(layout)
+    : source.bounds ?? textFieldBounds(layout)
+  const rectX = bounds.x * pointsPerPixel
+  const rectY = pageHeight - (bounds.top + bounds.height) * pointsPerPixel
+  const rectWidth = bounds.width * pointsPerPixel
+  const rectHeight = bounds.height * pointsPerPixel
+  if (!(rectWidth > 0 && rectHeight > 0)) return false
+
+  const field = form.createTextField(
+    uniqueFieldName(pdf, source.fieldName ?? layer.name, 'Text'))
+  field.setText(layout.content)
+  if (layout.lines.length > 1 || source.multiline) field.enableMultiline()
+  field.setAlignment(layout.spec.align === 'center'
+    ? TextAlignment.Center
+    : layout.spec.align === 'right' ? TextAlignment.Right : TextAlignment.Left)
+  if (source.readOnly) field.enableReadOnly()
+  field.addToPage(page, {
+    x: rectX,
+    y: rectY,
+    width: rectWidth,
+    height: rectHeight,
+    font: layout.font,
+    textColor: layout.fill.color,
+    backgroundColor: undefined,
+    borderColor: undefined,
+    borderWidth: 0,
+  })
+
+  const [widget] = field.acroField.getWidgets()
+  if (!widget) return false
+  const appearance = pdf.context.formXObject(
+    textFieldAppearanceOperators(layout, bounds, pageHeight, pointsPerPixel),
+    {
+      BBox: [0, 0, rectWidth, rectHeight],
+      Matrix: [1, 0, 0, 1, 0, 0],
+      Resources: { Font: { [layout.font.name]: layout.font.ref } },
+    },
+  )
+  widget.setNormalAppearance(pdf.context.register(appearance))
+  widget.setDefaultAppearance(
+    `${setFillingColor(layout.fill.color)} ${PDFName.of(layout.font.name).toString()} ${num(layout.sizePdf)} Tf`)
+  // Annotation visibility follows the same optional-content group as the layer.
+  widget.dict.set(PDFName.of('OC'), groupRef)
+  registerFormFont(pdf, layout.font)
+  // setText marked the field dirty. Keep the exact canvas-layout appearance
+  // instead of letting save regenerate a default-font appearance stream.
+  form.markFieldAsClean(field.ref)
+  return true
+}
+
+function drawStaticStructuredText(
+  page: PDFPage,
+  layout: StructuredTextLayout,
+  pageHeight: number,
+  pointsPerPixel: number,
+  fillOpacity: number,
+  blendMode: PdfBlendMode | undefined,
+): void {
+  const spec = layout.spec
   const clipped = !!(spec.boxWidth && spec.boxHeight)
   if (clipped) {
     page.pushOperators(
@@ -352,59 +621,87 @@ async function drawStructuredText(
   }
 
   const drawTextOptions = {
-    size: sizePdf,
-    font,
-    color: fill.color,
+    size: layout.sizePdf,
+    font: layout.font,
+    color: layout.fill.color,
     opacity: fillOpacity < 1 ? fillOpacity : undefined,
     blendMode,
   }
-  for (let li = 0; li < lines.length; li++) {
-    const line = lines[li]
+  for (let li = 0; li < layout.lines.length; li++) {
+    const line = layout.lines[li]
     if (!line) continue
-    const x = alignX(widths[li]) * pointsPerPixel
-    const baseline = spec.y + fontSize * 0.85 + li * lineHeight - baselineShift
-    const y = pageHeight - baseline * pointsPerPixel
-    if (!tracking && !wordSpacing) {
-      page.drawText(line, { ...drawTextOptions, x, y })
+    const position = textLinePosition(layout, li, pageHeight, pointsPerPixel)
+    if (!layout.tracking && !layout.wordSpacing) {
+      page.drawText(line, { ...drawTextOptions, x: position.x, y: position.y })
       continue
     }
     // Canvas draws one glyph at a time when tracking or word spacing is set;
     // mirror that so advances, alignment and wrapping match the editor.
     const chars = Array.from(line)
-    let cursor = x
+    let cursor = position.x
     for (let ci = 0; ci < chars.length; ci++) {
       const ch = chars[ci]
-      page.drawText(ch, { ...drawTextOptions, x: cursor, y })
-      cursor += font.widthOfTextAtSize(ch, sizePdf)
-      if (ci < chars.length - 1) cursor += tracking * pointsPerPixel
-      if (/\s/.test(ch)) cursor += wordSpacing * pointsPerPixel
+      page.drawText(ch, { ...drawTextOptions, x: cursor, y: position.y })
+      cursor += layout.font.widthOfTextAtSize(ch, layout.sizePdf)
+      if (ci < chars.length - 1) cursor += layout.tracking * pointsPerPixel
+      if (/\s/.test(ch)) cursor += layout.wordSpacing * pointsPerPixel
     }
   }
 
   if (spec.underline || spec.strikethrough) {
-    const thickness = Math.max(1, fontSize / 18) * pointsPerPixel
-    for (let li = 0; li < lines.length; li++) {
-      if (!lines[li]) continue
-      const x = alignX(widths[li]) * pointsPerPixel
-      const width = widths[li] * pointsPerPixel
-      const baseline = spec.y + fontSize * 0.85 + li * lineHeight - baselineShift
+    const thickness = Math.max(1, layout.fontSize / 18) * pointsPerPixel
+    for (let li = 0; li < layout.lines.length; li++) {
+      if (!layout.lines[li]) continue
+      const x = layout.alignX(layout.widths[li]) * pointsPerPixel
+      const width = layout.widths[li] * pointsPerPixel
+      const baseline = spec.y + layout.fontSize * 0.85 +
+        li * layout.lineHeight - layout.baselineShift
       const drawDecoration = (yDoc: number) => {
         page.drawLine({
           start: { x, y: pageHeight - yDoc * pointsPerPixel },
           end: { x: x + width, y: pageHeight - yDoc * pointsPerPixel },
           thickness,
-          color: fill.color,
+          color: layout.fill.color,
           opacity: fillOpacity < 1 ? fillOpacity : undefined,
           blendMode,
         })
       }
-      if (spec.underline) drawDecoration(baseline + Math.max(1, fontSize * 0.08))
-      if (spec.strikethrough) drawDecoration(baseline - fontSize * 0.30)
+      if (spec.underline) {
+        drawDecoration(baseline + Math.max(1, layout.fontSize * 0.08))
+      }
+      if (spec.strikethrough) drawDecoration(baseline - layout.fontSize * 0.30)
     }
   }
 
   if (clipped) page.pushOperators(popGraphicsState())
-  return true
+}
+
+/**
+ * Draw one text layer as real PDF text, or as a fillable field when requested.
+ * Returns false when the bundled face cannot encode the content, in which case
+ * the caller rasterizes the layer.
+ */
+async function drawStructuredText(
+  page: PDFPage,
+  layer: Layer & { text: TextSpec },
+  provider: PdfFontProvider,
+  pageHeight: number,
+  pointsPerPixel: number,
+  opacity: number,
+  blendMode: PdfBlendMode | undefined,
+  asField: boolean,
+  groupRef: PDFRef,
+): Promise<'text' | 'field' | false> {
+  const layout = await layoutStructuredText(layer, provider, pointsPerPixel, asField)
+  if (!layout) return false
+  const fillOpacity = clamp01(layout.fill.alpha * opacity)
+  if (fillOpacity <= 0) return 'text'
+  if (asField &&
+      drawTextFormField(page, layer, layout, pageHeight, pointsPerPixel, groupRef)) {
+    return 'field'
+  }
+  drawStaticStructuredText(page, layout, pageHeight, pointsPerPixel, fillOpacity, blendMode)
+  return 'text'
 }
 
 function clamp01(value: number): number {
@@ -783,6 +1080,7 @@ function addSignatureField(
   const margin = Math.max(0, Math.min(options.margin ?? 18, Math.min(pageWidth, pageHeight) / 4))
   const x = pageWidth - width - margin
   const y = margin
+  const fieldName = uniqueFieldName(pdf, options.name?.trim() || 'Signature', 'Signature')
 
   const appearance = pdf.context.formXObject([
     pushGraphicsState(),
@@ -800,7 +1098,7 @@ function addSignatureField(
     Subtype: 'Widget',
     FT: 'Sig',
     Rect: [x, y, x + width, y + height],
-    T: PDFString.of(options.name?.trim() || 'Signature'),
+    T: PDFString.of(fieldName),
     F: 4, // Print
     P: page.ref,
     AP: { N: appearanceRef },
@@ -872,14 +1170,18 @@ async function flattenedPdf(
     const [page] = pdf.getPages()
     addSignatureField(pdf, page, page.getWidth(), page.getHeight(),
       typeof options.signatureField === 'object' ? options.signatureField : {})
-    const bytes = await pdf.save({ useObjectStreams: true, addDefaultPage: false })
+    const bytes = await pdf.save({
+      useObjectStreams: true,
+      addDefaultPage: false,
+      updateFieldAppearances: false,
+    })
     const buffer = bytes.buffer.slice(
       bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer
     signedBlob = new Blob([buffer], { type: 'application/pdf' })
     signatureFields = 1
   }
   return {
-    blob: signedBlob, vectorLayers: 0, textLayers: 0, rasterLayers: 0,
+    blob: signedBlob, vectorLayers: 0, textLayers: 0, textFields: 0, rasterLayers: 0,
     layerGroups: 0, signatureFields, flattened: true, reason,
   }
 }
@@ -931,6 +1233,7 @@ export async function documentToVectorPdf(
 
   let vectorLayers = 0
   let textLayers = 0
+  let textFields = 0
   let rasterLayers = 0
   const layerGroups: PdfLayerGroup[] = []
   for (const [layerIndex, layer] of layers.entries()) {
@@ -959,11 +1262,13 @@ export async function documentToVectorPdf(
       const group = createLayerGroup(pdf, layerGroupName(layer, layerIndex), layerGroups.length)
       layerGroups.push(group)
       beginLayerGroup(page, group)
+      const asField = !!options.textFields && canBecomeTextField(layer)
       const written = await drawStructuredText(
-        page, layer, fonts, height, pointsPerPixel, opacity, drawBlend)
+        page, layer, fonts, height, pointsPerPixel, opacity, drawBlend, asField, group.ref)
       if (written) {
         endLayerGroup(page)
         textLayers++
+        if (written === 'field') textFields++
         continue
       }
       // A font without the needed glyphs rasterizes inside the same group.
@@ -1002,12 +1307,20 @@ export async function documentToVectorPdf(
   }
 
   applyPdfMetadata(pdf, defaultPdfMetadata(options.metadata))
-  const bytes = await pdf.save({ useObjectStreams: true, addDefaultPage: false })
+  // Text fields carry hand-built appearance streams that mirror the canvas.
+  // Saving with pdf-lib's default appearance update would replace them with a
+  // WinAnsi standard-font rendering and lose the embedded face.
+  const bytes = await pdf.save({
+    useObjectStreams: true,
+    addDefaultPage: false,
+    updateFieldAppearances: false,
+  })
   const buffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer
   return {
     blob: new Blob([buffer], { type: 'application/pdf' }),
     vectorLayers,
     textLayers,
+    textFields,
     rasterLayers,
     layerGroups: layerGroups.length,
     signatureFields,

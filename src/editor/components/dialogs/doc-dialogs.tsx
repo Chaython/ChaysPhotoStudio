@@ -292,6 +292,7 @@ export function ExportDialog({ onClose }: DialogProps) {
   const [name, setName] = useState(doc?.name ?? 'export')
   const [includeMetadata, setIncludeMetadata] = useState(true)
   const [keepVectors, setKeepVectors] = useState(true)
+  const [fillableText, setFillableText] = useState(false)
   const [signatureField, setSignatureField] = useState(false)
   const [busy, setBusy] = useState(false)
 
@@ -330,6 +331,7 @@ export function ExportDialog({ onClose }: DialogProps) {
           metadata: includeMetadata ? pdfMetadataForDocument(outName, doc.metadata) : undefined,
           prepareLayer: layer => engine.preparedLayerCanvas(layer.id),
           flatten: () => compositeDocument(doc),
+          textFields: fillableText,
           signatureField,
         })
         downloadBlob(result.blob, `${outName}.pdf`)
@@ -340,6 +342,9 @@ export function ExportDialog({ onClose }: DialogProps) {
         ]
         if (result.layerGroups) {
           parts.push(`${result.layerGroups} toggleable PDF layer${result.layerGroups === 1 ? '' : 's'}`)
+        }
+        if (result.textFields) {
+          parts.push(`${result.textFields} PDF text field${result.textFields === 1 ? '' : 's'}`)
         }
         if (result.signatureFields) {
           parts.push(`${result.signatureFields} signature field${result.signatureFields === 1 ? '' : 's'}`)
@@ -621,6 +626,23 @@ export function ExportDialog({ onClose }: DialogProps) {
               fonts, so it can be selected, copied, searched and edited by PDF tools. Every layer is grouped as a
               toggleable PDF layer. Warped or vertical text, masks, effects, clipped groups and adjustment layers
               rasterize or trigger a flattened fallback.
+            </div>
+            <label className={`flex items-center gap-2 text-[11px] pt-1 ${keepVectors
+              ? 'cursor-pointer'
+              : 'cursor-not-allowed opacity-50'}`}>
+              <input
+                type="checkbox"
+                checked={fillableText}
+                disabled={!keepVectors}
+                onChange={e => setFillableText(e.target.checked)}
+                className="accent-primary"
+              />
+              Make text layers fillable
+            </label>
+            <div className="text-[9px] text-muted-foreground pl-5">
+              Eligible horizontal text becomes an AcroForm text field with the same embedded font, so recipients can
+              click and type. The field keeps the exported appearance until it is edited. Decorated text, translucent
+              layers and flattened pages stay static.
             </div>
             <label className="flex items-center gap-2 text-[11px] cursor-pointer pt-1">
               <input

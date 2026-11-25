@@ -2,8 +2,8 @@ import { strict as assert } from 'node:assert'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
-  PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFRawStream, PDFString,
-  decodePDFRawStream, type PDFPage,
+  PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFRawStream, PDFRef, PDFStream,
+  PDFString, TextAlignment, decodePDFRawStream, type PDFPage,
 } from 'pdf-lib'
 import {
   documentToVectorPdf, isStructuredTextLayer, pdfBlendModeFor, shapePathData,
@@ -146,6 +146,7 @@ async function pdfjsAnnotations(blob: Blob): Promise<Array<{
   subtype?: string
   fieldType?: string
   fieldName?: string
+  fieldValue?: string
 }>> {
   const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs')
   const task = pdfjs.getDocument({
@@ -508,6 +509,153 @@ const blendedTextResult = await documentToVectorPdf(makeDoc([
 ]), options())
 assert.equal(blendedTextResult.textLayers, 1)
 assert.equal(blendedTextResult.rasterLayers, 0)
+
+// ---------- opt-in fillable text fields ----------
+const fillableTextResult = await documentToVectorPdf(makeDoc([
+  makeLayer({
+    kind: 'text',
+    name: 'Headline',
+    text: makeText({
+      content: 'Fill me', boxWidth: 90, boxHeight: 30, align: 'center',
+    }),
+  }),
+]), { ...options(), textFields: true })
+assert.equal(fillableTextResult.flattened, false)
+assert.equal(fillableTextResult.textFields, 1)
+assert.equal(fillableTextResult.textLayers, 1)
+assert.equal(fillableTextResult.rasterLayers, 0)
+assert.equal(fillableTextResult.layerGroups, 1)
+const fillableDoc = await loadPdf(fillableTextResult.blob)
+const fillablePage = fillableDoc.getPages()[0]
+const fillableForm = fillableDoc.getForm()
+assert.equal(fillableForm.getFields().length, 1, 'eligible text becomes an AcroForm field')
+const fillableField = fillableForm.getTextField('Headline')
+assert.equal(fillableField.getText(), 'Fill me')
+assert.equal(fillableField.getAlignment(), TextAlignment.Center)
+assert.equal(fillableField.isMultiline(), false)
+const [fillableWidget] = fillableField.acroField.getWidgets()
+assert.ok(fillableWidget, 'fillable text has a widget')
+assert.equal(fillableField.acroField.dict.get(PDFName.of('FT'))?.toString(), '/Tx')
+assert.ok((fillableWidget.getFlags() & 4) === 4, 'fillable text widget is printable')
+assert.ok(fillableWidget.dict.get(PDFName.of('OC')), 'widget visibility follows the layer group')
+const fillableRect = fillableWidget.getRectangle()
+assert.ok(Math.abs(fillableRect.x - 7.2) < 0.01, 'widget starts at the canvas text x')
+assert.ok(Math.abs(fillableRect.y - 43.2) < 0.01, 'widget top matches the canvas text box')
+assert.ok(Math.abs(fillableRect.width - 64.8) < 0.01)
+assert.ok(Math.abs(fillableRect.height - 21.6) < 0.01)
+const fillableDa = fillableWidget.getDefaultAppearance() ?? ''
+const fillableDaFont = fillableDa.match(/\/([^\s/]+)\s+[\d.]+\s+Tf/)?.[1]
+assert.ok(fillableDaFont, 'default appearance names the embedded field font')
+const fillableDr = fillableForm.acroForm.dict.lookupMaybe(PDFName.of('DR'), PDFDict)
+const fillableDrFonts = fillableDr?.lookupMaybe(PDFName.of('Font'), PDFDict)
+assert.ok(fillableDrFonts?.has(PDFName.of(fillableDaFont)),
+  'AcroForm DR carries the field font for viewers that regenerate values')
+const fillableAppearanceRef = fillableWidget.getNormalAppearance()
+assert.ok(fillableAppearanceRef instanceof PDFRef, 'custom appearance is an indirect stream')
+const fillableAppearance = fillableDoc.context.lookup(fillableAppearanceRef, PDFStream)
+assert.ok(fillableAppearance instanceof PDFRawStream,
+  'fillable field carries a custom appearance stream')
+const fillableAppearanceContent = new TextDecoder('latin1')
+  .decode(decodePDFRawStream(fillableAppearance).decode())
+assert.match(fillableAppearanceContent, /\bBT\b/)
+assert.match(fillableAppearanceContent, /\bTj\b/)
+assert.match(fillableAppearanceContent, new RegExp(`/${fillableDaFont} [\\d.]+ Tf`),
+  'custom appearance uses the same font as /DA')
+const fillableAppearanceFonts = fillableAppearance.dict
+  .lookupMaybe(PDFName.of('Resources'), PDFDict)
+  ?.lookupMaybe(PDFName.of('Font'), PDFDict)
+assert.ok(fillableAppearanceFonts?.has(PDFName.of(fillableDaFont)),
+  'appearance XObject declares its font resource')
+assert.doesNotMatch(contentStream(fillablePage), /\bBT\b/,
+  'fillable text is not also drawn as static page text')
+const fillableAnnotations = await pdfjsAnnotations(fillableTextResult.blob)
+assert.equal(fillableAnnotations.length, 1)
+assert.equal(fillableAnnotations[0].subtype, 'Widget')
+assert.equal(fillableAnnotations[0].fieldType, 'Tx')
+assert.equal(fillableAnnotations[0].fieldName, 'Headline')
+assert.equal(fillableAnnotations[0].fieldValue, 'Fill me')
+
+// Multiline content enables the field's multiline flag and keeps line breaks.
+const multilineFieldResult = await documentToVectorPdf(makeDoc([
+  makeLayer({
+    kind: 'text',
+    name: 'Address',
+    text: makeText({ content: 'Line one\nLine two', boxWidth: 100, boxHeight: 50 }),
+  }),
+]), { ...options(), textFields: true })
+assert.equal(multilineFieldResult.textFields, 1)
+const multilineField = (await loadPdf(multilineFieldResult.blob)).getForm()
+  .getTextField('Address')
+assert.equal(multilineField.isMultiline(), true)
+assert.equal(multilineField.getText(), 'Line one\nLine two')
+
+// Field names are deduplicated, including against the signature widget.
+const duplicateFieldResult = await documentToVectorPdf(makeDoc([
+  makeLayer({ kind: 'text', name: 'Title', text: makeText({ content: 'One' }) }),
+  makeLayer({ kind: 'text', name: 'Title', text: makeText({ content: 'Two' }) }),
+]), { ...options(), textFields: true })
+assert.equal(duplicateFieldResult.textFields, 2)
+assert.deepEqual(
+  (await loadPdf(duplicateFieldResult.blob)).getForm().getFields().map(field => field.getName()),
+  ['Title', 'Title 2'],
+)
+const collidedFieldResult = await documentToVectorPdf(makeDoc([
+  makeLayer({ kind: 'text', name: 'Signature', text: makeText() }),
+]), { ...options(), textFields: true, signatureField: true })
+assert.equal(collidedFieldResult.textFields, 1)
+assert.equal(collidedFieldResult.signatureFields, 1)
+assert.deepEqual(
+  (await loadPdf(collidedFieldResult.blob)).getForm().getFields()
+    .map(field => field.getName()).sort(),
+  ['Signature', 'Signature 2'],
+)
+
+// Revealed imported PDF text widgets keep their source name, rect and flags.
+const importedFieldResult = await documentToVectorPdf(makeDoc([
+  makeLayer({
+    kind: 'text',
+    name: 'PDF P1 · Field: Customer.Name',
+    text: makeText({ content: 'Ada Lovelace', x: 22, y: 32, fontSize: 14 }),
+    pdfSource: {
+      sourceFormat: 'pdf',
+      editableObject: 'formText',
+      sourceFieldName: 'Customer.Name',
+      sourceWidgetRect: [20, 30, 100, 20],
+      sourceMultiline: true,
+      readOnlyField: true,
+    },
+  }),
+]), { ...options(), textFields: true })
+assert.equal(importedFieldResult.textFields, 1)
+const importedField = (await loadPdf(importedFieldResult.blob)).getForm()
+  .getTextField('Customer Name')
+assert.equal(importedField.getText(), 'Ada Lovelace')
+assert.equal(importedField.isMultiline(), true, 'source multiline flag is preserved')
+assert.equal(importedField.isReadOnly(), true, 'source read-only flag is preserved')
+const [importedWidget] = importedField.acroField.getWidgets()
+const importedRect = importedWidget.getRectangle()
+assert.ok(Math.abs(importedRect.x - 14.4) < 0.01, 'source widget x is preserved')
+assert.ok(Math.abs(importedRect.y - 36) < 0.01, 'source widget y is preserved')
+assert.ok(Math.abs(importedRect.width - 72) < 0.01, 'source widget width is preserved')
+assert.ok(Math.abs(importedRect.height - 14.4) < 0.01, 'source widget height is preserved')
+
+// Decorated or translucent text is not editable; it stays static real text.
+const ineligibleFieldResult = await documentToVectorPdf(makeDoc([
+  makeLayer({ kind: 'text', text: makeText({ underline: true }) }),
+  makeLayer({ kind: 'text', text: makeText({ content: 'Faded' }), opacity: 60 }),
+]), { ...options(), textFields: true })
+assert.equal(ineligibleFieldResult.textFields, 0)
+assert.equal(ineligibleFieldResult.textLayers, 2)
+const ineligibleDoc = await loadPdf(ineligibleFieldResult.blob)
+assert.equal(ineligibleDoc.catalog.get(PDFName.of('AcroForm')), undefined,
+  'ineligible text does not create an empty AcroForm')
+
+// A flattened fallback cannot carry fillable fields.
+const flattenedFieldResult = await documentToVectorPdf(makeDoc([
+  makeLayer({ kind: 'adjustment', adjustment: { type: 'brightness-contrast', params: {} } }),
+]), { ...options(), textFields: true })
+assert.equal(flattenedFieldResult.flattened, true)
+assert.equal(flattenedFieldResult.textFields, 0)
 
 // ---------- optional signature widget is a real AcroForm field ----------
 const signedResult = await documentToVectorPdf(makeDoc([shapeLayer]), {
