@@ -346,6 +346,14 @@ export interface PdfTextWidget {
   checkBox?: boolean
   radioButton?: boolean
   buttonValue?: string
+  /** Choice widgets expose their option list and current export values. */
+  options?: Array<{ exportValue?: string; displayValue?: string }>
+  combo?: boolean
+  multiSelect?: boolean
+  fieldFlags?: number
+  backgroundColor?: ArrayLike<number> | null
+  borderColor?: ArrayLike<number> | null
+  borderStyle?: { width?: number }
   /** PDF.js resolves URI actions to `url`; `unsafeUrl` retains the source. */
   url?: string
   unsafeUrl?: string
@@ -457,6 +465,111 @@ export function pdfEditableButtonWidgets(
         sourceFieldValue: typeof value === 'string' ? value.slice(0, 2000) : value === true,
         buttonValue: annotation.buttonValue ?? '', checked,
         readOnlyField: annotation.readOnly === true, approximateAppearance: true,
+      },
+    })
+  }
+  return layers
+}
+
+/** PDF.js exposes choice widgets with their full option list and current values. */
+function pdfChoiceOptions(
+  annotation: PdfTextWidget,
+): Array<{ value: string; display: string }> {
+  const options: Array<{ value: string; display: string }> = []
+  if (!Array.isArray(annotation.options)) return options
+  for (const raw of annotation.options.slice(0, 500)) {
+    if (!raw || typeof raw !== 'object') continue
+    const option = raw as { exportValue?: unknown; displayValue?: unknown }
+    const exportValue = typeof option.exportValue === 'string' ? option.exportValue : ''
+    const displayValue = typeof option.displayValue === 'string' ? option.displayValue : ''
+    const value = (exportValue || displayValue).slice(0, 2000)
+    const display = (displayValue || exportValue).slice(0, 2000)
+    if (value) options.push({ value, display })
+  }
+  return options
+}
+
+/** Widget border/background colors are byte components, not normalized floats. */
+function pdfWidgetColor(value: unknown): number[] | undefined {
+  if (!value || typeof value !== 'object' || !('length' in value)) return undefined
+  const raw = Array.from(value as ArrayLike<number>)
+  if (raw.length < 3) return undefined
+  const color = raw.slice(0, 3)
+  if (!color.every(component => typeof component === 'number' && Number.isFinite(component))) {
+    return undefined
+  }
+  return color.map(component => Math.max(0, Math.min(255, Math.round(component))))
+}
+
+/** Recover PDF dropdown/list-box widgets as hidden native text layers. The
+ * selected display values become editable text; the original option list,
+ * export values and choice flags are retained for structured re-export. */
+export function pdfEditableChoiceWidgets(
+  annotations: readonly PdfTextWidget[], viewport: PdfMatrix,
+  width: number, height: number, pageNumber: number,
+): ParsedDocumentLayer[] {
+  const layers: ParsedDocumentLayer[] = []
+  for (const [index, annotation] of annotations.slice(0, 2000).entries()) {
+    if (layers.length >= 100) break
+    if (annotation.subtype !== 'Widget' || annotation.fieldType !== 'Ch' ||
+        annotation.hidden || annotation.noView ||
+        !Array.isArray(annotation.rect) || annotation.rect.length !== 4 ||
+        !annotation.rect.every(v => typeof v === 'number' && Number.isFinite(v))) continue
+    const rect = widgetRect(annotation, viewport)
+    if (!rect || !bounded(rect.x, rect.y, width, height) ||
+        !bounded(rect.x + rect.w, rect.y + rect.h, width, height) ||
+        rect.h < 3 || rect.w > 2048 || rect.h > 2048) continue
+    const combo = annotation.combo === true
+    const options = pdfChoiceOptions(annotation)
+    const rawValues = Array.isArray(annotation.fieldValue)
+      ? annotation.fieldValue
+      : typeof annotation.fieldValue === 'string' ? [annotation.fieldValue] : []
+    const selected = rawValues.filter((value): value is string =>
+      typeof value === 'string' && value.length > 0 && value.length <= 2000).slice(0, 100)
+    const display = selected.map(value =>
+      options.find(option => option.value === value)?.display ?? value)
+    // Readers show only one value in a dropdown, while a list box can show a
+    // selection per line. The text layer is an editable approximation of the
+    // value, not the whole option list.
+    const shown = combo ? display.slice(0, 1) : display
+    const lineCount = Math.max(1, shown.length)
+    const fontSize = Math.max(4, Math.min(96,
+      (rect.h - 4) / (lineCount * 1.2) * 0.8))
+    const content = shown.join('\n') || ' '
+    const borderWidth = annotation.borderStyle?.width
+    layers.push({
+      kind: 'text',
+      name: `PDF P${pageNumber} · ${combo ? 'Dropdown' : 'List'}: ${(annotation.fieldName || 'Choice').slice(0, 50)}`,
+      visible: false,
+      text: {
+        content, x: rect.x + 2, y: rect.y + 2, fontSize, fontFamily: 'Arial',
+        color: '#000000', bold: false, italic: false, align: 'left',
+        lineHeight: 1.2, tracking: 0,
+        ...(combo ? {} : {
+          boxWidth: Math.max(1, rect.w - 4),
+          boxHeight: Math.max(1, rect.h - 4),
+        }),
+      },
+      metadata: {
+        sourceFormat: 'pdf', pageNumber, editableObject: 'formChoice',
+        sourceObjectKey: `pdf:p${pageNumber}:widget:${index}`,
+        sourceWidgetIndex: index, sourceWidgetId: annotation.id ?? '',
+        sourceFieldName: annotation.fieldName ?? '',
+        sourceFieldValue: selected,
+        sourceWidgetRect: [rect.x, rect.y, rect.w, rect.h],
+        sourceMultiline: !combo,
+        readOnlyField: annotation.readOnly === true,
+        sourceChoiceOptions: options,
+        sourceChoiceDisplayText: content,
+        sourceChoiceCombo: combo,
+        sourceChoiceMultiSelect: annotation.multiSelect === true,
+        sourceChoiceEditable: ((annotation.fieldFlags ?? 0) & 0x40000) !== 0,
+        sourceBackgroundColor: pdfWidgetColor(annotation.backgroundColor),
+        sourceBorderColor: pdfWidgetColor(annotation.borderColor),
+        sourceBorderWidth: typeof borderWidth === 'number' && Number.isFinite(borderWidth)
+          ? Math.max(0, Math.min(8, borderWidth))
+          : undefined,
+        approximateAppearance: true,
       },
     })
   }

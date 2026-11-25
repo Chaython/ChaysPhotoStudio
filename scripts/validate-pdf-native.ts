@@ -1,4 +1,7 @@
-import { pdfEditableText, pdfEditableVectors, pdfEditableTextWidgets, pdfEditableButtonWidgets, type PdfOps } from '../src/editor/formats/pdf-native'
+import {
+  pdfEditableText, pdfEditableVectors, pdfEditableTextWidgets,
+  pdfEditableButtonWidgets, pdfEditableChoiceWidgets, type PdfOps,
+} from '../src/editor/formats/pdf-native'
 
 function check(ok: unknown, message: string) {
   if (!ok) throw new Error('PDF native editable-object validation: ' + message)
@@ -178,6 +181,50 @@ check(choiceWidgets[0].metadata?.checked === true && choiceWidgets[1].metadata?.
   'PDF choice field values and checked states remain available')
 check(choiceWidgets[0].metadata?.sourceObjectKey === 'pdf:p3:widget:0',
   'PDF choice widget source identity is preserved')
+
+const choiceFields = pdfEditableChoiceWidgets([
+  { subtype: 'Widget', fieldType: 'Ch', fieldName: 'Plan', combo: true,
+    fieldValue: ['pro'], readOnly: true, id: 'ch-1',
+    options: [
+      { exportValue: 'basic', displayValue: 'Basic' },
+      { exportValue: 'pro', displayValue: 'Pro' },
+    ],
+    backgroundColor: [255, 255, 255], borderColor: [51, 51, 51],
+    borderStyle: { width: 1 }, rect: [10, 10, 110, 40] },
+  { subtype: 'Widget', fieldType: 'Ch', fieldName: 'Tags', combo: false,
+    multiSelect: true, fieldValue: ['a', 'c'], id: 'ch-2',
+    options: [
+      { exportValue: 'a', displayValue: 'Alpha' },
+      { exportValue: 'b', displayValue: 'Beta' },
+      { exportValue: 'c', displayValue: 'Gamma' },
+    ],
+    rect: [10, 50, 110, 100] },
+  { subtype: 'Widget', fieldType: 'Ch', fieldName: 'Hidden', combo: true,
+    fieldValue: ['x'], hidden: true, rect: [10, 110, 110, 130] },
+  { subtype: 'Widget', fieldType: 'Ch', fieldName: 'Empty', combo: true,
+    fieldValue: [], id: 'ch-4', rect: [10, 140, 110, 160] },
+], [1, 0, 0, -1, 0, 240], 400, 240, 5)
+check(choiceFields.length === 3, 'visible choice widgets recover; hidden ones do not')
+check(choiceFields[0].kind === 'text' && choiceFields[0].text?.content === 'Pro',
+  'dropdown displays its selected option display value')
+check(choiceFields[0].metadata?.sourceChoiceCombo === true &&
+  choiceFields[0].metadata?.sourceChoiceEditable === false &&
+  choiceFields[0].metadata?.readOnlyField === true,
+  'choice flags survive recovery')
+const recoveredOptions = choiceFields[0].metadata?.sourceChoiceOptions as
+  Array<{ value: string; display: string }>
+check(recoveredOptions.length === 2 && recoveredOptions[1].value === 'pro' &&
+  recoveredOptions[1].display === 'Pro', 'choice export and display values survive recovery')
+check(Array.isArray(choiceFields[0].metadata?.sourceBackgroundColor) &&
+  (choiceFields[0].metadata?.sourceBackgroundColor as number[])[0] === 255,
+  'widget background color survives recovery')
+check(choiceFields[1].text?.content === 'Alpha\nGamma' &&
+  choiceFields[1].metadata?.sourceChoiceMultiSelect === true,
+  'list box shows every selected display value and keeps multi-select')
+check(choiceFields[2].text?.content === ' ' &&
+  Array.isArray(choiceFields[2].metadata?.sourceFieldValue) &&
+  (choiceFields[2].metadata?.sourceFieldValue as string[]).length === 0,
+  'empty choice widget keeps a blank editable placeholder')
 
 const realPdfRect = pdfEditableVectors({
   fnArray: [59, 91, 22],

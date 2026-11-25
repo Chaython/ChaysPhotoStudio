@@ -349,6 +349,9 @@ export function ExportDialog({ onClose }: DialogProps) {
         if (result.buttonFields) {
           parts.push(`${result.buttonFields} PDF checkbox/radio field${result.buttonFields === 1 ? '' : 's'}`)
         }
+        if (result.choiceFields) {
+          parts.push(`${result.choiceFields} PDF dropdown/list field${result.choiceFields === 1 ? '' : 's'}`)
+        }
         if (result.signatureFields) {
           parts.push(`${result.signatureFields} signature field${result.signatureFields === 1 ? '' : 's'}`)
         }
@@ -644,8 +647,9 @@ export function ExportDialog({ onClose }: DialogProps) {
             </label>
             <div className="text-[9px] text-muted-foreground pl-5">
               Eligible horizontal text becomes an AcroForm text field with the same embedded font, so recipients can
-              click and type. Revealed imported checkboxes and radio buttons become real form controls with their
-              source names and values. Decorated text, translucent layers and flattened pages stay static.
+              click and type. Revealed imported checkboxes, radio buttons, dropdowns and list boxes become real form
+              controls with their source names, values and option lists. Decorated text, translucent layers and
+              flattened pages stay static.
             </div>
             <label className="flex items-center gap-2 text-[11px] cursor-pointer pt-1">
               <input

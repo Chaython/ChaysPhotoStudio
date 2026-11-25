@@ -9,6 +9,7 @@ import {
   documentToVectorPdf, isStructuredTextLayer, pdfBlendModeFor, shapePathData,
   type PdfFontLoader, type VectorPdfOptions,
 } from '../src/editor/formats/pdf-export'
+import { pdfEditableChoiceWidgets } from '../src/editor/formats/pdf-native'
 import type { BlendIfSettings, Layer, PsDocument, ShapeSpec, TextSpec } from '../src/editor/types'
 
 // Real 1x1 payloads: pdf-lib validates the JPEG SOI/EOI and PNG signature.
@@ -146,7 +147,10 @@ async function pdfjsAnnotations(blob: Blob): Promise<Array<{
   subtype?: string
   fieldType?: string
   fieldName?: string
-  fieldValue?: string
+  fieldValue?: string | string[]
+  combo?: boolean
+  multiSelect?: boolean
+  options?: Array<{ exportValue?: string; displayValue?: string }>
 }>> {
   const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs')
   const task = pdfjs.getDocument({
@@ -733,6 +737,171 @@ assert.equal(staticButtonResult.vectorLayers, 1)
 assert.equal((await loadPdf(staticButtonResult.blob)).catalog.get(PDFName.of('AcroForm')),
   undefined, 'static button placeholders do not create an AcroForm')
 
+// Revealed imported dropdown/list widgets become real AcroForm choice fields.
+const importedDropdownLayer = makeLayer({
+  kind: 'text',
+  name: 'PDF P1 · Dropdown: Plan',
+  text: makeText({ content: 'Pro', x: 22, y: 32, fontSize: 14 }),
+  pdfSource: {
+    sourceFormat: 'pdf',
+    editableObject: 'formChoice',
+    sourceFieldName: 'Plan',
+    sourceFieldValue: ['pro'],
+    sourceWidgetRect: [20, 30, 100, 20],
+    sourceChoiceOptions: [
+      { value: 'basic', display: 'Basic' },
+      { value: 'pro', display: 'Pro' },
+    ],
+    sourceChoiceDisplayText: 'Pro',
+    sourceChoiceCombo: true,
+    readOnlyField: true,
+  },
+})
+const importedDropdownResult = await documentToVectorPdf(
+  makeDoc([importedDropdownLayer]), { ...options(), textFields: true })
+assert.equal(importedDropdownResult.choiceFields, 1)
+assert.equal(importedDropdownResult.textFields, 0)
+assert.equal(importedDropdownResult.textLayers, 1)
+const importedDropdownDoc = await loadPdf(importedDropdownResult.blob)
+const importedDropdown = importedDropdownDoc.getForm().getDropdown('Plan')
+assert.deepEqual(importedDropdown.getOptions(), ['Basic', 'Pro'])
+assert.deepEqual(importedDropdown.getSelected(), ['pro'],
+  'the export value is preserved when it differs from the display value')
+assert.equal(importedDropdown.isReadOnly(), true)
+assert.equal(importedDropdown.isMultiselect(), false)
+const [importedDropdownWidget] = importedDropdown.acroField.getWidgets()
+assert.ok(importedDropdownWidget.dict.get(PDFName.of('OC')),
+  'dropdown visibility follows the layer group')
+const importedDropdownRect = importedDropdownWidget.getRectangle()
+assert.ok(Math.abs(importedDropdownRect.x - 14.4) < 0.01, 'dropdown x matches the placeholder')
+assert.ok(Math.abs(importedDropdownRect.y - 36) < 0.01, 'dropdown y matches the placeholder')
+assert.ok(Math.abs(importedDropdownRect.width - 72) < 0.01)
+assert.ok(Math.abs(importedDropdownRect.height - 14.4) < 0.01)
+const importedDropdownAnnotations = await pdfjsAnnotations(importedDropdownResult.blob)
+assert.equal(importedDropdownAnnotations.length, 1)
+assert.equal(importedDropdownAnnotations[0].fieldType, 'Ch')
+assert.equal(importedDropdownAnnotations[0].fieldName, 'Plan')
+assert.equal(importedDropdownAnnotations[0].combo, true)
+assert.deepEqual(importedDropdownAnnotations[0].fieldValue, ['pro'])
+assert.deepEqual(importedDropdownAnnotations[0].options, [
+  { exportValue: 'basic', displayValue: 'Basic' },
+  { exportValue: 'pro', displayValue: 'Pro' },
+])
+
+const importedListResult = await documentToVectorPdf(makeDoc([
+  makeLayer({
+    kind: 'text',
+    name: 'PDF P1 · List: Tags',
+    text: makeText({
+      content: 'Alpha\nGamma', x: 22, y: 62, fontSize: 12,
+      boxWidth: 96, boxHeight: 36,
+    }),
+    pdfSource: {
+      sourceFormat: 'pdf',
+      editableObject: 'formChoice',
+      sourceFieldName: 'Tags',
+      sourceFieldValue: ['a', 'c'],
+      sourceWidgetRect: [20, 60, 100, 40],
+      sourceChoiceOptions: [
+        { value: 'a', display: 'Alpha' },
+        { value: 'b', display: 'Beta' },
+        { value: 'c', display: 'Gamma' },
+      ],
+      sourceChoiceDisplayText: 'Alpha\nGamma',
+      sourceChoiceCombo: false,
+      sourceChoiceMultiSelect: true,
+    },
+  }),
+]), { ...options(), textFields: true })
+assert.equal(importedListResult.choiceFields, 1)
+const importedListDoc = await loadPdf(importedListResult.blob)
+const importedList = importedListDoc.getForm().getOptionList('Tags')
+assert.deepEqual(importedList.getOptions(), ['Alpha', 'Beta', 'Gamma'])
+assert.deepEqual(importedList.getSelected(), ['a', 'c'])
+assert.equal(importedList.isMultiselect(), true)
+assert.equal(importedList.acroField.getWidgets().length, 1)
+const importedListAnnotations = await pdfjsAnnotations(importedListResult.blob)
+assert.equal(importedListAnnotations[0].fieldType, 'Ch')
+assert.equal(importedListAnnotations[0].combo, false)
+assert.equal(importedListAnnotations[0].multiSelect, true)
+assert.deepEqual(importedListAnnotations[0].fieldValue, ['a', 'c'])
+
+// An empty choice widget is still restored so recipients can fill it.
+const emptyChoiceResult = await documentToVectorPdf(makeDoc([
+  makeLayer({
+    kind: 'text',
+    name: 'PDF P1 · Dropdown: Empty',
+    text: makeText({ content: '', x: 22, y: 32, fontSize: 14 }),
+    pdfSource: {
+      sourceFormat: 'pdf',
+      editableObject: 'formChoice',
+      sourceFieldName: 'Empty',
+      sourceFieldValue: [],
+      sourceWidgetRect: [20, 30, 100, 20],
+      sourceChoiceOptions: [{ value: 'x', display: 'X' }],
+      sourceChoiceDisplayText: '',
+      sourceChoiceCombo: true,
+    },
+  }),
+]), { ...options(), textFields: true })
+assert.equal(emptyChoiceResult.choiceFields, 1)
+const emptyChoice = (await loadPdf(emptyChoiceResult.blob)).getForm()
+  .getDropdown('Empty')
+assert.deepEqual(emptyChoice.getSelected(), [])
+
+// Without the opt-in, imported choices stay ordinary selectable text.
+const staticChoiceResult = await documentToVectorPdf(
+  makeDoc([importedDropdownLayer]), options())
+assert.equal(staticChoiceResult.choiceFields, 0)
+assert.equal(staticChoiceResult.textLayers, 1)
+assert.equal((await loadPdf(staticChoiceResult.blob)).catalog.get(PDFName.of('AcroForm')),
+  undefined, 'static choice placeholders do not create an AcroForm')
+
+// Translucent choice layers cannot keep a fillable field's solid appearance.
+const ineligibleChoiceResult = await documentToVectorPdf(makeDoc([
+  makeLayer({
+    kind: 'text',
+    name: 'Faded choice',
+    opacity: 60,
+    text: makeText({ content: 'Pro' }),
+    pdfSource: {
+      sourceFormat: 'pdf',
+      editableObject: 'formChoice',
+      sourceFieldName: 'Faded',
+      sourceFieldValue: ['pro'],
+      sourceChoiceOptions: [{ value: 'pro', display: 'Pro' }],
+      sourceChoiceDisplayText: 'Pro',
+      sourceChoiceCombo: true,
+    },
+  }),
+]), { ...options(), textFields: true })
+assert.equal(ineligibleChoiceResult.choiceFields, 0)
+assert.equal(ineligibleChoiceResult.textLayers, 1)
+assert.equal((await loadPdf(ineligibleChoiceResult.blob)).catalog.get(PDFName.of('AcroForm')),
+  undefined, 'ineligible choice layers stay static text')
+
+// Recovery metadata feeds the export writer directly, without key drift.
+const recoveredChoice = pdfEditableChoiceWidgets([{
+  subtype: 'Widget', fieldType: 'Ch', fieldName: 'Country', combo: true,
+  fieldValue: ['ca'], id: 'country',
+  options: [
+    { exportValue: 'us', displayValue: 'United States' },
+    { exportValue: 'ca', displayValue: 'Canada' },
+  ],
+  rect: [20, 30, 120, 50],
+}], [1, 0, 0, -1, 0, 100], 200, 100, 1)[0]
+const recoveredChoiceResult = await documentToVectorPdf(makeDoc([
+  makeLayer({
+    kind: 'text', name: recoveredChoice.name, text: makeText(recoveredChoice.text ?? {}),
+    pdfSource: recoveredChoice.metadata,
+  }),
+]), { ...options(), textFields: true })
+assert.equal(recoveredChoiceResult.choiceFields, 1)
+const recoveredChoiceField = (await loadPdf(recoveredChoiceResult.blob)).getForm()
+  .getDropdown('Country')
+assert.deepEqual(recoveredChoiceField.getSelected(), ['ca'])
+assert.deepEqual(recoveredChoiceField.getOptions(), ['United States', 'Canada'])
+
 // Decorated or translucent text is not editable; it stays static real text.
 const ineligibleFieldResult = await documentToVectorPdf(makeDoc([
   makeLayer({ kind: 'text', text: makeText({ underline: true }) }),
@@ -750,6 +919,8 @@ const flattenedFieldResult = await documentToVectorPdf(makeDoc([
 ]), { ...options(), textFields: true })
 assert.equal(flattenedFieldResult.flattened, true)
 assert.equal(flattenedFieldResult.textFields, 0)
+assert.equal(flattenedFieldResult.buttonFields, 0)
+assert.equal(flattenedFieldResult.choiceFields, 0)
 
 // ---------- optional signature widget is a real AcroForm field ----------
 const signedResult = await documentToVectorPdf(makeDoc([shapeLayer]), {
