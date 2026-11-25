@@ -518,7 +518,7 @@ export interface ExportFormatInfo {
 export const FORMAT_INFO: ExportFormatInfo[] = [
   { id: 'png', label: 'PNG', ext: 'png', alpha: true, options: [], hint: 'PNG — lossless, alpha' },
   { id: 'jpeg', label: 'JPEG', ext: 'jpg', alpha: false, options: ['quality', 'background'], hint: 'JPEG — lossy, no alpha (flattened)' },
-  { id: 'pdf', label: 'PDF', ext: 'pdf', alpha: false, options: ['quality'], hint: 'PDF — pdf-lib page writer, flattened page images' },
+  { id: 'pdf', label: 'PDF', ext: 'pdf', alpha: false, options: ['quality'], hint: 'PDF — pdf-lib writer; shape layers can stay native vectors' },
   { id: 'webp', label: 'WebP', ext: 'webp', alpha: true, options: ['quality'], hint: 'WebP — lossy, alpha' },
   { id: 'tiff', label: 'TIFF', ext: 'tif', alpha: true, options: ['tiffCompression', 'tiffBitDepth'], hint: 'TIFF — 8/16-bit RGBA, LZW lossless, alpha' },
   { id: 'bmp', label: 'BMP', ext: 'bmp', alpha: true, options: ['background'], hint: 'BMP — 24/32-bit (alpha kept when present)' },

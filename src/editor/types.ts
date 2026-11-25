@@ -996,4 +996,6 @@ export interface ExportOptions {
   fileName: string
   /** False strips editable File Info fields from the exported raster. */
   includeMetadata?: boolean
+  /** PDF only: emit shape layers as native PDF paths instead of flattening. */
+  vectorShapes?: boolean
 }

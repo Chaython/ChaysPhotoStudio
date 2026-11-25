@@ -291,6 +291,7 @@ export function ExportDialog({ onClose }: DialogProps) {
   const [icoSizes, setIcoSizes] = useState<number[]>([16, 32, 48, 256])
   const [name, setName] = useState(doc?.name ?? 'export')
   const [includeMetadata, setIncludeMetadata] = useState(true)
+  const [keepVectors, setKeepVectors] = useState(true)
   const [busy, setBusy] = useState(false)
 
   const info = FORMAT_INFO.find(f => f.id === format) ?? FORMAT_INFO[0]
@@ -316,6 +317,27 @@ export function ExportDialog({ onClose }: DialogProps) {
       engine.clearPreviewFilter()
       engine.clearPreviewAdjustment()
       const outName = name || doc.name
+
+      if (format === 'pdf' && keepVectors) {
+        const { documentToVectorPdf, pdfMetadataForDocument } = await import('../../formats/pdf-export')
+        showProgress('Building vector PDF…')
+        await sleep(16)
+        const result = await documentToVectorPdf(doc, {
+          ppi: doc.resolutionPpi ?? 72,
+          scale,
+          quality: quality / 100,
+          metadata: includeMetadata ? pdfMetadataForDocument(outName, doc.metadata) : undefined,
+          prepareLayer: layer => engine.preparedLayerCanvas(layer.id),
+          flatten: () => compositeDocument(doc),
+        })
+        downloadBlob(result.blob, `${outName}.pdf`)
+        store.pushToast(result.flattened
+          ? `Exported ${outName}.pdf — flattened because ${result.reason}`
+          : `Exported ${outName}.pdf — ${result.vectorLayers} vector shape layer${result.vectorLayers === 1 ? '' : 's'}, ${result.rasterLayers} rasterized`,
+          result.flattened ? 'info' : 'success')
+        onClose()
+        return
+      }
 
       if (format === 'ora') {
         const layers = doc.layers.filter(l => l.kind !== 'adjustment').flatMap(l => {
@@ -569,6 +591,24 @@ export function ExportDialog({ onClose }: DialogProps) {
           </div>
         </div>
         <div className="text-[10px] text-muted-foreground -mt-1.5">{format === 'psb' ? 'PSB v2 large-document layered export (8/16/32-bit RGB). Advanced Photoshop layer objects require compatibility rasterization.' : info.hint}</div>
+
+        {format === 'pdf' && (
+          <div className="rounded border border-border/60 p-2 space-y-1">
+            <label className="flex items-center gap-2 text-[11px] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={keepVectors}
+                onChange={e => setKeepVectors(e.target.checked)}
+                className="accent-primary"
+              />
+              Keep shape layers as vector paths
+            </label>
+            <div className="text-[9px] text-muted-foreground pl-5">
+              Shapes stay sharp and editable in vector apps. Text stays raster because the editor uses system fonts;
+              masks, effects, clipped groups and adjustment layers rasterize or trigger a flattened fallback.
+            </div>
+          </div>
+        )}
 
         {['png', 'jpeg', 'webp', 'tiff', 'pdf', 'psd'].includes(info.id) || format === 'psb' && (
           <div className="rounded border border-border/60 p-2 space-y-1">

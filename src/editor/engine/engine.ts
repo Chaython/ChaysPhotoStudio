@@ -401,6 +401,15 @@ export class Engine {
     return null
   }
 
+  /** Document-space layer surface with masks, vector masks, Smart Filters and
+   *  layer styles baked in. Used by vector-preserving PDF export for layers
+   *  that cannot be emitted as native PDF paths. */
+  preparedLayerCanvas(layerId: string): HTMLCanvasElement | null {
+    const doc = this.activeDoc
+    const l = this.layerById(layerId)
+    return doc && l ? prepareLayer(doc, l) : null
+  }
+
   /** Source surface matching Transform Warp's normalized 0..1 coordinate space.
    * Used by the Puppet Warp editor for a faithful preview without mutating the layer. */
   warpSourceCanvas(layerId: string): HTMLCanvasElement | null {
@@ -6935,6 +6944,21 @@ export class Engine {
   // ================================================== export / io
   async exportActive(opts: ExportOptions, doc: PsDocument = this.activeDoc!): Promise<void> {
     if (!doc) return
+    if (opts.format === 'pdf' && opts.vectorShapes) {
+      const { documentToVectorPdf, pdfMetadataForDocument } = await import('../formats/pdf-export')
+      const result = await documentToVectorPdf(doc, {
+        ppi: doc.resolutionPpi ?? 72,
+        scale: opts.scale,
+        quality: opts.quality / 100,
+        metadata: opts.includeMetadata === false
+          ? undefined
+          : pdfMetadataForDocument(opts.fileName || doc.name, doc.metadata),
+        prepareLayer: layer => prepareLayer(doc, layer),
+        flatten: () => compositeDocument(doc),
+      })
+      downloadBlob(result.blob, `${opts.fileName || doc.name}.pdf`)
+      return
+    }
     const flat = compositeDocument(doc)
     let out = flat
     if (opts.scale !== 1) {

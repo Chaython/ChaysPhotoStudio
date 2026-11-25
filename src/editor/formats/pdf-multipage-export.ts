@@ -77,7 +77,7 @@ async function encodeCanvas(canvas: HTMLCanvasElement, quality: number): Promise
   }
 }
 
-function defaultMetadata(metadata?: PdfMetadata): PdfMetadata {
+export function defaultPdfMetadata(metadata?: PdfMetadata): PdfMetadata {
   const now = new Date()
   return {
     ...metadata,
@@ -122,7 +122,7 @@ export async function canvasPageSourcesToPdf(
     const normalized = normalizeRotation(rotation)
     if (normalized) page.setRotation(degrees(normalized))
   }
-  applyPdfMetadata(doc, defaultMetadata(options?.metadata))
+  applyPdfMetadata(doc, defaultPdfMetadata(options?.metadata))
   const bytes = await doc.save({ useObjectStreams: true, addDefaultPage: false })
   const buffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer
   return new Blob([buffer], { type: 'application/pdf' })
