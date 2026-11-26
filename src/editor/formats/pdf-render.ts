@@ -4,7 +4,7 @@ import { choosePdfPages } from './pdf-page-picker'
 import { MAX_PDF_BYTES, MAX_PDF_TOTAL_PIXELS, pdfRenderSize, selectedPdfPages, checkPdfPixelBudget } from './pdf-import-plan'
 import {
   pdfEditableText, pdfEditableVectors, pdfEditableTextWidgets,
-  pdfEditableButtonWidgets, pdfEditableChoiceWidgets,
+  pdfEditableButtonWidgets, pdfEditableChoiceWidgets, pdfEditableLinkAnnotations,
 } from './pdf-native'
 
 /**
@@ -88,6 +88,7 @@ export async function renderPdfPages(bytes: Uint8Array, fileName: string): Promi
             ...pdfEditableTextWidgets(widgets, matrix, canvas.width, canvas.height, index + 1),
             ...pdfEditableChoiceWidgets(widgets, matrix, canvas.width, canvas.height, index + 1),
             ...pdfEditableButtonWidgets(widgets, matrix, canvas.width, canvas.height, index + 1),
+            ...pdfEditableLinkAnnotations(widgets, matrix, canvas.width, canvas.height, index + 1),
           ]
           const budget = Math.max(0, 512 - (recoveredText + recoveredVectors))
           const included = recovered.slice(0, budget)
@@ -133,9 +134,9 @@ export async function renderPdfPages(bytes: Uint8Array, fileName: string): Promi
         importedPages: indices,
       },
       warnings: [
-        `Recovered ${recoveredText} editable text runs/fields and ${recoveredVectors} editable vector paths. Hidden native layers can be revealed in Layers; hide the PDF visual reference to replace its contents.`,
+        `Recovered ${recoveredText} editable text runs/fields/links and ${recoveredVectors} editable vector paths. Hidden native layers can be revealed in Layers; hide the PDF visual reference to replace its contents.`,
         'Original PDF page renderings remain the authoritative visible reference. Native text uses substitute fonts where necessary; complex PDF effects, clipping, images and shapes may remain raster-only.',
-        'The original PDF bytes are retained in memory for PDF Page Manager; page reorder, rotation, deletion, extraction and merging preserve untouched PDF text, vectors, images and annotation appearances. Interactive AcroForm fields are not re-registered by pdf-lib.',
+        'The original PDF bytes are retained in memory for PDF Page Manager; page reorder, rotation, deletion, extraction and merging preserve untouched PDF text, vectors, images and annotation appearances, and re-register copied AcroForm fields. External links are recovered as transparent Link layers and written back as clickable annotations on structured export.',
         ...(truncatedObjects ? ['Editable PDF extraction exceeded the 512-object document limit. Remaining content stays in the original page reference.'] : []),
         ...(pdf.numPages > 1 ? [`Imported ${indices.length} of ${pdf.numPages} PDF pages. Only the first visual reference is initially visible.`] : []),
         ...(firstScale < 2 ? ['Page raster size was reduced to fit the safe import memory limit.'] : []),

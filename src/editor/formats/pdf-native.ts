@@ -489,6 +489,54 @@ function pdfChoiceOptions(
   return options
 }
 
+/** URI actions are safe to re-emit only for ordinary web/contact schemes. */
+export function safePdfLinkUrl(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const url = value.trim()
+  if (!url || url.length > 4096 || /[\u0000-\u001f\u007f]/.test(url)) return null
+  const scheme = /^([a-z][a-z0-9+.-]*):/i.exec(url)?.[1]?.toLowerCase()
+  if (scheme && !['http', 'https', 'mailto', 'tel'].includes(scheme)) return null
+  return url
+}
+
+/** Recover external link annotations as transparent layers. The rectangle is
+ * retained so structured export can write the same clickable URI annotation. */
+export function pdfEditableLinkAnnotations(
+  annotations: readonly PdfTextWidget[], viewport: PdfMatrix,
+  width: number, height: number, pageNumber: number,
+): ParsedDocumentLayer[] {
+  const layers: ParsedDocumentLayer[] = []
+  for (const [index, annotation] of annotations.slice(0, 2000).entries()) {
+    if (layers.length >= 100) break
+    if (annotation.subtype !== 'Link' || annotation.hidden || annotation.noView) continue
+    const url = safePdfLinkUrl(annotation.url ?? annotation.unsafeUrl)
+    if (!url) continue
+    const rect = widgetRect(annotation, viewport)
+    if (!rect || !bounded(rect.x, rect.y, width, height) ||
+        !bounded(rect.x + rect.w, rect.y + rect.h, width, height) ||
+        rect.w > 2048 || rect.h > 2048) continue
+    layers.push({
+      kind: 'shape',
+      name: `PDF P${pageNumber} · Link: ${url.replace(/^[a-z][a-z0-9+.-]*:\/\//i, '').slice(0, 60)}`,
+      visible: true,
+      shape: {
+        shape: 'rect', x: rect.x, y: rect.y, w: rect.w, h: rect.h,
+        radius: 0, sides: 5, starInset: 50,
+        fill: '#000000', fillOpacity: 0,
+        stroke: '#000000', strokeWidth: 0, strokeOpacity: 0,
+      },
+      metadata: {
+        sourceFormat: 'pdf', pageNumber, editableObject: 'link',
+        sourceObjectKey: `pdf:p${pageNumber}:link:${index}`,
+        sourceWidgetIndex: index, sourceWidgetId: annotation.id ?? '',
+        sourceWidgetRect: [rect.x, rect.y, rect.w, rect.h],
+        sourceUrl: url, approximateAppearance: true,
+      },
+    })
+  }
+  return layers
+}
+
 /** Widget border/background colors are byte components, not normalized floats. */
 function pdfWidgetColor(value: unknown): number[] | undefined {
   if (!value || typeof value !== 'object' || !('length' in value)) return undefined

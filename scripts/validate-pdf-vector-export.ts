@@ -9,7 +9,7 @@ import {
   documentToVectorPdf, isStructuredTextLayer, pdfBlendModeFor, shapePathData,
   type PdfFontLoader, type VectorPdfOptions,
 } from '../src/editor/formats/pdf-export'
-import { pdfEditableChoiceWidgets } from '../src/editor/formats/pdf-native'
+import { pdfEditableChoiceWidgets, pdfEditableLinkAnnotations } from '../src/editor/formats/pdf-native'
 import type { BlendIfSettings, Layer, PsDocument, ShapeSpec, TextSpec } from '../src/editor/types'
 
 // Real 1x1 payloads: pdf-lib validates the JPEG SOI/EOI and PNG signature.
@@ -151,6 +151,8 @@ async function pdfjsAnnotations(blob: Blob): Promise<Array<{
   combo?: boolean
   multiSelect?: boolean
   options?: Array<{ exportValue?: string; displayValue?: string }>
+  url?: string
+  rect?: number[]
 }>> {
   const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs')
   const task = pdfjs.getDocument({
@@ -901,6 +903,77 @@ const recoveredChoiceField = (await loadPdf(recoveredChoiceResult.blob)).getForm
   .getDropdown('Country')
 assert.deepEqual(recoveredChoiceField.getSelected(), ['ca'])
 assert.deepEqual(recoveredChoiceField.getOptions(), ['United States', 'Canada'])
+
+// Recovered external links become clickable URI annotations without adding paint.
+const recoveredLink = pdfEditableLinkAnnotations([{
+  subtype: 'Link', url: 'https://example.com/docs', id: 'docs',
+  rect: [20, 30, 120, 50],
+}], [1, 0, 0, -1, 0, 100], 200, 100, 1)[0]
+const linkResult = await documentToVectorPdf(makeDoc([
+  makeLayer({
+    kind: 'shape', name: recoveredLink.name, shape: makeShape(recoveredLink.shape ?? {}),
+    visible: true, pdfSource: recoveredLink.metadata,
+  }),
+]), options())
+assert.equal(linkResult.flattened, false)
+assert.equal(linkResult.linkAnnotations, 1)
+assert.equal(linkResult.rasterLayers, 0)
+assert.equal(linkResult.vectorLayers, 0)
+const linkDoc = await loadPdf(linkResult.blob)
+const linkAnnots = linkDoc.getPage(0).node.Annots()
+assert.ok(linkAnnots && linkAnnots.size() === 1, 'link annotation is attached to the page')
+const linkAnnot = linkDoc.context.lookup(linkAnnots.get(0), PDFDict)
+assert.ok(linkAnnot, 'link annotation dictionary is present')
+assert.equal(linkAnnot.get(PDFName.of('Subtype'))?.toString(), '/Link')
+assert.equal(linkAnnot.get(PDFName.of('F'))?.toString(), '4',
+  'link annotations are printable')
+const linkAction = linkAnnot.lookup(PDFName.of('A'), PDFDict)
+assert.ok(linkAction, 'link action dictionary is present')
+assert.equal(linkAction.get(PDFName.of('S'))?.toString(), '/URI')
+assert.equal(linkAction.get(PDFName.of('URI'))?.toString(), '(https://example.com/docs)')
+const linkPdfRect = linkAnnot.lookup(PDFName.of('Rect'), PDFArray)
+assert.ok(linkPdfRect, 'link rectangle is present')
+const linkRectValues = linkPdfRect.asArray().map(value => Number(value.toString()))
+assert.deepEqual(linkRectValues.map(value => Math.round(value * 100) / 100),
+  [14.4, 21.6, 86.4, 36], 'link rectangle matches the source placeholder')
+const linkAnnotations = await pdfjsAnnotations(linkResult.blob)
+assert.equal(linkAnnotations.length, 1)
+assert.equal(linkAnnotations[0].subtype, 'Link')
+assert.equal(linkAnnotations[0].url, 'https://example.com/docs')
+assert.deepEqual(linkAnnotations[0].rect?.map(value => Math.round(value * 100) / 100),
+  [14.4, 21.6, 86.4, 36])
+
+// Hidden links are omitted; unsafe schemes are never re-emitted.
+const hiddenLinkResult = await documentToVectorPdf(makeDoc([
+  shapeLayer,
+  makeLayer({
+    kind: 'shape', name: 'Hidden link', visible: false,
+    shape: makeShape(recoveredLink.shape ?? {}), pdfSource: recoveredLink.metadata,
+  }),
+  makeLayer({
+    kind: 'shape', name: 'Unsafe link',
+    shape: makeShape(recoveredLink.shape ?? {}),
+    pdfSource: { ...recoveredLink.metadata, sourceUrl: 'javascript:alert(1)' },
+  }),
+]), options())
+assert.equal(hiddenLinkResult.linkAnnotations, 0)
+const hiddenLinkAnnots = (await loadPdf(hiddenLinkResult.blob)).getPage(0).node.Annots()
+assert.ok(!hiddenLinkAnnots || hiddenLinkAnnots.size() === 0,
+  'hidden and unsafe links do not create annotations')
+
+// Flattened fallbacks keep links clickable on top of the raster page.
+const flattenedLinkResult = await documentToVectorPdf(makeDoc([
+  makeLayer({ kind: 'adjustment', adjustment: { type: 'brightness-contrast', params: {} } }),
+  makeLayer({
+    kind: 'shape', name: recoveredLink.name, shape: makeShape(recoveredLink.shape ?? {}),
+    visible: true, pdfSource: recoveredLink.metadata,
+  }),
+]), options())
+assert.equal(flattenedLinkResult.flattened, true)
+assert.equal(flattenedLinkResult.linkAnnotations, 1)
+const flattenedLinkAnnots = (await loadPdf(flattenedLinkResult.blob)).getPage(0).node.Annots()
+assert.ok(flattenedLinkAnnots && flattenedLinkAnnots.size() === 1,
+  'flattened page retains its clickable link')
 
 // Decorated or translucent text is not editable; it stays static real text.
 const ineligibleFieldResult = await documentToVectorPdf(makeDoc([

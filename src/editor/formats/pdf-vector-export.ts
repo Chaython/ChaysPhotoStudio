@@ -57,6 +57,7 @@ import {
 } from 'pdf-lib'
 import type { BlendMode, Layer, PsDocument, ShapeSpec, TextSpec } from '../types'
 import { applyPdfMetadata, MAX_PDF_PAGE_POINTS, type PdfMetadata } from './pdf-pages'
+import { safePdfLinkUrl } from './pdf-native'
 import { canvasPageSourcesToPdf, defaultPdfMetadata } from './pdf-multipage-export'
 import {
   PdfFontProvider,
@@ -117,6 +118,8 @@ export interface VectorPdfResult {
   buttonFields: number
   /** Imported dropdowns/list boxes re-registered as AcroForm choice fields. */
   choiceFields: number
+  /** Recovered external links written back as clickable URI annotations. */
+  linkAnnotations: number
   /** Layers embedded as transparent raster images. */
   rasterLayers: number
   /** Toggleable optional-content groups written for the exported layers. */
@@ -558,6 +561,65 @@ function pdfChoiceFieldSource(layer: Layer): PdfChoiceSource | null {
       ? Math.max(0, Math.min(8, source.sourceBorderWidth))
       : undefined,
   }
+}
+
+interface PdfLinkSource {
+  url: string
+  bounds: TextFieldBounds
+}
+
+/**
+ * Recovered link layers are transparent shapes that carry the source rectangle
+ * and URI in `layer.pdfSource`. They are written as annotations instead of page
+ * content, so they stay clickable without changing the visual page.
+ */
+function pdfLinkSource(layer: Layer): PdfLinkSource | null {
+  const source = layer.pdfSource
+  if (!source || source.sourceFormat !== 'pdf' || source.editableObject !== 'link') {
+    return null
+  }
+  const url = safePdfLinkUrl(source.sourceUrl)
+  if (!url) return null
+  let bounds: TextFieldBounds | undefined
+  const rawRect = source.sourceWidgetRect
+  if (Array.isArray(rawRect) && rawRect.length === 4 &&
+      rawRect.every(value => typeof value === 'number' && Number.isFinite(value))) {
+    const [x, y, width, height] = rawRect as number[]
+    if (width >= 1 && height >= 1) bounds = { x, top: y, width, height }
+  }
+  if (!bounds && layer.shape) {
+    const shape = layer.shape
+    if (shape.w >= 1 && shape.h >= 1) {
+      bounds = { x: shape.x, top: shape.y, width: shape.w, height: shape.h }
+    }
+  }
+  return bounds ? { url, bounds } : null
+}
+
+/** Write a clickable URI annotation in page space. */
+function addLinkAnnotation(
+  page: PDFPage,
+  link: PdfLinkSource,
+  pageHeight: number,
+  pointsPerPixel: number,
+): boolean {
+  const { bounds, url } = link
+  const x1 = bounds.x * pointsPerPixel
+  const y1 = pageHeight - (bounds.top + bounds.height) * pointsPerPixel
+  const x2 = (bounds.x + bounds.width) * pointsPerPixel
+  const y2 = pageHeight - bounds.top * pointsPerPixel
+  if (!(x2 > x1 && y2 > y1)) return false
+  const annotation = page.doc.context.obj({
+    Type: 'Annot',
+    Subtype: 'Link',
+    Rect: [x1, y1, x2, y2],
+    Border: [0, 0, 0],
+    // Print flag keeps links usable when the PDF is printed to paper.
+    F: 4,
+    A: { S: 'URI', URI: PDFString.of(url) },
+  })
+  page.node.addAnnot(page.doc.context.register(annotation))
+  return true
 }
 
 interface PdfButtonSource {
@@ -1632,6 +1694,7 @@ async function drawLayerSurface(
 
 async function flattenedPdf(
   doc: PsDocument,
+  layers: readonly Layer[],
   reason: string,
   width: number,
   height: number,
@@ -1644,14 +1707,28 @@ async function flattenedPdf(
   const blob = await canvasPageSourcesToPdf([{ canvas, width, height }], ppi, quality, {
     metadata: options.metadata,
   })
+  const links = layers
+    .filter(layer => layer.visible && (layer.opacity ?? 100) > 0)
+    .map(pdfLinkSource)
+    .filter((link): link is PdfLinkSource => !!link)
   let signedBlob = blob
   let signatureFields = 0
-  if (options.signatureField) {
+  let linkAnnotations = 0
+  if (options.signatureField || links.length) {
     const pdf = await PDFDocument.load(
       new Uint8Array(await blob.arrayBuffer()), { updateMetadata: false })
     const [page] = pdf.getPages()
-    addSignatureField(pdf, page, page.getWidth(), page.getHeight(),
-      typeof options.signatureField === 'object' ? options.signatureField : {})
+    if (options.signatureField) {
+      addSignatureField(pdf, page, page.getWidth(), page.getHeight(),
+        typeof options.signatureField === 'object' ? options.signatureField : {})
+      signatureFields = 1
+    }
+    const pointsPerPixel = doc.width > 0 ? page.getWidth() / doc.width : 1
+    for (const link of links) {
+      if (addLinkAnnotation(page, link, page.getHeight(), pointsPerPixel)) {
+        linkAnnotations++
+      }
+    }
     const bytes = await pdf.save({
       useObjectStreams: true,
       addDefaultPage: false,
@@ -1660,11 +1737,11 @@ async function flattenedPdf(
     const buffer = bytes.buffer.slice(
       bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer
     signedBlob = new Blob([buffer], { type: 'application/pdf' })
-    signatureFields = 1
   }
   return {
     blob: signedBlob, vectorLayers: 0, textLayers: 0, textFields: 0, buttonFields: 0,
-    choiceFields: 0, rasterLayers: 0, layerGroups: 0, signatureFields, flattened: true, reason,
+    choiceFields: 0, linkAnnotations, rasterLayers: 0, layerGroups: 0, signatureFields,
+    flattened: true, reason,
   }
 }
 
@@ -1698,11 +1775,13 @@ export async function documentToVectorPdf(
     ? doc.layers.filter(layer => layer.artboardId === undefined || layer.artboardId === doc.activeArtboardId)
     : doc.layers
   const reason = fallbackReason(doc, layers)
-  if (reason) return flattenedPdf(doc, reason, width, height, ppi, quality, options)
+  if (reason) {
+    return flattenedPdf(doc, layers, reason, width, height, ppi, quality, options)
+  }
   const structural = layers.some(layer => layer.visible && (layer.opacity ?? 100) > 0 &&
-    (isVectorShapeLayer(layer) || isStructuredTextLayer(layer)))
+    (isVectorShapeLayer(layer) || isStructuredTextLayer(layer) || !!pdfLinkSource(layer)))
   if (!structural) {
-    return flattenedPdf(doc, 'no visible layer has native vector or text geometry',
+    return flattenedPdf(doc, layers, 'no visible layer has native vector or text geometry',
       width, height, ppi, quality, options)
   }
 
@@ -1719,6 +1798,7 @@ export async function documentToVectorPdf(
   let textFields = 0
   let buttonFields = 0
   let choiceFields = 0
+  let linkAnnotations = 0
   let rasterLayers = 0
   const layerGroups: PdfLayerGroup[] = []
   for (const [layerIndex, layer] of layers.entries()) {
@@ -1728,10 +1808,17 @@ export async function documentToVectorPdf(
     const blend = pdfBlendModeFor(layer.blendMode)
     if (blend === null) {
       // Defensive: fallbackReason() already rejects unsupported modes.
-      return flattenedPdf(doc, `the "${layer.blendMode}" blend mode is not available in PDF`,
+      return flattenedPdf(doc, layers,
+        `the "${layer.blendMode}" blend mode is not available in PDF`,
         width, height, ppi, quality, options)
     }
     const drawBlend = blend === PdfBlendMode.Normal ? undefined : blend
+
+    const link = pdfLinkSource(layer)
+    if (link) {
+      if (addLinkAnnotation(page, link, height, pointsPerPixel)) linkAnnotations++
+      continue
+    }
 
     const buttonPlan = buttonPlans?.byLayer.get(layer)
     if (buttonPlan) {
@@ -1794,8 +1881,10 @@ export async function documentToVectorPdf(
 
   if (buttonPlans) for (const plan of buttonPlans.plans) finalizeButtonField(plan)
 
-  if (vectorLayers === 0 && textLayers === 0 && buttonFields === 0) {
-    return flattenedPdf(doc, 'no visible layer could be written as vector, text or form field',
+  if (vectorLayers === 0 && textLayers === 0 && buttonFields === 0 &&
+      linkAnnotations === 0) {
+    return flattenedPdf(doc, layers,
+      'no visible layer could be written as vector, text or form field',
       width, height, ppi, quality, options)
   }
 
@@ -1825,6 +1914,7 @@ export async function documentToVectorPdf(
     textFields,
     buttonFields,
     choiceFields,
+    linkAnnotations,
     rasterLayers,
     layerGroups: layerGroups.length,
     signatureFields,

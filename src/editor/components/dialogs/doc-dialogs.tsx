@@ -352,6 +352,9 @@ export function ExportDialog({ onClose }: DialogProps) {
         if (result.choiceFields) {
           parts.push(`${result.choiceFields} PDF dropdown/list field${result.choiceFields === 1 ? '' : 's'}`)
         }
+        if (result.linkAnnotations) {
+          parts.push(`${result.linkAnnotations} clickable PDF link${result.linkAnnotations === 1 ? '' : 's'}`)
+        }
         if (result.signatureFields) {
           parts.push(`${result.signatureFields} signature field${result.signatureFields === 1 ? '' : 's'}`)
         }
@@ -630,8 +633,8 @@ export function ExportDialog({ onClose }: DialogProps) {
             <div className="text-[9px] text-muted-foreground pl-5">
               Shapes stay sharp and editable in vector apps. Text becomes real PDF text with embedded substitute
               fonts, so it can be selected, copied, searched and edited by PDF tools. Every layer is grouped as a
-              toggleable PDF layer. Warped or vertical text, masks, effects, clipped groups and adjustment layers
-              rasterize or trigger a flattened fallback.
+              toggleable PDF layer, and recovered external links stay clickable. Warped or vertical text, masks,
+              effects, clipped groups and adjustment layers rasterize or trigger a flattened fallback.
             </div>
             <label className={`flex items-center gap-2 text-[11px] pt-1 ${keepVectors
               ? 'cursor-pointer'

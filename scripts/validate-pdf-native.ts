@@ -1,6 +1,7 @@
 import {
   pdfEditableText, pdfEditableVectors, pdfEditableTextWidgets,
-  pdfEditableButtonWidgets, pdfEditableChoiceWidgets, type PdfOps,
+  pdfEditableButtonWidgets, pdfEditableChoiceWidgets,
+  pdfEditableLinkAnnotations, safePdfLinkUrl, type PdfOps,
 } from '../src/editor/formats/pdf-native'
 
 function check(ok: unknown, message: string) {
@@ -225,6 +226,35 @@ check(choiceFields[2].text?.content === ' ' &&
   Array.isArray(choiceFields[2].metadata?.sourceFieldValue) &&
   (choiceFields[2].metadata?.sourceFieldValue as string[]).length === 0,
   'empty choice widget keeps a blank editable placeholder')
+
+const linkLayers = pdfEditableLinkAnnotations([
+  { subtype: 'Link', url: 'https://example.com/docs', id: 'link-1',
+    rect: [10, 10, 110, 40] },
+  { subtype: 'Link', unsafeUrl: 'mailto:studio@example.com', id: 'link-2',
+    rect: [10, 50, 110, 60] },
+  { subtype: 'Link', url: 'javascript:alert(1)', id: 'link-3',
+    rect: [10, 70, 110, 80] },
+  { subtype: 'Link', url: 'https://hidden.example.com', hidden: true,
+    rect: [10, 90, 110, 100] },
+  { subtype: 'Widget', fieldType: 'Tx', fieldName: 'Not a link',
+    rect: [10, 110, 110, 120] },
+], [1, 0, 0, -1, 0, 240], 400, 240, 6)
+check(linkLayers.length === 2, 'safe external links recover; script and hidden links do not')
+check(linkLayers[0].kind === 'shape' && linkLayers[0].visible === true &&
+  linkLayers[0].shape?.fillOpacity === 0 && linkLayers[0].shape?.strokeOpacity === 0,
+  'link layers are transparent so the page appearance is unchanged')
+check(linkLayers[0].metadata?.editableObject === 'link' &&
+  linkLayers[0].metadata?.sourceUrl === 'https://example.com/docs',
+  'link URL and source identity survive recovery')
+const linkRect = linkLayers[0].metadata?.sourceWidgetRect as number[]
+check(linkRect.length === 4 && linkRect[2] === 100 && linkRect[3] === 30,
+  'link rectangle is retained in document space')
+check(linkLayers[1].metadata?.sourceUrl === 'mailto:studio@example.com',
+  'mailto links are retained')
+check(safePdfLinkUrl('file:///etc/passwd') === null &&
+  safePdfLinkUrl('data:text/html,hi') === null &&
+  safePdfLinkUrl('https://example.com') === 'https://example.com',
+  'only ordinary web and contact URI schemes are re-emitted')
 
 const realPdfRect = pdfEditableVectors({
   fnArray: [59, 91, 22],
