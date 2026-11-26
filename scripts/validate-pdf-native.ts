@@ -1,7 +1,8 @@
 import {
   pdfEditableText, pdfEditableVectors, pdfEditableTextWidgets,
   pdfEditableButtonWidgets, pdfEditableChoiceWidgets,
-  pdfEditableLinkAnnotations, safePdfLinkUrl, type PdfOps,
+  pdfEditableLinkAnnotations, pdfEditableMarkupAnnotations,
+  safePdfLinkUrl, type PdfOps,
 } from '../src/editor/formats/pdf-native'
 
 function check(ok: unknown, message: string) {
@@ -255,6 +256,35 @@ check(safePdfLinkUrl('file:///etc/passwd') === null &&
   safePdfLinkUrl('data:text/html,hi') === null &&
   safePdfLinkUrl('https://example.com') === 'https://example.com',
   'only ordinary web and contact URI schemes are re-emitted')
+
+const highlightQuad = [10, 10, 110, 10, 10, 30, 110, 30]
+const markupLayers = pdfEditableMarkupAnnotations([
+  { subtype: 'Highlight', quadPoints: highlightQuad, color: [255, 255, 0],
+    opacity: 0.5, contents: 'Important', title: 'Reviewer', id: 'hl-1',
+    rect: [10, 10, 110, 30] },
+  { subtype: 'Underline', quadPoints: highlightQuad, color: [0, 0, 255],
+    id: 'ul-1', rect: [10, 10, 110, 30] },
+  { subtype: 'StrikeOut', quadPoints: highlightQuad, hidden: true,
+    id: 'so-1', rect: [10, 10, 110, 30] },
+  { subtype: 'Squiggly', quadPoints: [10, 40, 110, 40, 10], id: 'sq-1',
+    rect: [10, 40, 110, 60] },
+], [1, 0, 0, -1, 0, 240], 400, 240, 7)
+check(markupLayers.length === 2,
+  'visible text-markup annotations recover; hidden and malformed quads do not')
+check(markupLayers[0].kind === 'shape' && markupLayers[0].shape?.fill === '#ffff00' &&
+  markupLayers[0].shape?.fillOpacity === 50 &&
+  markupLayers[0].blendMode === 'multiply',
+  'highlights keep their color, opacity and multiply blend')
+check(markupLayers[0].shape?.x === 10 && markupLayers[0].shape?.y === 210 &&
+  markupLayers[0].shape?.w === 100 && markupLayers[0].shape?.h === 20,
+  'highlight quad becomes a document-space rectangle')
+check(markupLayers[0].metadata?.sourceContents === 'Important' &&
+  markupLayers[0].metadata?.sourceTitle === 'Reviewer' &&
+  markupLayers[0].metadata?.sourceAnnotationSubtype === 'Highlight',
+  'annotation comment and author survive recovery')
+check(Math.abs((markupLayers[1].shape?.h ?? 0) - 2.4) < 0.001 &&
+  Math.abs((markupLayers[1].shape?.y ?? 0) - 227.6) < 0.001,
+  'underline becomes a thin strip at the bottom of its quad')
 
 const realPdfRect = pdfEditableVectors({
   fnArray: [59, 91, 22],

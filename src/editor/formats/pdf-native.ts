@@ -354,6 +354,12 @@ export interface PdfTextWidget {
   backgroundColor?: ArrayLike<number> | null
   borderColor?: ArrayLike<number> | null
   borderStyle?: { width?: number }
+  /** Text-markup annotations expose their quads, color and comment. */
+  quadPoints?: number[]
+  color?: ArrayLike<number> | null
+  opacity?: number
+  contents?: string
+  title?: string
   /** PDF.js resolves URI actions to `url`; `unsafeUrl` retains the source. */
   url?: string
   unsafeUrl?: string
@@ -533,6 +539,101 @@ export function pdfEditableLinkAnnotations(
         sourceUrl: url, approximateAppearance: true,
       },
     })
+  }
+  return layers
+}
+
+/** Annotation colors are byte components; turn them into a CSS hex color. */
+function pdfAnnotationColor(value: unknown): string | null {
+  if (!value || typeof value !== 'object' || !('length' in value)) return null
+  const raw = Array.from(value as ArrayLike<number>).slice(0, 3)
+  if (raw.length < 3 || !raw.every(component =>
+    typeof component === 'number' && Number.isFinite(component))) return null
+  return '#' + raw
+    .map(component => Math.max(0, Math.min(255, Math.round(component))))
+    .map(component => component.toString(16).padStart(2, '0'))
+    .join('')
+}
+
+const PDF_MARKUP_SUBTYPES = new Set(['Highlight', 'Underline', 'StrikeOut', 'Squiggly'])
+
+/** Recover text-markup annotations as visible native shapes. PDF.js renders
+ * annotations outside the page canvas, so without this pass highlights and
+ * underlines disappear from the imported visual reference. */
+export function pdfEditableMarkupAnnotations(
+  annotations: readonly PdfTextWidget[], viewport: PdfMatrix,
+  width: number, height: number, pageNumber: number,
+): ParsedDocumentLayer[] {
+  const layers: ParsedDocumentLayer[] = []
+  for (const [index, annotation] of annotations.slice(0, 2000).entries()) {
+    if (layers.length >= 100) break
+    if (!annotation.subtype || !PDF_MARKUP_SUBTYPES.has(annotation.subtype) ||
+        annotation.hidden || annotation.noView) continue
+    const quads = annotation.quadPoints as ArrayLike<number> | undefined
+    if (!quads || typeof quads.length !== 'number' ||
+        quads.length < 8 || quads.length % 8 !== 0) continue
+    const color = pdfAnnotationColor(annotation.color) ??
+      (annotation.subtype === 'Highlight' ? '#ffff00' : '#000000')
+    const opacity = Math.max(0, Math.min(1, Number(annotation.opacity ?? 1)))
+    if (opacity <= 0) continue
+    const quadCount = Math.min(quads.length / 8, 64)
+    for (let quad = 0; quad < quadCount; quad++) {
+      const base = quad * 8
+      const points: Array<{ x: number; y: number }> = []
+      for (let corner = 0; corner < 4; corner++) {
+        const x = quads[base + corner * 2]
+        const y = quads[base + corner * 2 + 1]
+        if (!Number.isFinite(x) || !Number.isFinite(y)) {
+          points.length = 0
+          break
+        }
+        points.push(pt(viewport, x, y))
+      }
+      if (points.length !== 4) continue
+      const xs = points.map(point => point.x)
+      const ys = points.map(point => point.y)
+      const left = Math.min(...xs), top = Math.min(...ys)
+      const boxWidth = Math.max(...xs) - left
+      const boxHeight = Math.max(...ys) - top
+      if (!bounded(left, top, width, height) ||
+          !bounded(left + boxWidth, top + boxHeight, width, height) ||
+          boxWidth < 0.5 || boxHeight < 0.5 ||
+          boxWidth > 4096 || boxHeight > 4096) continue
+      let x = left, y = top, w = boxWidth, h = boxHeight
+      if (annotation.subtype !== 'Highlight') {
+        // Underline, strikeout and squiggly are thin marks rather than a filled
+        // text box. Approximate them with a crisp strip on the correct edge.
+        const thickness = Math.max(1, Math.min(4, boxHeight * 0.12))
+        w = boxWidth
+        h = thickness
+        y = annotation.subtype === 'Underline' || annotation.subtype === 'Squiggly'
+          ? top + boxHeight - thickness
+          : top + (boxHeight - thickness) / 2
+      }
+      layers.push({
+        kind: 'shape',
+        name: `PDF P${pageNumber} · ${annotation.subtype}: ${(annotation.contents || 'Markup').slice(0, 50)}`,
+        visible: true,
+        blendMode: annotation.subtype === 'Highlight' ? 'multiply' : 'normal',
+        shape: {
+          shape: 'rect', x, y, w, h, radius: 0, sides: 5, starInset: 50,
+          fill: color, fillOpacity: Math.round(opacity * 100),
+          stroke: null, strokeWidth: 0, strokeOpacity: 0,
+        },
+        metadata: {
+          sourceFormat: 'pdf', pageNumber, editableObject: 'annotationMarkup',
+          sourceObjectKey: `pdf:p${pageNumber}:annot:${index}:${quad}`,
+          sourceAnnotationSubtype: annotation.subtype,
+          sourceWidgetRect: [x, y, w, h],
+          sourceAnnotationRect: [left, top, boxWidth, boxHeight],
+          sourceColor: color, sourceOpacity: opacity,
+          sourceContents: annotation.contents ?? '',
+          sourceTitle: annotation.title ?? '',
+          approximateAppearance: true,
+        },
+      })
+      if (layers.length >= 100) break
+    }
   }
   return layers
 }

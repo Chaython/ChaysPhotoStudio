@@ -9,7 +9,9 @@ import {
   documentToVectorPdf, isStructuredTextLayer, pdfBlendModeFor, shapePathData,
   type PdfFontLoader, type VectorPdfOptions,
 } from '../src/editor/formats/pdf-export'
-import { pdfEditableChoiceWidgets, pdfEditableLinkAnnotations } from '../src/editor/formats/pdf-native'
+import {
+  pdfEditableChoiceWidgets, pdfEditableLinkAnnotations, pdfEditableMarkupAnnotations,
+} from '../src/editor/formats/pdf-native'
 import type { BlendIfSettings, Layer, PsDocument, ShapeSpec, TextSpec } from '../src/editor/types'
 
 // Real 1x1 payloads: pdf-lib validates the JPEG SOI/EOI and PNG signature.
@@ -974,6 +976,26 @@ assert.equal(flattenedLinkResult.linkAnnotations, 1)
 const flattenedLinkAnnots = (await loadPdf(flattenedLinkResult.blob)).getPage(0).node.Annots()
 assert.ok(flattenedLinkAnnots && flattenedLinkAnnots.size() === 1,
   'flattened page retains its clickable link')
+
+// Recovered highlights remain native vector paint with their multiply blend.
+const recoveredMarkup = pdfEditableMarkupAnnotations([{
+  subtype: 'Highlight', color: [255, 255, 0], opacity: 0.5,
+  quadPoints: [20, 30, 120, 30, 20, 50, 120, 50],
+  contents: 'Review', rect: [20, 30, 120, 50],
+}], [1, 0, 0, -1, 0, 100], 200, 100, 1)[0]
+const markupResult = await documentToVectorPdf(makeDoc([
+  makeLayer({
+    kind: 'shape', name: recoveredMarkup.name,
+    shape: makeShape(recoveredMarkup.shape ?? {}),
+    blendMode: recoveredMarkup.blendMode as Layer['blendMode'],
+    pdfSource: recoveredMarkup.metadata,
+  }),
+]), options())
+assert.equal(markupResult.flattened, false)
+assert.equal(markupResult.vectorLayers, 1)
+assert.equal(markupResult.rasterLayers, 0)
+const markupContent = contentStream((await loadPdf(markupResult.blob)).getPage(0))
+assert.match(markupContent, /\bf\b/, 'highlight is written as a filled path')
 
 // Decorated or translucent text is not editable; it stays static real text.
 const ineligibleFieldResult = await documentToVectorPdf(makeDoc([
