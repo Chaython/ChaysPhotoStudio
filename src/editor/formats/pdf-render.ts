@@ -38,6 +38,12 @@ export async function renderPdfPages(bytes: Uint8Array, fileName: string): Promi
     pdf = await task.promise // rejects for invalid, corrupt and encrypted PDFs
     const choice = await choosePdfPages(fileName, pdf.numPages)
     const indices = selectedPdfPages(pdf.numPages, choice)
+    // Named destinations are document-scoped; resolve them once when the
+    // imported document represents a single page that structured export can
+    // target. Multi-page imports keep their links in the original PDF.
+    const namedDestinations = indices.length === 1
+      ? await pdf.getDestinations().catch(() => undefined)
+      : undefined
     const layers: ParsedDocumentLayer[] = []
     let width = 1, height = 1, pixels = 0
     let firstScale = 2
@@ -92,7 +98,16 @@ export async function renderPdfPages(bytes: Uint8Array, fileName: string): Promi
             ...pdfEditableChoiceWidgets(widgets, matrix, canvas.width, canvas.height, index + 1),
             ...pdfEditableButtonWidgets(widgets, matrix, canvas.width, canvas.height, index + 1),
             ...pdfEditablePushButtonWidgets(widgets, matrix, canvas.width, canvas.height, index + 1),
-            ...pdfEditableLinkAnnotations(widgets, matrix, canvas.width, canvas.height, index + 1),
+            ...pdfEditableLinkAnnotations(widgets, matrix, canvas.width, canvas.height, index + 1,
+              indices.length === 1 ? {
+                pageRef: page.ref, pageIndex: index,
+                // The viewport transform multiplies the requested scale by
+                // /UserUnit, and destination coordinates are relative to the
+                // view box origin, so carry both into recovery.
+                pageScale: size.scale * page.userUnit,
+                pageOriginX: page.view[0], pageOriginY: page.view[1],
+                pageRotation: page.rotate, namedDestinations,
+              } : undefined),
             ...pdfEditableMarkupAnnotations(widgets, matrix, canvas.width, canvas.height, index + 1),
             ...pdfEditableNoteAnnotations(widgets, matrix, canvas.width, canvas.height, index + 1),
             ...pdfEditableFreeTextAnnotations(widgets, matrix, canvas.width, canvas.height, index + 1),
@@ -144,7 +159,7 @@ export async function renderPdfPages(bytes: Uint8Array, fileName: string): Promi
       warnings: [
         `Recovered ${recoveredText} editable text runs/fields/links/annotations and ${recoveredVectors} editable vector paths. Hidden native layers can be revealed in Layers; hide the PDF visual reference to replace its contents.`,
         'Original PDF page renderings remain the authoritative visible reference. Native text uses substitute fonts where necessary; complex PDF effects, clipping, images and shapes may remain raster-only.',
-        'The original PDF bytes are retained in memory for PDF Page Manager; page reorder, rotation, deletion, extraction and merging preserve untouched PDF text, vectors, images and annotation appearances, and re-register copied AcroForm fields. External links are recovered as transparent Link layers and written back as clickable annotations on structured export; highlights, underlines, strikeouts, notes, free text, ink, geometric annotations and push-button placeholders are recovered as native layers.',
+        'The original PDF bytes are retained in memory for PDF Page Manager; page reorder, rotation, deletion, extraction and merging preserve untouched PDF text, vectors, images and annotation appearances, and re-register copied AcroForm fields. External links and same-page internal links are recovered as transparent Link layers and written back as clickable annotations on structured export; cross-page destinations remain in the original PDF for Page Manager. Highlights, underlines, strikeouts, notes, free text, ink, geometric annotations and push-button placeholders are recovered as native layers.',
         ...(truncatedObjects ? ['Editable PDF extraction exceeded the 512-object document limit. Remaining content stays in the original page reference.'] : []),
         ...(pdf.numPages > 1 ? [`Imported ${indices.length} of ${pdf.numPages} PDF pages. Only the first visual reference is initially visible.`] : []),
         ...(firstScale < 2 ? ['Page raster size was reduced to fit the safe import memory limit.'] : []),

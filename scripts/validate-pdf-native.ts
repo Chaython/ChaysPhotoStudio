@@ -266,6 +266,52 @@ check(safePdfLinkUrl('file:///etc/passwd') === null &&
   safePdfLinkUrl('https://example.com') === 'https://example.com',
   'only ordinary web and contact URI schemes are re-emitted')
 
+const samePageDest = [{ num: 4, gen: 0 }, { name: 'XYZ' }, 20, 80, 1.25]
+const internalLinkLayers = pdfEditableLinkAnnotations([
+  { subtype: 'Link', dest: samePageDest, rect: [10, 10, 110, 40], id: 'int-1' },
+  { subtype: 'Link', dest: [{ num: 5, gen: 0 }, { name: 'Fit' }],
+    rect: [10, 50, 110, 80], id: 'int-2' },
+  { subtype: 'Link', dest: 'intro', rect: [10, 90, 110, 120], id: 'int-3' },
+  { subtype: 'Link', dest: 'missing', rect: [10, 130, 110, 160], id: 'int-4' },
+  { subtype: 'Link', dest: [0, { name: 'Fit' }], rect: [10, 170, 110, 200], id: 'int-5' },
+  { subtype: 'Link', dest: [{ num: 4, gen: 0 }, { name: 'Bogus' }],
+    rect: [10, 210, 110, 230], id: 'int-6' },
+  { subtype: 'Link', dest: [{ num: 4, gen: 0 }, { name: 'FitR' }, 10, 20, 110, 120],
+    rect: [210, 10, 310, 40], id: 'int-7' },
+], [1, 0, 0, -1, 0, 240], 400, 240, 6, {
+  pageRef: { num: 4, gen: 0 }, pageIndex: 0,
+  pageScale: 2, pageOriginX: 10, pageOriginY: 20, pageRotation: 0,
+  namedDestinations: new Map([['intro', samePageDest]]),
+})
+check(internalLinkLayers.length === 4,
+  'same-page explicit, named and page-index destinations recover; cross-page and invalid do not')
+const explicitDest = internalLinkLayers[0].metadata?.sourceDest as
+  { type: string; args: Array<number | null> }
+check(explicitDest.type === 'XYZ' && explicitDest.args[0] === 20 &&
+  explicitDest.args[1] === 80 && explicitDest.args[2] === 1.25,
+  'explicit internal destination view survives recovery')
+check(internalLinkLayers[0].metadata?.sourcePageScale === 2 &&
+  internalLinkLayers[0].metadata?.sourcePageOriginX === 10 &&
+  internalLinkLayers[0].metadata?.sourcePageOriginY === 20,
+  'source raster scale and view-box origin are retained for destination scaling')
+const namedDest = internalLinkLayers[1].metadata?.sourceDest as { type: string }
+check(namedDest.type === 'XYZ', 'named destinations resolve through the catalog')
+const indexedDest = internalLinkLayers[2].metadata?.sourceDest as { type: string }
+check(indexedDest.type === 'Fit', 'page-index destinations resolve against the current page')
+const rectDest = internalLinkLayers[3].metadata?.sourceDest as
+  { type: string; args: Array<number | null> }
+check(rectDest.type === 'FitR' && rectDest.args.join(',') === '10,20,110,120',
+  'rectangle destinations keep all four view coordinates')
+const rotatedLinkLayers = pdfEditableLinkAnnotations([
+  { subtype: 'Link', dest: samePageDest, rect: [10, 10, 110, 40], id: 'int-rotated' },
+], [1, 0, 0, -1, 0, 240], 400, 240, 6, {
+  pageRef: { num: 4, gen: 0 }, pageIndex: 0,
+  pageScale: 2, pageRotation: 90,
+  namedDestinations: new Map([['intro', samePageDest]]),
+})
+check(rotatedLinkLayers.length === 0,
+  'rotated pages keep internal destinations in the original PDF reference')
+
 const highlightQuad = [10, 10, 110, 10, 10, 30, 110, 30]
 const markupLayers = pdfEditableMarkupAnnotations([
   { subtype: 'Highlight', quadPoints: highlightQuad, color: [255, 255, 0],

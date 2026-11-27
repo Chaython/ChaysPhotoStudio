@@ -154,6 +154,7 @@ async function pdfjsAnnotations(blob: Blob): Promise<Array<{
   multiSelect?: boolean
   options?: Array<{ exportValue?: string; displayValue?: string }>
   url?: string
+  dest?: unknown
   rect?: number[]
 }>> {
   const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs')
@@ -944,6 +945,80 @@ assert.equal(linkAnnotations[0].subtype, 'Link')
 assert.equal(linkAnnotations[0].url, 'https://example.com/docs')
 assert.deepEqual(linkAnnotations[0].rect?.map(value => Math.round(value * 100) / 100),
   [14.4, 21.6, 86.4, 36])
+
+// Same-page internal links become GoTo destinations on the exported page.
+const recoveredInternalLink = pdfEditableLinkAnnotations([{
+  subtype: 'Link', id: 'internal',
+  dest: [{ num: 7, gen: 0 }, { name: 'XYZ' }, 30, 60, 1.25],
+  rect: [20, 30, 120, 50],
+}], [1, 0, 0, -1, 0, 100], 200, 100, 1, {
+  pageRef: { num: 7, gen: 0 }, pageIndex: 0,
+  pageScale: 2, pageOriginX: 10, pageOriginY: 20, pageRotation: 0,
+})[0]
+const internalResult = await documentToVectorPdf(makeDoc([
+  makeLayer({
+    kind: 'shape', name: recoveredInternalLink.name,
+    shape: makeShape(recoveredInternalLink.shape ?? {}),
+    visible: true, pdfSource: recoveredInternalLink.metadata,
+  }),
+]), options())
+assert.equal(internalResult.flattened, false)
+assert.equal(internalResult.linkAnnotations, 1)
+const internalDoc = await loadPdf(internalResult.blob)
+const internalPage = internalDoc.getPage(0)
+const internalAnnots = internalPage.node.Annots()
+assert.ok(internalAnnots && internalAnnots.size() === 1,
+  'internal link annotation is attached to the page')
+const internalAnnot = internalDoc.context.lookup(internalAnnots.get(0), PDFDict)
+assert.ok(internalAnnot, 'internal link annotation dictionary is present')
+assert.equal(internalAnnot.get(PDFName.of('A')), undefined,
+  'internal links use Dest instead of a URI action')
+const internalDest = internalAnnot.lookup(PDFName.of('Dest'), PDFArray)
+assert.ok(internalDest, 'internal link destination array is present')
+const internalDestValues = internalDest.asArray()
+assert.ok(internalDestValues[0] instanceof PDFRef,
+  'destination targets a page reference')
+assert.equal(internalDestValues[0].toString(), internalPage.ref.toString(),
+  'destination targets the exported page')
+assert.equal(internalDestValues[1].toString(), '/XYZ')
+assert.deepEqual(internalDestValues.slice(2).map(value =>
+  Math.round(Number(value.toString()) * 100) / 100), [28.8, 57.6, 1.25],
+  'destination coordinates scale relative to the source view box')
+const internalAnnotations = await pdfjsAnnotations(internalResult.blob)
+assert.equal(internalAnnotations.length, 1)
+assert.deepEqual((internalAnnotations[0].dest as Array<{ name?: string } | number>)
+  .map(value => typeof value === 'number' ? Math.round(value * 100) / 100 : value),
+[{ num: internalPage.ref.objectNumber, gen: internalPage.ref.generationNumber },
+  { name: 'XYZ' }, 28.8, 57.6, 1.25])
+
+// Rectangle destinations keep all four view coordinates, rebased on the origin.
+const recoveredRectLink = pdfEditableLinkAnnotations([{
+  subtype: 'Link', id: 'internal-rect',
+  dest: [{ num: 8, gen: 0 }, { name: 'FitR' }, 10, 20, 110, 120],
+  rect: [20, 30, 120, 50],
+}], [1, 0, 0, -1, 0, 100], 200, 100, 1, {
+  pageRef: { num: 8, gen: 0 }, pageIndex: 0,
+  pageScale: 2, pageOriginX: 10, pageOriginY: 20, pageRotation: 0,
+})[0]
+const rectResult = await documentToVectorPdf(makeDoc([
+  makeLayer({
+    kind: 'shape', name: recoveredRectLink.name,
+    shape: makeShape(recoveredRectLink.shape ?? {}),
+    visible: true, pdfSource: recoveredRectLink.metadata,
+  }),
+]), options())
+assert.equal(rectResult.linkAnnotations, 1)
+const rectDoc = await loadPdf(rectResult.blob)
+const rectAnnots = rectDoc.getPage(0).node.Annots()
+assert.ok(rectAnnots && rectAnnots.size() === 1)
+const rectAnnot = rectDoc.context.lookup(rectAnnots.get(0), PDFDict)
+const rectDest = rectAnnot?.lookup(PDFName.of('Dest'), PDFArray)
+assert.ok(rectDest, 'rectangle destination array is present')
+const rectDestValues = rectDest.asArray()
+assert.equal(rectDestValues[1].toString(), '/FitR')
+assert.deepEqual(rectDestValues.slice(2).map(value =>
+  Math.round(Number(value.toString()) * 100) / 100), [0, 0, 144, 144],
+  'rectangle destination is rebased and scaled')
 
 // Hidden links are omitted; unsafe schemes are never re-emitted.
 const hiddenLinkResult = await documentToVectorPdf(makeDoc([

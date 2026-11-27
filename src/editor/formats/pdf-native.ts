@@ -530,12 +530,99 @@ export function safePdfLinkUrl(value: unknown): string | null {
   return url
 }
 
-/** Recover external link annotations and URI push-button actions as transparent
- * layers. The rectangle is retained so structured export can write the same
- * clickable URI annotation. */
+export interface PdfLinkRecoveryOptions {
+  /** PDF.js page reference, used to recognize same-page destinations. */
+  pageRef?: { num: number; gen: number } | null
+  /** Zero-based page index, used when a destination stores a page number. */
+  pageIndex?: number
+  /** Raster scale used to import the source page, in pixels per default
+   * user-space unit. This includes the page's `/UserUnit`. */
+  pageScale?: number
+  /** Lower-left corner of the imported view box in default user space. */
+  pageOriginX?: number
+  pageOriginY?: number
+  /** Rotated pages cannot be mapped to the exported raster orientation safely. */
+  pageRotation?: number
+  /** Named destinations resolved through the document catalog. */
+  namedDestinations?: ReadonlyMap<string, readonly unknown[] | null>
+}
+
+const PDF_LINK_DEST_ARGS: Record<string, readonly [number, number]> = {
+  XYZ: [2, 3], Fit: [0, 0], FitH: [1, 1], FitV: [1, 1],
+  FitR: [4, 4], FitB: [0, 0], FitBH: [1, 1], FitBV: [1, 1],
+}
+
+function pdfDestType(value: unknown): string | null {
+  if (typeof value === 'string') return value
+  if (!value || typeof value !== 'object' || !('name' in value)) return null
+  const name = (value as { name?: unknown }).name
+  return typeof name === 'string' ? name : null
+}
+
+function pdfDestArgs(
+  dest: readonly unknown[], type: string,
+): Array<number | null> | null {
+  const range = PDF_LINK_DEST_ARGS[type]
+  if (!range) return null
+  const raw = dest.slice(2)
+  if (raw.length < range[0] || raw.length > range[1]) return null
+  const args: Array<number | null> = []
+  for (const value of raw) {
+    if (value === null) { args.push(null); continue }
+    if (typeof value !== 'number' || !Number.isFinite(value)) return null
+    args.push(value)
+  }
+  return args
+}
+
+function pdfDestPageMatches(
+  dest: readonly unknown[],
+  pageRef: PdfLinkRecoveryOptions['pageRef'],
+  pageIndex: number | undefined,
+): boolean {
+  const page = dest[0]
+  if (typeof page === 'number') return pageIndex !== undefined && page === pageIndex
+  if (!page || typeof page !== 'object' || !pageRef) return false
+  const ref = page as { num?: unknown; gen?: unknown }
+  return ref.num === pageRef.num && ref.gen === pageRef.gen
+}
+
+/** A destination is safe to re-emit only when it targets this exported page.
+ * Cross-page destinations stay with the original PDF through Page Manager. */
+function pdfInternalLinkDest(
+  value: unknown, options: PdfLinkRecoveryOptions | undefined,
+): {
+  type: string
+  args: Array<number | null>
+  scale: number
+  originX: number
+  originY: number
+} | null {
+  if (!options || (options.pageRotation ?? 0) !== 0) return null
+  const scale = Number(options.pageScale)
+  const originX = Number(options.pageOriginX ?? 0)
+  const originY = Number(options.pageOriginY ?? 0)
+  if (!(scale > 0 && Number.isFinite(scale)) ||
+      !Number.isFinite(originX) || !Number.isFinite(originY)) return null
+  const resolved = typeof value === 'string'
+    ? options.namedDestinations?.get(value)
+    : value
+  if (!Array.isArray(resolved) || resolved.length < 2) return null
+  if (!pdfDestPageMatches(resolved, options.pageRef, options.pageIndex)) return null
+  const type = pdfDestType(resolved[1])
+  if (!type) return null
+  const args = pdfDestArgs(resolved, type)
+  if (!args) return null
+  return { type, args, scale, originX, originY }
+}
+
+/** Recover external link annotations, URI push-button actions and same-page
+ * internal links as transparent layers. The rectangle is retained so structured
+ * export can write the same clickable annotation. */
 export function pdfEditableLinkAnnotations(
   annotations: readonly PdfTextWidget[], viewport: PdfMatrix,
   width: number, height: number, pageNumber: number,
+  options?: PdfLinkRecoveryOptions,
 ): ParsedDocumentLayer[] {
   const layers: ParsedDocumentLayer[] = []
   for (const [index, annotation] of annotations.slice(0, 2000).entries()) {
@@ -545,14 +632,18 @@ export function pdfEditableLinkAnnotations(
       annotation.fieldType === 'Btn' && annotation.pushButton === true
     if (annotation.subtype !== 'Link' && !pushButtonLink) continue
     const url = safePdfLinkUrl(annotation.url ?? annotation.unsafeUrl)
-    if (!url) continue
+    const dest = url ? null : pdfInternalLinkDest(annotation.dest, options)
+    if (!url && !dest) continue
     const rect = widgetRect(annotation, viewport)
     if (!rect || !bounded(rect.x, rect.y, width, height) ||
         !bounded(rect.x + rect.w, rect.y + rect.h, width, height) ||
         rect.w > 2048 || rect.h > 2048) continue
+    const label = url
+      ? url.replace(/^[a-z][a-z0-9+.-]*:\/\//i, '')
+      : `${dest!.type} destination`
     layers.push({
       kind: 'shape',
-      name: `PDF P${pageNumber} · Link: ${url.replace(/^[a-z][a-z0-9+.-]*:\/\//i, '').slice(0, 60)}`,
+      name: `PDF P${pageNumber} · Link: ${label.slice(0, 60)}`,
       visible: true,
       shape: {
         shape: 'rect', x: rect.x, y: rect.y, w: rect.w, h: rect.h,
@@ -565,7 +656,13 @@ export function pdfEditableLinkAnnotations(
         sourceObjectKey: `pdf:p${pageNumber}:link:${index}`,
         sourceWidgetIndex: index, sourceWidgetId: annotation.id ?? '',
         sourceWidgetRect: [rect.x, rect.y, rect.w, rect.h],
-        sourceUrl: url, approximateAppearance: true,
+        ...(url ? { sourceUrl: url } : {
+          sourceDest: { type: dest!.type, args: dest!.args },
+          sourcePageScale: dest!.scale,
+          sourcePageOriginX: dest!.originX,
+          sourcePageOriginY: dest!.originY,
+        }),
+        approximateAppearance: true,
       },
     })
   }

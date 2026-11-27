@@ -563,15 +563,52 @@ function pdfChoiceFieldSource(layer: Layer): PdfChoiceSource | null {
   }
 }
 
+interface PdfInternalLinkDest {
+  type: string
+  args: Array<number | null>
+  scale: number
+  originX: number
+  originY: number
+}
+
 interface PdfLinkSource {
-  url: string
+  url?: string
+  dest?: PdfInternalLinkDest
   bounds: TextFieldBounds
+}
+
+const PDF_INTERNAL_LINK_DEST_ARGS: Record<string, readonly [number, number]> = {
+  XYZ: [2, 3], Fit: [0, 0], FitH: [1, 1], FitV: [1, 1],
+  FitR: [4, 4], FitB: [0, 0], FitBH: [1, 1], FitBV: [1, 1],
+}
+
+function pdfInternalLinkDest(source: Record<string, unknown>): PdfInternalLinkDest | null {
+  const raw = source.sourceDest
+  if (!raw || typeof raw !== 'object') return null
+  const { type, args } = raw as { type?: unknown; args?: unknown }
+  if (typeof type !== 'string') return null
+  const range = PDF_INTERNAL_LINK_DEST_ARGS[type]
+  if (!range || !Array.isArray(args) ||
+      args.length < range[0] || args.length > range[1]) return null
+  const values: Array<number | null> = []
+  for (const value of args) {
+    if (value === null) { values.push(null); continue }
+    if (typeof value !== 'number' || !Number.isFinite(value)) return null
+    values.push(value)
+  }
+  const scale = Number(source.sourcePageScale)
+  const originX = Number(source.sourcePageOriginX ?? 0)
+  const originY = Number(source.sourcePageOriginY ?? 0)
+  if (!(scale > 0 && Number.isFinite(scale)) ||
+      !Number.isFinite(originX) || !Number.isFinite(originY)) return null
+  return { type, args: values, scale, originX, originY }
 }
 
 /**
  * Recovered link layers are transparent shapes that carry the source rectangle
- * and URI in `layer.pdfSource`. They are written as annotations instead of page
- * content, so they stay clickable without changing the visual page.
+ * and either a URI or a same-page destination in `layer.pdfSource`. They are
+ * written as annotations instead of page content, so they stay clickable
+ * without changing the visual page.
  */
 function pdfLinkSource(layer: Layer): PdfLinkSource | null {
   const source = layer.pdfSource
@@ -579,7 +616,8 @@ function pdfLinkSource(layer: Layer): PdfLinkSource | null {
     return null
   }
   const url = safePdfLinkUrl(source.sourceUrl)
-  if (!url) return null
+  const dest = url ? null : pdfInternalLinkDest(source)
+  if (!url && !dest) return null
   let bounds: TextFieldBounds | undefined
   const rawRect = source.sourceWidgetRect
   if (Array.isArray(rawRect) && rawRect.length === 4 &&
@@ -593,17 +631,43 @@ function pdfLinkSource(layer: Layer): PdfLinkSource | null {
       bounds = { x: shape.x, top: shape.y, width: shape.w, height: shape.h }
     }
   }
-  return bounds ? { url, bounds } : null
+  return bounds ? { ...(url ? { url } : { dest: dest! }), bounds } : null
 }
 
-/** Write a clickable URI annotation in page space. */
+function scaledInternalLinkArgs(
+  dest: PdfInternalLinkDest, pointsPerPixel: number,
+): Array<number | null> {
+  const factor = dest.scale * pointsPerPixel
+  const scale = (value: number | null | undefined, origin: number) =>
+    value === null || value === undefined ? null : (value - origin) * factor
+  switch (dest.type) {
+    case 'XYZ': {
+      const args = [scale(dest.args[0], dest.originX), scale(dest.args[1], dest.originY)]
+      if (dest.args.length > 2) args.push(dest.args[2] ?? null)
+      return args
+    }
+    case 'FitH':
+    case 'FitBH':
+      return [scale(dest.args[0], dest.originY)]
+    case 'FitV':
+    case 'FitBV':
+      return [scale(dest.args[0], dest.originX)]
+    case 'FitR':
+      return [scale(dest.args[0], dest.originX), scale(dest.args[1], dest.originY),
+        scale(dest.args[2], dest.originX), scale(dest.args[3], dest.originY)]
+    default:
+      return []
+  }
+}
+
+/** Write a clickable URI or same-page GoTo annotation in page space. */
 function addLinkAnnotation(
   page: PDFPage,
   link: PdfLinkSource,
   pageHeight: number,
   pointsPerPixel: number,
 ): boolean {
-  const { bounds, url } = link
+  const { bounds, url, dest } = link
   const x1 = bounds.x * pointsPerPixel
   const y1 = pageHeight - (bounds.top + bounds.height) * pointsPerPixel
   const x2 = (bounds.x + bounds.width) * pointsPerPixel
@@ -616,7 +680,15 @@ function addLinkAnnotation(
     Border: [0, 0, 0],
     // Print flag keeps links usable when the PDF is printed to paper.
     F: 4,
-    A: { S: 'URI', URI: PDFString.of(url) },
+    ...(url
+      ? { A: { S: 'URI', URI: PDFString.of(url) } }
+      : {
+          Dest: [
+            page.ref,
+            PDFName.of(dest!.type),
+            ...scaledInternalLinkArgs(dest!, pointsPerPixel),
+          ],
+        }),
   })
   page.node.addAnnot(page.doc.context.register(annotation))
   return true
