@@ -4,8 +4,10 @@ import {
   pdfEditableLinkAnnotations, pdfEditableMarkupAnnotations,
   pdfEditableNoteAnnotations, pdfEditableFreeTextAnnotations,
   pdfEditableDrawingAnnotations, pdfEditablePushButtonWidgets,
-  pdfEditableSignatureWidgets, pdfEditableStampAnnotations, safePdfLinkUrl, type PdfOps,
+  pdfEditableSignatureWidgets, pdfEditableStampAnnotations,
+  pdfEditableImages, safePdfLinkUrl, type PdfOps,
 } from '../src/editor/formats/pdf-native'
+import { pdfImagePixels, pdfImagePixelSize } from '../src/editor/formats/pdf-image-data'
 
 function check(ok: unknown, message: string) {
   if (!ok) throw new Error('PDF native editable-object validation: ' + message)
@@ -37,6 +39,10 @@ const ops: PdfOps = {
   setFillGray: 57, setStrokeGray: 56, setFillCMYKColor: 61,
   setStrokeCMYKColor: 60, constructPath: 91, clip: 29, eoClip: 30,
   setGState: 9, beginGroup: 76, endGroup: 77,
+  paintImageXObject: 85, paintInlineImageXObject: 86,
+  paintImageXObjectRepeat: 88, paintInlineImageXObjectGroup: 87,
+  paintFormXObjectBegin: 74, paintFormXObjectEnd: 75,
+  beginAnnotation: 80, endAnnotation: 81,
 }
 const rect = new Float32Array([
   0, 0, 0, 1, 200, 0, 1, 200, 120, 1, 0, 120, 4,
@@ -54,6 +60,146 @@ check(vector[0].visible === false, 'original raster remains visual authority')
 check(vector[0].metadata?.sourceObjectKey === 'pdf:p1:path:1', 'vector provenance key is page-scoped')
 check(vector[0].metadata?.sourceOperatorIndex === 1 && vector[0].metadata?.sourcePaintOperator === 22,
   'PDF path keeps its operator location and original paint opcode')
+
+// Image XObjects and inline images become hidden smart-object placements. The
+// pixel payload stays in PDF.js, so these tests only cover placement geometry.
+const imagePlacement = pdfEditableImages({
+  fnArray: [12, 85],
+  argsArray: [[1, 0, 0, 1, 10, 20], ['img_p1_1', 4, 3]],
+}, ops, viewport, 400, 240)
+check(imagePlacement.length === 1, 'image XObject becomes a smart-object placement')
+check(imagePlacement[0].objId === 'img_p1_1', 'image object id is retained for PDF.js pixel lookup')
+check(Math.abs(imagePlacement[0].quad[0].x - 20) < .01 &&
+  Math.abs(imagePlacement[0].quad[0].y - 198) < .01, 'image top-left maps through the viewport')
+check(Math.abs(imagePlacement[0].quad[2].x - 22) < .01 &&
+  Math.abs(imagePlacement[0].quad[2].y - 200) < .01, 'image bottom-right maps through the viewport')
+check(imagePlacement[0].fillAlpha === 1 && imagePlacement[0].approximate === false,
+  'plain image placement is exact')
+check(Math.abs(imagePlacement[0].matrix[4] - 20) < .01 &&
+  Math.abs(imagePlacement[0].matrix[5] - 200) < .01, 'image matrix is in rendered page pixels')
+
+const inlineImage = pdfEditableImages({
+  fnArray: [86],
+  argsArray: [[{ width: 4, height: 3, kind: 2, data: new Uint8Array(36) }]],
+}, ops, viewport, 400, 240)
+check(inlineImage.length === 1 && inlineImage[0].inlineImage,
+  'inline image payload is retained for direct decoding')
+
+const fadedImage = pdfEditableImages({
+  fnArray: [9, 85],
+  argsArray: [[[['ca', 0.4]]], ['img', 4, 3]],
+}, ops, viewport, 400, 240)
+check(fadedImage.length === 1 && fadedImage[0].fillAlpha === 0.4,
+  'image fill alpha is carried onto the smart-object layer')
+check(fadedImage[0].approximate === false, 'fill alpha alone does not make placement approximate')
+
+const clippedImage = pdfEditableImages({
+  fnArray: [29, 85],
+  argsArray: [[], ['img', 4, 3]],
+}, ops, viewport, 400, 240)
+check(clippedImage.length === 1 && clippedImage[0].approximate,
+  'clipped image placement is marked approximate')
+
+const formImage = pdfEditableImages({
+  fnArray: [74, 85, 75],
+  argsArray: [[[2, 0, 0, 2, 0, 0], null], ['img', 4, 3], []],
+}, ops, viewport, 400, 240)
+check(formImage.length === 1 &&
+  Math.abs(formImage[0].quad[0].x) < .01 &&
+  Math.abs(formImage[0].quad[0].y - 236) < .01,
+  'image placements inherit the form XObject matrix')
+
+const repeatedImage = pdfEditableImages({
+  fnArray: [88],
+  argsArray: [['img', 2, 2, [0, 0, 10, 10]]],
+}, ops, viewport, 400, 240)
+check(repeatedImage.length === 2 && repeatedImage[0].repeatIndex === 0 &&
+  repeatedImage[1].repeatIndex === 1, 'repeated image tiles become separate placements')
+
+const groupImage = pdfEditableImages({
+  fnArray: [87],
+  argsArray: [[{ width: 4, height: 3, kind: 2, data: new Uint8Array(36) },
+    [{ transform: [1, 0, 0, 1, 0, 0], x: 0, y: 0, w: 4, h: 3 }]]],
+}, ops, viewport, 400, 240)
+check(groupImage.length === 1 && groupImage[0].sourceRect === undefined,
+  'full-image inline groups are recovered without a crop')
+
+const croppedGroupImage = pdfEditableImages({
+  fnArray: [87],
+  argsArray: [[{ width: 4, height: 3, kind: 2, data: new Uint8Array(36) },
+    [{ transform: [1, 0, 0, 1, 0, 0], x: 1, y: 0, w: 2, h: 3 }]]],
+}, ops, viewport, 400, 240)
+check(croppedGroupImage.length === 1 &&
+  croppedGroupImage[0].sourceRect?.x === 1 &&
+  croppedGroupImage[0].sourceRect?.y === 0 &&
+  croppedGroupImage[0].sourceRect?.width === 2 &&
+  croppedGroupImage[0].sourceRect?.height === 3,
+  'packed inline image tiles carry their atlas crop rectangle')
+
+const outOfBoundsGroupImage = pdfEditableImages({
+  fnArray: [87],
+  argsArray: [[{ width: 4, height: 3, kind: 2, data: new Uint8Array(36) },
+    [{ transform: [1, 0, 0, 1, 0, 0], x: 3, y: 0, w: 2, h: 3 }]]],
+}, ops, viewport, 400, 240)
+check(outOfBoundsGroupImage.length === 0,
+  'inline image tiles outside the atlas are rejected')
+
+const fractionalGroupImage = pdfEditableImages({
+  fnArray: [87],
+  argsArray: [[{ width: 4, height: 3, kind: 2, data: new Uint8Array(36) },
+    [{ transform: [1, 0, 0, 1, 0, 0], x: 0.5, y: 0, w: 2, h: 3 }]]],
+}, ops, viewport, 400, 240)
+check(fractionalGroupImage.length === 0,
+  'malformed inline image crop rectangles are rejected')
+
+const maskImage = pdfEditableImages({
+  fnArray: [83, 84, 89],
+  argsArray: [[{ data: 'mask', width: 4, height: 3 }], [], []],
+}, ops, viewport, 400, 240)
+check(maskImage.length === 0, 'stencil image masks are not recovered as pictures')
+
+const annotationImage = pdfEditableImages({
+  fnArray: [80, 85, 81],
+  argsArray: [[], ['img', 4, 3], []],
+}, ops, viewport, 400, 240)
+check(annotationImage.length === 0,
+  'annotation appearance images stay with the dedicated annotation recovery')
+
+// PDF.js packed image payloads must decode without a DOM so smart-object
+// sources carry the same pixels PDF.js painted.
+const rgbPixels = pdfImagePixels({
+  width: 2, height: 1, kind: 2,
+  data: new Uint8Array([1, 2, 3, 4, 5, 6]),
+})
+check(rgbPixels?.rgba.length === 8 && rgbPixels.rgba[0] === 1 &&
+  rgbPixels.rgba[1] === 2 && rgbPixels.rgba[2] === 3 && rgbPixels.rgba[3] === 255,
+  'packed RGB image data expands to opaque RGBA')
+check(rgbPixels?.rgba[4] === 4 && rgbPixels?.rgba[5] === 5 && rgbPixels?.rgba[6] === 6,
+  'second RGB pixel keeps its channels')
+
+const rgbaPixels = pdfImagePixels({
+  width: 1, height: 1, kind: 3,
+  data: new Uint8ClampedArray([10, 20, 30, 40]),
+})
+check(rgbaPixels?.rgba[0] === 10 && rgbaPixels.rgba[1] === 20 &&
+  rgbaPixels.rgba[2] === 30 && rgbaPixels.rgba[3] === 40,
+  'packed RGBA image data preserves alpha')
+
+const monoPixels = pdfImagePixels({
+  width: 9, height: 2, kind: 1,
+  data: new Uint8Array([0xaa, 0x80, 0x55, 0x00]),
+})
+check(monoPixels?.rgba[0] === 255 && monoPixels.rgba[4] === 0 &&
+  monoPixels.rgba[8] === 255, '1-bit image rows decode to black and white RGBA')
+check(monoPixels?.rgba[9 * 4] === 0 && monoPixels.rgba[10 * 4] === 255,
+  '1-bit row padding is skipped correctly')
+
+check(pdfImagePixelSize({ width: 0, height: 1 }) === null,
+  'zero-width PDF.js images are rejected')
+check(pdfImagePixels({ width: 2, height: 2, kind: 2, data: new Uint8Array(3) }) === null,
+  'truncated packed RGB image data is rejected')
+check(pdfImagePixels({ width: 1, height: 1, kind: 99, data: new Uint8Array(4) }) === null,
+  'unsupported PDF.js image kinds are rejected')
 
 // Packed PDF.js RGB channels must remain byte-valued even when a channel is 1.
 const nearBlack = pdfEditableVectors({

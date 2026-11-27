@@ -14,6 +14,11 @@ export interface PdfOps {
   setFillCMYKColor: number; setStrokeCMYKColor: number
   constructPath: number; clip: number; eoClip: number; setGState: number
   beginGroup: number; endGroup: number
+  /** Image operators are optional so existing text/vector harnesses keep working. */
+  paintImageXObject?: number; paintInlineImageXObject?: number
+  paintImageXObjectRepeat?: number; paintInlineImageXObjectGroup?: number
+  paintFormXObjectBegin?: number; paintFormXObjectEnd?: number
+  beginAnnotation?: number; endAnnotation?: number
 }
 export interface PdfOperatorList {
   fnArray: ArrayLike<number>
@@ -36,6 +41,7 @@ export type PdfMatrix = readonly [number, number, number, number, number, number
 const ID: PdfMatrix = [1, 0, 0, 1, 0, 0]
 const MAX_TEXT = 120
 const MAX_VECTOR = 120
+const MAX_IMAGE = 80
 const MAX_ITEMS = 12000
 const MAX_OPS = 140000
 const MAX_PATH_NUMBERS = 3200
@@ -324,6 +330,231 @@ export function pdfEditableVectors(
         sourceObjectKey: `pdf:p${pageNumber}:path:${i}`,
         sourceTransform: [...state.matrix], approximateAppearance: true },
     })
+  }
+  return result
+}
+
+
+export interface PdfImagePoint {
+  x: number
+  y: number
+}
+
+/** Pixel rectangle inside a decoded PDF.js image atlas. */
+export interface PdfImageSourceRect {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+/** One placement of a PDF image XObject or inline image. */
+export interface PdfImagePlacement {
+  /** PDF.js image object name for XObject images. */
+  objId?: string
+  /** Inline image payload (the PDF.js `paintInlineImageXObject` argument). */
+  inlineImage?: unknown
+  /** Sub-rectangle when PDF.js packs several inline images into one atlas. */
+  sourceRect?: PdfImageSourceRect
+  /** Matrix mapping the image's unit square to rendered page pixels. */
+  matrix: PdfMatrix
+  /** Corners in rendered page pixels: top-left, top-right, bottom-right, bottom-left. */
+  quad: [PdfImagePoint, PdfImagePoint, PdfImagePoint, PdfImagePoint]
+  /** Fill alpha active when the image was painted, in [0, 1]. */
+  fillAlpha: number
+  /** True when clipping, a graphics state or a transparency group was active. */
+  approximate: boolean
+  sourceOperatorIndex: number
+  /** Placement index for repeated/tiled images. */
+  repeatIndex?: number
+}
+
+interface PdfImageState {
+  matrix: PdfMatrix
+  complex: boolean
+  fillAlpha: number
+  annotationDepth: number
+}
+
+/**
+ * Recover PDF image placements from a PDF.js operator list. The image pixels
+ * themselves stay in PDF.js (`page.objs`) so this helper remains pure and can
+ * be validated without a DOM. The returned quad uses the editor's smart-object
+ * order (TL, TR, BR, BL) and preserves rotation, flips and skew.
+ *
+ * Stencil image masks and annotation appearance images are intentionally not
+ * recovered here: masks are paint colors rather than standalone pictures, and
+ * annotation appearances already have dedicated native recovery paths.
+ */
+export function pdfEditableImages(
+  list: PdfOperatorList, ops: PdfOps, viewport: PdfMatrix,
+  width: number, height: number,
+): PdfImagePlacement[] {
+  const result: PdfImagePlacement[] = []
+  const stack: PdfImageState[] = []
+  let state: PdfImageState = { matrix: ID, complex: false, fillAlpha: 1, annotationDepth: 0 }
+  const push = () => {
+    if (stack.length >= 128) { state.complex = true; return }
+    stack.push({ ...state })
+  }
+  const restore = () => {
+    const previous = stack.pop()
+    if (!previous) { state.complex = true; return }
+    state = previous
+  }
+  const readGState = (args: unknown) => {
+    if (!Array.isArray(args)) { state.complex = true; return }
+    // PDF.js passes the state list as the single operator argument, but some
+    // operator-list producers wrap it one level deeper.
+    let states: unknown[] = args
+    if (states.length === 1 && Array.isArray(states[0]) &&
+        Array.isArray((states[0] as unknown[])[0])) {
+      states = states[0] as unknown[]
+    }
+    for (const entry of states) {
+      if (!Array.isArray(entry) || entry.length < 2) continue
+      const key = entry[0], value = entry[1]
+      if (key === 'ca') {
+        if (typeof value === 'number' && Number.isFinite(value)) {
+          state.fillAlpha = Math.max(0, Math.min(1, value))
+        } else state.complex = true
+      } else if (key === 'SMask' || key === 'BM' || key === 'TR') {
+        // Soft masks, blend modes and transfer functions cannot be carried by
+        // the editor's smart-object placement.
+        state.complex = true
+      }
+    }
+  }
+  const add = (
+    relative: PdfMatrix,
+    image: { objId?: string; inlineImage?: unknown; sourceRect?: PdfImageSourceRect },
+    index: number, repeatIndex?: number,
+  ) => {
+    if (result.length >= MAX_IMAGE || state.annotationDepth > 0) return
+    const combined = multiply(viewport, multiply(state.matrix, relative))
+    if (!combined.every(Number.isFinite)) return
+    const corners = [
+      pt(combined, 0, 1), pt(combined, 1, 1),
+      pt(combined, 1, 0), pt(combined, 0, 0),
+    ]
+    if (!corners.every(corner => bounded(corner.x, corner.y, width, height))) return
+    // A collapsed image is not useful as an editable layer.
+    const area = Math.abs(
+      (corners[1].x - corners[0].x) * (corners[3].y - corners[0].y) -
+      (corners[3].x - corners[0].x) * (corners[1].y - corners[0].y))
+    if (!(area > 1)) return
+    result.push({
+      ...image, matrix: combined,
+      quad: corners as [PdfImagePoint, PdfImagePoint, PdfImagePoint, PdfImagePoint],
+      fillAlpha: state.fillAlpha, approximate: state.complex,
+      sourceOperatorIndex: index, repeatIndex,
+    })
+  }
+  const length = Math.min(list.fnArray.length, list.argsArray.length, MAX_OPS)
+  for (let i = 0; i < length && result.length < MAX_IMAGE; i++) {
+    const op = list.fnArray[i]
+    const args = list.argsArray[i]
+    if (op === ops.save) { push(); continue }
+    if (op === ops.restore) { restore(); continue }
+    if (op === ops.transform) {
+      if (finiteMatrix(args)) {
+        const composed = multiply(state.matrix, args)
+        if (composed.every(Number.isFinite)) state.matrix = composed
+        else state.complex = true
+      } else state.complex = true
+      continue
+    }
+    if (ops.paintFormXObjectBegin !== undefined && op === ops.paintFormXObjectBegin) {
+      push()
+      const formMatrix = Array.isArray(args) ? args[0] : null
+      if (formMatrix) {
+        if (finiteMatrix(formMatrix)) {
+          const composed = multiply(state.matrix, formMatrix)
+          if (composed.every(Number.isFinite)) state.matrix = composed
+          else state.complex = true
+        } else state.complex = true
+      }
+      // A form bounding box clips its contents.
+      if (Array.isArray(args) && args[1]) state.complex = true
+      continue
+    }
+    if (ops.paintFormXObjectEnd !== undefined && op === ops.paintFormXObjectEnd) {
+      restore(); continue
+    }
+    if (op === ops.setGState) {
+      readGState(args)
+      continue
+    }
+    if (op === ops.clip || op === ops.eoClip ||
+        op === ops.beginGroup || op === ops.endGroup) {
+      state.complex = true
+      continue
+    }
+    if (ops.beginAnnotation !== undefined && op === ops.beginAnnotation) {
+      push()
+      state.annotationDepth++
+      continue
+    }
+    if (ops.endAnnotation !== undefined && op === ops.endAnnotation) {
+      restore()
+      continue
+    }
+    if (ops.paintImageXObject !== undefined && op === ops.paintImageXObject &&
+        Array.isArray(args) && typeof args[0] === 'string') {
+      add(ID, { objId: args[0] }, i)
+      continue
+    }
+    if (ops.paintInlineImageXObject !== undefined && op === ops.paintInlineImageXObject &&
+        Array.isArray(args) && args[0] && typeof args[0] === 'object') {
+      add(ID, { inlineImage: args[0] }, i)
+      continue
+    }
+    if (ops.paintImageXObjectRepeat !== undefined && op === ops.paintImageXObjectRepeat &&
+        Array.isArray(args) && typeof args[0] === 'string' &&
+        typeof args[1] === 'number' && Number.isFinite(args[1]) &&
+        typeof args[2] === 'number' && Number.isFinite(args[2]) &&
+        Array.isArray(args[3])) {
+      const positions = args[3]
+      for (let p = 0; p + 1 < positions.length; p += 2) {
+        const x = positions[p], y = positions[p + 1]
+        if (typeof x !== 'number' || typeof y !== 'number' ||
+            !Number.isFinite(x) || !Number.isFinite(y)) continue
+        add([args[1], 0, 0, args[2], x, y], { objId: args[0] }, i, p / 2)
+        if (result.length >= MAX_IMAGE) break
+      }
+      continue
+    }
+    if (ops.paintInlineImageXObjectGroup !== undefined && op === ops.paintInlineImageXObjectGroup &&
+        Array.isArray(args) && args[0] && typeof args[0] === 'object' && Array.isArray(args[1])) {
+      const image = args[0] as { width?: unknown; height?: unknown }
+      const fullWidth = typeof image.width === 'number' && Number.isInteger(image.width) ? image.width : null
+      const fullHeight = typeof image.height === 'number' && Number.isInteger(image.height) ? image.height : null
+      const map = args[1]
+      for (let m = 0; m < map.length; m++) {
+        const entry = map[m]
+        if (!entry || typeof entry !== 'object') continue
+        const record = entry as { transform?: unknown; x?: unknown; y?: unknown; w?: unknown; h?: unknown }
+        if (!finiteMatrix(record.transform)) continue
+        const { x, y, w, h } = record
+        if (typeof x !== 'number' || !Number.isInteger(x) || x < 0 ||
+            typeof y !== 'number' || !Number.isInteger(y) || y < 0 ||
+            typeof w !== 'number' || !Number.isInteger(w) || w < 1 ||
+            typeof h !== 'number' || !Number.isInteger(h) || h < 1) continue
+        if ((fullWidth !== null && x + w > fullWidth) ||
+            (fullHeight !== null && y + h > fullHeight)) continue
+        // PDF.js packs repeated inline images into one atlas; each map entry
+        // references its own tile, so carry the crop rectangle with the layer.
+        const cropped = x !== 0 || y !== 0 ||
+          (fullWidth !== null && w !== fullWidth) ||
+          (fullHeight !== null && h !== fullHeight)
+        add(record.transform, {
+          inlineImage: args[0],
+          ...(cropped ? { sourceRect: { x, y, width: w, height: h } } : {}),
+        }, i, m)
+        if (result.length >= MAX_IMAGE) break
+      }
+      continue
+    }
   }
   return result
 }

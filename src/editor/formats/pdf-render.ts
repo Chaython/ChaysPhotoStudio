@@ -8,8 +8,38 @@ import {
   pdfEditableMarkupAnnotations, pdfEditableNoteAnnotations,
   pdfEditableFreeTextAnnotations, pdfEditableDrawingAnnotations,
   pdfEditablePushButtonWidgets, pdfEditableSignatureWidgets,
-  pdfEditableStampAnnotations,
+  pdfEditableStampAnnotations, pdfEditableImages,
 } from './pdf-native'
+import { pdfImageCanvas, pdfImageCropCanvas, pdfImagePixelSize } from './pdf-image-data'
+
+const MAX_RECOVERED_IMAGES = 48
+const MAX_RECOVERED_IMAGE_PIXELS = 32_000_000
+
+type PdfImageObjects = {
+  get(id: string, callback?: (data: unknown) => void): unknown
+}
+
+/** Resolve a PDF.js image object, which may arrive asynchronously from the worker. */
+function readPdfJsImageObject(objs: PdfImageObjects, id: string): Promise<unknown> {
+  return new Promise(resolve => {
+    let settled = false
+    let timer: ReturnType<typeof setTimeout> | null = null
+    const finish = (data: unknown) => {
+      if (settled) return
+      settled = true
+      if (timer !== null) clearTimeout(timer)
+      resolve(data ?? null)
+    }
+    try {
+      objs.get(id, finish)
+      // page.render() normally resolves every painted image first. This guard
+      // only keeps a malformed page from stalling the whole import.
+      timer = setTimeout(() => finish(null), 3000)
+    } catch {
+      finish(null)
+    }
+  })
+}
 
 /**
  * Rasterize the actual visual PDF pages via bundled PDF.js. This replaces the
@@ -64,7 +94,8 @@ export async function renderPdfPages(bytes: Uint8Array, fileName: string): Promi
     const layers: ParsedDocumentLayer[] = []
     let width = 1, height = 1, pixels = 0
     let firstScale = 2
-    let recoveredText = 0, recoveredVectors = 0
+    let recoveredText = 0, recoveredVectors = 0, recoveredImages = 0
+    let recoveredImagePixels = 0
     let truncatedObjects = false
     for (const index of indices) {
       const page = await pdf.getPage(index + 1)
@@ -95,11 +126,11 @@ export async function renderPdfPages(bytes: Uint8Array, fileName: string): Promi
         // layers are hidden initially so fonts, masks, images, transparency and
         // unsupported effects never unexpectedly change the imported image.
         // Reveal desired edit layers and hide the reference to replace content.
-        if (recoveredText + recoveredVectors < 512) try {
+        if (recoveredText + recoveredVectors + recoveredImages < 512) try {
           const { items, styles } = await page.getTextContent({ disableNormalization: false })
           const recovered = pdfEditableText({ items, styles }, viewport.transform as
             [number, number, number, number, number, number], canvas.width, canvas.height, index + 1)
-          const budget = Math.max(0, 512 - (recoveredText + recoveredVectors))
+          const budget = Math.max(0, 512 - (recoveredText + recoveredVectors + recoveredImages))
           const included = recovered.slice(0, budget)
           recoveredText += included.length
           if (included.length < recovered.length) truncatedObjects = true
@@ -107,7 +138,7 @@ export async function renderPdfPages(bytes: Uint8Array, fileName: string): Promi
         } catch {
           // A page's raster is still valid when semantic extraction fails.
         }
-        if (recoveredText + recoveredVectors < 512) try {
+        if (recoveredText + recoveredVectors + recoveredImages < 512) try {
           const widgets = await page.getAnnotations({ intent: 'display' })
           const matrix = viewport.transform as [number, number, number, number, number, number]
           const recovered = [
@@ -135,7 +166,7 @@ export async function renderPdfPages(bytes: Uint8Array, fileName: string): Promi
             ...pdfEditableDrawingAnnotations(widgets, matrix, canvas.width, canvas.height, index + 1),
             ...pdfEditableStampAnnotations(widgets, matrix, canvas.width, canvas.height, index + 1),
           ]
-          const budget = Math.max(0, 512 - (recoveredText + recoveredVectors))
+          const budget = Math.max(0, 512 - (recoveredText + recoveredVectors + recoveredImages))
           const included = recovered.slice(0, budget)
           recoveredText += included.length
           if (included.length < recovered.length) truncatedObjects = true
@@ -143,20 +174,126 @@ export async function renderPdfPages(bytes: Uint8Array, fileName: string): Promi
         } catch {
           // Unsupported PDF form appearances remain safely in the visual reference.
         }
-        if (recoveredText + recoveredVectors < 512) try {
-          const operatorList = await page.getOperatorList()
+        let operatorList: Awaited<ReturnType<typeof page.getOperatorList>> | null = null
+        if (recoveredText + recoveredVectors + recoveredImages < 512) try {
+          operatorList = await page.getOperatorList()
+        } catch {
+          // Do not fail an otherwise correctly rendered PDF due to missing
+          // operator list support or an unrepresentable PDF object.
+        }
+        const contentStart = layers.length
+        if (operatorList && recoveredText + recoveredVectors + recoveredImages < 512) try {
           const recovered = pdfEditableVectors(operatorList, pdfjs.OPS,
             viewport.transform as [number, number, number, number, number, number],
             canvas.width, canvas.height, index + 1)
-          const budget = Math.max(0, 512 - (recoveredText + recoveredVectors))
+          const budget = Math.max(0, 512 - (recoveredText + recoveredVectors + recoveredImages))
           const included = recovered.slice(0, budget)
           recoveredVectors += included.length
           if (included.length < recovered.length) truncatedObjects = true
           layers.push(...included)
         } catch {
-          // Do not fail an otherwise correctly rendered PDF due to missing
-          // operator list support or an unrepresentable PDF shape.
+          // Unrepresentable PDF shapes remain in the visual reference.
         }
+        if (operatorList && recoveredText + recoveredVectors + recoveredImages < 512) try {
+          const placements = pdfEditableImages(operatorList, pdfjs.OPS,
+            viewport.transform as [number, number, number, number, number, number],
+            canvas.width, canvas.height)
+          const sources = new Map<string, HTMLCanvasElement | null>()
+          const inlineSources = new WeakMap<object, HTMLCanvasElement | null>()
+          for (const placement of placements) {
+            if (recoveredText + recoveredVectors + recoveredImages >= 512 ||
+                recoveredImages >= MAX_RECOVERED_IMAGES) {
+              truncatedObjects = true
+              break
+            }
+            if (!(placement.fillAlpha > 0)) continue
+            const imageData = placement.inlineImage ??
+              (placement.objId ? await readPdfJsImageObject(page.objs, placement.objId) : null)
+            if (!imageData) continue
+            const pixelSize = pdfImagePixelSize(imageData)
+            if (!pixelSize) continue
+            let source: HTMLCanvasElement | null | undefined
+            if (placement.objId) {
+              if (sources.has(placement.objId)) source = sources.get(placement.objId)
+              else {
+                if (recoveredImagePixels + pixelSize.pixels > MAX_RECOVERED_IMAGE_PIXELS) {
+                  truncatedObjects = true
+                  break
+                }
+                source = pdfImageCanvas(imageData)
+                sources.set(placement.objId, source)
+                if (source) recoveredImagePixels += pixelSize.pixels
+              }
+            } else if (placement.inlineImage && typeof placement.inlineImage === 'object') {
+              const key = placement.inlineImage
+              if (inlineSources.has(key)) source = inlineSources.get(key)
+              else {
+                if (recoveredImagePixels + pixelSize.pixels > MAX_RECOVERED_IMAGE_PIXELS) {
+                  truncatedObjects = true
+                  break
+                }
+                source = pdfImageCanvas(imageData)
+                inlineSources.set(key, source)
+                if (source) recoveredImagePixels += pixelSize.pixels
+              }
+            }
+            if (!source) continue
+            if (placement.sourceRect) {
+              const rect = placement.sourceRect
+              const cropPixels = rect.width * rect.height
+              if (recoveredImagePixels + cropPixels > MAX_RECOVERED_IMAGE_PIXELS) {
+                truncatedObjects = true
+                break
+              }
+              const cropped = pdfImageCropCanvas(source, rect)
+              if (!cropped) continue
+              recoveredImagePixels += cropPixels
+              source = cropped
+            }
+            const quad = placement.quad
+            layers.push({
+              kind: 'smart',
+              name: `PDF P${index + 1} · Image ${recoveredImages + 1}`,
+              visible: false,
+              source,
+              opacity: Math.round(placement.fillAlpha * 100),
+              transform: {
+                x: (quad[0].x + quad[1].x + quad[2].x + quad[3].x) / 4,
+                y: (quad[0].y + quad[1].y + quad[2].y + quad[3].y) / 4,
+                scale: 1, rotation: 0,
+                quad: [
+                  { x: quad[0].x, y: quad[0].y },
+                  { x: quad[1].x, y: quad[1].y },
+                  { x: quad[2].x, y: quad[2].y },
+                  { x: quad[3].x, y: quad[3].y },
+                ],
+              },
+              metadata: {
+                sourceFormat: 'pdf', pageNumber: index + 1, editableObject: 'image',
+                sourceObjectKey: `pdf:p${index + 1}:image:${placement.sourceOperatorIndex}:${placement.repeatIndex ?? 0}`,
+                sourceOperatorIndex: placement.sourceOperatorIndex,
+                sourceObjectId: placement.objId ?? '',
+                sourceTransform: [...placement.matrix],
+                approximateAppearance: placement.approximate,
+              },
+            })
+            recoveredImages++
+          }
+        } catch {
+          // Image extraction is best-effort; the page raster already contains it.
+        }
+        // PDF painting order is bottom-to-top. Interleave recovered vector and
+        // image layers by operator position so revealing native layers does not
+        // put a background image above text/vectors painted later.
+        const content = layers.splice(contentStart)
+        content.sort((a, b) => {
+          const ai = typeof a.metadata?.sourceOperatorIndex === 'number'
+            ? a.metadata.sourceOperatorIndex : Number.MAX_SAFE_INTEGER
+          const bi = typeof b.metadata?.sourceOperatorIndex === 'number'
+            ? b.metadata.sourceOperatorIndex : Number.MAX_SAFE_INTEGER
+          return ai - bi
+        })
+        layers.push(...content)
       } finally {
         page.cleanup()
       }
@@ -179,10 +316,10 @@ export async function renderPdfPages(bytes: Uint8Array, fileName: string): Promi
         importedPages: indices,
       },
       warnings: [
-        `Recovered ${recoveredText} editable text runs/fields/links/annotations and ${recoveredVectors} editable vector paths. Hidden native layers can be revealed in Layers; hide the PDF visual reference to replace its contents.`,
-        'Original PDF page renderings remain the authoritative visible reference. Native text uses substitute fonts where necessary; complex PDF effects, clipping, images and shapes may remain raster-only.',
+        `Recovered ${recoveredText} editable text runs/fields/links/annotations, ${recoveredVectors} editable vector paths and ${recoveredImages} embedded images. Hidden native layers can be revealed in Layers; hide the PDF visual reference to replace its contents.`,
+        'Original PDF page renderings remain the authoritative visible reference. Native text uses substitute fonts where necessary; complex PDF effects, clipping, stencil-masked images and unsupported shapes may remain raster-only.',
         'The original PDF bytes are retained in memory for PDF Page Manager; page reorder, rotation, deletion, extraction and merging preserve untouched PDF text, vectors, images and annotation appearances, and re-register copied AcroForm fields. External links and same-page internal links are recovered as transparent Link layers and written back as clickable annotations on structured export; cross-page destinations remain in the original PDF for Page Manager. Highlights, underlines, strikeouts, notes, free text, ink, geometric annotations, stamps, push-button placeholders and unsigned signature widgets are recovered as native layers; signed signature fields, file attachments, redactions and multimedia annotations stay in the visual reference because they cannot be re-emitted safely.',
-        ...(truncatedObjects ? ['Editable PDF extraction exceeded the 512-object document limit. Remaining content stays in the original page reference.'] : []),
+        ...(truncatedObjects ? ['Editable PDF extraction reached the 512-object or image-memory limit. Remaining content stays in the original page reference.'] : []),
         ...(pdf.numPages > 1 ? [`Imported ${indices.length} of ${pdf.numPages} PDF pages. Only the first visual reference is initially visible.`] : []),
         ...(firstScale < 2 ? ['Page raster size was reduced to fit the safe import memory limit.'] : []),
       ],
