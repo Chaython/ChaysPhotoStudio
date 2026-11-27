@@ -567,6 +567,9 @@ export interface PdfTextWidget {
   fieldType?: string
   fieldName?: string
   fieldValue?: unknown
+  /** PDF.js exposes the field's `/DV` default for reset-form behavior. */
+  defaultFieldValue?: unknown
+  doNotScroll?: boolean
   rect?: number[]
   id?: string
   hidden?: boolean
@@ -646,6 +649,14 @@ function widgetRect(
   if (!Number.isFinite(x) || !Number.isFinite(y) || w < 1 || h < 1) return null
   return { x, y, w, h }
 }
+/** PDF.js decodes `/DV` to strings or arrays of strings; ignore anything else. */
+function pdfDefaultStrings(value: unknown, limit = 100): string[] {
+  const raw = Array.isArray(value) ? value : typeof value === 'string' ? [value] : []
+  return raw
+    .filter((entry): entry is string => typeof entry === 'string' && entry.length <= 2000)
+    .slice(0, limit)
+}
+
 export function pdfEditableTextWidgets(
   annotations: readonly PdfTextWidget[], viewport: PdfMatrix,
   width: number, height: number, pageNumber: number,
@@ -674,6 +685,7 @@ export function pdfEditableTextWidgets(
     const tooltip = typeof annotation.alternativeText === 'string'
       ? annotation.alternativeText.slice(0, 2000)
       : undefined
+    const defaultValue = pdfDefaultStrings(annotation.defaultFieldValue, 1)[0]
     layers.push({
       kind: 'text',
       name: `PDF P${pageNumber} · Field: ${(annotation.fieldName || 'Text').slice(0, 50)}`,
@@ -694,7 +706,9 @@ export function pdfEditableTextWidgets(
         sourceMaxLength: maxLength,
         sourceTextAlignment: alignment,
         sourceComb: annotation.comb === true,
+        sourceDoNotScroll: annotation.doNotScroll === true,
         sourceTooltip: tooltip,
+        sourceDefaultValue: defaultValue,
         sourceFieldFlags: Number.isInteger(annotation.fieldFlags) ? annotation.fieldFlags : 0,
         readOnlyField: annotation.readOnly === true, approximateAppearance: true,
       },
@@ -798,6 +812,10 @@ export function pdfEditableButtonWidgets(
       ? value === annotation.buttonValue
       : value !== null && value !== undefined &&
         value !== 'Off' && value !== false && value !== ''
+    const defaultValue = pdfDefaultStrings(annotation.defaultFieldValue, 1)[0]
+    const defaultChecked = annotation.radioButton
+      ? Boolean(annotation.buttonValue) && defaultValue === annotation.buttonValue
+      : defaultValue !== undefined && defaultValue !== 'Off' && defaultValue !== ''
     layers.push({
       kind: 'shape',
       name: `PDF P${pageNumber} · ${annotation.radioButton ? 'Radio' : 'Checkbox'}: ${(annotation.fieldName || 'Button').slice(0, 50)}`,
@@ -815,6 +833,7 @@ export function pdfEditableButtonWidgets(
         sourceFieldName: annotation.fieldName ?? '',
         sourceFieldValue: typeof value === 'string' ? value.slice(0, 2000) : value === true,
         buttonValue: annotation.buttonValue ?? '', checked,
+        sourceDefaultValue: defaultValue, defaultChecked,
         sourceRequired: annotation.required === true,
         sourceTooltip: typeof annotation.alternativeText === 'string'
           ? annotation.alternativeText.slice(0, 2000)
@@ -1558,6 +1577,7 @@ export function pdfEditableChoiceWidgets(
       : typeof annotation.fieldValue === 'string' ? [annotation.fieldValue] : []
     const selected = rawValues.filter((value): value is string =>
       typeof value === 'string' && value.length > 0 && value.length <= 2000).slice(0, 100)
+    const defaults = pdfDefaultStrings(annotation.defaultFieldValue)
     const display = selected.map(value =>
       options.find(option => option.value === value)?.display ?? value)
     // Readers show only one value in a dropdown, while a list box can show a
@@ -1588,6 +1608,7 @@ export function pdfEditableChoiceWidgets(
         sourceWidgetIndex: index, sourceWidgetId: annotation.id ?? '',
         sourceFieldName: annotation.fieldName ?? '',
         sourceFieldValue: selected,
+        sourceDefaultValue: defaults,
         sourceWidgetRect: [rect.x, rect.y, rect.w, rect.h],
         sourceMultiline: !combo,
         sourceRequired: annotation.required === true,

@@ -468,11 +468,23 @@ interface PdfTextFieldSource {
   alignment?: TextAlignment
   comb: boolean
   tooltip?: string
+  /** Source `/DV` default text, used by viewers when resetting the form. */
+  defaultValue?: string
+  doNotScroll: boolean
+  doNotSpellCheck: boolean
+  fileSelect: boolean
   /** True when this layer is a recovered widget rather than ordinary text. */
   recovered: boolean
 }
 
 const PDF_FIELD_FLAG_NO_EXPORT = 4
+// Text/choice flag bits from the PDF specification. `/DV` and these flags make
+// reset-form and editing behavior match the imported source document.
+const PDF_FIELD_FLAG_SORT = 0x80000
+const PDF_FIELD_FLAG_FILE_SELECT = 0x100000
+const PDF_FIELD_FLAG_DO_NOT_SPELL_CHECK = 0x400000
+const PDF_FIELD_FLAG_DO_NOT_SCROLL = 0x800000
+const PDF_FIELD_FLAG_COMMIT_ON_SEL_CHANGE = 0x4000000
 
 /**
  * Recovered widgets that share one source field must become widgets of one
@@ -494,7 +506,11 @@ interface PdfFormFieldRegistry {
 function pdfTextFieldSource(layer: Layer): PdfTextFieldSource {
   const source = layer.pdfSource
   if (!source || source.sourceFormat !== 'pdf' || source.editableObject !== 'formText') {
-    return { multiline: false, readOnly: false, required: false, exportable: true, comb: false, recovered: false }
+    return {
+      multiline: false, readOnly: false, required: false, exportable: true,
+      comb: false, doNotScroll: false, doNotSpellCheck: false, fileSelect: false,
+      recovered: false,
+    }
   }
   const fieldName = typeof source.sourceFieldName === 'string' && source.sourceFieldName.trim()
     ? source.sourceFieldName
@@ -519,17 +535,29 @@ function pdfTextFieldSource(layer: Layer): PdfTextFieldSource {
   const tooltip = typeof source.sourceTooltip === 'string' && source.sourceTooltip.trim()
     ? source.sourceTooltip.slice(0, 2000)
     : undefined
+  const defaultValue = typeof source.sourceDefaultValue === 'string' &&
+    source.sourceDefaultValue.length <= 2000
+    ? source.sourceDefaultValue
+    : undefined
+  const flags = Number.isInteger(source.sourceFieldFlags)
+    ? Number(source.sourceFieldFlags)
+    : 0
   return {
     fieldName,
     bounds,
     multiline: source.sourceMultiline === true,
     readOnly: source.readOnlyField === true,
     required: source.sourceRequired === true,
-    exportable: (Number(source.sourceFieldFlags) & PDF_FIELD_FLAG_NO_EXPORT) === 0,
+    exportable: (flags & PDF_FIELD_FLAG_NO_EXPORT) === 0,
     maxLength,
     alignment,
     comb: source.sourceComb === true && maxLength !== undefined,
     tooltip,
+    defaultValue,
+    doNotScroll: source.sourceDoNotScroll === true ||
+      (flags & PDF_FIELD_FLAG_DO_NOT_SCROLL) !== 0,
+    doNotSpellCheck: (flags & PDF_FIELD_FLAG_DO_NOT_SPELL_CHECK) !== 0,
+    fileSelect: (flags & PDF_FIELD_FLAG_FILE_SELECT) !== 0,
     recovered: true,
   }
 }
@@ -551,6 +579,11 @@ interface PdfChoiceSource {
   tooltip?: string
   options: PdfChoiceOption[]
   selected: string[]
+  /** Source `/DV` default selection, used by viewers when resetting the form. */
+  defaultValue: string[]
+  sort: boolean
+  commitOnSelect: boolean
+  doNotSpellCheck: boolean
   displayText: string
   backgroundColor?: ReturnType<typeof rgb>
   borderColor?: ReturnType<typeof rgb>
@@ -605,6 +638,16 @@ function pdfChoiceFieldSource(layer: Layer): PdfChoiceSource | null {
   if (!options.length) {
     for (const value of selected) options.push({ value, display: value })
   }
+  const rawDefaults = Array.isArray(source.sourceDefaultValue)
+    ? source.sourceDefaultValue
+    : typeof source.sourceDefaultValue === 'string' ? [source.sourceDefaultValue] : []
+  const defaultValue = rawDefaults
+    .filter((value): value is string =>
+      typeof value === 'string' && value.length > 0 && value.length <= 2000)
+    .slice(0, 100)
+  const flags = Number.isInteger(source.sourceFieldFlags)
+    ? Number(source.sourceFieldFlags)
+    : 0
   const displayText = typeof source.sourceChoiceDisplayText === 'string'
     ? source.sourceChoiceDisplayText
     : selected.map(value => options.find(option => option.value === value)?.display ?? value).join('\n')
@@ -618,9 +661,12 @@ function pdfChoiceFieldSource(layer: Layer): PdfChoiceSource | null {
     editable: source.sourceChoiceEditable === true,
     readOnly: source.readOnlyField === true,
     required: source.sourceRequired === true,
-    exportable: (Number(source.sourceFieldFlags) & PDF_FIELD_FLAG_NO_EXPORT) === 0,
+    exportable: (flags & PDF_FIELD_FLAG_NO_EXPORT) === 0,
     tooltip,
-    options, selected, displayText,
+    options, selected, displayText, defaultValue,
+    sort: (flags & PDF_FIELD_FLAG_SORT) !== 0,
+    commitOnSelect: (flags & PDF_FIELD_FLAG_COMMIT_ON_SEL_CHANGE) !== 0,
+    doNotSpellCheck: (flags & PDF_FIELD_FLAG_DO_NOT_SPELL_CHECK) !== 0,
     backgroundColor: pdfSourceRgb(source.sourceBackgroundColor),
     borderColor: pdfSourceRgb(source.sourceBorderColor),
     borderWidth: typeof source.sourceBorderWidth === 'number' &&
@@ -1284,6 +1330,7 @@ interface PdfButtonSource {
   fieldName?: string
   buttonValue?: string
   checked: boolean
+  defaultChecked: boolean
   readOnly: boolean
   required: boolean
   exportable: boolean
@@ -1319,11 +1366,18 @@ function pdfButtonSource(layer: Layer): PdfButtonSource | null {
   const tooltip = typeof source.sourceTooltip === 'string' && source.sourceTooltip.trim()
     ? source.sourceTooltip.slice(0, 2000)
     : undefined
+  const defaultValue = typeof source.sourceDefaultValue === 'string'
+    ? source.sourceDefaultValue.slice(0, 2000)
+    : undefined
+  const defaultChecked = source.defaultChecked === true ||
+    (defaultValue !== undefined && defaultValue !== 'Off' &&
+      (kind === 'radio' ? defaultValue === buttonValue : true))
   return {
     kind,
     fieldName,
     buttonValue,
     checked: source.checked === true,
+    defaultChecked,
     readOnly: source.readOnlyField === true,
     required: source.sourceRequired === true,
     exportable: (Number(source.sourceFieldFlags) & PDF_FIELD_FLAG_NO_EXPORT) === 0,
@@ -1366,6 +1420,8 @@ interface PdfButtonFieldPlan {
   optionByLayer: Map<Layer, string>
   usedOptions: Set<string>
   addedCheckedLayer?: Layer
+  defaultLayer?: Layer
+  defaultChecked: boolean
 }
 
 /**
@@ -1398,6 +1454,8 @@ function planButtonFields(layers: readonly Layer[]): {
         tooltip: source.tooltip,
         optionByLayer: new Map(),
         usedOptions: new Set(),
+        defaultChecked: source.defaultChecked,
+        ...(source.defaultChecked ? { defaultLayer: layer } : {}),
       }
       byKey.set(key, plan)
       plans.push(plan)
@@ -1406,6 +1464,8 @@ function planButtonFields(layers: readonly Layer[]): {
     plan.required ||= source.required
     plan.exportable &&= source.exportable
     plan.tooltip ??= source.tooltip
+    plan.defaultChecked ||= source.defaultChecked
+    if (source.defaultChecked && !plan.defaultLayer) plan.defaultLayer = layer
     byLayer.set(layer, plan)
   }
   return { byLayer, plans }
@@ -1513,6 +1573,18 @@ function finalizeButtonField(plan: PdfButtonFieldPlan): void {
     const checkbox = field as PDFCheckBox
     if (plan.addedCheckedLayer) checkbox.check()
     else checkbox.uncheck()
+  }
+  // `/DV` is the field's reset value. It can differ from the current `/V`; keep
+  // both so Reset Form restores the source default button state.
+  const dict = field.acroField.dict
+  if (plan.kind === 'radio') {
+    const defaultOption = plan.defaultLayer
+      ? plan.optionByLayer.get(plan.defaultLayer)
+      : undefined
+    dict.set(PDFName.of('DV'), PDFName.of(defaultOption ?? 'Off'))
+  } else {
+    const onValue = (field as PDFCheckBox).acroField.getOnValue() ?? PDFName.of('Yes')
+    dict.set(PDFName.of('DV'), plan.defaultChecked ? onValue : PDFName.of('Off'))
   }
   // check()/select() mark the field dirty. The appearance streams generated by
   // addToPage/addOptionToPage already reflect the placeholder, and saves disable
@@ -1644,6 +1716,12 @@ function drawTextFormField(
     if (source.required) field.enableRequired()
     if (!source.exportable) field.disableExporting()
     if (source.comb && appliedMaxLength) field.enableCombing()
+    if (source.doNotScroll) field.disableScrolling()
+    if (source.doNotSpellCheck) field.disableSpellChecking()
+    if (source.fileSelect) field.enableFileSelection()
+    if (source.defaultValue !== undefined) {
+      field.acroField.dict.set(PDFName.of('DV'), PDFHexString.fromText(source.defaultValue))
+    }
   } else if (!field.getText() && layout.content) {
     // A later widget may be the first one that carries the field's value.
     field.setText(layout.content)
@@ -1791,6 +1869,11 @@ function drawChoiceFormField(
     if (source.required) field.enableRequired()
     if (!source.exportable) field.disableExporting()
     if (source.multiSelect) field.enableMultiselect()
+    if (source.sort) field.enableSorting()
+    if (source.commitOnSelect) field.enableSelectOnClick()
+    if (source.doNotSpellCheck) {
+      field.acroField.setFlagTo(PDF_FIELD_FLAG_DO_NOT_SPELL_CHECK, true)
+    }
     if (source.combo && source.editable) (field as PDFDropdown).enableEditing()
     // addToPage generates a throwaway appearance from the current options.
     // Start with an empty list before the hand-built appearance is installed.
@@ -1850,6 +1933,19 @@ function drawChoiceFormField(
         .filter(index => index >= 0)
       if (indices.length) dict.set(PDFName.of('I'), pdf.context.obj(indices))
       else dict.delete(PDFName.of('I'))
+    }
+    // `/DV` is field-level and independent of the current `/V`; keep it so a
+    // reader's Reset Form action restores the source default selection.
+    const defaults = source.defaultValue
+      .filter(value => options.some(option => option.value === value))
+    const defaultValues = source.combo ? defaults.slice(0, 1) : defaults
+    if (source.multiSelect) {
+      if (defaultValues.length) {
+        dict.set(PDFName.of('DV'),
+          pdf.context.obj(defaultValues.map(value => PDFHexString.fromText(value))))
+      }
+    } else if (defaultValues.length === 1) {
+      dict.set(PDFName.of('DV'), PDFHexString.fromText(defaultValues[0]))
     }
   }
 

@@ -303,6 +303,8 @@ console.log('PDF native text and vector conversions: OK')
 
 const textWidgets = pdfEditableTextWidgets([
   { subtype: 'Widget', fieldType: 'Tx', fieldName: 'Customer', fieldValue: 'Alice',
+    defaultFieldValue: 'Alicia', doNotScroll: true,
+    fieldFlags: 0x100000 | 0x400000 | 0x800000,
     rect: [10, 20, 210, 50], id: 'field-a' },
   { subtype: 'Widget', fieldType: 'Tx', fieldName: 'Secret', fieldValue: 'hidden',
     rect: [10, 20, 210, 50], password: true },
@@ -315,6 +317,10 @@ const textWidgets = pdfEditableTextWidgets([
 check(textWidgets.length === 2, 'supported visible text widgets become editable, including blank ones')
 check(textWidgets[0].visible === false && textWidgets[0].text?.content === 'Alice',
   'PDF widget value is preserved without changing its visual reference')
+check(textWidgets[0].metadata?.sourceDefaultValue === 'Alicia' &&
+  textWidgets[0].metadata?.sourceDoNotScroll === true &&
+  textWidgets[0].metadata?.sourceFieldFlags === (0x100000 | 0x400000 | 0x800000),
+  'text default value and editing flags survive recovery')
 check(textWidgets[0].metadata?.sourceObjectKey === 'pdf:p1:widget:0',
   'PDF widget source index and page must remain traceable')
 check(textWidgets[1].text?.content === '' &&
@@ -357,9 +363,10 @@ check(pdfEditableSignatureWidgets([
 const choiceWidgets = pdfEditableButtonWidgets([
   { subtype: 'Widget', fieldType: 'Btn', checkBox: true, fieldValue: 'Yes',
     fieldName: 'Subscribe', required: true, alternativeText: 'Accept terms',
-    fieldFlags: 6, rect: [10, 10, 30, 30], id: 'cb-1' },
+    defaultFieldValue: 'Off', fieldFlags: 6, rect: [10, 10, 30, 30], id: 'cb-1' },
   { subtype: 'Widget', fieldType: 'Btn', radioButton: true, fieldValue: 'Off',
-    fieldName: 'Preference', rect: [40, 10, 60, 30], id: 'rb-1' },
+    fieldName: 'Preference', buttonValue: 'Pro', defaultFieldValue: 'Pro',
+    rect: [40, 10, 60, 30], id: 'rb-1' },
   { subtype: 'Widget', fieldType: 'Btn', fieldValue: 'Push',
     rect: [70, 10, 90, 30] },
   { subtype: 'Widget', fieldType: 'Btn', checkBox: true, fieldValue: 'Yes',
@@ -370,6 +377,12 @@ check(choiceWidgets[0].shape?.shape === 'rect' && choiceWidgets[1].shape?.shape 
   'button widget geometry matches checkbox and radio categories')
 check(choiceWidgets[0].metadata?.checked === true && choiceWidgets[1].metadata?.checked === false,
   'PDF choice field values and checked states remain available')
+check(choiceWidgets[0].metadata?.defaultChecked === false &&
+  choiceWidgets[1].metadata?.defaultChecked === true,
+  'button default states remain separate from current checked states')
+check(choiceWidgets[0].metadata?.sourceDefaultValue === 'Off' &&
+  choiceWidgets[1].metadata?.sourceDefaultValue === 'Pro',
+  'button default values survive recovery')
 check(choiceWidgets[0].metadata?.sourceRequired === true &&
   choiceWidgets[0].metadata?.sourceTooltip === 'Accept terms' &&
   choiceWidgets[0].metadata?.sourceFieldFlags === 6,
@@ -379,7 +392,7 @@ check(choiceWidgets[0].metadata?.sourceObjectKey === 'pdf:p3:widget:0',
 
 const choiceFields = pdfEditableChoiceWidgets([
   { subtype: 'Widget', fieldType: 'Ch', fieldName: 'Plan', combo: true,
-    fieldValue: ['pro'], readOnly: true, required: true,
+    fieldValue: ['pro'], defaultFieldValue: ['basic'], readOnly: true, required: true,
     alternativeText: 'Choose a plan', fieldFlags: 2, id: 'ch-1',
     options: [
       { exportValue: 'basic', displayValue: 'Basic' },
@@ -388,7 +401,7 @@ const choiceFields = pdfEditableChoiceWidgets([
     backgroundColor: [255, 255, 255], borderColor: [51, 51, 51],
     borderStyle: { width: 1 }, rect: [10, 10, 110, 40] },
   { subtype: 'Widget', fieldType: 'Ch', fieldName: 'Tags', combo: false,
-    multiSelect: true, fieldValue: ['a', 'c'], id: 'ch-2',
+    multiSelect: true, fieldValue: ['a', 'c'], defaultFieldValue: ['b'], id: 'ch-2',
     options: [
       { exportValue: 'a', displayValue: 'Alpha' },
       { exportValue: 'b', displayValue: 'Beta' },
@@ -410,6 +423,9 @@ check(choiceFields[0].metadata?.sourceChoiceCombo === true &&
   choiceFields[0].metadata?.sourceTooltip === 'Choose a plan' &&
   choiceFields[0].metadata?.sourceFieldFlags === 2,
   'choice flags survive recovery')
+check(JSON.stringify(choiceFields[0].metadata?.sourceDefaultValue) === JSON.stringify(['basic']) &&
+  JSON.stringify(choiceFields[1].metadata?.sourceDefaultValue) === JSON.stringify(['b']),
+  'choice default values survive recovery')
 const recoveredOptions = choiceFields[0].metadata?.sourceChoiceOptions as
   Array<{ value: string; display: string }>
 check(recoveredOptions.length === 2 && recoveredOptions[1].value === 'pro' &&

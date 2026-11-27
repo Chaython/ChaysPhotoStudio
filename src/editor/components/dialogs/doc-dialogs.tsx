@@ -661,9 +661,9 @@ export function ExportDialog({ onClose }: DialogProps) {
             <div className="text-[9px] text-muted-foreground pl-5">
               Eligible horizontal text becomes an AcroForm text field with the same embedded font, so recipients can
               click and type. Revealed imported checkboxes, radio buttons, dropdowns, list boxes and unsigned
-              signature fields become real form controls with their source names, values, option lists and rectangles.
-              Widgets recovered from one source field stay linked, so an edit updates every copy.
-              Decorated text, translucent layers and flattened pages stay static.
+              signature fields become real form controls with their source names, values, defaults, option lists,
+              editing flags and rectangles. Widgets recovered from one source field stay linked, so an edit updates
+              every copy. Decorated text, translucent layers and flattened pages stay static.
             </div>
             <label className="flex items-center gap-2 text-[11px] cursor-pointer pt-1">
               <input

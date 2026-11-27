@@ -637,6 +637,8 @@ const importedFieldResult = await documentToVectorPdf(makeDoc([
       sourceWidgetRect: [20, 30, 100, 20],
       sourceMultiline: true,
       readOnlyField: true,
+      sourceDefaultValue: 'Grace Hopper',
+      sourceFieldFlags: 0x100000 | 0x400000 | 0x800000,
     },
   }),
 ]), { ...options(), textFields: true })
@@ -646,6 +648,11 @@ const importedField = (await loadPdf(importedFieldResult.blob)).getForm()
 assert.equal(importedField.getText(), 'Ada Lovelace')
 assert.equal(importedField.isMultiline(), true, 'source multiline flag is preserved')
 assert.equal(importedField.isReadOnly(), true, 'source read-only flag is preserved')
+assert.equal(importedField.isScrollable(), false, 'do-not-scroll flag is preserved')
+assert.equal(importedField.isSpellChecked(), false, 'do-not-spell-check flag is preserved')
+assert.equal(importedField.isFileSelector(), true, 'file-select flag is preserved')
+assert.equal(importedField.acroField.dict.lookup(PDFName.of('DV'), PDFHexString)?.decodeText(),
+  'Grace Hopper', 'source default value is preserved for reset-form behavior')
 const [importedWidget] = importedField.acroField.getWidgets()
 const importedRect = importedWidget.getRectangle()
 assert.ok(Math.abs(importedRect.x - 14.4) < 0.01, 'source widget x is preserved')
@@ -725,6 +732,8 @@ const blankFieldResult = await documentToVectorPdf(makeDoc([
       sourceComb: true,
       sourceTooltip: 'Your full name',
       sourceFieldFlags: 6,
+      sourceDefaultValue: 'Nickname',
+      sourceDoNotScroll: true,
     },
   }),
 ]), { ...options(), textFields: true })
@@ -740,6 +749,9 @@ assert.equal(blankField.getAlignment(), TextAlignment.Center, 'text alignment is
 assert.equal(blankField.isCombed(), true, 'comb flag is preserved')
 assert.equal(blankField.acroField.dict.lookup(PDFName.of('TU'), PDFHexString)?.decodeText(),
   'Your full name', 'tooltip is preserved')
+assert.equal(blankField.acroField.dict.lookup(PDFName.of('DV'), PDFHexString)?.decodeText(),
+  'Nickname', 'blank field keeps its default value')
+assert.equal(blankField.isScrollable(), false, 'blank field do-not-scroll metadata is preserved')
 
 // Revealed imported unsigned signature widgets become empty signature fields.
 const importedSignatureLayer = makeLayer({
@@ -818,6 +830,7 @@ const importedCheckboxLayer = makeLayer({
     sourceFieldName: 'Terms',
     buttonValue: 'Yes',
     checked: true,
+    sourceDefaultValue: 'Off',
     readOnlyField: true,
     sourceRequired: true,
     sourceTooltip: 'Accept terms',
@@ -832,6 +845,8 @@ assert.equal(importedCheckboxResult.vectorLayers, 0)
 const importedCheckboxDoc = await loadPdf(importedCheckboxResult.blob)
 const importedCheckbox = importedCheckboxDoc.getForm().getCheckBox('Terms')
 assert.equal(importedCheckbox.isChecked(), true)
+assert.equal(importedCheckbox.acroField.dict.lookup(PDFName.of('DV'), PDFName)?.decodeText(),
+  'Off', 'checkbox default state is preserved for reset-form behavior')
 assert.equal(importedCheckbox.isReadOnly(), true)
 assert.equal(importedCheckbox.isRequired(), true, 'checkbox required flag is preserved')
 assert.equal(importedCheckbox.isExported(), false, 'checkbox no-export flag is preserved')
@@ -869,6 +884,7 @@ const importedRadioResult = await documentToVectorPdf(makeDoc([
       sourceFieldName: 'Plan',
       buttonValue: 'Basic',
       checked: true,
+      sourceDefaultValue: 'Pro',
     },
   }),
   makeLayer({
@@ -884,6 +900,7 @@ const importedRadioResult = await documentToVectorPdf(makeDoc([
       sourceFieldName: 'Plan',
       buttonValue: 'Pro',
       checked: false,
+      sourceDefaultValue: 'Pro',
     },
   }),
 ]), { ...options(), textFields: true })
@@ -893,6 +910,8 @@ const importedRadioDoc = await loadPdf(importedRadioResult.blob)
 const importedRadio = importedRadioDoc.getForm().getRadioGroup('Plan')
 assert.deepEqual(importedRadio.getOptions().sort(), ['Basic', 'Pro'])
 assert.equal(importedRadio.getSelected(), 'Basic')
+assert.equal(importedRadio.acroField.dict.lookup(PDFName.of('DV'), PDFName)?.decodeText(),
+  'Pro', 'radio default option is preserved independently of the current selection')
 assert.equal(importedRadio.acroField.getWidgets().length, 2)
 for (const radioWidget of importedRadio.acroField.getWidgets()) {
   assert.ok(radioWidget.dict.get(PDFName.of('OC')),
@@ -919,6 +938,7 @@ const importedDropdownLayer = makeLayer({
     editableObject: 'formChoice',
     sourceFieldName: 'Plan',
     sourceFieldValue: ['pro'],
+    sourceDefaultValue: ['basic'],
     sourceWidgetRect: [20, 30, 100, 20],
     sourceChoiceOptions: [
       { value: 'basic', display: 'Basic' },
@@ -929,7 +949,7 @@ const importedDropdownLayer = makeLayer({
     readOnlyField: true,
     sourceRequired: true,
     sourceTooltip: 'Choose a plan',
-    sourceFieldFlags: 2,
+    sourceFieldFlags: 2 | 0x80000 | 0x4000000 | 0x400000,
   },
 })
 const importedDropdownResult = await documentToVectorPdf(
@@ -947,6 +967,11 @@ assert.equal(importedDropdown.isRequired(), true, 'dropdown required flag is pre
 assert.equal(importedDropdown.acroField.dict.lookup(PDFName.of('TU'), PDFHexString)?.decodeText(),
   'Choose a plan', 'dropdown tooltip is preserved')
 assert.equal(importedDropdown.isMultiselect(), false)
+assert.equal(importedDropdown.isSorted(), true, 'choice sort flag is preserved')
+assert.equal(importedDropdown.isSelectOnClick(), true, 'choice commit-on-select flag is preserved')
+assert.equal(importedDropdown.isSpellChecked(), false, 'choice do-not-spell-check flag is preserved')
+assert.equal(importedDropdown.acroField.dict.lookup(PDFName.of('DV'), PDFHexString)?.decodeText(),
+  'basic', 'choice default value is preserved for reset-form behavior')
 const [importedDropdownWidget] = importedDropdown.acroField.getWidgets()
 assert.ok(importedDropdownWidget.dict.get(PDFName.of('OC')),
   'dropdown visibility follows the layer group')
@@ -983,6 +1008,7 @@ const importedListResult = await documentToVectorPdf(makeDoc([
       editableObject: 'formChoice',
       sourceFieldName: 'Tags',
       sourceFieldValue: ['a', 'c'],
+      sourceDefaultValue: ['b'],
       sourceWidgetRect: [20, 60, 100, 40],
       sourceChoiceOptions: [
         { value: 'a', display: 'Alpha' },
@@ -1001,6 +1027,9 @@ const importedList = importedListDoc.getForm().getOptionList('Tags')
 assert.deepEqual(importedList.getOptions(), ['Alpha', 'Beta', 'Gamma'])
 assert.deepEqual(importedList.getSelected(), ['a', 'c'])
 assert.equal(importedList.isMultiselect(), true)
+const importedListDefault = importedList.acroField.dict.lookup(PDFName.of('DV'), PDFArray)
+assert.equal(importedListDefault?.lookup(0, PDFHexString)?.decodeText(), 'b',
+  'multi-select default value is preserved as an array')
 assert.equal(importedList.acroField.getWidgets().length, 1)
 const importedListAnnotations = await pdfjsAnnotations(importedListResult.blob)
 assert.equal(importedListAnnotations[0].fieldType, 'Ch')
