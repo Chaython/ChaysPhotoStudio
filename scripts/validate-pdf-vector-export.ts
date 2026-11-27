@@ -653,6 +653,61 @@ assert.ok(Math.abs(importedRect.y - 36) < 0.01, 'source widget y is preserved')
 assert.ok(Math.abs(importedRect.width - 72) < 0.01, 'source widget width is preserved')
 assert.ok(Math.abs(importedRect.height - 14.4) < 0.01, 'source widget height is preserved')
 
+// Widgets recovered from one source field become widgets of one field so a
+// viewer edit updates every occurrence instead of creating detached fields.
+const groupedTextLayers = [30, 60].map((top, index) => makeLayer({
+  kind: 'text',
+  name: `PDF P1 · Field: Contact.Name ${index + 1}`,
+  text: makeText({ content: 'Ada Lovelace', x: 22, y: top + 2, fontSize: 14 }),
+  pdfSource: {
+    sourceFormat: 'pdf',
+    editableObject: 'formText',
+    sourceFieldName: 'Contact.Name',
+    sourceWidgetRect: [20, top, 100, 20],
+    sourceRequired: true,
+    sourceTooltip: 'Contact name',
+  },
+}))
+const groupedTextFieldResult = await documentToVectorPdf(
+  makeDoc(groupedTextLayers), { ...options(), textFields: true })
+assert.equal(groupedTextFieldResult.textFields, 1,
+  'widgets of one source field count as one text field')
+const groupedTextForm = (await loadPdf(groupedTextFieldResult.blob)).getForm()
+assert.equal(groupedTextForm.getFields().length, 1,
+  'widgets of one source field share one AcroForm field')
+const groupedTextField = groupedTextForm.getTextField('Contact Name')
+assert.equal(groupedTextField.getText(), 'Ada Lovelace')
+assert.equal(groupedTextField.isRequired(), true, 'group flags are applied to the shared field')
+assert.equal(groupedTextField.acroField.dict.lookup(PDFName.of('TU'), PDFHexString)?.decodeText(),
+  'Contact name', 'group tooltip is applied to the shared field')
+const groupedTextWidgets = groupedTextField.acroField.getWidgets()
+assert.equal(groupedTextWidgets.length, 2,
+  'both source rectangles are registered as widgets')
+const groupedTextRects = groupedTextWidgets.map(widget => widget.getRectangle())
+assert.ok(Math.abs(groupedTextRects[0].y - 36) < 0.01 &&
+  Math.abs(groupedTextRects[1].y - 14.4) < 0.01,
+  'each widget keeps its own source rectangle')
+const groupedTextAppearances = groupedTextWidgets.map(widget => {
+  const appearance = widget.dict.lookupMaybe(PDFName.of('AP'), PDFDict)
+  return appearance?.get(PDFName.of('N'))?.toString()
+})
+assert.ok(groupedTextAppearances[0] && groupedTextAppearances[1] &&
+  groupedTextAppearances[0] !== groupedTextAppearances[1],
+  'each widget keeps its own appearance stream')
+for (const widget of groupedTextWidgets) {
+  assert.ok(widget.dict.get(PDFName.of('OC')),
+    'each grouped widget follows its layer group')
+}
+const groupedTextAnnotations = await pdfjsAnnotations(groupedTextFieldResult.blob)
+assert.equal(groupedTextAnnotations.length, 2,
+  'readers see one annotation per grouped widget')
+assert.deepEqual(groupedTextAnnotations.map(annotation => annotation.fieldName),
+  ['Contact Name', 'Contact Name'],
+  'both grouped annotations belong to the same field')
+assert.deepEqual(groupedTextAnnotations.map(annotation => annotation.fieldValue),
+  ['Ada Lovelace', 'Ada Lovelace'],
+  'both grouped widgets report the shared value')
+
 // Blank imported text fields are still re-registered with their source flags.
 const blankFieldResult = await documentToVectorPdf(makeDoc([
   makeLayer({
@@ -952,6 +1007,62 @@ assert.equal(importedListAnnotations[0].fieldType, 'Ch')
 assert.equal(importedListAnnotations[0].combo, false)
 assert.equal(importedListAnnotations[0].multiSelect, true)
 assert.deepEqual(importedListAnnotations[0].fieldValue, ['a', 'c'])
+
+// Widgets recovered from one choice field share the field, options and value.
+const groupedChoiceLayers = [30, 60].map((top, index) => makeLayer({
+  kind: 'text',
+  name: `PDF P1 · Dropdown: Country ${index + 1}`,
+  text: makeText({ content: 'Canada', x: 22, y: top + 2, fontSize: 14 }),
+  pdfSource: {
+    sourceFormat: 'pdf',
+    editableObject: 'formChoice',
+    sourceFieldName: 'Country',
+    sourceFieldValue: ['ca'],
+    sourceWidgetRect: [20, top, 100, 20],
+    sourceChoiceOptions: [
+      { value: 'ca', display: 'Canada' },
+      { value: 'us', display: 'United States' },
+    ],
+    sourceChoiceDisplayText: 'Canada',
+    sourceChoiceCombo: true,
+  },
+}))
+const groupedChoiceResult = await documentToVectorPdf(
+  makeDoc(groupedChoiceLayers), { ...options(), textFields: true })
+assert.equal(groupedChoiceResult.choiceFields, 1,
+  'widgets of one source choice field count as one field')
+assert.equal(groupedChoiceResult.textLayers, 2)
+const groupedChoiceForm = (await loadPdf(groupedChoiceResult.blob)).getForm()
+assert.equal(groupedChoiceForm.getFields().length, 1,
+  'widgets of one source choice field share one AcroForm field')
+const groupedChoice = groupedChoiceForm.getDropdown('Country')
+assert.deepEqual(groupedChoice.getOptions(), ['Canada', 'United States'],
+  'grouped widgets keep the source option list')
+assert.deepEqual(groupedChoice.getSelected(), ['ca'],
+  'grouped widgets keep the source selection')
+const groupedChoiceWidgets = groupedChoice.acroField.getWidgets()
+assert.equal(groupedChoiceWidgets.length, 2,
+  'both source choice rectangles are registered as widgets')
+const groupedChoiceRects = groupedChoiceWidgets.map(widget => widget.getRectangle())
+assert.ok(Math.abs(groupedChoiceRects[0].y - 36) < 0.01 &&
+  Math.abs(groupedChoiceRects[1].y - 14.4) < 0.01,
+  'each choice widget keeps its own source rectangle')
+const groupedChoiceAppearances = groupedChoiceWidgets.map(widget => {
+  const appearance = widget.dict.lookupMaybe(PDFName.of('AP'), PDFDict)
+  return appearance?.get(PDFName.of('N'))?.toString()
+})
+assert.ok(groupedChoiceAppearances[0] && groupedChoiceAppearances[1] &&
+  groupedChoiceAppearances[0] !== groupedChoiceAppearances[1],
+  'each choice widget keeps its own appearance stream')
+const groupedChoiceAnnotations = await pdfjsAnnotations(groupedChoiceResult.blob)
+assert.equal(groupedChoiceAnnotations.length, 2,
+  'readers see one annotation per grouped choice widget')
+assert.deepEqual(groupedChoiceAnnotations.map(annotation => annotation.fieldName),
+  ['Country', 'Country'],
+  'both grouped choice annotations belong to the same field')
+assert.deepEqual(groupedChoiceAnnotations.map(annotation => annotation.fieldValue),
+  [['ca'], ['ca']],
+  'both grouped choice widgets report the shared selection')
 
 // An empty choice widget is still restored so recipients can fill it.
 const emptyChoiceResult = await documentToVectorPdf(makeDoc([

@@ -17,11 +17,13 @@
  * written as AcroForm text fields instead of static text, and an optional
  * signature widget can be added. Imported PDF form controls stay hidden native
  * layers by default; revealing one lets the field writer re-register the
- * original field name, rectangle, value and flags. Revealed checkboxes and
- * radio buttons become real AcroForm button fields, revealed dropdowns and
- * list boxes become choice fields with their source option lists, and revealed
- * unsigned signature widgets become empty signature fields. Signed fields stay
- * raster-only because their byte-range signature cannot survive a rewrite.
+ * original field name, rectangle, value and flags. Widgets recovered from the
+ * same source field become widgets of one field so edits stay in sync. Revealed
+ * checkboxes and radio buttons become real AcroForm button fields, revealed
+ * dropdowns and list boxes become choice fields with their source option lists,
+ * and revealed unsigned signature widgets become empty signature fields. Signed
+ * fields stay raster-only because their byte-range signature cannot survive a
+ * rewrite.
  */
 import {
   BlendMode as PdfBlendMode,
@@ -53,9 +55,11 @@ import {
   type PDFCheckBox,
   type PDFDropdown,
   type PDFFont,
+  type PDFOptionList,
   type PDFPage,
   type PDFRadioGroup,
   type PDFRef,
+  type PDFTextField,
 } from 'pdf-lib'
 import type { BlendMode, Layer, PsDocument, ShapeSpec, TextSpec } from '../types'
 import { applyPdfMetadata, MAX_PDF_PAGE_POINTS, type PdfMetadata } from './pdf-pages'
@@ -115,11 +119,11 @@ export interface VectorPdfResult {
   vectorLayers: number
   /** Text layers emitted as selectable PDF text with an embedded font. */
   textLayers: number
-  /** Text layers written as fillable AcroForm text fields. */
+  /** Text written as fillable AcroForm text fields; linked widgets count once. */
   textFields: number
   /** Imported checkboxes/radio buttons re-registered as AcroForm button fields. */
   buttonFields: number
-  /** Imported dropdowns/list boxes re-registered as AcroForm choice fields. */
+  /** Imported dropdowns/list boxes re-registered as AcroForm choice fields; linked widgets count once. */
   choiceFields: number
   /** Recovered external links written back as clickable URI annotations. */
   linkAnnotations: number
@@ -469,6 +473,17 @@ interface PdfTextFieldSource {
 }
 
 const PDF_FIELD_FLAG_NO_EXPORT = 4
+
+/**
+ * Recovered widgets that share one source field must become widgets of one
+ * AcroForm field so a viewer edit updates every occurrence. Ordinary text
+ * layers are never registered here and keep independent names; choice sources
+ * are always recovered widgets and group by their source field name.
+ */
+interface PdfFormFieldRegistry {
+  text: Map<string, PDFTextField>
+  choice: Map<string, { field: PDFDropdown | PDFOptionList; combo: boolean }>
+}
 
 /**
  * Recovered PDF text widgets keep their source geometry and field flags in
@@ -1584,6 +1599,8 @@ function textFieldAppearanceOperators(
  * Replace one text layer with an AcroForm text field. The initial appearance
  * reuses the static writer's exact layout, while `/DA` and the form's `/DR`
  * resources let viewers regenerate edited values with the same embedded face.
+ * Recovered widgets that share a source field name reuse one field and add one
+ * widget each, so a viewer edit updates every occurrence.
  */
 function drawTextFormField(
   page: PDFPage,
@@ -1592,7 +1609,8 @@ function drawTextFormField(
   pageHeight: number,
   pointsPerPixel: number,
   groupRef: PDFRef,
-): boolean {
+  registry: PdfFormFieldRegistry,
+): 'created' | 'widget' | false {
   const pdf = page.doc
   const form = pdf.getForm()
   const source = pdfTextFieldSource(layer)
@@ -1605,22 +1623,38 @@ function drawTextFormField(
   const rectHeight = bounds.height * pointsPerPixel
   if (!(rectWidth > 0 && rectHeight > 0)) return false
 
-  const field = form.createTextField(
-    uniqueFieldName(pdf, source.fieldName ?? layer.name, 'Text'))
-  const maxLength = source.maxLength
-  const appliedMaxLength = maxLength !== undefined &&
-    (!layout.content || layout.content.length <= maxLength)
-  if (appliedMaxLength) field.setMaxLength(maxLength)
-  field.setText(layout.content)
-  if (layout.lines.length > 1 || source.multiline) field.enableMultiline()
-  field.setAlignment(source.alignment ??
-    (layout.spec.align === 'center'
-      ? TextAlignment.Center
-      : layout.spec.align === 'right' ? TextAlignment.Right : TextAlignment.Left))
-  if (source.readOnly) field.enableReadOnly()
-  if (source.required) field.enableRequired()
-  if (!source.exportable) field.disableExporting()
-  if (source.comb && appliedMaxLength) field.enableCombing()
+  const recoveredKey = source.recovered && source.fieldName ? source.fieldName : null
+  let field = recoveredKey ? registry.text.get(recoveredKey) : undefined
+  const created = !field
+  if (!field) {
+    field = form.createTextField(
+      uniqueFieldName(pdf, source.fieldName ?? layer.name, 'Text'))
+    if (recoveredKey) registry.text.set(recoveredKey, field)
+    const maxLength = source.maxLength
+    const appliedMaxLength = maxLength !== undefined &&
+      (!layout.content || layout.content.length <= maxLength)
+    if (appliedMaxLength) field.setMaxLength(maxLength)
+    field.setText(layout.content)
+    if (layout.lines.length > 1 || source.multiline) field.enableMultiline()
+    field.setAlignment(source.alignment ??
+      (layout.spec.align === 'center'
+        ? TextAlignment.Center
+        : layout.spec.align === 'right' ? TextAlignment.Right : TextAlignment.Left))
+    if (source.readOnly) field.enableReadOnly()
+    if (source.required) field.enableRequired()
+    if (!source.exportable) field.disableExporting()
+    if (source.comb && appliedMaxLength) field.enableCombing()
+  } else if (!field.getText() && layout.content) {
+    // A later widget may be the first one that carries the field's value.
+    field.setText(layout.content)
+  }
+
+  const widgetCount = field.acroField.getWidgets().length
+  // Keep the group value out of pdf-lib's throwaway appearance generation: it
+  // may contain glyphs outside this widget's embedded face. The hand-built
+  // appearance below replaces it, and the value is restored immediately.
+  const savedText = field.getText()
+  if (savedText !== undefined) field.setText(undefined)
   field.addToPage(page, {
     x: rectX,
     y: rectY,
@@ -1632,8 +1666,9 @@ function drawTextFormField(
     borderColor: undefined,
     borderWidth: 0,
   })
+  if (savedText !== undefined) field.setText(savedText)
 
-  const [widget] = field.acroField.getWidgets()
+  const widget = field.acroField.getWidgets()[widgetCount]
   if (!widget) return false
   if (source.tooltip) {
     // `/TU` is inheritable, but some readers only read the widget dictionary.
@@ -1657,7 +1692,7 @@ function drawTextFormField(
   // setText marked the field dirty. Keep the exact canvas-layout appearance
   // instead of letting save regenerate a default-font appearance stream.
   form.markFieldAsClean(field.ref)
-  return true
+  return created ? 'created' : 'widget'
 }
 
 /** Draw the widget box and its current text inside the field appearance. */
@@ -1714,6 +1749,7 @@ function selectedChoiceValues(
  * Replace one revealed imported choice widget with a real AcroForm dropdown or
  * option list. The custom appearance preserves the source box and the current
  * text, while `/Opt`, `/V` and `/I` keep the original option list and selection.
+ * Widgets that share a source field name reuse one field so selections sync.
  */
 function drawChoiceFormField(
   page: PDFPage,
@@ -1723,7 +1759,8 @@ function drawChoiceFormField(
   pageHeight: number,
   pointsPerPixel: number,
   groupRef: PDFRef,
-): boolean {
+  registry: PdfFormFieldRegistry,
+): 'created' | 'widget' | false {
   const pdf = page.doc
   const form = pdf.getForm()
   const bounds = source.bounds ?? textFieldBounds(layout)
@@ -1733,25 +1770,43 @@ function drawChoiceFormField(
   const rectHeight = bounds.height * pointsPerPixel
   if (!(rectWidth > 0 && rectHeight > 0)) return false
 
-  const field = source.combo
-    ? form.createDropdown(uniqueFieldName(pdf, source.fieldName ?? layer.name, 'Dropdown'))
-    : form.createOptionList(uniqueFieldName(pdf, source.fieldName ?? layer.name, 'List'))
-  if (source.readOnly) field.enableReadOnly()
-  if (source.required) field.enableRequired()
-  if (!source.exportable) field.disableExporting()
-  if (source.multiSelect) field.enableMultiselect()
-  if (source.combo && source.editable) (field as PDFDropdown).enableEditing()
-
   // createWidget expands the rectangle by the border width and shifts it by
   // half a border; compensate so the widget occupies the exact placeholder.
   const borderWidth = Math.min(1, Math.min(rectWidth, rectHeight) / 4)
   if (!(rectWidth > borderWidth && rectHeight > borderWidth) || borderWidth <= 0) {
     return false
   }
-  // addToPage generates a throwaway appearance from the current options. Keep
-  // that list empty so an option outside the embedded face cannot throw before
-  // the hand-built appearance is installed below.
-  field.acroField.setOptions([])
+
+  const recoveredKey = source.fieldName ?? null
+  const entry = recoveredKey ? registry.choice.get(recoveredKey) : undefined
+  const reusable = entry && entry.combo === source.combo ? entry : undefined
+  let field = reusable?.field
+  const created = !field
+  if (!field) {
+    field = source.combo
+      ? form.createDropdown(uniqueFieldName(pdf, source.fieldName ?? layer.name, 'Dropdown'))
+      : form.createOptionList(uniqueFieldName(pdf, source.fieldName ?? layer.name, 'List'))
+    if (recoveredKey) registry.choice.set(recoveredKey, { field, combo: source.combo })
+    if (source.readOnly) field.enableReadOnly()
+    if (source.required) field.enableRequired()
+    if (!source.exportable) field.disableExporting()
+    if (source.multiSelect) field.enableMultiselect()
+    if (source.combo && source.editable) (field as PDFDropdown).enableEditing()
+    // addToPage generates a throwaway appearance from the current options.
+    // Start with an empty list before the hand-built appearance is installed.
+    field.acroField.setOptions([])
+  }
+
+  const dict = field.acroField.dict
+  // Keep the group selection out of pdf-lib's throwaway appearance generation;
+  // it may contain glyphs outside this widget's embedded face.
+  const savedValue = dict.get(PDFName.of('V'))
+  const savedIndex = dict.get(PDFName.of('I'))
+  if (savedValue || savedIndex) {
+    dict.delete(PDFName.of('V'))
+    dict.delete(PDFName.of('I'))
+  }
+  const widgetCount = field.acroField.getWidgets().length
   field.addToPage(page, {
     x: rectX + borderWidth / 2,
     y: rectY + borderWidth / 2,
@@ -1764,43 +1819,46 @@ function drawChoiceFormField(
     borderWidth,
     rotate: degrees(0),
   })
+  if (savedValue) dict.set(PDFName.of('V'), savedValue)
+  if (savedIndex) dict.set(PDFName.of('I'), savedIndex)
 
   const options = source.options.length
     ? source.options
     : source.selected.map(value => ({ value, display: value }))
-  if (options.length) {
-    field.acroField.setOptions(options.map(option => ({
-      value: PDFHexString.fromText(option.value),
-      display: PDFHexString.fromText(option.display),
-    })))
+  if (created) {
+    if (options.length) {
+      field.acroField.setOptions(options.map(option => ({
+        value: PDFHexString.fromText(option.value),
+        display: PDFHexString.fromText(option.display),
+      })))
+    }
+    const selected = selectedChoiceValues(layout, source, options)
+    if (selected.length === 0) {
+      dict.delete(PDFName.of('V'))
+      dict.delete(PDFName.of('I'))
+    } else if (selected.length === 1) {
+      dict.set(PDFName.of('V'), PDFHexString.fromText(selected[0]))
+      const index = options.findIndex(option => option.value === selected[0])
+      if (!source.combo && index >= 0) dict.set(PDFName.of('I'), pdf.context.obj([index]))
+      else dict.delete(PDFName.of('I'))
+    } else {
+      if (!source.multiSelect) field.enableMultiselect()
+      dict.set(PDFName.of('V'),
+        pdf.context.obj(selected.map(value => PDFHexString.fromText(value))))
+      const indices = selected
+        .map(value => options.findIndex(option => option.value === value))
+        .filter(index => index >= 0)
+      if (indices.length) dict.set(PDFName.of('I'), pdf.context.obj(indices))
+      else dict.delete(PDFName.of('I'))
+    }
   }
 
-  const [widget] = field.acroField.getWidgets()
+  const widget = field.acroField.getWidgets()[widgetCount]
   if (!widget) return false
   if (source.tooltip) {
     // `/TU` is inheritable, but some readers only read the widget dictionary.
     field.acroField.dict.set(PDFName.of('TU'), PDFHexString.fromText(source.tooltip))
     widget.dict.set(PDFName.of('TU'), PDFHexString.fromText(source.tooltip))
-  }
-  const selected = selectedChoiceValues(layout, source, options)
-  const dict = field.acroField.dict
-  if (selected.length === 0) {
-    dict.delete(PDFName.of('V'))
-    dict.delete(PDFName.of('I'))
-  } else if (selected.length === 1) {
-    dict.set(PDFName.of('V'), PDFHexString.fromText(selected[0]))
-    const index = options.findIndex(option => option.value === selected[0])
-    if (!source.combo && index >= 0) dict.set(PDFName.of('I'), pdf.context.obj([index]))
-    else dict.delete(PDFName.of('I'))
-  } else {
-    if (!source.multiSelect) field.enableMultiselect()
-    dict.set(PDFName.of('V'),
-      pdf.context.obj(selected.map(value => PDFHexString.fromText(value))))
-    const indices = selected
-      .map(value => options.findIndex(option => option.value === value))
-      .filter(index => index >= 0)
-    if (indices.length) dict.set(PDFName.of('I'), pdf.context.obj(indices))
-    else dict.delete(PDFName.of('I'))
   }
 
   const appearance = pdf.context.formXObject(
@@ -1820,7 +1878,7 @@ function drawChoiceFormField(
   // The widget appearance was replaced after addToPage; prevent save from
   // regenerating it with the default font.
   form.markFieldAsClean(field.ref)
-  return true
+  return created ? 'created' : 'widget'
 }
 
 function drawStaticStructuredText(
@@ -1918,19 +1976,24 @@ async function drawStructuredText(
   blendMode: PdfBlendMode | undefined,
   asField: boolean,
   groupRef: PDFRef,
-): Promise<'text' | 'field' | 'choice' | false> {
+  registry: PdfFormFieldRegistry,
+): Promise<'text' | 'field' | 'fieldWidget' | 'choice' | 'choiceWidget' | false> {
   const layout = await layoutStructuredText(layer, provider, pointsPerPixel, asField)
   if (!layout) return false
   const fillOpacity = clamp01(layout.fill.alpha * opacity)
   if (fillOpacity <= 0) return 'text'
   const choice = asField ? pdfChoiceFieldSource(layer) : null
-  if (choice &&
-      drawChoiceFormField(page, layer, layout, choice, pageHeight, pointsPerPixel, groupRef)) {
-    return 'choice'
+  if (choice) {
+    const written = drawChoiceFormField(
+      page, layer, layout, choice, pageHeight, pointsPerPixel, groupRef, registry)
+    if (written === 'created') return 'choice'
+    if (written === 'widget') return 'choiceWidget'
   }
-  if (!choice && asField &&
-      drawTextFormField(page, layer, layout, pageHeight, pointsPerPixel, groupRef)) {
-    return 'field'
+  if (!choice && asField) {
+    const written = drawTextFormField(
+      page, layer, layout, pageHeight, pointsPerPixel, groupRef, registry)
+    if (written === 'created') return 'field'
+    if (written === 'widget') return 'fieldWidget'
   }
   drawStaticStructuredText(page, layout, pageHeight, pointsPerPixel, fillOpacity, blendMode)
   return 'text'
@@ -2524,6 +2587,7 @@ export async function documentToVectorPdf(
   page.drawRectangle({ x: 0, y: 0, width, height, color: rgb(1, 1, 1) })
   const fonts = new PdfFontProvider(pdf, options.fontLoader)
   const buttonPlans = options.textFields ? planButtonFields(layers) : null
+  const formFieldRegistry: PdfFormFieldRegistry = { text: new Map(), choice: new Map() }
 
   let vectorLayers = 0
   let textLayers = 0
@@ -2661,10 +2725,13 @@ export async function documentToVectorPdf(
       beginLayerGroup(page, group)
       const asField = !!options.textFields && canBecomeFormField(layer)
       const written = await drawStructuredText(
-        page, layer, fonts, height, pointsPerPixel, opacity, drawBlend, asField, group.ref)
+        page, layer, fonts, height, pointsPerPixel, opacity, drawBlend, asField,
+        group.ref, formFieldRegistry)
       if (written) {
         endLayerGroup(page)
         textLayers++
+        // Recovered widgets of one source field share one field; only count
+        // the first widget so the result reports fields rather than rectangles.
         if (written === 'field') textFields++
         else if (written === 'choice') choiceFields++
         continue
