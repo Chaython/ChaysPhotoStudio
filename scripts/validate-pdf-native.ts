@@ -5,7 +5,7 @@ import {
   pdfEditableNoteAnnotations, pdfEditableFreeTextAnnotations,
   pdfEditableDrawingAnnotations, pdfEditablePushButtonWidgets,
   pdfEditableSignatureWidgets, pdfEditableStampAnnotations,
-  pdfEditableImages, safePdfLinkUrl, type PdfOps,
+  pdfEditableImages, pdfFieldActions, safePdfLinkUrl, type PdfOps,
 } from '../src/editor/formats/pdf-native'
 import { pdfImagePixels, pdfImagePixelSize } from '../src/editor/formats/pdf-image-data'
 
@@ -305,6 +305,10 @@ const textWidgets = pdfEditableTextWidgets([
   { subtype: 'Widget', fieldType: 'Tx', fieldName: 'Customer', fieldValue: 'Alice',
     defaultFieldValue: 'Alicia', doNotScroll: true,
     fieldFlags: 0x100000 | 0x400000 | 0x800000,
+    actions: new Map([
+      ['Calculate', ['AFNumber_Keystroke("Amount");']],
+      ['Format', ['AFNumber_Format(2, 0, 0, 0, "", false);']],
+    ]),
     rect: [10, 20, 210, 50], id: 'field-a' },
   { subtype: 'Widget', fieldType: 'Tx', fieldName: 'Secret', fieldValue: 'hidden',
     rect: [10, 20, 210, 50], password: true },
@@ -323,6 +327,21 @@ check(textWidgets[0].metadata?.sourceDefaultValue === 'Alicia' &&
   'text default value and editing flags survive recovery')
 check(textWidgets[0].metadata?.sourceObjectKey === 'pdf:p1:widget:0',
   'PDF widget source index and page must remain traceable')
+const recoveredActions = textWidgets[0].metadata?.sourceFieldActions as
+  Array<{ event: string; scripts: string[] }> | undefined
+check(recoveredActions?.length === 2 &&
+  recoveredActions[0].event === 'C' &&
+  recoveredActions[0].scripts[0] === 'AFNumber_Keystroke("Amount");' &&
+  recoveredActions[1].event === 'F',
+  'field JavaScript actions are recovered with their PDF `/AA` keys')
+check(pdfFieldActions({
+  actions: new Map([
+    ['Keystroke', ['keystroke();']],
+    ['Focus', ['focus();']],
+    ['PageOpen', ['page();']],
+    ['Action', ['action();']],
+  ]),
+}).length === 2, 'only field-level action events are recovered')
 check(textWidgets[1].text?.content === '' &&
   textWidgets[1].metadata?.sourceRequired === true &&
   textWidgets[1].metadata?.sourceMaxLength === 12 &&

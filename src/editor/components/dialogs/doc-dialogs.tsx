@@ -293,6 +293,7 @@ export function ExportDialog({ onClose }: DialogProps) {
   const [includeMetadata, setIncludeMetadata] = useState(true)
   const [keepVectors, setKeepVectors] = useState(true)
   const [fillableText, setFillableText] = useState(false)
+  const [formScripts, setFormScripts] = useState(false)
   const [signatureField, setSignatureField] = useState(false)
   const [busy, setBusy] = useState(false)
 
@@ -332,6 +333,7 @@ export function ExportDialog({ onClose }: DialogProps) {
           prepareLayer: layer => engine.preparedLayerCanvas(layer.id),
           flatten: () => compositeDocument(doc),
           textFields: fillableText,
+          formActions: fillableText && formScripts,
           signatureField,
         })
         downloadBlob(result.blob, `${outName}.pdf`)
@@ -664,6 +666,23 @@ export function ExportDialog({ onClose }: DialogProps) {
               signature fields become real form controls with their source names, values, defaults, option lists,
               editing flags and rectangles. Widgets recovered from one source field stay linked, so an edit updates
               every copy. Decorated text, translucent layers and flattened pages stay static.
+            </div>
+            <label className={`flex items-center gap-2 text-[11px] pt-1 ${fillableText
+              ? 'cursor-pointer'
+              : 'cursor-not-allowed opacity-50'}`}>
+              <input
+                type="checkbox"
+                checked={formScripts}
+                disabled={!fillableText}
+                onChange={e => setFormScripts(e.target.checked)}
+                className="accent-primary"
+              />
+              Keep imported form scripts
+            </label>
+            <div className="text-[9px] text-muted-foreground pl-5">
+              Re-writes the JavaScript actions of recovered fields - calculate, validate, format and keystroke
+              scripts - so automatic totals and field checks keep working. Exported scripts run inside the reader,
+              so only enable this for documents you trust.
             </div>
             <label className="flex items-center gap-2 text-[11px] cursor-pointer pt-1">
               <input

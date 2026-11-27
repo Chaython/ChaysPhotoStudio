@@ -23,7 +23,8 @@
  * dropdowns and list boxes become choice fields with their source option lists,
  * and revealed unsigned signature widgets become empty signature fields. Signed
  * fields stay raster-only because their byte-range signature cannot survive a
- * rewrite.
+ * rewrite. The JavaScript additional actions of recovered fields can be written
+ * back with the `formActions` option.
  */
 import {
   BlendMode as PdfBlendMode,
@@ -109,6 +110,11 @@ export interface VectorPdfOptions {
    * unsigned signature widgets as empty signature fields.
    */
   textFields?: boolean
+  /**
+   * Re-emit the JavaScript additional actions (`/AA`) recovered from imported
+   * form fields. Off by default because exported scripts run in the reader.
+   */
+  formActions?: boolean
   /** Add an empty AcroForm signature widget so the export can be signed. */
   signatureField?: boolean | PdfSignatureFieldOptions
 }
@@ -473,6 +479,8 @@ interface PdfTextFieldSource {
   doNotScroll: boolean
   doNotSpellCheck: boolean
   fileSelect: boolean
+  /** Recovered JavaScript additional actions, re-emitted as `/AA`. */
+  actions: PdfFieldAction[]
   /** True when this layer is a recovered widget rather than ordinary text. */
   recovered: boolean
 }
@@ -485,6 +493,64 @@ const PDF_FIELD_FLAG_FILE_SELECT = 0x100000
 const PDF_FIELD_FLAG_DO_NOT_SPELL_CHECK = 0x400000
 const PDF_FIELD_FLAG_DO_NOT_SCROLL = 0x800000
 const PDF_FIELD_FLAG_COMMIT_ON_SEL_CHANGE = 0x4000000
+
+/** AcroForm additional action (`/AA`) recovered from an imported widget. */
+interface PdfFieldAction {
+  /** PDF `/AA` key: K, F, V, C, E, X, D, U, Fo or Bl. */
+  event: string
+  scripts: string[]
+}
+
+/** `/AA` keys that belong to a form field dictionary. */
+const PDF_FIELD_ACTION_KEYS = new Set(['K', 'F', 'V', 'C', 'E', 'X', 'D', 'U', 'Fo', 'Bl'])
+const MAX_FIELD_ACTION_EVENTS = 10
+const MAX_FIELD_ACTION_SCRIPTS = 8
+const MAX_FIELD_ACTION_SCRIPT_LENGTH = 10000
+const MAX_FIELD_ACTION_TOTAL_LENGTH = 40000
+
+/** Read recovered additional actions from a layer's PDF source metadata. */
+function pdfFieldActionsFromSource(source: Record<string, unknown>): PdfFieldAction[] {
+  const raw = source.sourceFieldActions
+  if (!Array.isArray(raw)) return []
+  const result: PdfFieldAction[] = []
+  let total = 0
+  for (const entry of raw.slice(0, MAX_FIELD_ACTION_EVENTS)) {
+    if (!entry || typeof entry !== 'object') continue
+    const action = entry as { event?: unknown; scripts?: unknown }
+    if (typeof action.event !== 'string' || !PDF_FIELD_ACTION_KEYS.has(action.event)) continue
+    if (!Array.isArray(action.scripts)) continue
+    const scripts = action.scripts
+      .filter((script): script is string => typeof script === 'string' && script.trim().length > 0)
+      .map(script => script.slice(0, MAX_FIELD_ACTION_SCRIPT_LENGTH))
+      .slice(0, MAX_FIELD_ACTION_SCRIPTS)
+    if (!scripts.length) continue
+    total += scripts.reduce((sum, script) => sum + script.length, 0)
+    if (total > MAX_FIELD_ACTION_TOTAL_LENGTH) break
+    result.push({ event: action.event, scripts })
+  }
+  return result
+}
+
+/**
+ * Write recovered JavaScript additional actions into a field's `/AA` entry.
+ * Each event holds one JavaScript action dictionary, or an array when the
+ * source field chained several scripts for that event.
+ */
+function writeFieldActions(
+  pdf: PDFDocument, dict: PDFDict, actions: readonly PdfFieldAction[],
+): void {
+  if (!actions.length) return
+  const additional = pdf.context.obj({})
+  for (const action of actions) {
+    const scripts = action.scripts.map(script => pdf.context.obj({
+      S: PDFName.of('JavaScript'),
+      JS: PDFHexString.fromText(script),
+    }))
+    additional.set(PDFName.of(action.event),
+      scripts.length === 1 ? scripts[0] : pdf.context.obj(scripts))
+  }
+  dict.set(PDFName.of('AA'), additional)
+}
 
 /**
  * Recovered widgets that share one source field must become widgets of one
@@ -509,6 +575,7 @@ function pdfTextFieldSource(layer: Layer): PdfTextFieldSource {
     return {
       multiline: false, readOnly: false, required: false, exportable: true,
       comb: false, doNotScroll: false, doNotSpellCheck: false, fileSelect: false,
+      actions: [],
       recovered: false,
     }
   }
@@ -558,6 +625,7 @@ function pdfTextFieldSource(layer: Layer): PdfTextFieldSource {
       (flags & PDF_FIELD_FLAG_DO_NOT_SCROLL) !== 0,
     doNotSpellCheck: (flags & PDF_FIELD_FLAG_DO_NOT_SPELL_CHECK) !== 0,
     fileSelect: (flags & PDF_FIELD_FLAG_FILE_SELECT) !== 0,
+    actions: pdfFieldActionsFromSource(source),
     recovered: true,
   }
 }
@@ -584,6 +652,8 @@ interface PdfChoiceSource {
   sort: boolean
   commitOnSelect: boolean
   doNotSpellCheck: boolean
+  /** Recovered JavaScript additional actions, re-emitted as `/AA`. */
+  actions: PdfFieldAction[]
   displayText: string
   backgroundColor?: ReturnType<typeof rgb>
   borderColor?: ReturnType<typeof rgb>
@@ -667,6 +737,7 @@ function pdfChoiceFieldSource(layer: Layer): PdfChoiceSource | null {
     sort: (flags & PDF_FIELD_FLAG_SORT) !== 0,
     commitOnSelect: (flags & PDF_FIELD_FLAG_COMMIT_ON_SEL_CHANGE) !== 0,
     doNotSpellCheck: (flags & PDF_FIELD_FLAG_DO_NOT_SPELL_CHECK) !== 0,
+    actions: pdfFieldActionsFromSource(source),
     backgroundColor: pdfSourceRgb(source.sourceBackgroundColor),
     borderColor: pdfSourceRgb(source.sourceBorderColor),
     borderWidth: typeof source.sourceBorderWidth === 'number' &&
@@ -1335,6 +1406,8 @@ interface PdfButtonSource {
   required: boolean
   exportable: boolean
   tooltip?: string
+  /** Recovered JavaScript additional actions, re-emitted as `/AA`. */
+  actions: PdfFieldAction[]
   bounds: TextFieldBounds
 }
 
@@ -1382,6 +1455,7 @@ function pdfButtonSource(layer: Layer): PdfButtonSource | null {
     required: source.sourceRequired === true,
     exportable: (Number(source.sourceFieldFlags) & PDF_FIELD_FLAG_NO_EXPORT) === 0,
     tooltip,
+    actions: pdfFieldActionsFromSource(source),
     bounds: { x, top, width, height },
   }
 }
@@ -1416,6 +1490,8 @@ interface PdfButtonFieldPlan {
   required: boolean
   exportable: boolean
   tooltip?: string
+  /** Recovered JavaScript additional actions, re-emitted as `/AA`. */
+  actions: PdfFieldAction[]
   field?: PDFCheckBox | PDFRadioGroup
   optionByLayer: Map<Layer, string>
   usedOptions: Set<string>
@@ -1452,6 +1528,7 @@ function planButtonFields(layers: readonly Layer[]): {
         required: source.required,
         exportable: source.exportable,
         tooltip: source.tooltip,
+        actions: source.actions,
         optionByLayer: new Map(),
         usedOptions: new Set(),
         defaultChecked: source.defaultChecked,
@@ -1464,6 +1541,7 @@ function planButtonFields(layers: readonly Layer[]): {
     plan.required ||= source.required
     plan.exportable &&= source.exportable
     plan.tooltip ??= source.tooltip
+    if (!plan.actions.length) plan.actions = source.actions
     plan.defaultChecked ||= source.defaultChecked
     if (source.defaultChecked && !plan.defaultLayer) plan.defaultLayer = layer
     byLayer.set(layer, plan)
@@ -1559,7 +1637,7 @@ function addButtonWidget(
   if (source.checked && !plan.addedCheckedLayer) plan.addedCheckedLayer = layer
 }
 
-function finalizeButtonField(plan: PdfButtonFieldPlan): void {
+function finalizeButtonField(plan: PdfButtonFieldPlan, formActions: boolean): void {
   const field = plan.field
   if (!field) return
   if (plan.kind === 'radio') {
@@ -1585,6 +1663,9 @@ function finalizeButtonField(plan: PdfButtonFieldPlan): void {
   } else {
     const onValue = (field as PDFCheckBox).acroField.getOnValue() ?? PDFName.of('Yes')
     dict.set(PDFName.of('DV'), plan.defaultChecked ? onValue : PDFName.of('Off'))
+  }
+  if (formActions && plan.actions.length) {
+    writeFieldActions(field.doc, dict, plan.actions)
   }
   // check()/select() mark the field dirty. The appearance streams generated by
   // addToPage/addOptionToPage already reflect the placeholder, and saves disable
@@ -1682,6 +1763,7 @@ function drawTextFormField(
   pointsPerPixel: number,
   groupRef: PDFRef,
   registry: PdfFormFieldRegistry,
+  formActions: boolean,
 ): 'created' | 'widget' | false {
   const pdf = page.doc
   const form = pdf.getForm()
@@ -1721,6 +1803,9 @@ function drawTextFormField(
     if (source.fileSelect) field.enableFileSelection()
     if (source.defaultValue !== undefined) {
       field.acroField.dict.set(PDFName.of('DV'), PDFHexString.fromText(source.defaultValue))
+    }
+    if (formActions && source.actions.length) {
+      writeFieldActions(pdf, field.acroField.dict, source.actions)
     }
   } else if (!field.getText() && layout.content) {
     // A later widget may be the first one that carries the field's value.
@@ -1838,6 +1923,7 @@ function drawChoiceFormField(
   pointsPerPixel: number,
   groupRef: PDFRef,
   registry: PdfFormFieldRegistry,
+  formActions: boolean,
 ): 'created' | 'widget' | false {
   const pdf = page.doc
   const form = pdf.getForm()
@@ -1875,6 +1961,9 @@ function drawChoiceFormField(
       field.acroField.setFlagTo(PDF_FIELD_FLAG_DO_NOT_SPELL_CHECK, true)
     }
     if (source.combo && source.editable) (field as PDFDropdown).enableEditing()
+    if (formActions && source.actions.length) {
+      writeFieldActions(pdf, field.acroField.dict, source.actions)
+    }
     // addToPage generates a throwaway appearance from the current options.
     // Start with an empty list before the hand-built appearance is installed.
     field.acroField.setOptions([])
@@ -2073,6 +2162,7 @@ async function drawStructuredText(
   asField: boolean,
   groupRef: PDFRef,
   registry: PdfFormFieldRegistry,
+  formActions: boolean,
 ): Promise<'text' | 'field' | 'fieldWidget' | 'choice' | 'choiceWidget' | false> {
   const layout = await layoutStructuredText(layer, provider, pointsPerPixel, asField)
   if (!layout) return false
@@ -2081,13 +2171,13 @@ async function drawStructuredText(
   const choice = asField ? pdfChoiceFieldSource(layer) : null
   if (choice) {
     const written = drawChoiceFormField(
-      page, layer, layout, choice, pageHeight, pointsPerPixel, groupRef, registry)
+      page, layer, layout, choice, pageHeight, pointsPerPixel, groupRef, registry, formActions)
     if (written === 'created') return 'choice'
     if (written === 'widget') return 'choiceWidget'
   }
   if (!choice && asField) {
     const written = drawTextFormField(
-      page, layer, layout, pageHeight, pointsPerPixel, groupRef, registry)
+      page, layer, layout, pageHeight, pointsPerPixel, groupRef, registry, formActions)
     if (written === 'created') return 'field'
     if (written === 'widget') return 'fieldWidget'
   }
@@ -2822,7 +2912,7 @@ export async function documentToVectorPdf(
       const asField = !!options.textFields && canBecomeFormField(layer)
       const written = await drawStructuredText(
         page, layer, fonts, height, pointsPerPixel, opacity, drawBlend, asField,
-        group.ref, formFieldRegistry)
+        group.ref, formFieldRegistry, !!options.formActions)
       if (written) {
         endLayerGroup(page)
         textLayers++
@@ -2853,7 +2943,9 @@ export async function documentToVectorPdf(
     rasterLayers++
   }
 
-  if (buttonPlans) for (const plan of buttonPlans.plans) finalizeButtonField(plan)
+  if (buttonPlans) {
+    for (const plan of buttonPlans.plans) finalizeButtonField(plan, !!options.formActions)
+  }
 
   if (vectorLayers === 0 && textLayers === 0 && buttonFields === 0 &&
       signatureFields === 0 && linkAnnotations === 0 && stampAnnotations === 0 &&

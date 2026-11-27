@@ -11,6 +11,7 @@ import {
 } from '../src/editor/formats/pdf-export'
 import {
   pdfEditableChoiceWidgets, pdfEditableLinkAnnotations, pdfEditableMarkupAnnotations,
+  pdfEditableTextWidgets,
 } from '../src/editor/formats/pdf-native'
 import type { BlendIfSettings, Layer, PsDocument, ShapeSpec, TextSpec } from '../src/editor/types'
 
@@ -161,6 +162,7 @@ async function pdfjsAnnotations(blob: Blob): Promise<Array<{
   contentsObj?: { str?: string }
   quadPoints?: number[]
   rect?: number[]
+  actions?: unknown
 }>> {
   const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs')
   const task = pdfjs.getDocument({
@@ -752,6 +754,97 @@ assert.equal(blankField.acroField.dict.lookup(PDFName.of('TU'), PDFHexString)?.d
 assert.equal(blankField.acroField.dict.lookup(PDFName.of('DV'), PDFHexString)?.decodeText(),
   'Nickname', 'blank field keeps its default value')
 assert.equal(blankField.isScrollable(), false, 'blank field do-not-scroll metadata is preserved')
+
+// Recovered field JavaScript actions are re-emitted only when requested.
+const scriptedFieldLayer = makeLayer({
+  kind: 'text',
+  name: 'PDF P1 · Field: Total',
+  text: makeText({ content: '42', x: 22, y: 32, fontSize: 14 }),
+  pdfSource: {
+    sourceFormat: 'pdf',
+    editableObject: 'formText',
+    sourceFieldName: 'Total',
+    sourceWidgetRect: [20, 30, 100, 20],
+    sourceFieldActions: [
+      { event: 'K', scripts: ['AFNumber_Format(2, 0, 0, 0, "", false);'] },
+      { event: 'C', scripts: ['AFNumber_Keystroke("Amount");'] },
+    ],
+  },
+})
+const scriptedFieldResult = await documentToVectorPdf(makeDoc([scriptedFieldLayer]),
+  { ...options(), textFields: true, formActions: true })
+const scriptedField = (await loadPdf(scriptedFieldResult.blob)).getForm().getTextField('Total')
+const scriptedAdditional = scriptedField.acroField.dict.lookup(PDFName.of('AA'), PDFDict)
+const scriptedKeystroke = scriptedAdditional?.lookup(PDFName.of('K'), PDFDict)
+assert.equal(scriptedKeystroke?.lookup(PDFName.of('S'), PDFName)?.decodeText(),
+  'JavaScript', 'field action is written as a JavaScript action')
+assert.equal(scriptedKeystroke?.lookup(PDFName.of('JS'), PDFHexString)?.decodeText(),
+  'AFNumber_Format(2, 0, 0, 0, "", false);', 'field action keeps its script')
+assert.ok(scriptedAdditional?.lookup(PDFName.of('C'), PDFDict),
+  'every recovered action event is written')
+const scriptedAnnotations = await pdfjsAnnotations(scriptedFieldResult.blob)
+const scriptedActions = scriptedAnnotations[0]?.actions
+assert.ok(scriptedActions instanceof Map, 'readers expose the exported field actions')
+assert.deepEqual((scriptedActions as Map<string, string[]>).get('Keystroke'),
+  ['AFNumber_Format(2, 0, 0, 0, "", false);'], 'readers see the exported keystroke script')
+const plainFieldResult = await documentToVectorPdf(makeDoc([scriptedFieldLayer]),
+  { ...options(), textFields: true })
+const plainField = (await loadPdf(plainFieldResult.blob)).getForm().getTextField('Total')
+assert.equal(plainField.acroField.dict.get(PDFName.of('AA')), undefined,
+  'field scripts stay out of the export unless they are requested')
+
+// A source PDF with a field action round-trips through recovery and export.
+const scriptedSource = await PDFDocument.create()
+const scriptedPage = scriptedSource.addPage([240, 120])
+const scriptedSourceField = scriptedSource.getForm().createTextField('Total')
+scriptedSourceField.setText('42')
+scriptedSourceField.addToPage(scriptedPage, { x: 20, y: 70, width: 100, height: 20 })
+scriptedSourceField.acroField.dict.set(PDFName.of('AA'), scriptedSource.context.obj({
+  K: {
+    S: PDFName.of('JavaScript'),
+    JS: PDFHexString.fromText('AFNumber_Format(2, 0, 0, 0, "", false);'),
+  },
+  C: {
+    S: PDFName.of('JavaScript'),
+    JS: PDFHexString.fromText('AFNumber_Keystroke("Amount");'),
+  },
+}))
+const scriptedSourceBytes = await scriptedSource.save()
+const scriptedSourceBlob = new Blob([scriptedSourceBytes], { type: 'application/pdf' })
+const scriptedSourceAnnotations = await pdfjsAnnotations(scriptedSourceBlob)
+const scriptedSourceActions = scriptedSourceAnnotations[0]?.actions
+assert.ok(scriptedSourceActions instanceof Map,
+  'PDF.js reports the source field actions')
+assert.deepEqual((scriptedSourceActions as Map<string, string[]>).get('Keystroke'),
+  ['AFNumber_Format(2, 0, 0, 0, "", false);'],
+  'PDF.js reports the source keystroke script')
+const scriptedRecovered = pdfEditableTextWidgets(
+  scriptedSourceAnnotations as never, [1, 0, 0, -1, 0, 120], 240, 120, 1)
+const scriptedRecoveredActions = scriptedRecovered[0]?.metadata?.sourceFieldActions as
+  Array<{ event: string; scripts: string[] }> | undefined
+assert.equal(scriptedRecoveredActions?.length, 2, 'both source actions are recovered')
+assert.deepEqual(scriptedRecoveredActions?.[0],
+  { event: 'K', scripts: ['AFNumber_Format(2, 0, 0, 0, "", false);'] },
+  'recovered actions use the PDF `/AA` keys')
+const scriptedRoundTrip = await documentToVectorPdf(makeDoc([
+  makeLayer({
+    kind: 'text',
+    name: 'PDF P1 · Field: Total',
+    text: makeText({ content: '42', x: 22, y: 72, fontSize: 14 }),
+    pdfSource: {
+      ...(scriptedRecovered[0]?.metadata ?? {}),
+      sourceFormat: 'pdf',
+      editableObject: 'formText',
+    },
+  }),
+]), { ...options(), textFields: true, formActions: true })
+const scriptedRoundTripField = (await loadPdf(scriptedRoundTrip.blob)).getForm()
+  .getTextField('Total')
+const scriptedRoundTripActions = scriptedRoundTripField.acroField.dict.lookup(PDFName.of('AA'), PDFDict)
+assert.equal(scriptedRoundTripActions?.lookup(PDFName.of('K'), PDFDict)
+  ?.lookup(PDFName.of('JS'), PDFHexString)?.decodeText(),
+  'AFNumber_Format(2, 0, 0, 0, "", false);',
+  'recovered scripts survive a full import and export round trip')
 
 // Revealed imported unsigned signature widgets become empty signature fields.
 const importedSignatureLayer = makeLayer({

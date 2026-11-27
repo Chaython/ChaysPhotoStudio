@@ -622,6 +622,66 @@ export interface PdfTextWidget {
   unsafeUrl?: string
   /** Internal link destination (array or named destination). */
   dest?: unknown
+  /** PDF.js exposes `/AA` field actions as event name to JavaScript sources. */
+  actions?: unknown
+}
+
+/** One AcroForm additional action (`/AA` entry) recovered from a widget. */
+export interface PdfFieldAction {
+  /** PDF `/AA` key: K, F, V, C, E, X, D, U, Fo or Bl. */
+  event: string
+  scripts: string[]
+}
+
+/** PDF.js action event names mapped to their AcroForm `/AA` dictionary keys. */
+const PDF_FIELD_ACTION_EVENTS: Record<string, string> = {
+  Keystroke: 'K',
+  Format: 'F',
+  Validate: 'V',
+  Calculate: 'C',
+  'Mouse Enter': 'E',
+  'Mouse Exit': 'X',
+  'Mouse Down': 'D',
+  'Mouse Up': 'U',
+  Focus: 'Fo',
+  Blur: 'Bl',
+}
+
+const MAX_FIELD_ACTION_EVENTS = 10
+const MAX_FIELD_ACTION_SCRIPTS = 8
+const MAX_FIELD_ACTION_SCRIPT_LENGTH = 10000
+const MAX_FIELD_ACTION_TOTAL_LENGTH = 40000
+
+/**
+ * Read the JavaScript additional actions of a widget. PDF.js collects `/AA`
+ * entries into a Map of event name to script list; only field-level events are
+ * kept because page and document actions are re-created by the exporter.
+ */
+export function pdfFieldActions(annotation: PdfTextWidget): PdfFieldAction[] {
+  const actions = annotation.actions
+  if (!actions || typeof actions !== 'object') return []
+  const entries: Array<[unknown, unknown]> = actions instanceof Map
+    ? [...actions.entries()]
+    : Object.entries(actions as Record<string, unknown>)
+  const result: PdfFieldAction[] = []
+  let total = 0
+  for (const [rawEvent, rawScripts] of entries.slice(0, 24)) {
+    const event = typeof rawEvent === 'string'
+      ? PDF_FIELD_ACTION_EVENTS[rawEvent]
+      : undefined
+    if (!event) continue
+    const scripts = (Array.isArray(rawScripts) ? rawScripts : [rawScripts])
+      .filter((script): script is string =>
+        typeof script === 'string' && script.trim().length > 0)
+      .map(script => script.slice(0, MAX_FIELD_ACTION_SCRIPT_LENGTH))
+      .slice(0, MAX_FIELD_ACTION_SCRIPTS)
+    if (!scripts.length) continue
+    total += scripts.reduce((sum, script) => sum + script.length, 0)
+    if (total > MAX_FIELD_ACTION_TOTAL_LENGTH) break
+    result.push({ event, scripts })
+    if (result.length >= MAX_FIELD_ACTION_EVENTS) break
+  }
+  return result
 }
 
 function pdfAnnotationString(
@@ -686,6 +746,7 @@ export function pdfEditableTextWidgets(
       ? annotation.alternativeText.slice(0, 2000)
       : undefined
     const defaultValue = pdfDefaultStrings(annotation.defaultFieldValue, 1)[0]
+    const actions = pdfFieldActions(annotation)
     layers.push({
       kind: 'text',
       name: `PDF P${pageNumber} · Field: ${(annotation.fieldName || 'Text').slice(0, 50)}`,
@@ -709,6 +770,7 @@ export function pdfEditableTextWidgets(
         sourceDoNotScroll: annotation.doNotScroll === true,
         sourceTooltip: tooltip,
         sourceDefaultValue: defaultValue,
+        sourceFieldActions: actions,
         sourceFieldFlags: Number.isInteger(annotation.fieldFlags) ? annotation.fieldFlags : 0,
         readOnlyField: annotation.readOnly === true, approximateAppearance: true,
       },
@@ -816,6 +878,7 @@ export function pdfEditableButtonWidgets(
     const defaultChecked = annotation.radioButton
       ? Boolean(annotation.buttonValue) && defaultValue === annotation.buttonValue
       : defaultValue !== undefined && defaultValue !== 'Off' && defaultValue !== ''
+    const actions = pdfFieldActions(annotation)
     layers.push({
       kind: 'shape',
       name: `PDF P${pageNumber} · ${annotation.radioButton ? 'Radio' : 'Checkbox'}: ${(annotation.fieldName || 'Button').slice(0, 50)}`,
@@ -834,6 +897,7 @@ export function pdfEditableButtonWidgets(
         sourceFieldValue: typeof value === 'string' ? value.slice(0, 2000) : value === true,
         buttonValue: annotation.buttonValue ?? '', checked,
         sourceDefaultValue: defaultValue, defaultChecked,
+        sourceFieldActions: actions,
         sourceRequired: annotation.required === true,
         sourceTooltip: typeof annotation.alternativeText === 'string'
           ? annotation.alternativeText.slice(0, 2000)
@@ -1609,6 +1673,7 @@ export function pdfEditableChoiceWidgets(
         sourceFieldName: annotation.fieldName ?? '',
         sourceFieldValue: selected,
         sourceDefaultValue: defaults,
+        sourceFieldActions: pdfFieldActions(annotation),
         sourceWidgetRect: [rect.x, rect.y, rect.w, rect.h],
         sourceMultiline: !combo,
         sourceRequired: annotation.required === true,
