@@ -343,6 +343,10 @@ export interface PdfTextWidget {
   readOnly?: boolean
   password?: boolean
   multiLine?: boolean
+  required?: boolean
+  maxLen?: number
+  textAlignment?: number
+  comb?: boolean
   checkBox?: boolean
   radioButton?: boolean
   pushButton?: boolean
@@ -417,14 +421,25 @@ export function pdfEditableTextWidgets(
     if (layers.length >= 100) break
     if (annotation.subtype !== 'Widget' || annotation.fieldType !== 'Tx' ||
         annotation.password || annotation.hidden || annotation.noView ||
-        typeof annotation.fieldValue !== 'string' ||
-        annotation.fieldValue.length === 0 || annotation.fieldValue.length > 2000 ||
+        (annotation.fieldValue !== undefined && annotation.fieldValue !== null &&
+          typeof annotation.fieldValue !== 'string') ||
         !Array.isArray(annotation.rect) || annotation.rect.length !== 4 ||
         !annotation.rect.every(v => typeof v === 'number' && Number.isFinite(v))) continue
+    const value = typeof annotation.fieldValue === 'string' ? annotation.fieldValue : ''
+    if (value.length > 2000) continue
     const rect = widgetRect(annotation, viewport)
     if (!rect || !bounded(rect.x, rect.y, width, height) || rect.h < 3) continue
     const fontSize = Math.max(4, Math.min(96, rect.h * (annotation.multiLine ? 0.55 : 0.7)))
-    const value = annotation.fieldValue
+    const maxLength = Number.isInteger(annotation.maxLen) && annotation.maxLen! > 0
+      ? Math.min(10000, annotation.maxLen!)
+      : undefined
+    const alignment = Number.isInteger(annotation.textAlignment) &&
+      annotation.textAlignment! >= 0 && annotation.textAlignment! <= 2
+      ? annotation.textAlignment
+      : undefined
+    const tooltip = typeof annotation.alternativeText === 'string'
+      ? annotation.alternativeText.slice(0, 2000)
+      : undefined
     layers.push({
       kind: 'text',
       name: `PDF P${pageNumber} · Field: ${(annotation.fieldName || 'Text').slice(0, 50)}`,
@@ -441,6 +456,12 @@ export function pdfEditableTextWidgets(
         sourceFieldName: annotation.fieldName ?? '', sourceText: value,
         sourceWidgetRect: [rect.x, rect.y, rect.w, rect.h],
         sourceMultiline: annotation.multiLine === true,
+        sourceRequired: annotation.required === true,
+        sourceMaxLength: maxLength,
+        sourceTextAlignment: alignment,
+        sourceComb: annotation.comb === true,
+        sourceTooltip: tooltip,
+        sourceFieldFlags: Number.isInteger(annotation.fieldFlags) ? annotation.fieldFlags : 0,
         readOnlyField: annotation.readOnly === true, approximateAppearance: true,
       },
     })

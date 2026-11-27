@@ -223,9 +223,11 @@ export function isVectorShapeLayer(layer: Layer): layer is Layer & { shape: Shap
 export function isStructuredTextLayer(layer: Layer): layer is Layer & { text: TextSpec } {
   if (layer.kind !== 'text' || !layer.text) return false
   const spec = layer.text
-  // An imported choice field can legitimately have no selected value. Its text
-  // layer still represents a live widget, so it is not empty content.
-  if ((!spec.content && !pdfChoiceFieldSource(layer)) ||
+  // An imported choice field can legitimately have no selected value, and an
+  // imported text field may be intentionally blank. Their text layers still
+  // represent live widgets, so they are not empty content.
+  if ((!spec.content && !pdfChoiceFieldSource(layer) &&
+      !pdfTextFieldSource(layer).recovered) ||
       !Number.isFinite(spec.fontSize) || spec.fontSize <= 0) return false
   if (spec.direction === 'vertical') return false
   if (spec.warpStyle && spec.warpStyle !== 'none') return false
@@ -361,9 +363,11 @@ async function layoutStructuredText(
 ): Promise<StructuredTextLayout | null> {
   const spec = layer.text
   const content = pdfTextContent(spec)
-  // An imported choice field may have no selection. It still needs an
-  // appearance and a live widget, so allow an empty layout for that case.
-  if (!content && !(asField && pdfChoiceFieldSource(layer))) return null
+  // An imported choice field may have no selection, and an imported text
+  // field may be intentionally blank. Both still need a live widget, so allow
+  // an empty layout for recovered form layers.
+  if (!content && !(asField &&
+      (pdfChoiceFieldSource(layer) || pdfTextFieldSource(layer).recovered))) return null
   const weight = Math.max(100, Math.min(900,
     Math.round(Number(spec.fontWeight) || (spec.bold ? 700 : 400))))
   const role = pdfFontRoleFor(spec.fontFamily)
@@ -445,7 +449,17 @@ interface PdfTextFieldSource {
   bounds?: TextFieldBounds
   multiline: boolean
   readOnly: boolean
+  required: boolean
+  exportable: boolean
+  maxLength?: number
+  alignment?: TextAlignment
+  comb: boolean
+  tooltip?: string
+  /** True when this layer is a recovered widget rather than ordinary text. */
+  recovered: boolean
 }
+
+const PDF_TEXT_FIELD_FLAG_NO_EXPORT = 4
 
 /**
  * Recovered PDF text widgets keep their source geometry and field flags in
@@ -456,7 +470,7 @@ interface PdfTextFieldSource {
 function pdfTextFieldSource(layer: Layer): PdfTextFieldSource {
   const source = layer.pdfSource
   if (!source || source.sourceFormat !== 'pdf' || source.editableObject !== 'formText') {
-    return { multiline: false, readOnly: false }
+    return { multiline: false, readOnly: false, required: false, exportable: true, comb: false, recovered: false }
   }
   const fieldName = typeof source.sourceFieldName === 'string' && source.sourceFieldName.trim()
     ? source.sourceFieldName
@@ -468,11 +482,31 @@ function pdfTextFieldSource(layer: Layer): PdfTextFieldSource {
     const [x, y, width, height] = raw as number[]
     if (width >= 1 && height >= 1) bounds = { x, top: y, width, height }
   }
+  const maxLength = typeof source.sourceMaxLength === 'number' &&
+    Number.isInteger(source.sourceMaxLength) &&
+    source.sourceMaxLength > 0 && source.sourceMaxLength <= 10000
+    ? source.sourceMaxLength
+    : undefined
+  const rawAlignment = source.sourceTextAlignment
+  const alignment = rawAlignment === TextAlignment.Center
+    ? TextAlignment.Center
+    : rawAlignment === TextAlignment.Right ? TextAlignment.Right
+      : rawAlignment === TextAlignment.Left ? TextAlignment.Left : undefined
+  const tooltip = typeof source.sourceTooltip === 'string' && source.sourceTooltip.trim()
+    ? source.sourceTooltip.slice(0, 2000)
+    : undefined
   return {
     fieldName,
     bounds,
     multiline: source.sourceMultiline === true,
     readOnly: source.readOnlyField === true,
+    required: source.sourceRequired === true,
+    exportable: (Number(source.sourceFieldFlags) & PDF_TEXT_FIELD_FLAG_NO_EXPORT) === 0,
+    maxLength,
+    alignment,
+    comb: source.sourceComb === true && maxLength !== undefined,
+    tooltip,
+    recovered: true,
   }
 }
 
@@ -1011,12 +1045,20 @@ function drawTextFormField(
 
   const field = form.createTextField(
     uniqueFieldName(pdf, source.fieldName ?? layer.name, 'Text'))
+  const maxLength = source.maxLength
+  const appliedMaxLength = maxLength !== undefined &&
+    (!layout.content || layout.content.length <= maxLength)
+  if (appliedMaxLength) field.setMaxLength(maxLength)
   field.setText(layout.content)
   if (layout.lines.length > 1 || source.multiline) field.enableMultiline()
-  field.setAlignment(layout.spec.align === 'center'
-    ? TextAlignment.Center
-    : layout.spec.align === 'right' ? TextAlignment.Right : TextAlignment.Left)
+  field.setAlignment(source.alignment ??
+    (layout.spec.align === 'center'
+      ? TextAlignment.Center
+      : layout.spec.align === 'right' ? TextAlignment.Right : TextAlignment.Left))
   if (source.readOnly) field.enableReadOnly()
+  if (source.required) field.enableRequired()
+  if (!source.exportable) field.disableExporting()
+  if (source.comb && appliedMaxLength) field.enableCombing()
   field.addToPage(page, {
     x: rectX,
     y: rectY,
@@ -1031,6 +1073,9 @@ function drawTextFormField(
 
   const [widget] = field.acroField.getWidgets()
   if (!widget) return false
+  if (source.tooltip) {
+    field.acroField.dict.set(PDFName.of('TU'), PDFHexString.fromText(source.tooltip))
+  }
   const appearance = pdf.context.formXObject(
     textFieldAppearanceOperators(layout, bounds, pageHeight, pointsPerPixel),
     {

@@ -648,6 +648,39 @@ assert.ok(Math.abs(importedRect.y - 36) < 0.01, 'source widget y is preserved')
 assert.ok(Math.abs(importedRect.width - 72) < 0.01, 'source widget width is preserved')
 assert.ok(Math.abs(importedRect.height - 14.4) < 0.01, 'source widget height is preserved')
 
+// Blank imported text fields are still re-registered with their source flags.
+const blankFieldResult = await documentToVectorPdf(makeDoc([
+  makeLayer({
+    kind: 'text',
+    name: 'PDF P1 · Field: Nickname',
+    text: makeText({ content: '', x: 22, y: 32, fontSize: 14 }),
+    pdfSource: {
+      sourceFormat: 'pdf',
+      editableObject: 'formText',
+      sourceFieldName: 'Nickname',
+      sourceWidgetRect: [20, 30, 100, 20],
+      sourceRequired: true,
+      sourceMaxLength: 12,
+      sourceTextAlignment: 1,
+      sourceComb: true,
+      sourceTooltip: 'Your full name',
+      sourceFieldFlags: 6,
+    },
+  }),
+]), { ...options(), textFields: true })
+assert.equal(blankFieldResult.textFields, 1, 'blank imported text becomes a fillable field')
+assert.equal(blankFieldResult.rasterLayers, 0)
+const blankField = (await loadPdf(blankFieldResult.blob)).getForm()
+  .getTextField('Nickname')
+assert.equal(blankField.getText(), undefined, 'blank field has no value')
+assert.equal(blankField.isRequired(), true, 'required flag is preserved')
+assert.equal(blankField.isExported(), false, 'no-export flag is preserved')
+assert.equal(blankField.getMaxLength(), 12, 'max length is preserved')
+assert.equal(blankField.getAlignment(), TextAlignment.Center, 'text alignment is preserved')
+assert.equal(blankField.isCombed(), true, 'comb flag is preserved')
+assert.equal(blankField.acroField.dict.lookup(PDFName.of('TU'), PDFHexString)?.decodeText(),
+  'Your full name', 'tooltip is preserved')
+
 // Revealed imported checkboxes and radio buttons become real AcroForm buttons.
 const importedCheckboxLayer = makeLayer({
   kind: 'shape',

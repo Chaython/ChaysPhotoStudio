@@ -161,12 +161,24 @@ const textWidgets = pdfEditableTextWidgets([
   { subtype: 'Widget', fieldType: 'Tx', fieldName: 'Secret', fieldValue: 'hidden',
     rect: [10, 20, 210, 50], password: true },
   { subtype: 'Widget', fieldType: 'Btn', fieldValue: 'on', rect: [10, 20, 210, 50] },
+  { subtype: 'Widget', fieldType: 'Tx', fieldName: 'Blank', fieldValue: '',
+    required: true, maxLen: 12, textAlignment: 1, comb: true,
+    alternativeText: 'Your full name', fieldFlags: 6,
+    rect: [10, 60, 210, 90], id: 'field-b' },
 ], [1, 0, 0, -1, 0, 240], 400, 240, 1)
-check(textWidgets.length === 1, 'only supported visible text widgets become editable')
+check(textWidgets.length === 2, 'supported visible text widgets become editable, including blank ones')
 check(textWidgets[0].visible === false && textWidgets[0].text?.content === 'Alice',
   'PDF widget value is preserved without changing its visual reference')
 check(textWidgets[0].metadata?.sourceObjectKey === 'pdf:p1:widget:0',
   'PDF widget source index and page must remain traceable')
+check(textWidgets[1].text?.content === '' &&
+  textWidgets[1].metadata?.sourceRequired === true &&
+  textWidgets[1].metadata?.sourceMaxLength === 12 &&
+  textWidgets[1].metadata?.sourceTextAlignment === 1 &&
+  textWidgets[1].metadata?.sourceComb === true &&
+  textWidgets[1].metadata?.sourceTooltip === 'Your full name' &&
+  textWidgets[1].metadata?.sourceFieldFlags === 6,
+  'blank widgets keep required, max-length, alignment, comb and tooltip flags')
 
 const choiceWidgets = pdfEditableButtonWidgets([
   { subtype: 'Widget', fieldType: 'Btn', checkBox: true, fieldValue: 'Yes',
