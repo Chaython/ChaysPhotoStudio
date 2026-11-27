@@ -4,7 +4,7 @@ import {
   pdfEditableLinkAnnotations, pdfEditableMarkupAnnotations,
   pdfEditableNoteAnnotations, pdfEditableFreeTextAnnotations,
   pdfEditableDrawingAnnotations, pdfEditablePushButtonWidgets,
-  pdfEditableSignatureWidgets, safePdfLinkUrl, type PdfOps,
+  pdfEditableSignatureWidgets, pdfEditableStampAnnotations, safePdfLinkUrl, type PdfOps,
 } from '../src/editor/formats/pdf-native'
 
 function check(ok: unknown, message: string) {
@@ -393,7 +393,9 @@ check(Math.abs((markupLayers[1].shape?.h ?? 0) - 2.4) < 0.001 &&
 const noteLayers = pdfEditableNoteAnnotations([
   { subtype: 'Text', name: 'Note', rect: [10, 10, 32, 32],
     color: [255, 255, 0], contentsObj: { str: 'Check the crop' },
-    titleObj: { str: 'Reviewer' }, id: 'note-1' },
+    titleObj: { str: 'Reviewer' },
+    modificationDate: 'D:20260201120000Z', creationDate: 'D:20260131120000Z',
+    id: 'note-1' },
   { subtype: 'Text', name: 'Note', rect: [10, 40, 32, 62], hidden: true,
     contents: 'Hidden', id: 'note-2' },
   { subtype: 'Text', name: 'NoIcon', rect: [10, 70, 210, 170],
@@ -413,10 +415,40 @@ check(noteLayers[0].kind === 'shape' && noteLayers[0].visible === false &&
 check(noteLayers[0].metadata?.editableObject === 'annotationNote' &&
   noteLayers[0].metadata?.sourceContents === 'Check the crop' &&
   noteLayers[0].metadata?.sourceTitle === 'Reviewer' &&
-  noteLayers[0].metadata?.sourceIcon === 'Note',
-  'note comment, author and icon survive recovery')
+  noteLayers[0].metadata?.sourceIcon === 'Note' &&
+  noteLayers[0].metadata?.sourceModificationDate === 'D:20260201120000Z' &&
+  noteLayers[0].metadata?.sourceCreationDate === 'D:20260131120000Z',
+  'note comment, author, icon and dates survive recovery')
 check(noteLayers[1].shape?.w === 32 && noteLayers[1].shape?.h === 32,
   'custom note appearances stay compact instead of covering the page')
+
+const stampLayers = pdfEditableStampAnnotations([
+  { subtype: 'Stamp', rect: [20, 20, 220, 90], contents: 'APPROVED',
+    title: 'Reviewer', color: [0, 128, 0], opacity: 0.8,
+    modificationDate: 'D:20260101120000Z', id: 'stamp-1' },
+  { subtype: 'Stamp', rect: [20, 100, 220, 170], contents: 'Hidden', hidden: true },
+  { subtype: 'Stamp', rect: [20, 180, 220, 230], contents: 'Draft', id: 'stamp-2' },
+  { subtype: 'Text', rect: [20, 20, 40, 40], contents: 'Not a stamp' },
+  { subtype: 'Stamp', rect: [20, 20, 20, 90], contents: 'Degenerate' },
+], [1, 0, 0, -1, 0, 240], 400, 240, 8)
+check(stampLayers.length === 2,
+  'visible stamps recover; hidden, text and degenerate annotations do not')
+check(stampLayers[0].kind === 'shape' && stampLayers[0].visible === false &&
+  stampLayers[0].opacity === 80 &&
+  stampLayers[0].shape?.x === 20 && stampLayers[0].shape?.y === 150 &&
+  stampLayers[0].shape?.w === 200 && stampLayers[0].shape?.h === 70 &&
+  stampLayers[0].shape?.fill === '#008000' && stampLayers[0].shape?.dash === 'dashed',
+  'stamp keeps its document-space badge box, color, opacity and dashed border')
+check(stampLayers[0].metadata?.editableObject === 'annotationStamp' &&
+  stampLayers[0].metadata?.sourceAnnotationSubtype === 'Stamp' &&
+  stampLayers[0].metadata?.sourceContents === 'APPROVED' &&
+  stampLayers[0].metadata?.sourceTitle === 'Reviewer' &&
+  stampLayers[0].metadata?.sourceStampName === 'Approved' &&
+  stampLayers[0].metadata?.sourceModificationDate === 'D:20260101120000Z',
+  'stamp comment, author, standard name and date survive recovery')
+check(stampLayers[1].metadata?.sourceStampName === 'Draft' &&
+  stampLayers[1].shape?.y === 10 && stampLayers[1].shape?.h === 50,
+  'stamp labels map to standard names and document space')
 
 const freeTextLayers = pdfEditableFreeTextAnnotations([
   { subtype: 'FreeText', rect: [10, 50, 210, 90],

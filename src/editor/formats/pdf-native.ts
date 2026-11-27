@@ -376,6 +376,9 @@ export interface PdfTextWidget {
   }
   /** Sticky-note icon name; 'NoIcon' means a custom appearance is present. */
   name?: string
+  /** PDF.js annotation dates, retained for stamp and note provenance. */
+  modificationDate?: string
+  creationDate?: string
   /** Ink, line and polygon geometry from PDF.js annotation data. */
   inkLists?: ArrayLike<ArrayLike<number>> | null
   lineCoordinates?: ArrayLike<number> | null
@@ -885,6 +888,10 @@ export function pdfEditableNoteAnnotations(
     const color = pdfAnnotationColor(annotation.color) ?? '#ffff00'
     const icon = annotation.name && annotation.name !== 'NoIcon'
       ? annotation.name : 'Note'
+    const modificationDate = typeof annotation.modificationDate === 'string' &&
+      annotation.modificationDate.length <= 64 ? annotation.modificationDate : undefined
+    const creationDate = typeof annotation.creationDate === 'string' &&
+      annotation.creationDate.length <= 64 ? annotation.creationDate : undefined
     // PDF.js normalizes icon annotations to 22x22. Keep custom appearances
     // compact too, so a note never becomes a page-sized color block.
     const size = Math.max(8, Math.min(32, rect.w, rect.h))
@@ -906,6 +913,76 @@ export function pdfEditableNoteAnnotations(
         sourceAnnotationRect: [rect.x, rect.y, rect.w, rect.h],
         sourceColor: color, sourceContents: contents, sourceTitle: title,
         sourceIcon: icon, approximateAppearance: true,
+        sourceModificationDate: modificationDate,
+        sourceCreationDate: creationDate,
+      },
+    })
+  }
+  return layers
+}
+
+const PDF_STANDARD_STAMP_NAMES = [
+  'Approved', 'Experimental', 'NotApproved', 'AsIs', 'Expired',
+  'NotForPublicRelease', 'Confidential', 'Final', 'Sold', 'Departmental',
+  'ForComment', 'TopSecret', 'Draft', 'ForPublicRelease',
+] as const
+
+/** Match a stamp label to a standard PDF stamp name when possible. */
+export function pdfStandardStampName(value: string): string | undefined {
+  const normalized = value.replace(/[^a-z0-9]/gi, '').toLowerCase()
+  if (!normalized) return undefined
+  return PDF_STANDARD_STAMP_NAMES.find(name => name.toLowerCase() === normalized)
+}
+
+/** Recover stamp annotations as hidden native shape placeholders. PDF.js has
+ * already painted the stamp appearance into the page raster; structured export
+ * recreates a Stamp annotation with a generated badge from the retained label. */
+export function pdfEditableStampAnnotations(
+  annotations: readonly PdfTextWidget[], viewport: PdfMatrix,
+  width: number, height: number, pageNumber: number,
+): ParsedDocumentLayer[] {
+  const layers: ParsedDocumentLayer[] = []
+  for (const [index, annotation] of annotations.slice(0, 2000).entries()) {
+    if (layers.length >= 100) break
+    if (annotation.subtype !== 'Stamp' || annotation.hidden || annotation.noView) continue
+    const rect = widgetRect(annotation, viewport)
+    if (!rect || !bounded(rect.x, rect.y, width, height) ||
+        !bounded(rect.x + rect.w, rect.y + rect.h, width, height) ||
+        rect.w < 3 || rect.h < 3 || rect.w > 4096 || rect.h > 4096) continue
+    const contents = pdfAnnotationString(annotation, 'contents')
+    const title = pdfAnnotationString(annotation, 'title')
+    const label = (contents || title || 'Stamp').replace(/\s+/g, ' ').trim().slice(0, 200)
+    const color = pdfAnnotationColor(annotation.color) ?? '#c00000'
+    const opacity = pdfAnnotationOpacity(annotation)
+    if (opacity <= 0) continue
+    const modificationDate = typeof annotation.modificationDate === 'string' &&
+      annotation.modificationDate.length <= 64 ? annotation.modificationDate : undefined
+    const creationDate = typeof annotation.creationDate === 'string' &&
+      annotation.creationDate.length <= 64 ? annotation.creationDate : undefined
+    layers.push({
+      kind: 'shape',
+      name: `PDF P${pageNumber} · Stamp: ${label.slice(0, 50)}`,
+      visible: false,
+      opacity: Math.round(opacity * 100),
+      shape: {
+        shape: 'rect', x: rect.x, y: rect.y, w: rect.w, h: rect.h,
+        radius: 2, sides: 5, starInset: 50,
+        fill: color, fillOpacity: 12,
+        stroke: color, strokeWidth: 2, strokeOpacity: 100,
+        dash: 'dashed',
+      },
+      metadata: {
+        sourceFormat: 'pdf', pageNumber, editableObject: 'annotationStamp',
+        sourceObjectKey: `pdf:p${pageNumber}:stamp:${index}`,
+        sourceAnnotationSubtype: 'Stamp',
+        sourceWidgetRect: [rect.x, rect.y, rect.w, rect.h],
+        sourceAnnotationRect: [rect.x, rect.y, rect.w, rect.h],
+        sourceColor: color, sourceOpacity: opacity,
+        sourceContents: contents, sourceTitle: title,
+        sourceStampName: pdfStandardStampName(contents) ?? pdfStandardStampName(title),
+        sourceModificationDate: modificationDate,
+        sourceCreationDate: creationDate,
+        approximateAppearance: true,
       },
     })
   }

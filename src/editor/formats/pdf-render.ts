@@ -8,6 +8,7 @@ import {
   pdfEditableMarkupAnnotations, pdfEditableNoteAnnotations,
   pdfEditableFreeTextAnnotations, pdfEditableDrawingAnnotations,
   pdfEditablePushButtonWidgets, pdfEditableSignatureWidgets,
+  pdfEditableStampAnnotations,
 } from './pdf-native'
 
 /**
@@ -132,6 +133,7 @@ export async function renderPdfPages(bytes: Uint8Array, fileName: string): Promi
             ...pdfEditableNoteAnnotations(widgets, matrix, canvas.width, canvas.height, index + 1),
             ...pdfEditableFreeTextAnnotations(widgets, matrix, canvas.width, canvas.height, index + 1),
             ...pdfEditableDrawingAnnotations(widgets, matrix, canvas.width, canvas.height, index + 1),
+            ...pdfEditableStampAnnotations(widgets, matrix, canvas.width, canvas.height, index + 1),
           ]
           const budget = Math.max(0, 512 - (recoveredText + recoveredVectors))
           const included = recovered.slice(0, budget)
@@ -179,7 +181,7 @@ export async function renderPdfPages(bytes: Uint8Array, fileName: string): Promi
       warnings: [
         `Recovered ${recoveredText} editable text runs/fields/links/annotations and ${recoveredVectors} editable vector paths. Hidden native layers can be revealed in Layers; hide the PDF visual reference to replace its contents.`,
         'Original PDF page renderings remain the authoritative visible reference. Native text uses substitute fonts where necessary; complex PDF effects, clipping, images and shapes may remain raster-only.',
-        'The original PDF bytes are retained in memory for PDF Page Manager; page reorder, rotation, deletion, extraction and merging preserve untouched PDF text, vectors, images and annotation appearances, and re-register copied AcroForm fields. External links and same-page internal links are recovered as transparent Link layers and written back as clickable annotations on structured export; cross-page destinations remain in the original PDF for Page Manager. Highlights, underlines, strikeouts, notes, free text, ink, geometric annotations, push-button placeholders and unsigned signature widgets are recovered as native layers; signed signature fields stay in the visual reference because their byte-range signature cannot survive a rewrite.',
+        'The original PDF bytes are retained in memory for PDF Page Manager; page reorder, rotation, deletion, extraction and merging preserve untouched PDF text, vectors, images and annotation appearances, and re-register copied AcroForm fields. External links and same-page internal links are recovered as transparent Link layers and written back as clickable annotations on structured export; cross-page destinations remain in the original PDF for Page Manager. Highlights, underlines, strikeouts, notes, free text, ink, geometric annotations, stamps, push-button placeholders and unsigned signature widgets are recovered as native layers; signed signature fields, file attachments, redactions and multimedia annotations stay in the visual reference because they cannot be re-emitted safely.',
         ...(truncatedObjects ? ['Editable PDF extraction exceeded the 512-object document limit. Remaining content stays in the original page reference.'] : []),
         ...(pdf.numPages > 1 ? [`Imported ${indices.length} of ${pdf.numPages} PDF pages. Only the first visual reference is initially visible.`] : []),
         ...(firstScale < 2 ? ['Page raster size was reduced to fit the safe import memory limit.'] : []),

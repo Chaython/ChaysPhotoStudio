@@ -59,7 +59,7 @@ import {
 } from 'pdf-lib'
 import type { BlendMode, Layer, PsDocument, ShapeSpec, TextSpec } from '../types'
 import { applyPdfMetadata, MAX_PDF_PAGE_POINTS, type PdfMetadata } from './pdf-pages'
-import { safePdfLinkUrl } from './pdf-native'
+import { safePdfLinkUrl, pdfStandardStampName } from './pdf-native'
 import { canvasPageSourcesToPdf, defaultPdfMetadata } from './pdf-multipage-export'
 import {
   PdfFontProvider,
@@ -123,6 +123,10 @@ export interface VectorPdfResult {
   choiceFields: number
   /** Recovered external links written back as clickable URI annotations. */
   linkAnnotations: number
+  /** Recovered stamps written back as Stamp annotations. */
+  stampAnnotations: number
+  /** Recovered sticky notes written back as Text annotations. */
+  noteAnnotations: number
   /** Layers embedded as transparent raster images. */
   rasterLayers: number
   /** Toggleable optional-content groups written for the exported layers. */
@@ -721,6 +725,73 @@ function pdfLinkSource(layer: Layer): PdfLinkSource | null {
   return bounds ? { ...(url ? { url } : { dest: dest! }), bounds } : null
 }
 
+interface PdfStampSource {
+  bounds: TextFieldBounds
+  label: string
+  contents: string
+  author?: string
+  color: ReturnType<typeof rgb>
+  opacity: number
+  stampName?: string
+  modificationDate?: string
+  creationDate?: string
+}
+
+/**
+ * Recovered stamps are hidden shape placeholders. They are written as Stamp
+ * annotations with a generated badge appearance instead of page content, so
+ * the annotation stays a real stamp and the layer group can toggle it.
+ */
+function pdfStampSource(layer: Layer): PdfStampSource | null {
+  const source = layer.pdfSource
+  if (!source || source.sourceFormat !== 'pdf' ||
+      source.editableObject !== 'annotationStamp') return null
+  let bounds: TextFieldBounds | undefined
+  if (layer.shape) {
+    const shape = layer.shape
+    const width = Math.abs(shape.w), height = Math.abs(shape.h)
+    if (width >= 3 && height >= 3 && width <= 4096 && height <= 4096) {
+      bounds = { x: Math.min(shape.x, shape.x + shape.w),
+        top: Math.min(shape.y, shape.y + shape.h), width, height }
+    }
+  }
+  const rawRect = source.sourceWidgetRect
+  if (!bounds && Array.isArray(rawRect) && rawRect.length === 4 &&
+      rawRect.every(value => typeof value === 'number' && Number.isFinite(value))) {
+    const [x, y, width, height] = rawRect as number[]
+    if (width >= 3 && height >= 3 && width <= 4096 && height <= 4096) {
+      bounds = { x, top: y, width, height }
+    }
+  }
+  if (!bounds) return null
+  const contents = typeof source.sourceContents === 'string'
+    ? source.sourceContents.replace(/\s+/g, ' ').trim().slice(0, 2000)
+    : ''
+  const title = typeof source.sourceTitle === 'string'
+    ? source.sourceTitle.replace(/\s+/g, ' ').trim().slice(0, 2000)
+    : ''
+  const label = (contents || title || 'Stamp').slice(0, 200)
+  const color = parsePdfColor(typeof source.sourceColor === 'string'
+    ? source.sourceColor : '#c00000') ?? {
+    color: rgb(0.75, 0, 0), alpha: 1,
+  }
+  const opacity = clamp01(Number(source.sourceOpacity ?? 1))
+  const stampName = typeof source.sourceStampName === 'string'
+    ? pdfStandardStampName(source.sourceStampName)
+    : pdfStandardStampName(label)
+  const modificationDate = typeof source.sourceModificationDate === 'string' &&
+    /^D:[0-9+\-Z:.']{1,60}$/.test(source.sourceModificationDate)
+    ? source.sourceModificationDate : undefined
+  const creationDate = typeof source.sourceCreationDate === 'string' &&
+    /^D:[0-9+\-Z:.']{1,60}$/.test(source.sourceCreationDate)
+    ? source.sourceCreationDate : undefined
+  return {
+    bounds, label, contents: contents || label,
+    author: title || undefined,
+    color: color.color, opacity, stampName, modificationDate, creationDate,
+  }
+}
+
 function scaledInternalLinkArgs(
   dest: PdfInternalLinkDest, pointsPerPixel: number,
 ): Array<number | null> {
@@ -778,6 +849,268 @@ function addLinkAnnotation(
         }),
   })
   page.node.addAnnot(page.doc.context.register(annotation))
+  return true
+}
+
+/** Keep only characters the appearance font can encode, so a stamp never
+ * fails export because its comment contains an unsupported script. */
+function stampLabelForFont(font: PDFFont, text: string): string {
+  const clean = text.replace(/\s+/g, ' ').trim()
+  if (!clean) return ''
+  try {
+    font.encodeText(clean)
+    return clean
+  } catch {
+    let filtered = ''
+    for (const char of clean) {
+      try {
+        font.encodeText(char)
+        filtered += char
+      } catch {
+        // Skip glyphs the embedded face does not cover.
+      }
+    }
+    return filtered.trim()
+  }
+}
+
+function stampFontSize(font: PDFFont, label: string, width: number, height: number): number {
+  if (!label) return 0
+  let size = Math.max(3, Math.min(48, height * 0.42, width * 0.22))
+  const maxWidth = Math.max(1, width - Math.max(8, width * 0.12))
+  while (size > 3 && font.widthOfTextAtSize(label, size) > maxWidth) size -= 0.5
+  return size
+}
+
+/** Write a recovered stamp as a real Stamp annotation. The generated
+ * appearance keeps the source color and label when the native layer is shown;
+ * the original stamp remains in the visual reference while it is hidden. */
+async function addStampAnnotation(
+  pdf: PDFDocument,
+  page: PDFPage,
+  stamp: PdfStampSource,
+  pageHeight: number,
+  pointsPerPixel: number,
+  groupRef: PDFRef | undefined,
+  fonts: PdfFontProvider,
+): Promise<boolean> {
+  const { bounds } = stamp
+  const x1 = bounds.x * pointsPerPixel
+  const y1 = pageHeight - (bounds.top + bounds.height) * pointsPerPixel
+  const width = bounds.width * pointsPerPixel
+  const height = bounds.height * pointsPerPixel
+  if (!(width > 0 && height > 0)) return false
+
+  const font = await fonts.get('sans', 'bold')
+  const label = stampLabelForFont(font, stamp.label)
+  const fontSize = stampFontSize(font, label, width, height)
+  const margin = Math.max(1.5, Math.min(width, height) * 0.07)
+  const borderWidth = Math.max(0.6, Math.min(2.4, Math.min(width, height) * 0.035))
+  const operators: PDFOperator[] = [
+    ...drawRectangle({
+      x: margin, y: margin, width: Math.max(0, width - margin * 2),
+      height: Math.max(0, height - margin * 2),
+      borderColor: stamp.color, borderWidth,
+      color: undefined, rotate: degrees(0), xSkew: degrees(0), ySkew: degrees(0),
+    }),
+    ...drawRectangle({
+      x: margin + borderWidth * 1.8, y: margin + borderWidth * 1.8,
+      width: Math.max(0, width - (margin + borderWidth * 1.8) * 2),
+      height: Math.max(0, height - (margin + borderWidth * 1.8) * 2),
+      borderColor: stamp.color, borderWidth: Math.max(0.4, borderWidth * 0.55),
+      color: undefined, rotate: degrees(0), xSkew: degrees(0), ySkew: degrees(0),
+    }),
+  ]
+  if (label && fontSize >= 3) {
+    const textWidth = font.widthOfTextAtSize(label, fontSize)
+    operators.push(...drawText(font.encodeText(label), {
+      x: Math.max(margin, (width - textWidth) / 2),
+      y: Math.max(margin, (height - fontSize) / 2 + fontSize * 0.18),
+      size: fontSize, font: font.name, color: stamp.color,
+      rotate: degrees(0), xSkew: degrees(0), ySkew: degrees(0),
+    }))
+  }
+  const appearance = pdf.context.formXObject(operators, {
+    BBox: [0, 0, width, height],
+    Matrix: [1, 0, 0, 1, 0, 0],
+    Resources: { Font: { [font.name]: font.ref } },
+  })
+  const annotation = pdf.context.obj({
+    Type: 'Annot',
+    Subtype: 'Stamp',
+    Rect: [x1, y1, x1 + width, y1 + height],
+    Border: [0, 0, 0],
+    F: 4,
+    C: [stamp.color.red, stamp.color.green, stamp.color.blue],
+    Contents: PDFHexString.fromText(stamp.contents),
+    AP: { N: pdf.context.register(appearance) },
+  })
+  if (stamp.author) {
+    annotation.set(PDFName.of('T'), PDFHexString.fromText(stamp.author))
+  }
+  if (stamp.stampName) annotation.set(PDFName.of('Name'), PDFName.of(stamp.stampName))
+  if (stamp.modificationDate) {
+    annotation.set(PDFName.of('M'), PDFString.of(stamp.modificationDate))
+  }
+  if (stamp.creationDate) {
+    annotation.set(PDFName.of('CreationDate'), PDFString.of(stamp.creationDate))
+  }
+  if (stamp.opacity < 1) annotation.set(PDFName.of('CA'), pdf.context.obj(stamp.opacity))
+  if (groupRef) annotation.set(PDFName.of('OC'), groupRef)
+  page.node.addAnnot(pdf.context.register(annotation))
+  return true
+}
+
+interface PdfNoteSource {
+  bounds: TextFieldBounds
+  contents: string
+  author?: string
+  color: ReturnType<typeof rgb>
+  icon: string
+  modificationDate?: string
+  creationDate?: string
+}
+
+const PDF_NOTE_ICONS = [
+  'Comment', 'Key', 'Note', 'Help', 'NewParagraph', 'Paragraph', 'Insert',
+] as const
+
+function pdfNoteIcon(value: unknown): string {
+  if (typeof value !== 'string') return 'Note'
+  return PDF_NOTE_ICONS.find(name => name.toLowerCase() === value.toLowerCase()) ?? 'Note'
+}
+
+/**
+ * Recovered notes are hidden compact placeholders. They are written as real
+ * Text annotations with a generated icon appearance so the comment, author,
+ * color and dates survive structured export.
+ */
+function pdfNoteSource(layer: Layer): PdfNoteSource | null {
+  const source = layer.pdfSource
+  if (!source || source.sourceFormat !== 'pdf' ||
+      source.editableObject !== 'annotationNote') return null
+  let bounds: TextFieldBounds | undefined
+  if (layer.shape) {
+    const shape = layer.shape
+    const width = Math.abs(shape.w), height = Math.abs(shape.h)
+    if (width >= 3 && height >= 3 && width <= 2048 && height <= 2048) {
+      bounds = { x: Math.min(shape.x, shape.x + shape.w),
+        top: Math.min(shape.y, shape.y + shape.h), width, height }
+    }
+  }
+  const rawRect = source.sourceWidgetRect
+  if (!bounds && Array.isArray(rawRect) && rawRect.length === 4 &&
+      rawRect.every(value => typeof value === 'number' && Number.isFinite(value))) {
+    const [x, y, width, height] = rawRect as number[]
+    if (width >= 3 && height >= 3 && width <= 2048 && height <= 2048) {
+      bounds = { x, top: y, width, height }
+    }
+  }
+  if (!bounds) return null
+  const contents = typeof source.sourceContents === 'string'
+    ? source.sourceContents.replace(/\s+/g, ' ').trim().slice(0, 5000)
+    : ''
+  const title = typeof source.sourceTitle === 'string'
+    ? source.sourceTitle.replace(/\s+/g, ' ').trim().slice(0, 2000)
+    : ''
+  const color = parsePdfColor(typeof source.sourceColor === 'string'
+    ? source.sourceColor : '#ffff00') ?? {
+    color: rgb(1, 1, 0), alpha: 1,
+  }
+  const modificationDate = typeof source.sourceModificationDate === 'string' &&
+    /^D:[0-9+\-Z:.']{1,60}$/.test(source.sourceModificationDate)
+    ? source.sourceModificationDate : undefined
+  const creationDate = typeof source.sourceCreationDate === 'string' &&
+    /^D:[0-9+\-Z:.']{1,60}$/.test(source.sourceCreationDate)
+    ? source.sourceCreationDate : undefined
+  return {
+    bounds, contents, author: title || undefined,
+    color: color.color, icon: pdfNoteIcon(source.sourceIcon),
+    modificationDate, creationDate,
+  }
+}
+
+/** Draw a small note icon in a generated appearance stream. */
+function noteAppearanceOperators(
+  width: number, height: number, color: ReturnType<typeof rgb>,
+): PDFOperator[] {
+  const size = Math.min(width, height)
+  const fold = Math.max(2, size * 0.3)
+  const border = Math.max(0.6, Math.min(2, size * 0.06))
+  const dark = rgb(0.15, 0.15, 0.15)
+  const paper = rgb(1, 1, 1)
+  const lineColor = rgb(0.25, 0.25, 0.25)
+  const inset = Math.max(2, size * 0.16)
+  const lineHeight = Math.max(0.6, size * 0.07)
+  const operators = [
+    ...drawRectangle({
+      x: 0, y: 0, width, height, color, borderColor: dark, borderWidth: border,
+      rotate: degrees(0), xSkew: degrees(0), ySkew: degrees(0),
+    }),
+    ...drawRectangle({
+      x: Math.max(0, width - fold), y: Math.max(0, height - fold),
+      width: fold, height: fold, color: paper, borderColor: dark,
+      borderWidth: Math.max(0.4, border * 0.6),
+      rotate: degrees(0), xSkew: degrees(0), ySkew: degrees(0),
+    }),
+  ]
+  for (let index = 0; index < 3; index++) {
+    const lineWidth = Math.max(1, width - inset * 2 -
+      (index === 2 ? Math.max(2, size * 0.3) : 0))
+    operators.push(...drawRectangle({
+      x: inset, y: height * (0.18 + index * 0.18),
+      width: lineWidth, height: lineHeight,
+      color: lineColor, borderColor: undefined, borderWidth: 0,
+      rotate: degrees(0), xSkew: degrees(0), ySkew: degrees(0),
+    }))
+  }
+  return operators
+}
+
+function addNoteAnnotation(
+  pdf: PDFDocument,
+  page: PDFPage,
+  note: PdfNoteSource,
+  pageHeight: number,
+  pointsPerPixel: number,
+  groupRef: PDFRef | undefined,
+  opacity: number,
+): boolean {
+  const { bounds } = note
+  const x1 = bounds.x * pointsPerPixel
+  const y1 = pageHeight - (bounds.top + bounds.height) * pointsPerPixel
+  const width = bounds.width * pointsPerPixel
+  const height = bounds.height * pointsPerPixel
+  if (!(width > 0 && height > 0)) return false
+  const appearance = pdf.context.formXObject(
+    noteAppearanceOperators(width, height, note.color),
+    { BBox: [0, 0, width, height], Matrix: [1, 0, 0, 1, 0, 0] },
+  )
+  const annotation = pdf.context.obj({
+    Type: 'Annot',
+    Subtype: 'Text',
+    Name: note.icon,
+    Rect: [x1, y1, x1 + width, y1 + height],
+    Border: [0, 0, 0],
+    F: 4,
+    C: [note.color.red, note.color.green, note.color.blue],
+    AP: { N: pdf.context.register(appearance) },
+  })
+  if (note.contents) {
+    annotation.set(PDFName.of('Contents'), PDFHexString.fromText(note.contents))
+  }
+  if (note.author) {
+    annotation.set(PDFName.of('T'), PDFHexString.fromText(note.author))
+  }
+  if (note.modificationDate) {
+    annotation.set(PDFName.of('M'), PDFString.of(note.modificationDate))
+  }
+  if (note.creationDate) {
+    annotation.set(PDFName.of('CreationDate'), PDFString.of(note.creationDate))
+  }
+  if (opacity < 1) annotation.set(PDFName.of('CA'), pdf.context.obj(opacity))
+  if (groupRef) annotation.set(PDFName.of('OC'), groupRef)
+  page.node.addAnnot(pdf.context.register(annotation))
   return true
 }
 
@@ -1986,7 +2319,9 @@ async function flattenedPdf(
   }
   return {
     blob: signedBlob, vectorLayers: 0, textLayers: 0, textFields: 0, buttonFields: 0,
-    choiceFields: 0, linkAnnotations, rasterLayers: 0, layerGroups: 0, signatureFields,
+    choiceFields: 0, linkAnnotations, stampAnnotations: 0, noteAnnotations: 0,
+    rasterLayers: 0, layerGroups: 0,
+    signatureFields,
     flattened: true, reason,
   }
 }
@@ -2025,7 +2360,8 @@ export async function documentToVectorPdf(
     return flattenedPdf(doc, layers, reason, width, height, ppi, quality, options)
   }
   const structural = layers.some(layer => layer.visible && (layer.opacity ?? 100) > 0 &&
-    (isVectorShapeLayer(layer) || isStructuredTextLayer(layer) || !!pdfLinkSource(layer)))
+    (isVectorShapeLayer(layer) || isStructuredTextLayer(layer) || !!pdfLinkSource(layer) ||
+      !!pdfStampSource(layer) || !!pdfNoteSource(layer)))
   if (!structural) {
     return flattenedPdf(doc, layers, 'no visible layer has native vector or text geometry',
       width, height, ppi, quality, options)
@@ -2046,6 +2382,8 @@ export async function documentToVectorPdf(
   let choiceFields = 0
   let signatureFields = 0
   let linkAnnotations = 0
+  let stampAnnotations = 0
+  let noteAnnotations = 0
   let rasterLayers = 0
   const layerGroups: PdfLayerGroup[] = []
   for (const [layerIndex, layer] of layers.entries()) {
@@ -2064,6 +2402,40 @@ export async function documentToVectorPdf(
     const link = pdfLinkSource(layer)
     if (link) {
       if (addLinkAnnotation(page, link, height, pointsPerPixel)) linkAnnotations++
+      continue
+    }
+
+    const note = pdfNoteSource(layer)
+    if (note && drawBlend === undefined) {
+      const group = createLayerGroup(pdf, layerGroupName(layer, layerIndex), layerGroups.length)
+      layerGroups.push(group)
+      beginLayerGroup(page, group)
+      const added = addNoteAnnotation(
+        pdf, page, note, height, pointsPerPixel, group.ref, opacity)
+      if (!added && layer.shape) {
+        drawVectorShape(page, layer.shape, opacity, drawBlend, height, pointsPerPixel)
+        vectorLayers++
+      } else if (added) {
+        noteAnnotations++
+      }
+      endLayerGroup(page)
+      continue
+    }
+
+    const stamp = pdfStampSource(layer)
+    if (stamp && drawBlend === undefined) {
+      const group = createLayerGroup(pdf, layerGroupName(layer, layerIndex), layerGroups.length)
+      layerGroups.push(group)
+      beginLayerGroup(page, group)
+      const added = await addStampAnnotation(
+        pdf, page, { ...stamp, opacity }, height, pointsPerPixel, group.ref, fonts)
+      if (!added && layer.shape) {
+        drawVectorShape(page, layer.shape, opacity, drawBlend, height, pointsPerPixel)
+        vectorLayers++
+      } else if (added) {
+        stampAnnotations++
+      }
+      endLayerGroup(page)
       continue
     }
 
@@ -2147,7 +2519,8 @@ export async function documentToVectorPdf(
   if (buttonPlans) for (const plan of buttonPlans.plans) finalizeButtonField(plan)
 
   if (vectorLayers === 0 && textLayers === 0 && buttonFields === 0 &&
-      signatureFields === 0 && linkAnnotations === 0) {
+      signatureFields === 0 && linkAnnotations === 0 && stampAnnotations === 0 &&
+      noteAnnotations === 0) {
     return flattenedPdf(doc, layers,
       'no visible layer could be written as vector, text or form field',
       width, height, ppi, quality, options)
@@ -2179,6 +2552,8 @@ export async function documentToVectorPdf(
     buttonFields,
     choiceFields,
     linkAnnotations,
+    stampAnnotations,
+    noteAnnotations,
     rasterLayers,
     layerGroups: layerGroups.length,
     signatureFields,

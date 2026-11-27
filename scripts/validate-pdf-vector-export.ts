@@ -158,6 +158,7 @@ async function pdfjsAnnotations(blob: Blob): Promise<Array<{
   options?: Array<{ exportValue?: string; displayValue?: string }>
   url?: string
   dest?: unknown
+  contentsObj?: { str?: string }
   rect?: number[]
 }>> {
   const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs')
@@ -1157,6 +1158,143 @@ assert.equal(hiddenLinkResult.linkAnnotations, 0)
 const hiddenLinkAnnots = (await loadPdf(hiddenLinkResult.blob)).getPage(0).node.Annots()
 assert.ok(!hiddenLinkAnnots || hiddenLinkAnnots.size() === 0,
   'hidden and unsafe links do not create annotations')
+
+// Recovered stamps are written back as Stamp annotations with an appearance.
+const importedStampLayer = makeLayer({
+  kind: 'shape',
+  name: 'PDF P1 · Stamp: APPROVED',
+  shape: makeShape({
+    shape: 'rect', x: 20, y: 30, w: 100, h: 40,
+    fill: '#008000', fillOpacity: 12, stroke: '#008000', strokeWidth: 2, dash: 'dashed',
+  }),
+  pdfSource: {
+    sourceFormat: 'pdf',
+    editableObject: 'annotationStamp',
+    sourceWidgetRect: [20, 30, 100, 40],
+    sourceColor: '#008000',
+    sourceOpacity: 1,
+    sourceContents: 'APPROVED',
+    sourceTitle: 'Reviewer',
+    sourceStampName: 'Approved',
+    sourceModificationDate: 'D:20260101120000Z',
+    sourceCreationDate: 'D:20251231120000Z',
+  },
+})
+const stampResult = await documentToVectorPdf(makeDoc([importedStampLayer]), options())
+assert.equal(stampResult.stampAnnotations, 1)
+assert.equal(stampResult.vectorLayers, 0)
+const stampDoc = await loadPdf(stampResult.blob)
+const stampAnnots = stampDoc.getPage(0).node.Annots()
+assert.ok(stampAnnots && stampAnnots.size() === 1, 'stamp annotation is attached to the page')
+const stampAnnot = stampDoc.context.lookup(stampAnnots.get(0), PDFDict)
+assert.ok(stampAnnot, 'stamp annotation dictionary is present')
+assert.equal(stampAnnot.get(PDFName.of('Subtype'))?.toString(), '/Stamp')
+assert.equal(stampAnnot.get(PDFName.of('F'))?.toString(), '4', 'stamp annotations are printable')
+assert.equal(stampAnnot.get(PDFName.of('Name'))?.toString(), '/Approved')
+assert.equal(stampAnnot.lookup(PDFName.of('Contents'), PDFHexString)?.decodeText(), 'APPROVED')
+assert.equal(stampAnnot.lookup(PDFName.of('T'), PDFHexString)?.decodeText(), 'Reviewer')
+assert.equal(stampAnnot.get(PDFName.of('M'))?.toString(), '(D:20260101120000Z)')
+assert.equal(stampAnnot.get(PDFName.of('CreationDate'))?.toString(), '(D:20251231120000Z)')
+const stampAppearance = stampAnnot.lookup(PDFName.of('AP'), PDFDict)
+assert.ok(stampAppearance?.get(PDFName.of('N')), 'stamp has a generated normal appearance')
+assert.ok(stampAnnot.get(PDFName.of('OC')), 'stamp visibility follows the layer group')
+const stampRect = stampAnnot.lookup(PDFName.of('Rect'), PDFArray)!.asArray()
+  .map(value => Math.round(Number(value.toString()) * 100) / 100)
+assert.deepEqual(stampRect, [14.4, 21.6, 86.4, 50.4])
+const stampAnnotations = await pdfjsAnnotations(stampResult.blob)
+assert.equal(stampAnnotations.length, 1)
+assert.equal(stampAnnotations[0].subtype, 'Stamp')
+assert.equal(stampAnnotations[0].contentsObj?.str, 'APPROVED',
+  'readers can still read the stamp comment')
+assert.deepEqual(stampAnnotations[0].rect?.map(value => Math.round(value * 100) / 100),
+  [14.4, 21.6, 86.4, 50.4])
+
+// A hidden stamp layer is not re-emitted; its pixels stay in the reference.
+const hiddenStampResult = await documentToVectorPdf(
+  makeDoc([{ ...importedStampLayer, visible: false }]), options())
+assert.equal(hiddenStampResult.stampAnnotations, 0)
+
+// Layer opacity and creation dates carry over to the stamp annotation.
+const translucentStampResult = await documentToVectorPdf(
+  makeDoc([{ ...importedStampLayer, opacity: 50 }]), options())
+assert.equal(translucentStampResult.stampAnnotations, 1)
+const translucentStampDoc = await loadPdf(translucentStampResult.blob)
+const translucentStampAnnot = translucentStampDoc.context.lookup(
+  translucentStampDoc.getPage(0).node.Annots()!.get(0), PDFDict)
+assert.equal(Number(translucentStampAnnot?.lookup(PDFName.of('CA'))?.toString()), 0.5,
+  'stamp opacity follows the layer opacity')
+
+// Recovered notes are written back as Text annotations with a generated icon.
+const importedNoteLayer = makeLayer({
+  kind: 'shape',
+  name: 'PDF P1 · Note: Check the crop',
+  shape: makeShape({
+    shape: 'rect', x: 20, y: 20, w: 32, h: 32,
+    fill: '#ffff00', fillOpacity: 100, stroke: '#000000', strokeWidth: 1,
+  }),
+  pdfSource: {
+    sourceFormat: 'pdf',
+    editableObject: 'annotationNote',
+    sourceWidgetRect: [20, 20, 32, 32],
+    sourceColor: '#ffff00',
+    sourceContents: 'Check the crop',
+    sourceTitle: 'Reviewer',
+    sourceIcon: 'Comment',
+    sourceModificationDate: 'D:20260201120000Z',
+    sourceCreationDate: 'D:20260131120000Z',
+  },
+})
+const noteResult = await documentToVectorPdf(makeDoc([importedNoteLayer]), options())
+assert.equal(noteResult.noteAnnotations, 1)
+assert.equal(noteResult.vectorLayers, 0)
+const noteDoc = await loadPdf(noteResult.blob)
+const noteAnnots = noteDoc.getPage(0).node.Annots()
+assert.ok(noteAnnots && noteAnnots.size() === 1, 'note annotation is attached to the page')
+const noteAnnot = noteDoc.context.lookup(noteAnnots.get(0), PDFDict)
+assert.ok(noteAnnot, 'note annotation dictionary is present')
+assert.equal(noteAnnot.get(PDFName.of('Subtype'))?.toString(), '/Text')
+assert.equal(noteAnnot.get(PDFName.of('Name'))?.toString(), '/Comment')
+assert.equal(noteAnnot.get(PDFName.of('F'))?.toString(), '4', 'notes are printable')
+assert.equal(noteAnnot.lookup(PDFName.of('Contents'), PDFHexString)?.decodeText(), 'Check the crop')
+assert.equal(noteAnnot.lookup(PDFName.of('T'), PDFHexString)?.decodeText(), 'Reviewer')
+assert.equal(noteAnnot.get(PDFName.of('M'))?.toString(), '(D:20260201120000Z)')
+assert.equal(noteAnnot.get(PDFName.of('CreationDate'))?.toString(), '(D:20260131120000Z)')
+assert.ok(noteAnnot.lookup(PDFName.of('AP'), PDFDict)?.get(PDFName.of('N')),
+  'note has a generated icon appearance')
+assert.ok(noteAnnot.get(PDFName.of('OC')), 'note visibility follows the layer group')
+const noteRect = noteAnnot.lookup(PDFName.of('Rect'), PDFArray)!.asArray()
+  .map(value => Math.round(Number(value.toString()) * 100) / 100)
+assert.deepEqual(noteRect, [14.4, 34.56, 37.44, 57.6])
+const noteAnnotations = await pdfjsAnnotations(noteResult.blob)
+assert.equal(noteAnnotations.length, 1)
+assert.equal(noteAnnotations[0].subtype, 'Text')
+assert.equal(noteAnnotations[0].contentsObj?.str, 'Check the crop',
+  'readers can still read the note comment')
+
+// Unknown or non-standard icon names fall back to the standard Note icon.
+const oddIconResult = await documentToVectorPdf(makeDoc([{
+  ...importedNoteLayer,
+  pdfSource: { ...importedNoteLayer.pdfSource, sourceIcon: 'NoIcon' },
+}]), options())
+assert.equal(oddIconResult.noteAnnotations, 1)
+const oddIconDoc = await loadPdf(oddIconResult.blob)
+const oddIconAnnot = oddIconDoc.context.lookup(oddIconDoc.getPage(0).node.Annots()!.get(0), PDFDict)
+assert.equal(oddIconAnnot?.get(PDFName.of('Name'))?.toString(), '/Note')
+
+// A hidden note layer is not re-emitted; its pixels stay in the reference.
+const hiddenNoteResult = await documentToVectorPdf(
+  makeDoc([{ ...importedNoteLayer, visible: false }]), options())
+assert.equal(hiddenNoteResult.noteAnnotations, 0)
+
+// Layer opacity carries over to the note annotation.
+const translucentNoteResult = await documentToVectorPdf(
+  makeDoc([{ ...importedNoteLayer, opacity: 40 }]), options())
+assert.equal(translucentNoteResult.noteAnnotations, 1)
+const translucentNoteDoc = await loadPdf(translucentNoteResult.blob)
+const translucentNoteAnnot = translucentNoteDoc.context.lookup(
+  translucentNoteDoc.getPage(0).node.Annots()!.get(0), PDFDict)
+assert.equal(Number(translucentNoteAnnot?.lookup(PDFName.of('CA'))?.toString()), 0.4,
+  'note opacity follows the layer opacity')
 
 // Flattened fallbacks keep links clickable on top of the raster page.
 const flattenedLinkResult = await documentToVectorPdf(makeDoc([
