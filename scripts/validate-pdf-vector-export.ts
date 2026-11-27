@@ -150,6 +150,9 @@ async function pdfjsAnnotations(blob: Blob): Promise<Array<{
   fieldType?: string
   fieldName?: string
   fieldValue?: string | string[]
+  required?: boolean
+  alternativeText?: string
+  fieldFlags?: number
   combo?: boolean
   multiSelect?: boolean
   options?: Array<{ exportValue?: string; displayValue?: string }>
@@ -759,6 +762,9 @@ const importedCheckboxLayer = makeLayer({
     buttonValue: 'Yes',
     checked: true,
     readOnlyField: true,
+    sourceRequired: true,
+    sourceTooltip: 'Accept terms',
+    sourceFieldFlags: 6,
   },
 })
 const importedCheckboxResult = await documentToVectorPdf(
@@ -770,6 +776,10 @@ const importedCheckboxDoc = await loadPdf(importedCheckboxResult.blob)
 const importedCheckbox = importedCheckboxDoc.getForm().getCheckBox('Terms')
 assert.equal(importedCheckbox.isChecked(), true)
 assert.equal(importedCheckbox.isReadOnly(), true)
+assert.equal(importedCheckbox.isRequired(), true, 'checkbox required flag is preserved')
+assert.equal(importedCheckbox.isExported(), false, 'checkbox no-export flag is preserved')
+assert.equal(importedCheckbox.acroField.dict.lookup(PDFName.of('TU'), PDFHexString)?.decodeText(),
+  'Accept terms', 'checkbox tooltip is preserved')
 const [importedCheckboxWidget] = importedCheckbox.acroField.getWidgets()
 assert.ok((importedCheckboxWidget.getFlags() & 4) === 4, 'checkbox widget is printable')
 assert.ok(importedCheckboxWidget.dict.get(PDFName.of('OC')),
@@ -783,6 +793,10 @@ const importedCheckboxAnnotations = await pdfjsAnnotations(importedCheckboxResul
 assert.equal(importedCheckboxAnnotations.length, 1)
 assert.equal(importedCheckboxAnnotations[0].fieldType, 'Btn')
 assert.equal(importedCheckboxAnnotations[0].fieldName, 'Terms')
+assert.equal(importedCheckboxAnnotations[0].required, true,
+  'exported checkbox reports its required flag to readers')
+assert.equal(importedCheckboxAnnotations[0].alternativeText, 'Accept terms',
+  'exported checkbox reports its tooltip to readers')
 
 const importedRadioResult = await documentToVectorPdf(makeDoc([
   makeLayer({
@@ -856,6 +870,9 @@ const importedDropdownLayer = makeLayer({
     sourceChoiceDisplayText: 'Pro',
     sourceChoiceCombo: true,
     readOnlyField: true,
+    sourceRequired: true,
+    sourceTooltip: 'Choose a plan',
+    sourceFieldFlags: 2,
   },
 })
 const importedDropdownResult = await documentToVectorPdf(
@@ -869,6 +886,9 @@ assert.deepEqual(importedDropdown.getOptions(), ['Basic', 'Pro'])
 assert.deepEqual(importedDropdown.getSelected(), ['pro'],
   'the export value is preserved when it differs from the display value')
 assert.equal(importedDropdown.isReadOnly(), true)
+assert.equal(importedDropdown.isRequired(), true, 'dropdown required flag is preserved')
+assert.equal(importedDropdown.acroField.dict.lookup(PDFName.of('TU'), PDFHexString)?.decodeText(),
+  'Choose a plan', 'dropdown tooltip is preserved')
 assert.equal(importedDropdown.isMultiselect(), false)
 const [importedDropdownWidget] = importedDropdown.acroField.getWidgets()
 assert.ok(importedDropdownWidget.dict.get(PDFName.of('OC')),
@@ -888,6 +908,10 @@ assert.deepEqual(importedDropdownAnnotations[0].options, [
   { exportValue: 'basic', displayValue: 'Basic' },
   { exportValue: 'pro', displayValue: 'Pro' },
 ])
+assert.equal(importedDropdownAnnotations[0].required, true,
+  'exported dropdown reports its required flag to readers')
+assert.equal(importedDropdownAnnotations[0].alternativeText, 'Choose a plan',
+  'exported dropdown reports its tooltip to readers')
 
 const importedListResult = await documentToVectorPdf(makeDoc([
   makeLayer({

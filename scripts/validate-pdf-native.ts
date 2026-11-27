@@ -210,7 +210,8 @@ check(pdfEditableSignatureWidgets([
 
 const choiceWidgets = pdfEditableButtonWidgets([
   { subtype: 'Widget', fieldType: 'Btn', checkBox: true, fieldValue: 'Yes',
-    fieldName: 'Subscribe', rect: [10, 10, 30, 30], id: 'cb-1' },
+    fieldName: 'Subscribe', required: true, alternativeText: 'Accept terms',
+    fieldFlags: 6, rect: [10, 10, 30, 30], id: 'cb-1' },
   { subtype: 'Widget', fieldType: 'Btn', radioButton: true, fieldValue: 'Off',
     fieldName: 'Preference', rect: [40, 10, 60, 30], id: 'rb-1' },
   { subtype: 'Widget', fieldType: 'Btn', fieldValue: 'Push',
@@ -223,12 +224,17 @@ check(choiceWidgets[0].shape?.shape === 'rect' && choiceWidgets[1].shape?.shape 
   'button widget geometry matches checkbox and radio categories')
 check(choiceWidgets[0].metadata?.checked === true && choiceWidgets[1].metadata?.checked === false,
   'PDF choice field values and checked states remain available')
+check(choiceWidgets[0].metadata?.sourceRequired === true &&
+  choiceWidgets[0].metadata?.sourceTooltip === 'Accept terms' &&
+  choiceWidgets[0].metadata?.sourceFieldFlags === 6,
+  'button required, tooltip and field flags survive recovery')
 check(choiceWidgets[0].metadata?.sourceObjectKey === 'pdf:p3:widget:0',
   'PDF choice widget source identity is preserved')
 
 const choiceFields = pdfEditableChoiceWidgets([
   { subtype: 'Widget', fieldType: 'Ch', fieldName: 'Plan', combo: true,
-    fieldValue: ['pro'], readOnly: true, id: 'ch-1',
+    fieldValue: ['pro'], readOnly: true, required: true,
+    alternativeText: 'Choose a plan', fieldFlags: 2, id: 'ch-1',
     options: [
       { exportValue: 'basic', displayValue: 'Basic' },
       { exportValue: 'pro', displayValue: 'Pro' },
@@ -253,7 +259,10 @@ check(choiceFields[0].kind === 'text' && choiceFields[0].text?.content === 'Pro'
   'dropdown displays its selected option display value')
 check(choiceFields[0].metadata?.sourceChoiceCombo === true &&
   choiceFields[0].metadata?.sourceChoiceEditable === false &&
-  choiceFields[0].metadata?.readOnlyField === true,
+  choiceFields[0].metadata?.readOnlyField === true &&
+  choiceFields[0].metadata?.sourceRequired === true &&
+  choiceFields[0].metadata?.sourceTooltip === 'Choose a plan' &&
+  choiceFields[0].metadata?.sourceFieldFlags === 2,
   'choice flags survive recovery')
 const recoveredOptions = choiceFields[0].metadata?.sourceChoiceOptions as
   Array<{ value: string; display: string }>

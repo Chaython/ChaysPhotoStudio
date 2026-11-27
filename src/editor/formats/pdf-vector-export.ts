@@ -525,6 +525,9 @@ interface PdfChoiceSource {
   multiSelect: boolean
   editable: boolean
   readOnly: boolean
+  required: boolean
+  exportable: boolean
+  tooltip?: string
   options: PdfChoiceOption[]
   selected: string[]
   displayText: string
@@ -584,12 +587,18 @@ function pdfChoiceFieldSource(layer: Layer): PdfChoiceSource | null {
   const displayText = typeof source.sourceChoiceDisplayText === 'string'
     ? source.sourceChoiceDisplayText
     : selected.map(value => options.find(option => option.value === value)?.display ?? value).join('\n')
+  const tooltip = typeof source.sourceTooltip === 'string' && source.sourceTooltip.trim()
+    ? source.sourceTooltip.slice(0, 2000)
+    : undefined
   return {
     fieldName, bounds,
     combo: source.sourceChoiceCombo === true,
     multiSelect: source.sourceChoiceMultiSelect === true,
     editable: source.sourceChoiceEditable === true,
     readOnly: source.readOnlyField === true,
+    required: source.sourceRequired === true,
+    exportable: (Number(source.sourceFieldFlags) & PDF_FIELD_FLAG_NO_EXPORT) === 0,
+    tooltip,
     options, selected, displayText,
     backgroundColor: pdfSourceRgb(source.sourceBackgroundColor),
     borderColor: pdfSourceRgb(source.sourceBorderColor),
@@ -778,6 +787,9 @@ interface PdfButtonSource {
   buttonValue?: string
   checked: boolean
   readOnly: boolean
+  required: boolean
+  exportable: boolean
+  tooltip?: string
   bounds: TextFieldBounds
 }
 
@@ -806,12 +818,18 @@ function pdfButtonSource(layer: Layer): PdfButtonSource | null {
   const buttonValue = typeof source.buttonValue === 'string' && source.buttonValue.trim()
     ? source.buttonValue.trim()
     : undefined
+  const tooltip = typeof source.sourceTooltip === 'string' && source.sourceTooltip.trim()
+    ? source.sourceTooltip.slice(0, 2000)
+    : undefined
   return {
     kind,
     fieldName,
     buttonValue,
     checked: source.checked === true,
     readOnly: source.readOnlyField === true,
+    required: source.sourceRequired === true,
+    exportable: (Number(source.sourceFieldFlags) & PDF_FIELD_FLAG_NO_EXPORT) === 0,
+    tooltip,
     bounds: { x, top, width, height },
   }
 }
@@ -843,6 +861,9 @@ interface PdfButtonFieldPlan {
   kind: 'checkbox' | 'radio'
   fieldName?: string
   readOnly: boolean
+  required: boolean
+  exportable: boolean
+  tooltip?: string
   field?: PDFCheckBox | PDFRadioGroup
   optionByLayer: Map<Layer, string>
   usedOptions: Set<string>
@@ -874,6 +895,9 @@ function planButtonFields(layers: readonly Layer[]): {
         kind: source.kind,
         fieldName: source.fieldName,
         readOnly: source.readOnly,
+        required: source.required,
+        exportable: source.exportable,
+        tooltip: source.tooltip,
         optionByLayer: new Map(),
         usedOptions: new Set(),
       }
@@ -881,6 +905,9 @@ function planButtonFields(layers: readonly Layer[]): {
       plans.push(plan)
     }
     plan.readOnly ||= source.readOnly
+    plan.required ||= source.required
+    plan.exportable &&= source.exportable
+    plan.tooltip ??= source.tooltip
     byLayer.set(layer, plan)
   }
   return { byLayer, plans }
@@ -916,6 +943,11 @@ function createButtonField(
     ? form.createRadioGroup(name)
     : form.createCheckBox(name)
   if (plan.readOnly) field.enableReadOnly()
+  if (plan.required) field.enableRequired()
+  if (!plan.exportable) field.disableExporting()
+  if (plan.tooltip) {
+    field.acroField.dict.set(PDFName.of('TU'), PDFHexString.fromText(plan.tooltip))
+  }
   return field
 }
 
@@ -963,6 +995,9 @@ function addButtonWidget(
   if (!widget) return
   // Annotation visibility follows the same optional-content group as the layer.
   widget.dict.set(PDFName.of('OC'), groupRef)
+  if (source.tooltip) {
+    widget.dict.set(PDFName.of('TU'), PDFHexString.fromText(source.tooltip))
+  }
   if (source.checked && !plan.addedCheckedLayer) plan.addedCheckedLayer = layer
 }
 
@@ -1118,7 +1153,9 @@ function drawTextFormField(
   const [widget] = field.acroField.getWidgets()
   if (!widget) return false
   if (source.tooltip) {
+    // `/TU` is inheritable, but some readers only read the widget dictionary.
     field.acroField.dict.set(PDFName.of('TU'), PDFHexString.fromText(source.tooltip))
+    widget.dict.set(PDFName.of('TU'), PDFHexString.fromText(source.tooltip))
   }
   const appearance = pdf.context.formXObject(
     textFieldAppearanceOperators(layout, bounds, pageHeight, pointsPerPixel),
@@ -1217,6 +1254,8 @@ function drawChoiceFormField(
     ? form.createDropdown(uniqueFieldName(pdf, source.fieldName ?? layer.name, 'Dropdown'))
     : form.createOptionList(uniqueFieldName(pdf, source.fieldName ?? layer.name, 'List'))
   if (source.readOnly) field.enableReadOnly()
+  if (source.required) field.enableRequired()
+  if (!source.exportable) field.disableExporting()
   if (source.multiSelect) field.enableMultiselect()
   if (source.combo && source.editable) (field as PDFDropdown).enableEditing()
 
@@ -1255,6 +1294,11 @@ function drawChoiceFormField(
 
   const [widget] = field.acroField.getWidgets()
   if (!widget) return false
+  if (source.tooltip) {
+    // `/TU` is inheritable, but some readers only read the widget dictionary.
+    field.acroField.dict.set(PDFName.of('TU'), PDFHexString.fromText(source.tooltip))
+    widget.dict.set(PDFName.of('TU'), PDFHexString.fromText(source.tooltip))
+  }
   const selected = selectedChoiceValues(layout, source, options)
   const dict = field.acroField.dict
   if (selected.length === 0) {

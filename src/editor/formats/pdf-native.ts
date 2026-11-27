@@ -581,6 +581,11 @@ export function pdfEditableButtonWidgets(
         sourceFieldName: annotation.fieldName ?? '',
         sourceFieldValue: typeof value === 'string' ? value.slice(0, 2000) : value === true,
         buttonValue: annotation.buttonValue ?? '', checked,
+        sourceRequired: annotation.required === true,
+        sourceTooltip: typeof annotation.alternativeText === 'string'
+          ? annotation.alternativeText.slice(0, 2000)
+          : undefined,
+        sourceFieldFlags: Number.isInteger(annotation.fieldFlags) ? annotation.fieldFlags : 0,
         readOnlyField: annotation.readOnly === true, approximateAppearance: true,
       },
     })
@@ -1268,6 +1273,11 @@ export function pdfEditableChoiceWidgets(
         sourceFieldValue: selected,
         sourceWidgetRect: [rect.x, rect.y, rect.w, rect.h],
         sourceMultiline: !combo,
+        sourceRequired: annotation.required === true,
+        sourceTooltip: typeof annotation.alternativeText === 'string'
+          ? annotation.alternativeText.slice(0, 2000)
+          : undefined,
+        sourceFieldFlags: Number.isInteger(annotation.fieldFlags) ? annotation.fieldFlags : 0,
         readOnlyField: annotation.readOnly === true,
         sourceChoiceOptions: options,
         sourceChoiceDisplayText: content,
