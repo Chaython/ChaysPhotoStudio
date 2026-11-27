@@ -798,6 +798,10 @@ export function pdfEditableMarkupAnnotations(
     if (opacity <= 0) continue
     const contents = pdfAnnotationString(annotation, 'contents')
     const title = pdfAnnotationString(annotation, 'title')
+    const modificationDate = typeof annotation.modificationDate === 'string' &&
+      annotation.modificationDate.length <= 64 ? annotation.modificationDate : undefined
+    const creationDate = typeof annotation.creationDate === 'string' &&
+      annotation.creationDate.length <= 64 ? annotation.creationDate : undefined
     const quadCount = Math.min(quads.length / 8, 64)
     for (let quad = 0; quad < quadCount; quad++) {
       const base = quad * 8
@@ -850,6 +854,8 @@ export function pdfEditableMarkupAnnotations(
           sourceAnnotationRect: [left, top, boxWidth, boxHeight],
           sourceColor: color, sourceOpacity: opacity,
           sourceContents: contents, sourceTitle: title,
+          sourceModificationDate: modificationDate,
+          sourceCreationDate: creationDate,
           approximateAppearance: true,
         },
       })
@@ -886,6 +892,8 @@ export function pdfEditableNoteAnnotations(
     const contents = pdfAnnotationString(annotation, 'contents')
     const title = pdfAnnotationString(annotation, 'title')
     const color = pdfAnnotationColor(annotation.color) ?? '#ffff00'
+    const opacity = pdfAnnotationOpacity(annotation)
+    if (opacity <= 0) continue
     const icon = annotation.name && annotation.name !== 'NoIcon'
       ? annotation.name : 'Note'
     const modificationDate = typeof annotation.modificationDate === 'string' &&
@@ -899,6 +907,7 @@ export function pdfEditableNoteAnnotations(
       kind: 'shape',
       name: `PDF P${pageNumber} · Note: ${(contents || title || icon).slice(0, 50)}`,
       visible: false,
+      opacity: Math.round(opacity * 100),
       shape: {
         shape: 'rect', x: rect.x, y: rect.y, w: size, h: size,
         radius: 1, sides: 5, starInset: 50,
@@ -912,7 +921,7 @@ export function pdfEditableNoteAnnotations(
         sourceWidgetRect: [rect.x, rect.y, size, size],
         sourceAnnotationRect: [rect.x, rect.y, rect.w, rect.h],
         sourceColor: color, sourceContents: contents, sourceTitle: title,
-        sourceIcon: icon, approximateAppearance: true,
+        sourceIcon: icon, sourceOpacity: opacity, approximateAppearance: true,
         sourceModificationDate: modificationDate,
         sourceCreationDate: creationDate,
       },

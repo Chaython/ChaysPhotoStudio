@@ -364,8 +364,9 @@ check(rotatedLinkLayers.length === 0,
 const highlightQuad = [10, 10, 110, 10, 10, 30, 110, 30]
 const markupLayers = pdfEditableMarkupAnnotations([
   { subtype: 'Highlight', quadPoints: highlightQuad, color: [255, 255, 0],
-    opacity: 0.5, contents: 'Important', title: 'Reviewer', id: 'hl-1',
-    rect: [10, 10, 110, 30] },
+    opacity: 0.5, contents: 'Important', title: 'Reviewer',
+    modificationDate: 'D:20260301120000Z', creationDate: 'D:20260228120000Z',
+    id: 'hl-1', rect: [10, 10, 110, 30] },
   { subtype: 'Underline', quadPoints: highlightQuad, color: [0, 0, 255],
     id: 'ul-1', rect: [10, 10, 110, 30] },
   { subtype: 'StrikeOut', quadPoints: highlightQuad, hidden: true,
@@ -384,15 +385,17 @@ check(markupLayers[0].shape?.x === 10 && markupLayers[0].shape?.y === 210 &&
   'highlight quad becomes a document-space rectangle')
 check(markupLayers[0].metadata?.sourceContents === 'Important' &&
   markupLayers[0].metadata?.sourceTitle === 'Reviewer' &&
-  markupLayers[0].metadata?.sourceAnnotationSubtype === 'Highlight',
-  'annotation comment and author survive recovery')
+  markupLayers[0].metadata?.sourceAnnotationSubtype === 'Highlight' &&
+  markupLayers[0].metadata?.sourceModificationDate === 'D:20260301120000Z' &&
+  markupLayers[0].metadata?.sourceCreationDate === 'D:20260228120000Z',
+  'annotation comment, author and dates survive recovery')
 check(Math.abs((markupLayers[1].shape?.h ?? 0) - 2.4) < 0.001 &&
   Math.abs((markupLayers[1].shape?.y ?? 0) - 227.6) < 0.001,
   'underline becomes a thin strip at the bottom of its quad')
 
 const noteLayers = pdfEditableNoteAnnotations([
   { subtype: 'Text', name: 'Note', rect: [10, 10, 32, 32],
-    color: [255, 255, 0], contentsObj: { str: 'Check the crop' },
+    color: [255, 255, 0], opacity: 0.6, contentsObj: { str: 'Check the crop' },
     titleObj: { str: 'Reviewer' },
     modificationDate: 'D:20260201120000Z', creationDate: 'D:20260131120000Z',
     id: 'note-1' },
@@ -408,17 +411,19 @@ const noteLayers = pdfEditableNoteAnnotations([
 check(noteLayers.length === 2,
   'visible sticky notes recover; hidden, widget and degenerate annotations do not')
 check(noteLayers[0].kind === 'shape' && noteLayers[0].visible === false &&
+  noteLayers[0].opacity === 60 &&
   noteLayers[0].shape?.x === 10 &&
   noteLayers[0].shape?.y === 208 && noteLayers[0].shape?.w === 22 &&
   noteLayers[0].shape?.h === 22 && noteLayers[0].shape?.fill === '#ffff00',
-  'sticky note keeps its document-space icon box and color')
+  'sticky note keeps its document-space icon box, color and opacity')
 check(noteLayers[0].metadata?.editableObject === 'annotationNote' &&
   noteLayers[0].metadata?.sourceContents === 'Check the crop' &&
   noteLayers[0].metadata?.sourceTitle === 'Reviewer' &&
   noteLayers[0].metadata?.sourceIcon === 'Note' &&
+  noteLayers[0].metadata?.sourceOpacity === 0.6 &&
   noteLayers[0].metadata?.sourceModificationDate === 'D:20260201120000Z' &&
   noteLayers[0].metadata?.sourceCreationDate === 'D:20260131120000Z',
-  'note comment, author, icon and dates survive recovery')
+  'note comment, author, icon, opacity and dates survive recovery')
 check(noteLayers[1].shape?.w === 32 && noteLayers[1].shape?.h === 32,
   'custom note appearances stay compact instead of covering the page')
 

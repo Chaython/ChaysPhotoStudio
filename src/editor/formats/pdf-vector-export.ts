@@ -127,6 +127,8 @@ export interface VectorPdfResult {
   stampAnnotations: number
   /** Recovered sticky notes written back as Text annotations. */
   noteAnnotations: number
+  /** Recovered text markup written back as Highlight/Underline/StrikeOut/Squiggly annotations. */
+  markupAnnotations: number
   /** Layers embedded as transparent raster images. */
   rasterLayers: number
   /** Toggleable optional-content groups written for the exported layers. */
@@ -731,6 +733,7 @@ interface PdfStampSource {
   contents: string
   author?: string
   color: ReturnType<typeof rgb>
+  colorAlpha: number
   opacity: number
   stampName?: string
   modificationDate?: string
@@ -788,7 +791,8 @@ function pdfStampSource(layer: Layer): PdfStampSource | null {
   return {
     bounds, label, contents: contents || label,
     author: title || undefined,
-    color: color.color, opacity, stampName, modificationDate, creationDate,
+    color: color.color, colorAlpha: color.alpha,
+    opacity, stampName, modificationDate, creationDate,
   }
 }
 
@@ -966,6 +970,7 @@ interface PdfNoteSource {
   contents: string
   author?: string
   color: ReturnType<typeof rgb>
+  colorAlpha: number
   icon: string
   modificationDate?: string
   creationDate?: string
@@ -1025,7 +1030,7 @@ function pdfNoteSource(layer: Layer): PdfNoteSource | null {
     ? source.sourceCreationDate : undefined
   return {
     bounds, contents, author: title || undefined,
-    color: color.color, icon: pdfNoteIcon(source.sourceIcon),
+    color: color.color, colorAlpha: color.alpha, icon: pdfNoteIcon(source.sourceIcon),
     modificationDate, creationDate,
   }
 }
@@ -1107,6 +1112,151 @@ function addNoteAnnotation(
   }
   if (note.creationDate) {
     annotation.set(PDFName.of('CreationDate'), PDFString.of(note.creationDate))
+  }
+  if (opacity < 1) annotation.set(PDFName.of('CA'), pdf.context.obj(opacity))
+  if (groupRef) annotation.set(PDFName.of('OC'), groupRef)
+  page.node.addAnnot(pdf.context.register(annotation))
+  return true
+}
+
+interface PdfMarkupSource {
+  bounds: TextFieldBounds
+  subtype: 'Highlight' | 'Underline' | 'StrikeOut' | 'Squiggly'
+  color: ReturnType<typeof rgb>
+  colorAlpha: number
+  contents: string
+  author?: string
+  commentKey: string
+  modificationDate?: string
+  creationDate?: string
+}
+
+const PDF_MARKUP_SUBTYPES = new Set(['Highlight', 'Underline', 'StrikeOut', 'Squiggly'])
+
+/**
+ * Recovered text markup is stored as hidden shape strips. They are written
+ * back as real markup annotations with a generated appearance, so comments,
+ * authors, dates and the original annotation type survive structured export.
+ * Each quad becomes its own annotation; only the first visible quad carries
+ * the shared comment.
+ */
+function pdfMarkupSource(layer: Layer): PdfMarkupSource | null {
+  const source = layer.pdfSource
+  if (!source || source.sourceFormat !== 'pdf' ||
+      source.editableObject !== 'annotationMarkup') return null
+  const subtype = source.sourceAnnotationSubtype
+  if (typeof subtype !== 'string' || !PDF_MARKUP_SUBTYPES.has(subtype)) return null
+  let bounds: TextFieldBounds | undefined
+  if (layer.shape) {
+    const shape = layer.shape
+    const width = Math.abs(shape.w), height = Math.abs(shape.h)
+    if (width >= 0.5 && height >= 0.5 && width <= 4096 && height <= 4096) {
+      bounds = { x: Math.min(shape.x, shape.x + shape.w),
+        top: Math.min(shape.y, shape.y + shape.h), width, height }
+    }
+  }
+  const rawRect = source.sourceWidgetRect
+  if (!bounds && Array.isArray(rawRect) && rawRect.length === 4 &&
+      rawRect.every(value => typeof value === 'number' && Number.isFinite(value))) {
+    const [x, y, width, height] = rawRect as number[]
+    if (width >= 0.5 && height >= 0.5 && width <= 4096 && height <= 4096) {
+      bounds = { x, top: y, width, height }
+    }
+  }
+  if (!bounds) return null
+  const contents = typeof source.sourceContents === 'string'
+    ? source.sourceContents.replace(/\s+/g, ' ').trim().slice(0, 5000)
+    : ''
+  const title = typeof source.sourceTitle === 'string'
+    ? source.sourceTitle.replace(/\s+/g, ' ').trim().slice(0, 2000)
+    : ''
+  const shapeColor = layer.shape?.fill
+  const requestedColor = shapeColor && !isNoColor(shapeColor)
+    ? shapeColor
+    : typeof source.sourceColor === 'string'
+      ? source.sourceColor
+      : subtype === 'Highlight' ? '#ffff00' : '#000000'
+  const color = parsePdfColor(requestedColor) ?? {
+    color: subtype === 'Highlight' ? rgb(1, 1, 0) : rgb(0, 0, 0),
+    alpha: 1,
+  }
+  const commentKey = typeof source.sourceObjectKey === 'string'
+    ? source.sourceObjectKey.replace(/:\d+$/, '')
+    : `${source.pageNumber ?? 0}:${subtype}:${contents}:${title}`
+  const modificationDate = typeof source.sourceModificationDate === 'string' &&
+    /^D:[0-9+\-Z:.']{1,60}$/.test(source.sourceModificationDate)
+    ? source.sourceModificationDate : undefined
+  const creationDate = typeof source.sourceCreationDate === 'string' &&
+    /^D:[0-9+\-Z:.']{1,60}$/.test(source.sourceCreationDate)
+    ? source.sourceCreationDate : undefined
+  return {
+    bounds, subtype: subtype as PdfMarkupSource['subtype'],
+    color: color.color, colorAlpha: color.alpha,
+    contents, author: title || undefined, commentKey,
+    modificationDate, creationDate,
+  }
+}
+
+function addMarkupAnnotation(
+  pdf: PDFDocument,
+  page: PDFPage,
+  markup: PdfMarkupSource,
+  pageHeight: number,
+  pointsPerPixel: number,
+  groupRef: PDFRef | undefined,
+  opacity: number,
+  blend: PdfBlendMode | undefined,
+  includeComment: boolean,
+): boolean {
+  const { bounds } = markup
+  const x1 = bounds.x * pointsPerPixel
+  const y1 = pageHeight - (bounds.top + bounds.height) * pointsPerPixel
+  const width = bounds.width * pointsPerPixel
+  const height = bounds.height * pointsPerPixel
+  if (!(width > 0 && height > 0)) return false
+  const blendMode = blend && blend !== PdfBlendMode.Normal ? blend : undefined
+  const graphicsState = blendMode
+    ? pdf.context.register(pdf.context.obj({
+      Type: 'ExtGState', BM: PDFName.of(String(blendMode)),
+    }))
+    : undefined
+  const appearance = pdf.context.formXObject([
+    ...drawRectangle({
+      x: 0, y: 0, width, height,
+      color: markup.color, borderColor: undefined, borderWidth: 0,
+      graphicsState: blendMode ? 'GS0' : undefined,
+      rotate: degrees(0), xSkew: degrees(0), ySkew: degrees(0),
+    }),
+  ], {
+    BBox: [0, 0, width, height],
+    Matrix: [1, 0, 0, 1, 0, 0],
+    ...(graphicsState ? { Resources: { ExtGState: { GS0: graphicsState } } } : {}),
+  })
+  const annotation = pdf.context.obj({
+    Type: 'Annot',
+    Subtype: markup.subtype,
+    Rect: [x1, y1, x1 + width, y1 + height],
+    // QuadPoints order is upper-left, upper-right, lower-left, lower-right.
+    QuadPoints: [
+      x1, y1 + height, x1 + width, y1 + height,
+      x1, y1, x1 + width, y1,
+    ],
+    Border: [0, 0, 0],
+    F: 4,
+    C: [markup.color.red, markup.color.green, markup.color.blue],
+    AP: { N: pdf.context.register(appearance) },
+  })
+  if (includeComment && markup.contents) {
+    annotation.set(PDFName.of('Contents'), PDFHexString.fromText(markup.contents))
+  }
+  if (includeComment && markup.author) {
+    annotation.set(PDFName.of('T'), PDFHexString.fromText(markup.author))
+  }
+  if (includeComment && markup.modificationDate) {
+    annotation.set(PDFName.of('M'), PDFString.of(markup.modificationDate))
+  }
+  if (includeComment && markup.creationDate) {
+    annotation.set(PDFName.of('CreationDate'), PDFString.of(markup.creationDate))
   }
   if (opacity < 1) annotation.set(PDFName.of('CA'), pdf.context.obj(opacity))
   if (groupRef) annotation.set(PDFName.of('OC'), groupRef)
@@ -2320,7 +2470,7 @@ async function flattenedPdf(
   return {
     blob: signedBlob, vectorLayers: 0, textLayers: 0, textFields: 0, buttonFields: 0,
     choiceFields: 0, linkAnnotations, stampAnnotations: 0, noteAnnotations: 0,
-    rasterLayers: 0, layerGroups: 0,
+    markupAnnotations: 0, rasterLayers: 0, layerGroups: 0,
     signatureFields,
     flattened: true, reason,
   }
@@ -2361,7 +2511,7 @@ export async function documentToVectorPdf(
   }
   const structural = layers.some(layer => layer.visible && (layer.opacity ?? 100) > 0 &&
     (isVectorShapeLayer(layer) || isStructuredTextLayer(layer) || !!pdfLinkSource(layer) ||
-      !!pdfStampSource(layer) || !!pdfNoteSource(layer)))
+      !!pdfStampSource(layer) || !!pdfNoteSource(layer) || !!pdfMarkupSource(layer)))
   if (!structural) {
     return flattenedPdf(doc, layers, 'no visible layer has native vector or text geometry',
       width, height, ppi, quality, options)
@@ -2384,6 +2534,8 @@ export async function documentToVectorPdf(
   let linkAnnotations = 0
   let stampAnnotations = 0
   let noteAnnotations = 0
+  let markupAnnotations = 0
+  const markupComments = new Set<string>()
   let rasterLayers = 0
   const layerGroups: PdfLayerGroup[] = []
   for (const [layerIndex, layer] of layers.entries()) {
@@ -2405,13 +2557,34 @@ export async function documentToVectorPdf(
       continue
     }
 
+    const markup = pdfMarkupSource(layer)
+    if (markup) {
+      const group = createLayerGroup(pdf, layerGroupName(layer, layerIndex), layerGroups.length)
+      layerGroups.push(group)
+      beginLayerGroup(page, group)
+      const includeComment = !markupComments.has(markup.commentKey)
+      const fillOpacity = clamp01((layer.shape?.fillOpacity ?? 100) / 100)
+      const added = addMarkupAnnotation(
+        pdf, page, markup, height, pointsPerPixel, group.ref,
+        opacity * fillOpacity * markup.colorAlpha, drawBlend, includeComment)
+      if (!added && layer.shape) {
+        drawVectorShape(page, layer.shape, opacity, drawBlend, height, pointsPerPixel)
+        vectorLayers++
+      } else if (added) {
+        markupAnnotations++
+        if (includeComment) markupComments.add(markup.commentKey)
+      }
+      endLayerGroup(page)
+      continue
+    }
+
     const note = pdfNoteSource(layer)
     if (note && drawBlend === undefined) {
       const group = createLayerGroup(pdf, layerGroupName(layer, layerIndex), layerGroups.length)
       layerGroups.push(group)
       beginLayerGroup(page, group)
       const added = addNoteAnnotation(
-        pdf, page, note, height, pointsPerPixel, group.ref, opacity)
+        pdf, page, note, height, pointsPerPixel, group.ref, opacity * note.colorAlpha)
       if (!added && layer.shape) {
         drawVectorShape(page, layer.shape, opacity, drawBlend, height, pointsPerPixel)
         vectorLayers++
@@ -2428,7 +2601,8 @@ export async function documentToVectorPdf(
       layerGroups.push(group)
       beginLayerGroup(page, group)
       const added = await addStampAnnotation(
-        pdf, page, { ...stamp, opacity }, height, pointsPerPixel, group.ref, fonts)
+        pdf, page, { ...stamp, opacity: opacity * stamp.colorAlpha },
+        height, pointsPerPixel, group.ref, fonts)
       if (!added && layer.shape) {
         drawVectorShape(page, layer.shape, opacity, drawBlend, height, pointsPerPixel)
         vectorLayers++
@@ -2520,7 +2694,7 @@ export async function documentToVectorPdf(
 
   if (vectorLayers === 0 && textLayers === 0 && buttonFields === 0 &&
       signatureFields === 0 && linkAnnotations === 0 && stampAnnotations === 0 &&
-      noteAnnotations === 0) {
+      noteAnnotations === 0 && markupAnnotations === 0) {
     return flattenedPdf(doc, layers,
       'no visible layer could be written as vector, text or form field',
       width, height, ppi, quality, options)
@@ -2554,6 +2728,7 @@ export async function documentToVectorPdf(
     linkAnnotations,
     stampAnnotations,
     noteAnnotations,
+    markupAnnotations,
     rasterLayers,
     layerGroups: layerGroups.length,
     signatureFields,

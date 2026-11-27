@@ -159,6 +159,7 @@ async function pdfjsAnnotations(blob: Blob): Promise<Array<{
   url?: string
   dest?: unknown
   contentsObj?: { str?: string }
+  quadPoints?: number[]
   rect?: number[]
 }>> {
   const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs')
@@ -1296,6 +1297,148 @@ const translucentNoteAnnot = translucentNoteDoc.context.lookup(
 assert.equal(Number(translucentNoteAnnot?.lookup(PDFName.of('CA'))?.toString()), 0.4,
   'note opacity follows the layer opacity')
 
+// Recovered text markup is written back as real markup annotations.
+const importedMarkupLayer = makeLayer({
+  kind: 'shape',
+  name: 'PDF P1 · Highlight: Important',
+  blendMode: 'multiply',
+  shape: makeShape({
+    shape: 'rect', x: 20, y: 30, w: 100, h: 20,
+    fill: '#ffff00', fillOpacity: 50, stroke: null, strokeWidth: 0, strokeOpacity: 0,
+  }),
+  pdfSource: {
+    sourceFormat: 'pdf',
+    editableObject: 'annotationMarkup',
+    sourceObjectKey: 'pdf:p1:annot:2:0',
+    sourceAnnotationSubtype: 'Highlight',
+    sourceWidgetRect: [20, 30, 100, 20],
+    sourceColor: '#ffff00',
+    sourceOpacity: 0.5,
+    sourceContents: 'Important',
+    sourceTitle: 'Reviewer',
+    sourceModificationDate: 'D:20260301120000Z',
+    sourceCreationDate: 'D:20260228120000Z',
+  },
+})
+const fixtureMarkupResult = await documentToVectorPdf(makeDoc([importedMarkupLayer]), options())
+assert.equal(fixtureMarkupResult.markupAnnotations, 1)
+assert.equal(fixtureMarkupResult.vectorLayers, 0)
+const fixtureMarkupDoc = await loadPdf(fixtureMarkupResult.blob)
+const fixtureMarkupAnnots = fixtureMarkupDoc.getPage(0).node.Annots()
+assert.ok(fixtureMarkupAnnots && fixtureMarkupAnnots.size() === 1, 'markup annotation is attached to the page')
+const fixtureMarkupAnnot = fixtureMarkupDoc.context.lookup(fixtureMarkupAnnots.get(0), PDFDict)
+assert.ok(fixtureMarkupAnnot, 'markup annotation dictionary is present')
+assert.equal(fixtureMarkupAnnot.get(PDFName.of('Subtype'))?.toString(), '/Highlight')
+assert.equal(fixtureMarkupAnnot.get(PDFName.of('F'))?.toString(), '4', 'markup annotations are printable')
+assert.equal(fixtureMarkupAnnot.lookup(PDFName.of('Contents'), PDFHexString)?.decodeText(), 'Important')
+assert.equal(fixtureMarkupAnnot.lookup(PDFName.of('T'), PDFHexString)?.decodeText(), 'Reviewer')
+assert.equal(fixtureMarkupAnnot.get(PDFName.of('M'))?.toString(), '(D:20260301120000Z)')
+assert.equal(fixtureMarkupAnnot.get(PDFName.of('CreationDate'))?.toString(), '(D:20260228120000Z)')
+assert.equal(Number(fixtureMarkupAnnot.lookup(PDFName.of('CA'))?.toString()), 0.5,
+  'markup opacity combines layer and fill opacity')
+assert.ok(fixtureMarkupAnnot.get(PDFName.of('OC')), 'markup visibility follows the layer group')
+const fixtureMarkupRect = fixtureMarkupAnnot.lookup(PDFName.of('Rect'), PDFArray)!.asArray()
+  .map(value => Math.round(Number(value.toString()) * 100) / 100)
+assert.deepEqual(fixtureMarkupRect, [14.4, 36, 86.4, 50.4])
+const fixtureMarkupQuads = fixtureMarkupAnnot.lookup(PDFName.of('QuadPoints'), PDFArray)!.asArray()
+  .map(value => Math.round(Number(value.toString()) * 100) / 100)
+assert.deepEqual(fixtureMarkupQuads, [14.4, 50.4, 86.4, 50.4, 14.4, 36, 86.4, 36],
+  'quad points use upper-left, upper-right, lower-left, lower-right order')
+const fixtureMarkupAppearance = fixtureMarkupAnnot.lookup(PDFName.of('AP'), PDFDict)
+const fixtureMarkupAppearanceStream = fixtureMarkupDoc.context.lookup(
+  fixtureMarkupAppearance?.get(PDFName.of('N'))!, PDFStream)
+const fixtureMarkupResources = fixtureMarkupAppearanceStream?.dict.lookupMaybe(
+  PDFName.of('Resources'), PDFDict)
+const fixtureMarkupExtGState = fixtureMarkupResources?.lookupMaybe(
+  PDFName.of('ExtGState'), PDFDict)
+const fixtureMarkupGs = fixtureMarkupExtGState?.lookupMaybe(PDFName.of('GS0'), PDFDict)
+assert.equal(fixtureMarkupGs?.get(PDFName.of('BM'))?.toString(), '/Multiply',
+  'highlight appearance keeps its multiply blend')
+const fixtureMarkupAnnotations = await pdfjsAnnotations(fixtureMarkupResult.blob)
+assert.equal(fixtureMarkupAnnotations.length, 1)
+assert.equal(fixtureMarkupAnnotations[0].subtype, 'Highlight')
+assert.equal(fixtureMarkupAnnotations[0].contentsObj?.str, 'Important',
+  'readers can still read the markup comment')
+assert.deepEqual(Array.from(fixtureMarkupAnnotations[0].quadPoints ?? [],
+  value => Math.round(value * 100) / 100), [14.4, 50.4, 86.4, 50.4, 14.4, 36, 86.4, 36],
+  'readers receive the full highlight quad')
+
+// Each quad of one source annotation becomes an annotation, but the shared
+// comment is written only once.
+const secondMarkupQuad = {
+  ...importedMarkupLayer,
+  id: 'markup-quad-2',
+  shape: makeShape({
+    shape: 'rect', x: 20, y: 55, w: 100, h: 20,
+    fill: '#ffff00', fillOpacity: 50, stroke: null, strokeWidth: 0, strokeOpacity: 0,
+  }),
+  pdfSource: {
+    ...importedMarkupLayer.pdfSource,
+    sourceObjectKey: 'pdf:p1:annot:2:1',
+    sourceWidgetRect: [20, 55, 100, 20],
+  },
+}
+const multiMarkupResult = await documentToVectorPdf(
+  makeDoc([importedMarkupLayer, secondMarkupQuad]), options())
+assert.equal(multiMarkupResult.markupAnnotations, 2)
+const multiMarkupDoc = await loadPdf(multiMarkupResult.blob)
+const multiMarkupAnnots = multiMarkupDoc.getPage(0).node.Annots()!
+const firstMarkupAnnot = multiMarkupDoc.context.lookup(multiMarkupAnnots.get(0), PDFDict)
+const secondMarkupAnnot = multiMarkupDoc.context.lookup(multiMarkupAnnots.get(1), PDFDict)
+assert.equal(firstMarkupAnnot?.lookup(PDFName.of('Contents'), PDFHexString)?.decodeText(), 'Important')
+assert.equal(secondMarkupAnnot?.get(PDFName.of('Contents')), undefined,
+  'the shared comment is written once across quads')
+
+// Underlines keep their annotation type and do not carry a blend state.
+const importedUnderlineLayer = makeLayer({
+  kind: 'shape',
+  name: 'PDF P1 · Underline',
+  shape: makeShape({
+    shape: 'rect', x: 20, y: 30, w: 100, h: 2.4,
+    fill: '#0000ff', fillOpacity: 100, stroke: null, strokeWidth: 0, strokeOpacity: 0,
+  }),
+  pdfSource: {
+    sourceFormat: 'pdf',
+    editableObject: 'annotationMarkup',
+    sourceObjectKey: 'pdf:p1:annot:3:0',
+    sourceAnnotationSubtype: 'Underline',
+    sourceWidgetRect: [20, 30, 100, 2.4],
+    sourceColor: '#0000ff',
+    sourceContents: 'Underlined',
+    sourceTitle: 'Reviewer',
+  },
+})
+const underlineResult = await documentToVectorPdf(makeDoc([importedUnderlineLayer]), options())
+assert.equal(underlineResult.markupAnnotations, 1)
+const underlineDoc = await loadPdf(underlineResult.blob)
+const underlineAnnot = underlineDoc.context.lookup(
+  underlineDoc.getPage(0).node.Annots()!.get(0), PDFDict)
+assert.equal(underlineAnnot?.get(PDFName.of('Subtype'))?.toString(), '/Underline')
+assert.equal(underlineAnnot?.get(PDFName.of('CA')), undefined)
+const underlineAppearance = underlineAnnot?.lookup(PDFName.of('AP'), PDFDict)
+const underlineStream = underlineDoc.context.lookup(
+  underlineAppearance?.get(PDFName.of('N'))!, PDFStream)
+const underlineResources = underlineStream?.dict.lookupMaybe(
+  PDFName.of('Resources'), PDFDict)
+assert.equal(underlineResources?.get(PDFName.of('ExtGState')), undefined,
+  'normal-blend markup has no blend state')
+
+// A hidden markup layer is not re-emitted; its pixels stay in the reference.
+const hiddenMarkupResult = await documentToVectorPdf(makeDoc([
+  { ...importedMarkupLayer, visible: false },
+  makeLayer({ kind: 'shape', shape: makeShape({ x: 10, y: 10, w: 20, h: 20 }) }),
+]), options())
+assert.equal(hiddenMarkupResult.markupAnnotations, 0)
+assert.equal(hiddenMarkupResult.vectorLayers, 1)
+
+// Unsupported annotation subtypes stay vector shapes instead of annotations.
+const unsupportedMarkupResult = await documentToVectorPdf(makeDoc([{
+  ...importedMarkupLayer,
+  pdfSource: { ...importedMarkupLayer.pdfSource, sourceAnnotationSubtype: 'Caret' },
+}]), options())
+assert.equal(unsupportedMarkupResult.markupAnnotations, 0)
+assert.equal(unsupportedMarkupResult.vectorLayers, 1)
+
 // Flattened fallbacks keep links clickable on top of the raster page.
 const flattenedLinkResult = await documentToVectorPdf(makeDoc([
   makeLayer({ kind: 'adjustment', adjustment: { type: 'brightness-contrast', params: {} } }),
@@ -1310,13 +1453,13 @@ const flattenedLinkAnnots = (await loadPdf(flattenedLinkResult.blob)).getPage(0)
 assert.ok(flattenedLinkAnnots && flattenedLinkAnnots.size() === 1,
   'flattened page retains its clickable link')
 
-// Recovered highlights remain native vector paint with their multiply blend.
+// Recovered highlights are written back as real Highlight annotations.
 const recoveredMarkup = pdfEditableMarkupAnnotations([{
   subtype: 'Highlight', color: [255, 255, 0], opacity: 0.5,
   quadPoints: [20, 30, 120, 30, 20, 50, 120, 50],
   contents: 'Review', rect: [20, 30, 120, 50],
 }], [1, 0, 0, -1, 0, 100], 200, 100, 1)[0]
-const markupResult = await documentToVectorPdf(makeDoc([
+const recoveredMarkupResult = await documentToVectorPdf(makeDoc([
   makeLayer({
     kind: 'shape', name: recoveredMarkup.name,
     shape: makeShape(recoveredMarkup.shape ?? {}),
@@ -1324,11 +1467,19 @@ const markupResult = await documentToVectorPdf(makeDoc([
     pdfSource: recoveredMarkup.metadata,
   }),
 ]), options())
-assert.equal(markupResult.flattened, false)
-assert.equal(markupResult.vectorLayers, 1)
-assert.equal(markupResult.rasterLayers, 0)
-const markupContent = contentStream((await loadPdf(markupResult.blob)).getPage(0))
-assert.match(markupContent, /\bf\b/, 'highlight is written as a filled path')
+assert.equal(recoveredMarkupResult.flattened, false)
+assert.equal(recoveredMarkupResult.markupAnnotations, 1)
+assert.equal(recoveredMarkupResult.vectorLayers, 0)
+assert.equal(recoveredMarkupResult.rasterLayers, 0)
+const recoveredMarkupDoc = await loadPdf(recoveredMarkupResult.blob)
+const recoveredMarkupAnnot = recoveredMarkupDoc.context.lookup(
+  recoveredMarkupDoc.getPage(0).node.Annots()!.get(0), PDFDict)
+assert.equal(recoveredMarkupAnnot?.get(PDFName.of('Subtype'))?.toString(), '/Highlight')
+assert.equal(recoveredMarkupAnnot?.lookup(PDFName.of('Contents'), PDFHexString)?.decodeText(),
+  'Review')
+const recoveredMarkupContent = contentStream(recoveredMarkupDoc.getPage(0))
+assert.doesNotMatch(recoveredMarkupContent, /1 1 0 rg/,
+  'highlight is not duplicated as page paint')
 
 // Decorated or translucent text is not editable; it stays static real text.
 const ineligibleFieldResult = await documentToVectorPdf(makeDoc([
