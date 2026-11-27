@@ -7,7 +7,7 @@ import {
   pdfEditableButtonWidgets, pdfEditableChoiceWidgets, pdfEditableLinkAnnotations,
   pdfEditableMarkupAnnotations, pdfEditableNoteAnnotations,
   pdfEditableFreeTextAnnotations, pdfEditableDrawingAnnotations,
-  pdfEditablePushButtonWidgets,
+  pdfEditablePushButtonWidgets, pdfEditableSignatureWidgets,
 } from './pdf-native'
 
 /**
@@ -44,6 +44,22 @@ export async function renderPdfPages(bytes: Uint8Array, fileName: string): Promi
     const namedDestinations = indices.length === 1
       ? await pdf.getDestinations().catch(() => undefined)
       : undefined
+    // Signed signature fields cannot be re-registered in a newly written PDF:
+    // their byte range covers the original file. Ask PDF.js which field names
+    // carry a valid signature so those widgets stay raster-only. If signature
+    // metadata cannot be read, no signature widget is recovered at all.
+    let signedSignatureFields: Set<string> | null = new Set()
+    try {
+      const signatures = await pdf.getSignatures()
+      for (const signature of signatures ?? []) {
+        const fieldName = (signature as { fieldName?: unknown }).fieldName
+        if (typeof fieldName === 'string' && fieldName) {
+          signedSignatureFields.add(fieldName)
+        }
+      }
+    } catch {
+      signedSignatureFields = null
+    }
     const layers: ParsedDocumentLayer[] = []
     let width = 1, height = 1, pixels = 0
     let firstScale = 2
@@ -95,6 +111,10 @@ export async function renderPdfPages(bytes: Uint8Array, fileName: string): Promi
           const matrix = viewport.transform as [number, number, number, number, number, number]
           const recovered = [
             ...pdfEditableTextWidgets(widgets, matrix, canvas.width, canvas.height, index + 1),
+            ...(signedSignatureFields
+              ? pdfEditableSignatureWidgets(widgets, matrix, canvas.width,
+                  canvas.height, index + 1, signedSignatureFields)
+              : []),
             ...pdfEditableChoiceWidgets(widgets, matrix, canvas.width, canvas.height, index + 1),
             ...pdfEditableButtonWidgets(widgets, matrix, canvas.width, canvas.height, index + 1),
             ...pdfEditablePushButtonWidgets(widgets, matrix, canvas.width, canvas.height, index + 1),
@@ -159,7 +179,7 @@ export async function renderPdfPages(bytes: Uint8Array, fileName: string): Promi
       warnings: [
         `Recovered ${recoveredText} editable text runs/fields/links/annotations and ${recoveredVectors} editable vector paths. Hidden native layers can be revealed in Layers; hide the PDF visual reference to replace its contents.`,
         'Original PDF page renderings remain the authoritative visible reference. Native text uses substitute fonts where necessary; complex PDF effects, clipping, images and shapes may remain raster-only.',
-        'The original PDF bytes are retained in memory for PDF Page Manager; page reorder, rotation, deletion, extraction and merging preserve untouched PDF text, vectors, images and annotation appearances, and re-register copied AcroForm fields. External links and same-page internal links are recovered as transparent Link layers and written back as clickable annotations on structured export; cross-page destinations remain in the original PDF for Page Manager. Highlights, underlines, strikeouts, notes, free text, ink, geometric annotations and push-button placeholders are recovered as native layers.',
+        'The original PDF bytes are retained in memory for PDF Page Manager; page reorder, rotation, deletion, extraction and merging preserve untouched PDF text, vectors, images and annotation appearances, and re-register copied AcroForm fields. External links and same-page internal links are recovered as transparent Link layers and written back as clickable annotations on structured export; cross-page destinations remain in the original PDF for Page Manager. Highlights, underlines, strikeouts, notes, free text, ink, geometric annotations, push-button placeholders and unsigned signature widgets are recovered as native layers; signed signature fields stay in the visual reference because their byte-range signature cannot survive a rewrite.',
         ...(truncatedObjects ? ['Editable PDF extraction exceeded the 512-object document limit. Remaining content stays in the original page reference.'] : []),
         ...(pdf.numPages > 1 ? [`Imported ${indices.length} of ${pdf.numPages} PDF pages. Only the first visual reference is initially visible.`] : []),
         ...(firstScale < 2 ? ['Page raster size was reduced to fit the safe import memory limit.'] : []),

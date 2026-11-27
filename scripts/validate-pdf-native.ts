@@ -4,7 +4,7 @@ import {
   pdfEditableLinkAnnotations, pdfEditableMarkupAnnotations,
   pdfEditableNoteAnnotations, pdfEditableFreeTextAnnotations,
   pdfEditableDrawingAnnotations, pdfEditablePushButtonWidgets,
-  safePdfLinkUrl, type PdfOps,
+  pdfEditableSignatureWidgets, safePdfLinkUrl, type PdfOps,
 } from '../src/editor/formats/pdf-native'
 
 function check(ok: unknown, message: string) {
@@ -179,6 +179,34 @@ check(textWidgets[1].text?.content === '' &&
   textWidgets[1].metadata?.sourceTooltip === 'Your full name' &&
   textWidgets[1].metadata?.sourceFieldFlags === 6,
   'blank widgets keep required, max-length, alignment, comb and tooltip flags')
+
+const signatureWidgets = pdfEditableSignatureWidgets([
+  { subtype: 'Widget', fieldType: 'Sig', fieldName: 'Approval',
+    alternativeText: 'Sign here', required: true, fieldFlags: 2,
+    rect: [10, 20, 210, 80], id: 'sig-1' },
+  { subtype: 'Widget', fieldType: 'Sig', fieldName: 'Signed',
+    rect: [10, 90, 210, 150], id: 'sig-2' },
+  { subtype: 'Widget', fieldType: 'Sig', fieldName: 'Hidden',
+    rect: [10, 20, 210, 80], hidden: true },
+], [1, 0, 0, -1, 0, 240], 400, 240, 4, new Set(['Signed']))
+check(signatureWidgets.length === 1, 'unsigned signature widgets recover; signed and hidden widgets do not')
+check(signatureWidgets[0].visible === false &&
+  signatureWidgets[0].metadata?.editableObject === 'formSignature',
+  'signature placeholder stays hidden and retains its editable-object type')
+check(signatureWidgets[0].metadata?.sourceFieldName === 'Approval' &&
+  signatureWidgets[0].metadata?.sourceRequired === true &&
+  signatureWidgets[0].metadata?.sourceTooltip === 'Sign here' &&
+  signatureWidgets[0].metadata?.sourceFieldFlags === 2 &&
+  signatureWidgets[0].metadata?.sourceObjectKey === 'pdf:p4:widget:0',
+  'signature field name, flags, tooltip and provenance are preserved')
+check(JSON.stringify(signatureWidgets[0].metadata?.sourceWidgetRect) ===
+  JSON.stringify([10, 160, 200, 60]),
+  'signature widget rectangle is mapped to document pixels')
+check(pdfEditableSignatureWidgets([
+  { subtype: 'Widget', fieldType: 'Sig', fieldName: 'Approval.Signature',
+    rect: [10, 20, 210, 80] },
+], [1, 0, 0, -1, 0, 240], 400, 240, 4, new Set(['Signature'])).length === 0,
+  'nested signed fields match the signature partial name')
 
 const choiceWidgets = pdfEditableButtonWidgets([
   { subtype: 'Widget', fieldType: 'Btn', checkBox: true, fieldValue: 'Yes',

@@ -469,6 +469,71 @@ export function pdfEditableTextWidgets(
   return layers
 }
 
+/** PDF.js reports a signature's own `/T`, while widget annotations carry the
+ * fully qualified dotted field name. Match both flat and nested fields. */
+function pdfSignatureIsSigned(
+  annotation: PdfTextWidget, signedFields?: ReadonlySet<string>,
+): boolean {
+  if (!signedFields?.size || typeof annotation.fieldName !== 'string' ||
+      !annotation.fieldName) return false
+  if (signedFields.has(annotation.fieldName)) return true
+  for (const name of signedFields) {
+    if (name && annotation.fieldName.endsWith('.' + name)) return true
+  }
+  return false
+}
+
+/** Recover unsigned PDF signature widgets as hidden native placeholders.
+ *
+ * A signed field's value is a byte-range signature over the original document,
+ * so it cannot be re-registered in a newly written PDF without invalidating it.
+ * Signed field names are supplied by PDF.js (`getSignatures()`) and stay in the
+ * visual reference. Unsigned widgets can be re-created at their source
+ * rectangle when the layer is revealed for structured export. */
+export function pdfEditableSignatureWidgets(
+  annotations: readonly PdfTextWidget[], viewport: PdfMatrix,
+  width: number, height: number, pageNumber: number,
+  signedFields?: ReadonlySet<string>,
+): ParsedDocumentLayer[] {
+  const layers: ParsedDocumentLayer[] = []
+  for (const [index, annotation] of annotations.slice(0, 2000).entries()) {
+    if (layers.length >= 100) break
+    if (annotation.subtype !== 'Widget' || annotation.fieldType !== 'Sig' ||
+        annotation.hidden || annotation.noView ||
+        pdfSignatureIsSigned(annotation, signedFields)) continue
+    const rect = widgetRect(annotation, viewport)
+    if (!rect || !bounded(rect.x, rect.y, width, height) ||
+        !bounded(rect.x + rect.w, rect.y + rect.h, width, height) ||
+        rect.w < 3 || rect.h < 3 || rect.w > 2048 || rect.h > 2048) continue
+    const tooltip = typeof annotation.alternativeText === 'string'
+      ? annotation.alternativeText.slice(0, 2000)
+      : undefined
+    layers.push({
+      kind: 'shape',
+      name: `PDF P${pageNumber} · Signature: ${(annotation.fieldName || 'Signature').slice(0, 50)}`,
+      visible: false,
+      shape: {
+        shape: 'rect', x: rect.x, y: rect.y, w: rect.w, h: rect.h,
+        radius: 0, sides: 5, starInset: 50,
+        fill: '#ffffff', fillOpacity: 100,
+        stroke: '#8a8a8a', strokeWidth: 1, strokeOpacity: 100,
+      },
+      metadata: {
+        sourceFormat: 'pdf', pageNumber, editableObject: 'formSignature',
+        sourceObjectKey: `pdf:p${pageNumber}:widget:${index}`,
+        sourceWidgetIndex: index, sourceWidgetId: annotation.id ?? '',
+        sourceFieldName: annotation.fieldName ?? '',
+        sourceWidgetRect: [rect.x, rect.y, rect.w, rect.h],
+        sourceRequired: annotation.required === true,
+        sourceTooltip: tooltip,
+        sourceFieldFlags: Number.isInteger(annotation.fieldFlags) ? annotation.fieldFlags : 0,
+        readOnlyField: annotation.readOnly === true, approximateAppearance: true,
+      },
+    })
+  }
+  return layers
+}
+
 /** Recover basic PDF checkbox/radio controls as native geometric placeholders.
  * Their source widget value is retained; appearance is intentionally approximate.
  * PDF.js raster stays authoritative until an explicit editing/export workflow exists. */

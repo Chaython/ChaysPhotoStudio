@@ -681,6 +681,69 @@ assert.equal(blankField.isCombed(), true, 'comb flag is preserved')
 assert.equal(blankField.acroField.dict.lookup(PDFName.of('TU'), PDFHexString)?.decodeText(),
   'Your full name', 'tooltip is preserved')
 
+// Revealed imported unsigned signature widgets become empty signature fields.
+const importedSignatureLayer = makeLayer({
+  kind: 'shape',
+  name: 'PDF P1 · Signature: Approval',
+  shape: makeShape({
+    shape: 'rect', x: 20, y: 30, w: 100, h: 20,
+    fill: '#ffffff', stroke: '#8a8a8a', strokeWidth: 1,
+  }),
+  pdfSource: {
+    sourceFormat: 'pdf',
+    editableObject: 'formSignature',
+    sourceFieldName: 'Approval',
+    sourceWidgetRect: [20, 30, 100, 20],
+    sourceRequired: true,
+    sourceTooltip: 'Sign here',
+    sourceFieldFlags: 2,
+    readOnlyField: true,
+  },
+})
+const importedSignatureResult = await documentToVectorPdf(
+  makeDoc([importedSignatureLayer]), { ...options(), textFields: true })
+assert.equal(importedSignatureResult.signatureFields, 1,
+  'revealed unsigned signature becomes an AcroForm signature field')
+assert.equal(importedSignatureResult.vectorLayers, 0)
+const importedSignatureDoc = await loadPdf(importedSignatureResult.blob)
+const importedSignature = importedSignatureDoc.getForm().getSignature('Approval')
+assert.equal(importedSignature.isRequired(), true, 'signature required flag is preserved')
+assert.equal(importedSignature.isReadOnly(), true, 'signature read-only flag is preserved')
+const [importedSignatureWidget] = importedSignature.acroField.getWidgets()
+const importedSignatureRect = importedSignatureWidget.getRectangle()
+assert.ok(Math.abs(importedSignatureRect.x - 14.4) < 0.01, 'signature source x is preserved')
+assert.ok(Math.abs(importedSignatureRect.y - 36) < 0.01, 'signature source y is preserved')
+assert.ok(Math.abs(importedSignatureRect.width - 72) < 0.01, 'signature source width is preserved')
+assert.ok(Math.abs(importedSignatureRect.height - 14.4) < 0.01, 'signature source height is preserved')
+assert.equal(importedSignatureWidget.dict.get(PDFName.of('FT'))?.toString(), '/Sig')
+assert.equal(importedSignatureWidget.dict.get(PDFName.of('V')), undefined,
+  'recreated signature field has no stale signature value')
+assert.equal(importedSignatureWidget.dict.lookup(PDFName.of('TU'), PDFHexString)?.decodeText(),
+  'Sign here', 'signature tooltip is preserved')
+assert.equal(importedSignatureWidget.dict.get(PDFName.of('Ff'))?.toString(), '3',
+  'signature required/read-only field flags are preserved')
+assert.ok(importedSignatureWidget.dict.get(PDFName.of('OC')),
+  'signature visibility follows the layer group')
+
+// Without the opt-in, the revealed signature layer stays a static vector.
+const staticSignatureResult = await documentToVectorPdf(
+  makeDoc([importedSignatureLayer]), options())
+assert.equal(staticSignatureResult.signatureFields, 0)
+assert.equal(staticSignatureResult.vectorLayers, 1)
+assert.equal((await loadPdf(staticSignatureResult.blob)).catalog.get(PDFName.of('AcroForm')),
+  undefined, 'static signature placeholders do not create an AcroForm')
+
+// Flattened fallbacks still recreate revealed signature widgets.
+const flattenedSignatureResult = await documentToVectorPdf(makeDoc([
+  makeLayer({ kind: 'adjustment', adjustment: { type: 'brightness-contrast', params: {} } }),
+  importedSignatureLayer,
+]), { ...options(), textFields: true })
+assert.equal(flattenedSignatureResult.flattened, true)
+assert.equal(flattenedSignatureResult.signatureFields, 1)
+assert.equal((await loadPdf(flattenedSignatureResult.blob)).getForm()
+  .getSignature('Approval').isRequired(), true,
+'flattened pages keep the revealed signature field')
+
 // Revealed imported checkboxes and radio buttons become real AcroForm buttons.
 const importedCheckboxLayer = makeLayer({
   kind: 'shape',

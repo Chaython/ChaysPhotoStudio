@@ -18,8 +18,10 @@
  * signature widget can be added. Imported PDF form controls stay hidden native
  * layers by default; revealing one lets the field writer re-register the
  * original field name, rectangle, value and flags. Revealed checkboxes and
- * radio buttons become real AcroForm button fields, and revealed dropdowns and
- * list boxes become choice fields with their source option lists.
+ * radio buttons become real AcroForm button fields, revealed dropdowns and
+ * list boxes become choice fields with their source option lists, and revealed
+ * unsigned signature widgets become empty signature fields. Signed fields stay
+ * raster-only because their byte-range signature cannot survive a rewrite.
  */
 import {
   BlendMode as PdfBlendMode,
@@ -98,8 +100,9 @@ export interface VectorPdfOptions {
   fontLoader?: PdfFontLoader
   /**
    * Write eligible text layers as fillable AcroForm text fields, re-register
-   * revealed imported checkboxes/radio buttons as button fields, and restore
-   * revealed dropdown/list boxes as choice fields.
+   * revealed imported checkboxes/radio buttons as button fields, restore
+   * revealed dropdown/list boxes as choice fields, and recreate revealed
+   * unsigned signature widgets as empty signature fields.
    */
   textFields?: boolean
   /** Add an empty AcroForm signature widget so the export can be signed. */
@@ -459,7 +462,7 @@ interface PdfTextFieldSource {
   recovered: boolean
 }
 
-const PDF_TEXT_FIELD_FLAG_NO_EXPORT = 4
+const PDF_FIELD_FLAG_NO_EXPORT = 4
 
 /**
  * Recovered PDF text widgets keep their source geometry and field flags in
@@ -501,7 +504,7 @@ function pdfTextFieldSource(layer: Layer): PdfTextFieldSource {
     multiline: source.sourceMultiline === true,
     readOnly: source.readOnlyField === true,
     required: source.sourceRequired === true,
-    exportable: (Number(source.sourceFieldFlags) & PDF_TEXT_FIELD_FLAG_NO_EXPORT) === 0,
+    exportable: (Number(source.sourceFieldFlags) & PDF_FIELD_FLAG_NO_EXPORT) === 0,
     maxLength,
     alignment,
     comb: source.sourceComb === true && maxLength !== undefined,
@@ -594,6 +597,47 @@ function pdfChoiceFieldSource(layer: Layer): PdfChoiceSource | null {
       Number.isFinite(source.sourceBorderWidth)
       ? Math.max(0, Math.min(8, source.sourceBorderWidth))
       : undefined,
+  }
+}
+
+interface PdfSignatureSource {
+  fieldName?: string
+  bounds: TextFieldBounds
+  tooltip?: string
+  required: boolean
+  readOnly: boolean
+  exportable: boolean
+}
+
+/**
+ * Recovered unsigned signature widgets keep their source rectangle and field
+ * flags in `layer.pdfSource`. Signed widgets are never recovered because their
+ * byte-range signature cannot survive a newly written document.
+ */
+function pdfSignatureFieldSource(layer: Layer): PdfSignatureSource | null {
+  const source = layer.pdfSource
+  if (!source || source.sourceFormat !== 'pdf' ||
+      source.editableObject !== 'formSignature') return null
+  const raw = source.sourceWidgetRect
+  if (!Array.isArray(raw) || raw.length !== 4 ||
+      !raw.every(value => typeof value === 'number' && Number.isFinite(value))) {
+    return null
+  }
+  const [x, y, width, height] = raw as number[]
+  if (!(width >= 1 && height >= 1)) return null
+  const fieldName = typeof source.sourceFieldName === 'string' && source.sourceFieldName.trim()
+    ? source.sourceFieldName.trim()
+    : undefined
+  const tooltip = typeof source.sourceTooltip === 'string' && source.sourceTooltip.trim()
+    ? source.sourceTooltip.slice(0, 2000)
+    : undefined
+  return {
+    fieldName,
+    bounds: { x, top: y, width, height },
+    tooltip,
+    required: source.sourceRequired === true,
+    readOnly: source.readOnlyField === true,
+    exportable: (Number(source.sourceFieldFlags) & PDF_FIELD_FLAG_NO_EXPORT) === 0,
   }
 }
 
@@ -1725,24 +1769,22 @@ function assertPageSize(width: number, height: number): void {
 }
 
 /**
- * Add an empty AcroForm signature widget. The widget has a dashed appearance
- * stream so readers show a signable area; signing replaces that appearance with
- * the signer's signature without touching the page content.
+ * Create one AcroForm signature widget at an exact page rectangle. The widget
+ * has a dashed appearance stream so readers show a signable area; signing
+ * replaces that appearance with the signer's signature without touching the
+ * page content.
  */
-function addSignatureField(
+function addSignatureWidget(
   pdf: PDFDocument,
   page: PDFPage,
-  pageWidth: number,
-  pageHeight: number,
-  options: PdfSignatureFieldOptions,
+  fieldName: string,
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  source?: PdfSignatureSource,
+  groupRef?: PDFRef,
 ): void {
-  const width = Math.max(12, Math.min(options.width ?? 180, pageWidth * 0.8))
-  const height = Math.max(12, Math.min(options.height ?? 54, pageHeight * 0.5))
-  const margin = Math.max(0, Math.min(options.margin ?? 18, Math.min(pageWidth, pageHeight) / 4))
-  const x = pageWidth - width - margin
-  const y = margin
-  const fieldName = uniqueFieldName(pdf, options.name?.trim() || 'Signature', 'Signature')
-
   const appearance = pdf.context.formXObject([
     pushGraphicsState(),
     setStrokingRgbColor(0.55, 0.55, 0.55),
@@ -1764,12 +1806,39 @@ function addSignatureField(
     P: page.ref,
     AP: { N: appearanceRef },
   })
+  let fieldFlags = 0
+  if (source?.readOnly) fieldFlags |= 1
+  if (source?.required) fieldFlags |= 2
+  if (source && !source.exportable) fieldFlags |= PDF_FIELD_FLAG_NO_EXPORT
+  if (fieldFlags) widget.set(PDFName.of('Ff'), pdf.context.obj(fieldFlags))
+  if (source?.tooltip) {
+    widget.set(PDFName.of('TU'), PDFHexString.fromText(source.tooltip))
+  }
+  // Annotation visibility follows the same optional-content group as the layer.
+  if (groupRef) widget.set(PDFName.of('OC'), groupRef)
   const widgetRef = pdf.context.register(widget)
   page.node.addAnnot(widgetRef)
   const form = pdf.getForm()
   form.acroForm.addField(widgetRef)
   // SignaturesExist; signing tools may add their own append-only flag later.
   form.acroForm.dict.set(PDFName.of('SigFlags'), pdf.context.obj(1))
+}
+
+/** Add the optional empty signature widget in the page's bottom-right corner. */
+function addSignatureField(
+  pdf: PDFDocument,
+  page: PDFPage,
+  pageWidth: number,
+  pageHeight: number,
+  options: PdfSignatureFieldOptions,
+): void {
+  const width = Math.max(12, Math.min(options.width ?? 180, pageWidth * 0.8))
+  const height = Math.max(12, Math.min(options.height ?? 54, pageHeight * 0.5))
+  const margin = Math.max(0, Math.min(options.margin ?? 18, Math.min(pageWidth, pageHeight) / 4))
+  const x = pageWidth - width - margin
+  const y = margin
+  const fieldName = uniqueFieldName(pdf, options.name?.trim() || 'Signature', 'Signature')
+  addSignatureWidget(pdf, page, fieldName, x, y, width, height)
 }
 
 async function encodePng(canvas: HTMLCanvasElement): Promise<Uint8Array> {
@@ -1828,19 +1897,35 @@ async function flattenedPdf(
     .filter(layer => layer.visible && (layer.opacity ?? 100) > 0)
     .map(pdfLinkSource)
     .filter((link): link is PdfLinkSource => !!link)
+  const signatures = options.textFields
+    ? layers
+      .filter(layer => layer.visible && (layer.opacity ?? 100) > 0 &&
+        (layer.blendMode ?? 'normal') === 'normal')
+      .map(pdfSignatureFieldSource)
+      .filter((source): source is PdfSignatureSource => !!source)
+    : []
   let signedBlob = blob
   let signatureFields = 0
   let linkAnnotations = 0
-  if (options.signatureField || links.length) {
+  if (options.signatureField || links.length || signatures.length) {
     const pdf = await PDFDocument.load(
       new Uint8Array(await blob.arrayBuffer()), { updateMetadata: false })
     const [page] = pdf.getPages()
+    const pointsPerPixel = width > 0 ? page.getWidth() / width : 1
     if (options.signatureField) {
       addSignatureField(pdf, page, page.getWidth(), page.getHeight(),
         typeof options.signatureField === 'object' ? options.signatureField : {})
-      signatureFields = 1
+      signatureFields++
     }
-    const pointsPerPixel = doc.width > 0 ? page.getWidth() / doc.width : 1
+    for (const source of signatures) {
+      const bounds = source.bounds
+      addSignatureWidget(pdf, page,
+        uniqueFieldName(pdf, source.fieldName ?? 'Signature', 'Signature'),
+        bounds.x * pointsPerPixel,
+        page.getHeight() - (bounds.top + bounds.height) * pointsPerPixel,
+        bounds.width * pointsPerPixel, bounds.height * pointsPerPixel, source)
+      signatureFields++
+    }
     for (const link of links) {
       if (addLinkAnnotation(page, link, page.getHeight(), pointsPerPixel)) {
         linkAnnotations++
@@ -1915,6 +2000,7 @@ export async function documentToVectorPdf(
   let textFields = 0
   let buttonFields = 0
   let choiceFields = 0
+  let signatureFields = 0
   let linkAnnotations = 0
   let rasterLayers = 0
   const layerGroups: PdfLayerGroup[] = []
@@ -1948,6 +2034,24 @@ export async function documentToVectorPdf(
       }
       addButtonWidget(page, buttonPlan, layer, group.ref, height, pointsPerPixel)
       endLayerGroup(page)
+      continue
+    }
+
+    const signature = pdfSignatureFieldSource(layer)
+    if (signature && options.textFields && opacity >= 1 && drawBlend === undefined) {
+      const bounds = signature.bounds
+      const rectX = bounds.x * pointsPerPixel
+      const rectY = height - (bounds.top + bounds.height) * pointsPerPixel
+      const rectWidth = bounds.width * pointsPerPixel
+      const rectHeight = bounds.height * pointsPerPixel
+      const group = createLayerGroup(pdf, layerGroupName(layer, layerIndex), layerGroups.length)
+      layerGroups.push(group)
+      beginLayerGroup(page, group)
+      addSignatureWidget(pdf, page,
+        uniqueFieldName(pdf, signature.fieldName ?? layer.name, 'Signature'),
+        rectX, rectY, rectWidth, rectHeight, signature, group.ref)
+      endLayerGroup(page)
+      signatureFields++
       continue
     }
 
@@ -1999,7 +2103,7 @@ export async function documentToVectorPdf(
   if (buttonPlans) for (const plan of buttonPlans.plans) finalizeButtonField(plan)
 
   if (vectorLayers === 0 && textLayers === 0 && buttonFields === 0 &&
-      linkAnnotations === 0) {
+      signatureFields === 0 && linkAnnotations === 0) {
     return flattenedPdf(doc, layers,
       'no visible layer could be written as vector, text or form field',
       width, height, ppi, quality, options)
@@ -2007,11 +2111,10 @@ export async function documentToVectorPdf(
 
   registerLayerGroups(pdf, page, layerGroups)
 
-  let signatureFields = 0
   if (options.signatureField) {
     addSignatureField(pdf, page, width, height,
       typeof options.signatureField === 'object' ? options.signatureField : {})
-    signatureFields = 1
+    signatureFields++
   }
 
   applyPdfMetadata(pdf, defaultPdfMetadata(options.metadata))
