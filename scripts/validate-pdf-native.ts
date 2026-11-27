@@ -2,6 +2,8 @@ import {
   pdfEditableText, pdfEditableVectors, pdfEditableTextWidgets,
   pdfEditableButtonWidgets, pdfEditableChoiceWidgets,
   pdfEditableLinkAnnotations, pdfEditableMarkupAnnotations,
+  pdfEditableNoteAnnotations, pdfEditableFreeTextAnnotations,
+  pdfEditableDrawingAnnotations, pdfEditablePushButtonWidgets,
   safePdfLinkUrl, type PdfOps,
 } from '../src/editor/formats/pdf-native'
 
@@ -239,8 +241,15 @@ const linkLayers = pdfEditableLinkAnnotations([
     rect: [10, 90, 110, 100] },
   { subtype: 'Widget', fieldType: 'Tx', fieldName: 'Not a link',
     rect: [10, 110, 110, 120] },
+  { subtype: 'Widget', fieldType: 'Btn', pushButton: true,
+    fieldName: 'Submit', url: 'https://example.com/submit',
+    rect: [10, 130, 110, 150] },
+  { subtype: 'Widget', fieldType: 'Btn', pushButton: true,
+    fieldName: 'Unsafe', url: 'javascript:alert(1)',
+    rect: [10, 160, 110, 180] },
 ], [1, 0, 0, -1, 0, 240], 400, 240, 6)
-check(linkLayers.length === 2, 'safe external links recover; script and hidden links do not')
+check(linkLayers.length === 3,
+  'safe external links and URI push buttons recover; script and hidden links do not')
 check(linkLayers[0].kind === 'shape' && linkLayers[0].visible === true &&
   linkLayers[0].shape?.fillOpacity === 0 && linkLayers[0].shape?.strokeOpacity === 0,
   'link layers are transparent so the page appearance is unchanged')
@@ -273,8 +282,8 @@ check(markupLayers.length === 2,
   'visible text-markup annotations recover; hidden and malformed quads do not')
 check(markupLayers[0].kind === 'shape' && markupLayers[0].shape?.fill === '#ffff00' &&
   markupLayers[0].shape?.fillOpacity === 50 &&
-  markupLayers[0].blendMode === 'multiply',
-  'highlights keep their color, opacity and multiply blend')
+  markupLayers[0].blendMode === 'multiply' && markupLayers[0].visible === false,
+  'highlights keep their color, opacity and multiply blend and start hidden')
 check(markupLayers[0].shape?.x === 10 && markupLayers[0].shape?.y === 210 &&
   markupLayers[0].shape?.w === 100 && markupLayers[0].shape?.h === 20,
   'highlight quad becomes a document-space rectangle')
@@ -285,6 +294,131 @@ check(markupLayers[0].metadata?.sourceContents === 'Important' &&
 check(Math.abs((markupLayers[1].shape?.h ?? 0) - 2.4) < 0.001 &&
   Math.abs((markupLayers[1].shape?.y ?? 0) - 227.6) < 0.001,
   'underline becomes a thin strip at the bottom of its quad')
+
+const noteLayers = pdfEditableNoteAnnotations([
+  { subtype: 'Text', name: 'Note', rect: [10, 10, 32, 32],
+    color: [255, 255, 0], contentsObj: { str: 'Check the crop' },
+    titleObj: { str: 'Reviewer' }, id: 'note-1' },
+  { subtype: 'Text', name: 'Note', rect: [10, 40, 32, 62], hidden: true,
+    contents: 'Hidden', id: 'note-2' },
+  { subtype: 'Text', name: 'NoIcon', rect: [10, 70, 210, 170],
+    contents: 'Custom icon appearance', id: 'note-3' },
+  { subtype: 'Widget', fieldType: 'Tx', rect: [10, 180, 60, 200],
+    fieldName: 'Not a note', id: 'note-4' },
+  { subtype: 'Text', name: 'Note', rect: [10, 10, 10, 10],
+    contents: 'Degenerate rect', id: 'note-5' },
+], [1, 0, 0, -1, 0, 240], 400, 240, 8)
+check(noteLayers.length === 2,
+  'visible sticky notes recover; hidden, widget and degenerate annotations do not')
+check(noteLayers[0].kind === 'shape' && noteLayers[0].visible === false &&
+  noteLayers[0].shape?.x === 10 &&
+  noteLayers[0].shape?.y === 208 && noteLayers[0].shape?.w === 22 &&
+  noteLayers[0].shape?.h === 22 && noteLayers[0].shape?.fill === '#ffff00',
+  'sticky note keeps its document-space icon box and color')
+check(noteLayers[0].metadata?.editableObject === 'annotationNote' &&
+  noteLayers[0].metadata?.sourceContents === 'Check the crop' &&
+  noteLayers[0].metadata?.sourceTitle === 'Reviewer' &&
+  noteLayers[0].metadata?.sourceIcon === 'Note',
+  'note comment, author and icon survive recovery')
+check(noteLayers[1].shape?.w === 32 && noteLayers[1].shape?.h === 32,
+  'custom note appearances stay compact instead of covering the page')
+
+const freeTextLayers = pdfEditableFreeTextAnnotations([
+  { subtype: 'FreeText', rect: [10, 50, 210, 90],
+    contents: 'Hello\r\nWorld', defaultAppearanceData: { fontSize: 12, fontColor: [255, 0, 0] },
+    id: 'ft-1' },
+  { subtype: 'FreeText', rect: [10, 100, 210, 140], contents: 'Hidden',
+    hidden: true, id: 'ft-2' },
+  { subtype: 'FreeText', rect: [10, 150, 210, 190], contents: '   ', id: 'ft-3' },
+  { subtype: 'FreeText', rect: [10, 190, 10, 220], contents: 'Degenerate', id: 'ft-4' },
+], [1, 0, 0, -1, 0, 240], 400, 240, 9)
+check(freeTextLayers.length === 1,
+  'visible free-text annotations with content recover; hidden, blank and degenerate do not')
+check(freeTextLayers[0].kind === 'text' && freeTextLayers[0].visible === false &&
+  freeTextLayers[0].text?.content === 'Hello\nWorld' &&
+  freeTextLayers[0].text?.fontSize === 12 &&
+  freeTextLayers[0].text?.color === '#ff0000' &&
+  freeTextLayers[0].text?.x === 12 && freeTextLayers[0].text?.y === 152,
+  'free text recovers as editable text with its size, color and inset position')
+check(freeTextLayers[0].metadata?.editableObject === 'annotationFreeText' &&
+  freeTextLayers[0].metadata?.sourceAnnotationSubtype === 'FreeText',
+  'free text keeps its annotation identity')
+
+const pushButtonLayers = pdfEditablePushButtonWidgets([
+  { subtype: 'Widget', fieldType: 'Btn', pushButton: true,
+    fieldName: 'submit', alternativeText: 'Submit order',
+    rect: [10, 200, 110, 230], backgroundColor: [230, 230, 230],
+    borderColor: [0, 0, 0], id: 'pb-1' },
+  { subtype: 'Widget', fieldType: 'Btn', pushButton: true,
+    fieldName: 'unlabeled', rect: [10, 160, 110, 190], id: 'pb-2' },
+  { subtype: 'Widget', fieldType: 'Btn', pushButton: true, hidden: true,
+    fieldName: 'hidden', rect: [10, 120, 110, 150], id: 'pb-3' },
+  { subtype: 'Widget', fieldType: 'Btn', checkBox: true,
+    fieldName: 'not-push', rect: [10, 80, 110, 110], id: 'pb-4' },
+  { subtype: 'Widget', fieldType: 'Btn', pushButton: true,
+    fieldName: 'degenerate', rect: [10, 10, 10, 10], id: 'pb-5' },
+], [1, 0, 0, -1, 0, 240], 400, 240, 9)
+check(pushButtonLayers.length === 2,
+  'visible push buttons recover; hidden, checkbox and degenerate widgets do not')
+check(pushButtonLayers[0].kind === 'shape' && pushButtonLayers[0].visible === false &&
+  pushButtonLayers[0].shape?.x === 10 && pushButtonLayers[0].shape?.y === 10 &&
+  pushButtonLayers[0].shape?.w === 100 && pushButtonLayers[0].shape?.h === 30 &&
+  pushButtonLayers[0].shape?.fill === '#e6e6e6' &&
+  pushButtonLayers[0].shape?.stroke === '#000000',
+  'push buttons stay hidden placeholders with their box and colors')
+check(pushButtonLayers[0].metadata?.editableObject === 'formPushButton' &&
+  pushButtonLayers[0].metadata?.sourceButtonLabel === 'Submit order' &&
+  pushButtonLayers[1].metadata?.sourceButtonLabel === 'unlabeled',
+  'push-button label falls back to the field name')
+check(linkLayers[2].metadata?.sourceUrl === 'https://example.com/submit',
+  'safe push-button URI actions remain clickable')
+
+const drawingLayers = pdfEditableDrawingAnnotations([
+  { subtype: 'Ink', inkLists: [[20, 100, 120, 100]], color: [0, 0, 0],
+    borderStyle: { width: 2 }, opacity: 0.5, contents: 'Signature',
+    id: 'ink-1' },
+  { subtype: 'Ink', inkLists: [[20, 100, NaN, 100]], id: 'ink-2' },
+  { subtype: 'Ink', inkLists: [[20, 100]], id: 'ink-3' },
+  { subtype: 'Ink', inkLists: [[20, 100, 120, 100]], hidden: true, id: 'ink-4' },
+  { subtype: 'Ink', inkLists: [[20, 100, 120, 100]], opacity: 0, id: 'ink-5' },
+  { subtype: 'Line', lineCoordinates: [10, 10, 110, 10], color: [0, 0, 255],
+    borderStyle: { width: 1 }, id: 'line-1' },
+  { subtype: 'Square', rect: [10, 150, 110, 200], color: [0, 0, 255],
+    interiorColor: [0, 255, 0], borderStyle: { width: 1 }, id: 'square-1' },
+  { subtype: 'Circle', rect: [10, 150, 110, 200], color: [0, 0, 255],
+    borderStyle: { width: 1 }, id: 'circle-1' },
+  { subtype: 'Polygon', vertices: [20, 20, 120, 20, 70, 60],
+    interiorColor: [255, 0, 0], color: [0, 0, 0], id: 'polygon-1' },
+  { subtype: 'PolyLine', vertices: [20, 20, 120, 20, 70, 60],
+    color: [0, 0, 0], id: 'polyline-1' },
+], [1, 0, 0, -1, 0, 240], 400, 240, 10)
+check(drawingLayers.length === 6,
+  'visible ink, line and geometric annotations recover; hidden, empty and invalid do not')
+check(drawingLayers[0].visible === false &&
+  drawingLayers[0].shape?.shape === 'path' &&
+  drawingLayers[0].shape?.pathAnchors?.length === 2 &&
+  drawingLayers[0].shape?.fillOpacity === 0 &&
+  drawingLayers[0].shape?.strokeWidth === 2 &&
+  drawingLayers[0].shape?.strokeOpacity === 50 &&
+  drawingLayers[0].metadata?.editableObject === 'annotationInk',
+  'ink strokes recover as native open paths with width and opacity')
+check(drawingLayers[1].shape?.pathAnchors?.length === 2 &&
+  drawingLayers[1].shape?.pathClosed === false &&
+  drawingLayers[1].shape?.x === 10 && drawingLayers[1].shape?.y === 230,
+  'line annotations map both endpoints into document space')
+check(drawingLayers[2].shape?.pathClosed === true &&
+  drawingLayers[2].shape?.pathAnchors?.length === 4 &&
+  drawingLayers[2].shape?.fill === '#00ff00' &&
+  drawingLayers[2].shape?.stroke === '#0000ff' &&
+  drawingLayers[2].metadata?.editableObject === 'annotationShape',
+  'square annotations recover as closed filled paths')
+check(drawingLayers[3].shape?.pathAnchors?.length === 4 &&
+  drawingLayers[3].shape?.pathAnchors?.every(anchor => anchor.pair === true),
+  'circle annotations recover as four cubic anchors')
+check(drawingLayers[4].shape?.pathClosed === true &&
+  drawingLayers[4].shape?.fill === '#ff0000' &&
+  drawingLayers[5].shape?.pathClosed === false,
+  'polygons fill and close while polylines stay open')
 
 const realPdfRect = pdfEditableVectors({
   fnArray: [59, 91, 22],

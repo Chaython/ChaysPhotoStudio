@@ -345,6 +345,8 @@ export interface PdfTextWidget {
   multiLine?: boolean
   checkBox?: boolean
   radioButton?: boolean
+  pushButton?: boolean
+  alternativeText?: string
   buttonValue?: string
   /** Choice widgets expose their option list and current export values. */
   options?: Array<{ exportValue?: string; displayValue?: string }>
@@ -357,14 +359,37 @@ export interface PdfTextWidget {
   /** Text-markup annotations expose their quads, color and comment. */
   quadPoints?: number[]
   color?: ArrayLike<number> | null
+  interiorColor?: ArrayLike<number> | null
   opacity?: number
   contents?: string
   title?: string
+  /** PDF.js annotation data uses localized text objects for these values. */
+  contentsObj?: { str?: string }
+  titleObj?: { str?: string }
+  defaultAppearanceData?: {
+    fontSize?: number
+    fontColor?: ArrayLike<number> | null
+  }
+  /** Sticky-note icon name; 'NoIcon' means a custom appearance is present. */
+  name?: string
+  /** Ink, line and polygon geometry from PDF.js annotation data. */
+  inkLists?: ArrayLike<ArrayLike<number>> | null
+  lineCoordinates?: ArrayLike<number> | null
+  vertices?: ArrayLike<number> | null
   /** PDF.js resolves URI actions to `url`; `unsafeUrl` retains the source. */
   url?: string
   unsafeUrl?: string
   /** Internal link destination (array or named destination). */
   dest?: unknown
+}
+
+function pdfAnnotationString(
+  annotation: PdfTextWidget, direct: 'contents' | 'title',
+): string {
+  const value = annotation[direct]
+  if (typeof value === 'string') return value
+  const object = annotation[direct === 'contents' ? 'contentsObj' : 'titleObj']
+  return typeof object?.str === 'string' ? object.str : ''
 }
 
 /** Document-space widget/link rectangle retained for structured PDF export. */
@@ -505,8 +530,9 @@ export function safePdfLinkUrl(value: unknown): string | null {
   return url
 }
 
-/** Recover external link annotations as transparent layers. The rectangle is
- * retained so structured export can write the same clickable URI annotation. */
+/** Recover external link annotations and URI push-button actions as transparent
+ * layers. The rectangle is retained so structured export can write the same
+ * clickable URI annotation. */
 export function pdfEditableLinkAnnotations(
   annotations: readonly PdfTextWidget[], viewport: PdfMatrix,
   width: number, height: number, pageNumber: number,
@@ -514,7 +540,10 @@ export function pdfEditableLinkAnnotations(
   const layers: ParsedDocumentLayer[] = []
   for (const [index, annotation] of annotations.slice(0, 2000).entries()) {
     if (layers.length >= 100) break
-    if (annotation.subtype !== 'Link' || annotation.hidden || annotation.noView) continue
+    if (annotation.hidden || annotation.noView) continue
+    const pushButtonLink = annotation.subtype === 'Widget' &&
+      annotation.fieldType === 'Btn' && annotation.pushButton === true
+    if (annotation.subtype !== 'Link' && !pushButtonLink) continue
     const url = safePdfLinkUrl(annotation.url ?? annotation.unsafeUrl)
     if (!url) continue
     const rect = widgetRect(annotation, viewport)
@@ -557,9 +586,9 @@ function pdfAnnotationColor(value: unknown): string | null {
 
 const PDF_MARKUP_SUBTYPES = new Set(['Highlight', 'Underline', 'StrikeOut', 'Squiggly'])
 
-/** Recover text-markup annotations as visible native shapes. PDF.js renders
- * annotations outside the page canvas, so without this pass highlights and
- * underlines disappear from the imported visual reference. */
+/** Recover text-markup annotations as hidden native shapes. The page raster
+ * already includes annotation appearances, so these layers stay hidden until
+ * the reference is hidden or the markup is exported structurally. */
 export function pdfEditableMarkupAnnotations(
   annotations: readonly PdfTextWidget[], viewport: PdfMatrix,
   width: number, height: number, pageNumber: number,
@@ -576,6 +605,8 @@ export function pdfEditableMarkupAnnotations(
       (annotation.subtype === 'Highlight' ? '#ffff00' : '#000000')
     const opacity = Math.max(0, Math.min(1, Number(annotation.opacity ?? 1)))
     if (opacity <= 0) continue
+    const contents = pdfAnnotationString(annotation, 'contents')
+    const title = pdfAnnotationString(annotation, 'title')
     const quadCount = Math.min(quads.length / 8, 64)
     for (let quad = 0; quad < quadCount; quad++) {
       const base = quad * 8
@@ -612,8 +643,8 @@ export function pdfEditableMarkupAnnotations(
       }
       layers.push({
         kind: 'shape',
-        name: `PDF P${pageNumber} · ${annotation.subtype}: ${(annotation.contents || 'Markup').slice(0, 50)}`,
-        visible: true,
+        name: `PDF P${pageNumber} · ${annotation.subtype}: ${(contents || 'Markup').slice(0, 50)}`,
+        visible: false,
         blendMode: annotation.subtype === 'Highlight' ? 'multiply' : 'normal',
         shape: {
           shape: 'rect', x, y, w, h, radius: 0, sides: 5, starInset: 50,
@@ -627,13 +658,318 @@ export function pdfEditableMarkupAnnotations(
           sourceWidgetRect: [x, y, w, h],
           sourceAnnotationRect: [left, top, boxWidth, boxHeight],
           sourceColor: color, sourceOpacity: opacity,
-          sourceContents: annotation.contents ?? '',
-          sourceTitle: annotation.title ?? '',
+          sourceContents: contents, sourceTitle: title,
           approximateAppearance: true,
         },
       })
       if (layers.length >= 100) break
     }
+  }
+  return layers
+}
+
+function pdfAnnotationOpacity(annotation: PdfTextWidget): number {
+  const value = Number(annotation.opacity ?? 1)
+  return Number.isFinite(value) ? Math.max(0, Math.min(1, value)) : 1
+}
+
+function pdfAnnotationBorderWidth(annotation: PdfTextWidget): number {
+  const value = Number(annotation.borderStyle?.width ?? 1)
+  return Number.isFinite(value) ? Math.max(0.25, Math.min(64, value)) : 1
+}
+
+/** Recover sticky notes as hidden native icon layers. The page raster already
+ * includes annotation appearances, so these layers are for editing/export. */
+export function pdfEditableNoteAnnotations(
+  annotations: readonly PdfTextWidget[], viewport: PdfMatrix,
+  width: number, height: number, pageNumber: number,
+): ParsedDocumentLayer[] {
+  const layers: ParsedDocumentLayer[] = []
+  for (const [index, annotation] of annotations.slice(0, 2000).entries()) {
+    if (layers.length >= 100) break
+    if (annotation.subtype !== 'Text' || annotation.hidden || annotation.noView) continue
+    const rect = widgetRect(annotation, viewport)
+    if (!rect || !bounded(rect.x, rect.y, width, height) ||
+        !bounded(rect.x + rect.w, rect.y + rect.h, width, height) ||
+        rect.w < 3 || rect.h < 3 || rect.w > 2048 || rect.h > 2048) continue
+    const contents = pdfAnnotationString(annotation, 'contents')
+    const title = pdfAnnotationString(annotation, 'title')
+    const color = pdfAnnotationColor(annotation.color) ?? '#ffff00'
+    const icon = annotation.name && annotation.name !== 'NoIcon'
+      ? annotation.name : 'Note'
+    // PDF.js normalizes icon annotations to 22x22. Keep custom appearances
+    // compact too, so a note never becomes a page-sized color block.
+    const size = Math.max(8, Math.min(32, rect.w, rect.h))
+    layers.push({
+      kind: 'shape',
+      name: `PDF P${pageNumber} · Note: ${(contents || title || icon).slice(0, 50)}`,
+      visible: false,
+      shape: {
+        shape: 'rect', x: rect.x, y: rect.y, w: size, h: size,
+        radius: 1, sides: 5, starInset: 50,
+        fill: color, fillOpacity: 100,
+        stroke: '#000000', strokeWidth: 1, strokeOpacity: 100,
+      },
+      metadata: {
+        sourceFormat: 'pdf', pageNumber, editableObject: 'annotationNote',
+        sourceObjectKey: `pdf:p${pageNumber}:note:${index}`,
+        sourceAnnotationSubtype: 'Text',
+        sourceWidgetRect: [rect.x, rect.y, size, size],
+        sourceAnnotationRect: [rect.x, rect.y, rect.w, rect.h],
+        sourceColor: color, sourceContents: contents, sourceTitle: title,
+        sourceIcon: icon, approximateAppearance: true,
+      },
+    })
+  }
+  return layers
+}
+
+/** Recover free-text annotations as hidden real editable text layers. */
+export function pdfEditableFreeTextAnnotations(
+  annotations: readonly PdfTextWidget[], viewport: PdfMatrix,
+  width: number, height: number, pageNumber: number,
+): ParsedDocumentLayer[] {
+  const layers: ParsedDocumentLayer[] = []
+  for (const [index, annotation] of annotations.slice(0, 2000).entries()) {
+    if (layers.length >= 100) break
+    if (annotation.subtype !== 'FreeText' || annotation.hidden || annotation.noView) continue
+    const contents = pdfAnnotationString(annotation, 'contents').replace(/\r\n?/g, '\n')
+    if (!contents.trim()) continue
+    const rect = widgetRect(annotation, viewport)
+    if (!rect || !bounded(rect.x, rect.y, width, height) ||
+        !bounded(rect.x + rect.w, rect.y + rect.h, width, height) ||
+        rect.w < 3 || rect.h < 3 || rect.w > 4096 || rect.h > 4096) continue
+    const rawSize = Number(annotation.defaultAppearanceData?.fontSize ?? 10)
+    const fontSize = Number.isFinite(rawSize)
+      ? Math.max(4, Math.min(96, rawSize)) : 10
+    const color = pdfAnnotationColor(annotation.defaultAppearanceData?.fontColor) ?? '#000000'
+    layers.push({
+      kind: 'text',
+      name: `PDF P${pageNumber} · Free text: ${contents.slice(0, 50)}`,
+      visible: false,
+      text: {
+        content: contents.slice(0, 5000), x: rect.x + 2, y: rect.y + 2,
+        fontSize, fontFamily: 'Arial', color, bold: false, italic: false,
+        align: 'left', lineHeight: 1.2, tracking: 0,
+      },
+      metadata: {
+        sourceFormat: 'pdf', pageNumber, editableObject: 'annotationFreeText',
+        sourceObjectKey: `pdf:p${pageNumber}:freetext:${index}`,
+        sourceAnnotationSubtype: 'FreeText',
+        sourceWidgetRect: [rect.x, rect.y, rect.w, rect.h],
+        sourceColor: color, sourceFontSize: fontSize,
+        sourceContents: contents, approximateAppearance: true,
+      },
+    })
+  }
+  return layers
+}
+
+const PDF_DRAWING_SUBTYPES = new Set([
+  'Ink', 'Line', 'Square', 'Circle', 'PolyLine', 'Polygon',
+])
+
+function mappedVector(viewport: PdfMatrix, dx: number, dy: number) {
+  const origin = pt(viewport, 0, 0)
+  const end = pt(viewport, dx, dy)
+  return { x: end.x - origin.x, y: end.y - origin.y }
+}
+
+function drawingBounds(anchors: readonly PathAnchor[]): {
+  x: number; y: number; w: number; h: number
+} | null {
+  const xs = anchors.flatMap(anchor =>
+    [anchor.x, anchor.x + anchor.inX, anchor.x + anchor.outX])
+  const ys = anchors.flatMap(anchor =>
+    [anchor.y, anchor.y + anchor.inY, anchor.y + anchor.outY])
+  if (!xs.length || !ys.length ||
+      !xs.every(Number.isFinite) || !ys.every(Number.isFinite)) return null
+  const x = Math.min(...xs), y = Math.min(...ys)
+  return {
+    x, y, w: Math.max(1, Math.max(...xs) - x),
+    h: Math.max(1, Math.max(...ys) - y),
+  }
+}
+
+function annotationPathLayer(
+  pageNumber: number, index: number, key: string, label: string,
+  subtype: string, anchors: PathAnchor[], closed: boolean,
+  fill: string | null, stroke: string | null, strokeWidth: number,
+  opacity: number, contents: string, title: string,
+): ParsedDocumentLayer | null {
+  const bounds = drawingBounds(anchors)
+  if (!bounds) return null
+  const fillOpacity = Math.round(opacity * 100)
+  return {
+    kind: 'shape',
+    name: `PDF P${pageNumber} · ${label}`,
+    visible: false,
+    shape: {
+      shape: 'path', x: bounds.x, y: bounds.y, w: bounds.w, h: bounds.h,
+      radius: 0, sides: 5, starInset: 50,
+      fill: closed ? fill : null, fillOpacity: closed && fill ? fillOpacity : 0,
+      stroke: stroke && strokeWidth > 0 ? stroke : null,
+      strokeWidth: stroke && strokeWidth > 0 ? strokeWidth : 0,
+      strokeOpacity: stroke && strokeWidth > 0 ? fillOpacity : 0,
+      pathAnchors: anchors, pathClosed: closed,
+    },
+    metadata: {
+      sourceFormat: 'pdf', pageNumber,
+      editableObject: subtype === 'Ink' ? 'annotationInk' : 'annotationShape',
+      sourceObjectKey: `pdf:p${pageNumber}:${key}:${index}`,
+      sourceAnnotationSubtype: subtype,
+      sourceWidgetRect: [bounds.x, bounds.y, bounds.w, bounds.h],
+      sourceColor: stroke ?? '', sourceInteriorColor: fill ?? '',
+      sourceOpacity: opacity, sourceStrokeWidth: strokeWidth,
+      sourceContents: contents, sourceTitle: title,
+      approximateAppearance: true,
+    },
+  }
+}
+
+/** Recover ink strokes and geometric annotations as hidden native vector paths. */
+export function pdfEditableDrawingAnnotations(
+  annotations: readonly PdfTextWidget[], viewport: PdfMatrix,
+  width: number, height: number, pageNumber: number,
+): ParsedDocumentLayer[] {
+  const layers: ParsedDocumentLayer[] = []
+  const push = (layer: ParsedDocumentLayer | null) => {
+    if (layer && layers.length < 100) layers.push(layer)
+  }
+  for (const [index, annotation] of annotations.slice(0, 2000).entries()) {
+    if (layers.length >= 100) break
+    const subtype = annotation.subtype
+    if (!subtype || !PDF_DRAWING_SUBTYPES.has(subtype) ||
+        annotation.hidden || annotation.noView) continue
+    const opacity = pdfAnnotationOpacity(annotation)
+    if (opacity <= 0) continue
+    const stroke = pdfAnnotationColor(annotation.color)
+    const fill = pdfAnnotationColor(annotation.interiorColor)
+    const strokeWidth = pdfAnnotationBorderWidth(annotation)
+    const contents = pdfAnnotationString(annotation, 'contents')
+    const title = pdfAnnotationString(annotation, 'title')
+
+    if (subtype === 'Ink') {
+      const inkLists = annotation.inkLists
+      if (!inkLists || typeof inkLists.length !== 'number') continue
+      for (let strokeIndex = 0;
+        strokeIndex < Math.min(inkLists.length, 16) && layers.length < 100;
+        strokeIndex++) {
+        const points = inkLists[strokeIndex]
+        if (!points || typeof points.length !== 'number' || points.length < 4) continue
+        const anchors: PathAnchor[] = []
+        for (let point = 0;
+          point + 1 < points.length && point < 4000;
+          point += 2) {
+          const x = Number(points[point]), y = Number(points[point + 1])
+          const mapped = pt(viewport, x, y)
+          if (!Number.isFinite(mapped.x) || !Number.isFinite(mapped.y) ||
+              !bounded(mapped.x, mapped.y, width, height)) {
+            anchors.length = 0
+            break
+          }
+          anchors.push({
+            x: mapped.x, y: mapped.y, inX: 0, inY: 0, outX: 0, outY: 0, pair: false,
+          })
+        }
+        if (anchors.length < 2) continue
+        push(annotationPathLayer(
+          pageNumber, index, `ink${strokeIndex}`,
+          `Ink ${strokeIndex + 1}: ${(contents || 'Stroke').slice(0, 40)}`,
+          subtype, anchors, false, null, stroke ?? '#000000', strokeWidth,
+          opacity, contents, title))
+      }
+      continue
+    }
+
+    if (subtype === 'Line') {
+      const line = annotation.lineCoordinates
+      if (!line || typeof line.length !== 'number' || line.length < 4) continue
+      const start = pt(viewport, Number(line[0]), Number(line[1]))
+      const end = pt(viewport, Number(line[2]), Number(line[3]))
+      if (![start.x, start.y, end.x, end.y].every(Number.isFinite) ||
+          !bounded(start.x, start.y, width, height) ||
+          !bounded(end.x, end.y, width, height)) continue
+      const anchors: PathAnchor[] = [start, end].map(point => ({
+        x: point.x, y: point.y, inX: 0, inY: 0, outX: 0, outY: 0, pair: false,
+      }))
+      push(annotationPathLayer(
+        pageNumber, index, 'line', `Line: ${(contents || 'Annotation').slice(0, 40)}`,
+        subtype, anchors, false, null, stroke ?? '#000000', strokeWidth,
+        opacity, contents, title))
+      continue
+    }
+
+    if (subtype === 'PolyLine' || subtype === 'Polygon') {
+      const vertices = annotation.vertices
+      if (!vertices || typeof vertices.length !== 'number' || vertices.length < 4) continue
+      const anchors: PathAnchor[] = []
+      for (let point = 0;
+        point + 1 < vertices.length && point < 4000;
+        point += 2) {
+        const mapped = pt(viewport, Number(vertices[point]), Number(vertices[point + 1]))
+        if (!Number.isFinite(mapped.x) || !Number.isFinite(mapped.y) ||
+            !bounded(mapped.x, mapped.y, width, height)) {
+          anchors.length = 0
+          break
+        }
+        anchors.push({
+          x: mapped.x, y: mapped.y, inX: 0, inY: 0, outX: 0, outY: 0, pair: false,
+        })
+      }
+      if (anchors.length < 2) continue
+      const closed = subtype === 'Polygon'
+      push(annotationPathLayer(
+        pageNumber, index, 'poly',
+        `${subtype}: ${(contents || 'Annotation').slice(0, 40)}`,
+        subtype, anchors, closed, fill, stroke ?? '#000000', strokeWidth,
+        opacity, contents, title))
+      continue
+    }
+
+    // Square and Circle use the annotation rectangle; map all four corners so
+    // a rotated page still produces the correct native path.
+    const rect = widgetRect(annotation, viewport)
+    if (!rect) continue
+    const corners = [
+      { x: rect.x, y: rect.y }, { x: rect.x + rect.w, y: rect.y },
+      { x: rect.x + rect.w, y: rect.y + rect.h }, { x: rect.x, y: rect.y + rect.h },
+    ]
+    let anchors: PathAnchor[]
+    if (subtype === 'Circle') {
+      const cx = rect.x + rect.w / 2, cy = rect.y + rect.h / 2
+      const rx = rect.w / 2, ry = rect.h / 2
+      const k = 0.5522847498307936
+      const top = pt(viewport, cx, cy - ry)
+      const right = pt(viewport, cx + rx, cy)
+      const bottom = pt(viewport, cx, cy + ry)
+      const left = pt(viewport, cx - rx, cy)
+      const topIn = mappedVector(viewport, -rx * k, 0)
+      const topOut = mappedVector(viewport, rx * k, 0)
+      const rightIn = mappedVector(viewport, 0, -ry * k)
+      const rightOut = mappedVector(viewport, 0, ry * k)
+      const bottomIn = mappedVector(viewport, rx * k, 0)
+      const bottomOut = mappedVector(viewport, -rx * k, 0)
+      const leftIn = mappedVector(viewport, 0, ry * k)
+      const leftOut = mappedVector(viewport, 0, -ry * k)
+      anchors = [
+        { x: top.x, y: top.y, inX: topIn.x, inY: topIn.y, outX: topOut.x, outY: topOut.y, pair: true },
+        { x: right.x, y: right.y, inX: rightIn.x, inY: rightIn.y, outX: rightOut.x, outY: rightOut.y, pair: true },
+        { x: bottom.x, y: bottom.y, inX: bottomIn.x, inY: bottomIn.y, outX: bottomOut.x, outY: bottomOut.y, pair: true },
+        { x: left.x, y: left.y, inX: leftIn.x, inY: leftIn.y, outX: leftOut.x, outY: leftOut.y, pair: true },
+      ]
+    } else {
+      anchors = corners.map(point => ({
+        x: point.x, y: point.y, inX: 0, inY: 0, outX: 0, outY: 0, pair: false,
+      }))
+    }
+    if (!anchors.every(anchor =>
+      bounded(anchor.x, anchor.y, width, height))) continue
+    if (!fill && (!stroke || strokeWidth <= 0)) continue
+    push(annotationPathLayer(
+      pageNumber, index, 'shape',
+      `${subtype}: ${(contents || 'Annotation').slice(0, 40)}`,
+      subtype, anchors, true, fill, stroke, strokeWidth, opacity, contents, title))
   }
   return layers
 }
@@ -648,6 +984,48 @@ function pdfWidgetColor(value: unknown): number[] | undefined {
     return undefined
   }
   return color.map(component => Math.max(0, Math.min(255, Math.round(component))))
+}
+
+/** Push buttons cannot be re-created by pdf-lib. Recover their box, colors and
+ * label as a hidden native placeholder so the control is not silently lost. */
+export function pdfEditablePushButtonWidgets(
+  annotations: readonly PdfTextWidget[], viewport: PdfMatrix,
+  width: number, height: number, pageNumber: number,
+): ParsedDocumentLayer[] {
+  const layers: ParsedDocumentLayer[] = []
+  for (const [index, annotation] of annotations.slice(0, 2000).entries()) {
+    if (layers.length >= 100) break
+    if (annotation.subtype !== 'Widget' || annotation.fieldType !== 'Btn' ||
+        annotation.pushButton !== true || annotation.hidden || annotation.noView) continue
+    const rect = widgetRect(annotation, viewport)
+    if (!rect || !bounded(rect.x, rect.y, width, height) ||
+        !bounded(rect.x + rect.w, rect.y + rect.h, width, height) ||
+        rect.w < 3 || rect.h < 3 || rect.w > 2048 || rect.h > 2048) continue
+    const label = (annotation.alternativeText || annotation.fieldName || '').slice(0, 200)
+    layers.push({
+      kind: 'shape',
+      name: `PDF P${pageNumber} · Push button: ${(label || 'Button').slice(0, 50)}`,
+      visible: false,
+      shape: {
+        shape: 'rect', x: rect.x, y: rect.y, w: rect.w, h: rect.h,
+        radius: 3, sides: 5, starInset: 50,
+        fill: pdfAnnotationColor(annotation.backgroundColor) ?? '#e6e6e6',
+        fillOpacity: 100,
+        stroke: pdfAnnotationColor(annotation.borderColor) ?? '#333333',
+        strokeWidth: 1, strokeOpacity: 100,
+      },
+      metadata: {
+        sourceFormat: 'pdf', pageNumber, editableObject: 'formPushButton',
+        sourceObjectKey: `pdf:p${pageNumber}:widget:${index}`,
+        sourceWidgetIndex: index, sourceWidgetId: annotation.id ?? '',
+        sourceFieldName: annotation.fieldName ?? '',
+        sourceButtonLabel: label,
+        sourceWidgetRect: [rect.x, rect.y, rect.w, rect.h],
+        approximateAppearance: true,
+      },
+    })
+  }
+  return layers
 }
 
 /** Recover PDF dropdown/list-box widgets as hidden native text layers. The
