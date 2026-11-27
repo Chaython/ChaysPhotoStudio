@@ -21,6 +21,7 @@ import {
   PDFRef,
   PDFString,
 } from 'pdf-lib'
+import type { PDFObject, PDFPage } from 'pdf-lib'
 import { MAX_PDF_BYTES } from './pdf-import-plan'
 
 export const MAX_PDF_OPERATION_PAGES = 512
@@ -221,6 +222,373 @@ function fieldNamePrefix(doc: PDFDocument, field: PDFDict): string {
   return parts.join('.')
 }
 
+// ---------- Internal link destinations and outlines ----------
+// pdf-lib copies page annotations, but page references inside /Dest and GoTo
+// actions still point at the source document. Copying such a reference can even
+// clone an orphan page object. The helpers below detach internal links before
+// copying, then rebuild them against the output pages. The catalog outline tree
+// is not copied by copyPages at all, so it is rebuilt the same way.
+
+interface PdfCopiedPageMap {
+  source: PDFDocument
+  /** source page index -> copied page in the output document */
+  pages: Map<number, PDFPage>
+}
+
+interface DetachedPdfLink {
+  source: PDFDocument
+  pageIndex: number
+  annot: PDFDict
+  /** Destination array and its source page index, when /Dest was present. */
+  dest: PDFArray | null
+  destPageIndex: number | null
+  /** GoTo action destination, when /A was a local GoTo action. */
+  goTo: PDFArray | null
+  goToPageIndex: number | null
+}
+
+function pdfTextKey(value: PDFObject | undefined): string | null {
+  if (value instanceof PDFName) return value.decodeText()
+  if (value instanceof PDFString || value instanceof PDFHexString) return value.decodeText()
+  return null
+}
+
+function lookupPdfNameTree(
+  doc: PDFDocument, node: PDFDict, key: string, depth = 0,
+): PDFObject | null {
+  if (depth > 32) return null
+  const names = node.lookupMaybe(PDFName.of('Names'), PDFArray)
+  if (names) {
+    const limit = Math.min(names.size() - 1, 20_000)
+    for (let index = 0; index < limit; index += 2) {
+      if (pdfTextKey(names.get(index)) === key) return names.get(index + 1)
+    }
+  }
+  const kids = node.lookupMaybe(PDFName.of('Kids'), PDFArray)
+  if (kids) {
+    for (let index = 0; index < Math.min(kids.size(), 64); index++) {
+      const kid = doc.context.lookupMaybe(kids.get(index), PDFDict)
+      if (!kid) continue
+      const found = lookupPdfNameTree(doc, kid, key, depth + 1)
+      if (found) return found
+    }
+  }
+  return null
+}
+
+function resolvePdfNamedDestination(doc: PDFDocument, name: string): PDFObject | null {
+  const dests = doc.catalog.lookupMaybe(PDFName.of('Dests'), PDFDict)
+  if (dests) {
+    const value = dests.get(PDFName.of(name))
+    if (value) return doc.context.lookup(value) ?? null
+  }
+  const names = doc.catalog.lookupMaybe(PDFName.of('Names'), PDFDict)
+  const tree = names?.lookupMaybe(PDFName.of('Dests'), PDFDict)
+  return tree ? lookupPdfNameTree(doc, tree, name) : null
+}
+
+/** Resolve an explicit destination array, a destination dictionary, or a
+ * named destination. Returns null when the value cannot be resolved locally. */
+function pdfDestinationArray(
+  doc: PDFDocument, value: PDFObject | undefined, depth = 0,
+): PDFArray | null {
+  if (!value || depth > 8) return null
+  const object = doc.context.lookup(value)
+  if (object instanceof PDFArray) return object
+  if (object instanceof PDFDict) {
+    const nested = object.get(PDFName.of('D'))
+    return nested ? pdfDestinationArray(doc, nested, depth + 1) : null
+  }
+  const name = pdfTextKey(object)
+  if (!name) return null
+  const resolved = resolvePdfNamedDestination(doc, name)
+  return resolved ? pdfDestinationArray(doc, resolved, depth + 1) : null
+}
+
+function pdfPageRefIndex(doc: PDFDocument): Map<string, number> {
+  const indices = new Map<string, number>()
+  for (const [index, page] of doc.getPages().entries()) {
+    indices.set(page.ref.toString(), index)
+  }
+  return indices
+}
+
+function pdfDestinationPageIndex(
+  doc: PDFDocument, array: PDFArray, pageRefs: Map<string, number>, depth = 0,
+): number | null {
+  if (depth > 8 || array.size() < 1) return null
+  const first = array.get(0)
+  if (first instanceof PDFRef) return pageRefs.get(first.toString()) ?? null
+  if (first instanceof PDFNumber) {
+    const value = first.asNumber()
+    return Number.isSafeInteger(value) && value >= 0 ? value : null
+  }
+  const name = pdfTextKey(first)
+  if (!name) return null
+  const resolved = resolvePdfNamedDestination(doc, name)
+  const nested = resolved ? pdfDestinationArray(doc, resolved) : null
+  return nested && nested !== array
+    ? pdfDestinationPageIndex(doc, nested, pageRefs, depth + 1) : null
+}
+
+function remapPdfDestination(
+  out: PDFDocument, array: PDFArray, page: PDFPage,
+): PDFArray {
+  return out.context.obj([page.ref, ...array.asArray().slice(1)])
+}
+
+/**
+ * Prepare annotations before copyPages. Every annotation loses /P so
+ * PDFObjectCopier cannot clone its source page; widgets get it back from
+ * restoreCopiedAcroForm. Links are removed and re-attached after copying with
+ * destinations remapped to the output pages. A link whose target page is not
+ * included is dropped when it has no other action to keep.
+ */
+function detachPdfPageLinks(
+  source: PDFDocument, included: ReadonlySet<number>,
+): DetachedPdfLink[] {
+  const pageRefs = pdfPageRefIndex(source)
+  const detached: DetachedPdfLink[] = []
+  for (const [pageIndex, page] of source.getPages().entries()) {
+    const annots = page.node.Annots()
+    if (!annots) continue
+    for (let index = annots.size() - 1; index >= 0; index--) {
+      const annot = annots.lookupMaybe(index, PDFDict)
+      if (!annot) continue
+      // /P is optional; removing it stops PDFObjectCopier from cloning the
+      // source page. Widgets and links get it restored after copying.
+      annot.delete(PDFName.of('P'))
+      const isLink = annot.get(PDFName.of('Subtype'))?.toString() === '/Link'
+      const hasDest = !!annot.get(PDFName.of('Dest'))
+      const action = annot.lookupMaybe(PDFName.of('A'), PDFDict)
+      const isGoTo = action?.get(PDFName.of('S'))?.toString() === '/GoTo'
+      // Detach every link so /P cannot make pdf-lib clone the source page.
+      if (!isLink && !hasDest && !isGoTo) continue
+
+      let dest: PDFArray | null = null
+      let destPageIndex: number | null = null
+      if (hasDest) {
+        dest = pdfDestinationArray(source, annot.get(PDFName.of('Dest')))
+        destPageIndex = dest ? pdfDestinationPageIndex(source, dest, pageRefs) : null
+        if (destPageIndex === null || !included.has(destPageIndex)) {
+          annot.delete(PDFName.of('Dest'))
+          dest = null
+          destPageIndex = null
+        }
+      }
+
+      let goTo: PDFArray | null = null
+      let goToPageIndex: number | null = null
+      if (isGoTo && action) {
+        goTo = pdfDestinationArray(source, action.get(PDFName.of('D')))
+        goToPageIndex = goTo ? pdfDestinationPageIndex(source, goTo, pageRefs) : null
+        if (goToPageIndex === null || !included.has(goToPageIndex)) {
+          annot.delete(PDFName.of('A'))
+          goTo = null
+          goToPageIndex = null
+        }
+      }
+
+      // An internal link whose target page was removed and that has no other
+      // action is dead; drop it. URI links and inert links are still copied.
+      if ((hasDest || isGoTo) &&
+          !annot.get(PDFName.of('Dest')) && !annot.get(PDFName.of('A'))) {
+        annots.remove(index)
+        continue
+      }
+
+      if (dest) annot.delete(PDFName.of('Dest'))
+      if (goTo) annot.delete(PDFName.of('A'))
+      detached.push({ source, pageIndex, annot, dest, destPageIndex, goTo, goToPageIndex })
+      annots.remove(index)
+    }
+  }
+  return detached
+}
+
+function restorePdfPageLinks(
+  out: PDFDocument, maps: readonly PdfCopiedPageMap[], detached: readonly DetachedPdfLink[],
+): number {
+  let restored = 0
+  for (const link of detached) {
+    const map = maps.find(candidate => candidate.source === link.source)
+    const page = map?.pages.get(link.pageIndex)
+    if (!page) continue
+    const copied = PDFObjectCopier.for(link.source.context, out.context).copy(link.annot)
+    if (!(copied instanceof PDFDict)) continue
+    copied.set(PDFName.of('P'), page.ref)
+    if (link.dest && link.destPageIndex !== null) {
+      const target = map?.pages.get(link.destPageIndex)
+      if (target) copied.set(PDFName.of('Dest'), remapPdfDestination(out, link.dest, target))
+    }
+    if (link.goTo && link.goToPageIndex !== null) {
+      const target = map?.pages.get(link.goToPageIndex)
+      if (target) {
+        copied.set(PDFName.of('A'), out.context.obj({
+          S: 'GoTo',
+          D: remapPdfDestination(out, link.goTo, target),
+        }))
+      }
+    }
+    page.node.addAnnot(out.context.register(copied))
+    restored++
+  }
+  return restored
+}
+
+interface PdfOutlineSourceItem {
+  source: PDFDocument
+  title: PDFObject | null
+  flags: PDFObject | null
+  color: PDFObject | null
+  dest: PDFArray | null
+  destPageIndex: number | null
+  goTo: PDFArray | null
+  goToPageIndex: number | null
+  uriAction: PDFDict | null
+  closed: boolean
+  children: PdfOutlineSourceItem[]
+}
+
+function readPdfOutlineItems(
+  map: PdfCopiedPageMap, parent: PDFDict, pageRefs: Map<string, number>,
+  visited: Set<PDFDict>, depth = 0,
+): PdfOutlineSourceItem[] {
+  if (depth > 32) return []
+  const source = map.source
+  const items: PdfOutlineSourceItem[] = []
+  let cursor = parent.get(PDFName.of('First'))
+  for (let guard = 0; cursor && guard < 2000; guard++) {
+    const dict = source.context.lookupMaybe(cursor, PDFDict)
+    if (!dict || visited.has(dict)) break
+    visited.add(dict)
+    cursor = dict.get(PDFName.of('Next'))
+
+    const dest = pdfDestinationArray(source, dict.get(PDFName.of('Dest')))
+    const destPageIndex = dest ? pdfDestinationPageIndex(source, dest, pageRefs) : null
+    const action = dict.lookupMaybe(PDFName.of('A'), PDFDict)
+    const actionType = action?.get(PDFName.of('S'))?.toString()
+    let goTo: PDFArray | null = null
+    let goToPageIndex: number | null = null
+    let uriAction: PDFDict | null = null
+    if (actionType === '/GoTo' && action) {
+      goTo = pdfDestinationArray(source, action.get(PDFName.of('D')))
+      goToPageIndex = goTo ? pdfDestinationPageIndex(source, goTo, pageRefs) : null
+      if (goToPageIndex === null || !map.pages.has(goToPageIndex)) {
+        goTo = null
+        goToPageIndex = null
+      }
+    } else if (actionType === '/URI' && action) {
+      uriAction = action
+    }
+
+    const children = readPdfOutlineItems(map, dict, pageRefs, visited, depth + 1)
+    const hasValidDest = dest !== null && destPageIndex !== null && map.pages.has(destPageIndex)
+    const hasValidGoTo = goTo !== null && goToPageIndex !== null
+    if (!hasValidDest && !hasValidGoTo && !uriAction && !children.length) continue
+
+    const count = dict.lookupMaybe(PDFName.of('Count'), PDFNumber)
+    items.push({
+      source,
+      title: dict.get(PDFName.of('Title')) ?? null,
+      flags: dict.get(PDFName.of('F')) ?? null,
+      color: dict.get(PDFName.of('C')) ?? null,
+      dest: hasValidDest ? dest : null,
+      destPageIndex: hasValidDest ? destPageIndex : null,
+      goTo: hasValidGoTo ? goTo : null,
+      goToPageIndex: hasValidGoTo ? goToPageIndex : null,
+      uriAction,
+      closed: !!count && count.asNumber() < 0,
+      children,
+    })
+  }
+  return items
+}
+
+interface WrittenPdfOutline {
+  first: PDFRef
+  last: PDFRef
+  count: number
+}
+
+function writePdfOutlineItems(
+  out: PDFDocument, maps: readonly PdfCopiedPageMap[],
+  items: readonly PdfOutlineSourceItem[], parent: PDFRef,
+): WrittenPdfOutline | null {
+  if (!items.length) return null
+  const written: Array<{ ref: PDFRef; count: number }> = []
+  for (const item of items) {
+    const map = maps.find(candidate => candidate.source === item.source)
+    if (!map) continue
+    const copier = PDFObjectCopier.for(item.source.context, out.context)
+    const dict = out.context.obj({})
+    const ref = out.context.register(dict)
+    dict.set(PDFName.of('Parent'), parent)
+    dict.set(PDFName.of('Title'),
+      item.title ? copier.copy(item.title) : PDFString.of('Untitled'))
+    if (item.flags) dict.set(PDFName.of('F'), copier.copy(item.flags))
+    if (item.color) dict.set(PDFName.of('C'), copier.copy(item.color))
+
+    if (item.dest && item.destPageIndex !== null) {
+      const target = map.pages.get(item.destPageIndex)
+      if (target) {
+        dict.set(PDFName.of('Dest'),
+          remapPdfDestination(out, item.dest, target))
+      }
+    }
+    if (item.goTo && item.goToPageIndex !== null) {
+      const target = map.pages.get(item.goToPageIndex)
+      if (target) {
+        dict.set(PDFName.of('A'), out.context.obj({
+          S: 'GoTo',
+          D: remapPdfDestination(out, item.goTo, target),
+        }))
+      }
+    } else if (item.uriAction) {
+      const action = copier.copy(item.uriAction)
+      if (action instanceof PDFDict) dict.set(PDFName.of('A'), action)
+    }
+
+    const children = writePdfOutlineItems(out, maps, item.children, ref)
+    if (children) {
+      dict.set(PDFName.of('First'), children.first)
+      dict.set(PDFName.of('Last'), children.last)
+      dict.set(PDFName.of('Count'),
+        PDFNumber.of(item.closed ? -children.count : children.count))
+    }
+    written.push({ ref, count: children?.count ?? 0 })
+  }
+  if (!written.length) return null
+  for (let index = 0; index < written.length; index++) {
+    const dict = out.context.lookup(written[index].ref, PDFDict)
+    if (index > 0) dict.set(PDFName.of('Prev'), written[index - 1].ref)
+    if (index + 1 < written.length) dict.set(PDFName.of('Next'), written[index + 1].ref)
+  }
+  const count = written.reduce((sum, entry) => sum + 1 + entry.count, 0)
+  return { first: written[0].ref, last: written[written.length - 1].ref, count }
+}
+
+/** Rebuild the source catalogs' outline trees in the output document. */
+function copyPdfOutlines(out: PDFDocument, maps: readonly PdfCopiedPageMap[]): number {
+  const topLevel: PdfOutlineSourceItem[] = []
+  for (const map of maps) {
+    const outlines = map.source.catalog.lookupMaybe(PDFName.of('Outlines'), PDFDict)
+    if (!outlines) continue
+    topLevel.push(...readPdfOutlineItems(
+      map, outlines, pdfPageRefIndex(map.source), new Set()))
+  }
+  if (!topLevel.length) return 0
+  const root = out.context.obj({ Type: 'Outlines' })
+  const rootRef = out.context.register(root)
+  const written = writePdfOutlineItems(out, maps, topLevel, rootRef)
+  if (!written) return 0
+  root.set(PDFName.of('First'), written.first)
+  root.set(PDFName.of('Last'), written.last)
+  root.set(PDFName.of('Count'), PDFNumber.of(written.count))
+  out.catalog.set(PDFName.of('Outlines'), rootRef)
+  return written.count
+}
+
 /**
  * Re-register copied widget annotations in a new AcroForm. `copyPages` carries
  * the widget and parent field dictionaries (including values, flags and
@@ -388,6 +756,7 @@ async function copyPagesToNewDocument(
   const out = await PDFDocument.create()
   copyMetadata(source, out)
   applyPdfMetadata(out, metadata)
+  const detachedLinks = detachPdfPageLinks(source, new Set(indices))
   const copied = await out.copyPages(source, [...indices])
   for (const [position, page] of copied.entries()) {
     const originalIndex = indices[position]
@@ -395,7 +764,12 @@ async function copyPagesToNewDocument(
     if (rotation !== undefined) page.setRotation(degrees(normalizeRotation(rotation)))
     out.addPage(page)
   }
+  const pages = new Map<number, PDFPage>()
+  indices.forEach((originalIndex, position) => pages.set(originalIndex, out.getPage(position)))
+  const pageMap: PdfCopiedPageMap = { source, pages }
+  restorePdfPageLinks(out, [pageMap], detachedLinks)
   restoreCopiedAcroForm(out, [source])
+  copyPdfOutlines(out, [pageMap])
   return out
 }
 
@@ -476,16 +850,28 @@ export async function insertPdfPages(
   const out = await PDFDocument.create()
   copyMetadata(base, out)
   applyPdfMetadata(out, metadata)
+  const baseIndices = Array.from({ length: baseCount }, (_, index) => index)
+  const insertedIndices = Array.from({ length: insertedCount }, (_, index) => index)
+  const detachedBase = detachPdfPageLinks(base, new Set(baseIndices))
+  const detachedInserted = detachPdfPageLinks(inserted, new Set(insertedIndices))
   // Copy every base page in one pass so a field whose widgets span the insert
   // position keeps a single shared field dictionary instead of being split.
-  const basePages = await out.copyPages(
-    base, Array.from({ length: baseCount }, (_, index) => index))
-  const added = await out.copyPages(
-    inserted, Array.from({ length: insertedCount }, (_, index) => index))
+  const basePages = await out.copyPages(base, baseIndices)
+  const added = await out.copyPages(inserted, insertedIndices)
   basePages.slice(0, atIndex).forEach(page => out.addPage(page))
   added.forEach(page => out.addPage(page))
   basePages.slice(atIndex).forEach(page => out.addPage(page))
+  const baseMap: PdfCopiedPageMap = {
+    source: base,
+    pages: new Map(basePages.map((page, index) => [index, page])),
+  }
+  const insertedMap: PdfCopiedPageMap = {
+    source: inserted,
+    pages: new Map(added.map((page, index) => [index, page])),
+  }
+  restorePdfPageLinks(out, [baseMap, insertedMap], [...detachedBase, ...detachedInserted])
   restoreCopiedAcroForm(out, [base, inserted])
+  copyPdfOutlines(out, [baseMap, insertedMap])
   return savePdfDocument(out)
 }
 
@@ -501,12 +887,18 @@ export async function mergePdfDocuments(
   const out = await PDFDocument.create()
   copyMetadata(docs[0], out)
   applyPdfMetadata(out, metadata)
+  const maps: PdfCopiedPageMap[] = []
+  const detachedLinks: DetachedPdfLink[] = []
   for (const doc of docs) {
     const indices = Array.from({ length: doc.getPageCount() }, (_, index) => index)
+    detachedLinks.push(...detachPdfPageLinks(doc, new Set(indices)))
     const copied = await out.copyPages(doc, indices)
     copied.forEach(page => out.addPage(page))
+    maps.push({ source: doc, pages: new Map(copied.map((page, index) => [index, page])) })
   }
+  restorePdfPageLinks(out, maps, detachedLinks)
   restoreCopiedAcroForm(out, docs)
+  copyPdfOutlines(out, maps)
   return savePdfDocument(out)
 }
 

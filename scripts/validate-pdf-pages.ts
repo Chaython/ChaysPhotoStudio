@@ -1,6 +1,7 @@
 import { strict as assert } from 'node:assert'
 import {
-  PDFArray, PDFDict, PDFDocument, PDFName, PDFSignature, PDFString, PDFTextField,
+  PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFNumber, PDFSignature,
+  PDFString, PDFTextField,
 } from 'pdf-lib'
 import {
   assertPdfBytes, deletePdfPages, extractPdfPages, insertPdfPages, loadPdfDocument,
@@ -78,6 +79,100 @@ async function makeNestedFormPdf(value: string): Promise<Uint8Array> {
   page.node.addAnnot(widgetRef)
   doc.getForm().acroForm.addField(rootRef)
   return doc.save()
+}
+
+async function makeLinkAndOutlinePdf(): Promise<Uint8Array> {
+  const doc = await PDFDocument.create()
+  const pages = [
+    doc.addPage([200, 200]), doc.addPage([200, 200]), doc.addPage([200, 200]),
+  ]
+  const addLink = (pageIndex: number, destPageIndex: number, named = false) => {
+    const annot = doc.context.obj({
+      Type: 'Annot', Subtype: 'Link', Rect: [10, 10, 100, 30], F: 4,
+      Border: [0, 0, 0],
+      Dest: named
+        ? PDFString.of('chapter')
+        : [pages[destPageIndex].ref, 'XYZ', 0, 200, 0],
+    })
+    pages[pageIndex].node.addAnnot(doc.context.register(annot))
+  }
+  addLink(0, 2)
+  addLink(1, 2, true)
+  const uri = doc.context.obj({
+    Type: 'Annot', Subtype: 'Link', Rect: [20, 20, 120, 40], F: 4,
+    A: { S: 'URI', URI: PDFString.of('https://example.com/docs') },
+  })
+  pages[2].node.addAnnot(doc.context.register(uri))
+  doc.catalog.set(PDFName.of('Names'), doc.context.obj({
+    Dests: doc.context.obj({
+      Names: [PDFString.of('chapter'), [pages[2].ref, 'Fit']],
+    }),
+  }))
+
+  const root = doc.context.obj({ Type: 'Outlines' })
+  const rootRef = doc.context.register(root)
+  const start = doc.context.obj({
+    Title: PDFString.of('Start'), Parent: rootRef, Dest: [pages[0].ref, 'Fit'],
+  })
+  const startRef = doc.context.register(start)
+  const end = doc.context.obj({
+    Title: PDFString.of('End'), Parent: rootRef, Dest: PDFString.of('chapter'),
+    Count: PDFNumber.of(1),
+  })
+  const endRef = doc.context.register(end)
+  const middle = doc.context.obj({
+    Title: PDFString.of('Middle'), Parent: endRef, Dest: [pages[1].ref, 'Fit'],
+  })
+  const middleRef = doc.context.register(middle)
+  end.set(PDFName.of('First'), middleRef)
+  end.set(PDFName.of('Last'), middleRef)
+  start.set(PDFName.of('Next'), endRef)
+  end.set(PDFName.of('Prev'), startRef)
+  root.set(PDFName.of('First'), startRef)
+  root.set(PDFName.of('Last'), endRef)
+  root.set(PDFName.of('Count'), PDFNumber.of(3))
+  doc.catalog.set(PDFName.of('Outlines'), rootRef)
+  return doc.save()
+}
+
+function linkAnnotations(doc: PDFDocument, pageIndex: number): PDFDict[] {
+  const annots = doc.getPage(pageIndex).node.Annots()
+  const links: PDFDict[] = []
+  if (!annots) return links
+  for (let index = 0; index < annots.size(); index++) {
+    const annot = annots.lookupMaybe(index, PDFDict)
+    if (annot?.get(PDFName.of('Subtype'))?.toString() === '/Link') links.push(annot)
+  }
+  return links
+}
+
+function destinationPage(doc: PDFDocument, annot: PDFDict): number {
+  const dest = annot.lookup(PDFName.of('Dest'), PDFArray)
+  const first = dest.get(0)
+  return doc.getPages().findIndex(page => page.ref.toString() === first.toString())
+}
+
+function outlineTopLevel(doc: PDFDocument): PDFDict[] {
+  const root = doc.catalog.lookupMaybe(PDFName.of('Outlines'), PDFDict)
+  const items: PDFDict[] = []
+  let cursor = root?.get(PDFName.of('First'))
+  for (let guard = 0; cursor && guard < 32; guard++) {
+    const item = doc.context.lookupMaybe(cursor, PDFDict)
+    if (!item) break
+    items.push(item)
+    cursor = item.get(PDFName.of('Next'))
+  }
+  return items
+}
+
+function outlineTitle(item: PDFDict): string {
+  const title = item.get(PDFName.of('Title'))
+  return title instanceof PDFString || title instanceof PDFHexString
+    ? title.decodeText() : ''
+}
+
+function outlineChild(item: PDFDict): PDFDict | undefined {
+  return item.lookupMaybe(PDFName.of('First'), PDFDict)
 }
 
 function fieldNames(doc: PDFDocument): string[] {
@@ -230,5 +325,63 @@ assert.ok(nestedChild instanceof PDFTextField)
 assert.equal(nestedChild.getText(), 'Nested')
 assert.equal(nestedChild.acroField.getWidgets()[0].P()?.toString(),
   nested.getPages()[0].ref.toString())
+
+// ---------- Internal links and bookmarks survive page operations ----------
+const linked = await makeLinkAndOutlinePdf()
+
+const extractedLinked = await loadPdfDocument(await extractPdfPages(linked, [2, 0]))
+const extractedUriLinks = linkAnnotations(extractedLinked, 0)
+assert.equal(extractedUriLinks.length, 1, 'URI link survives extraction')
+assert.equal(
+  extractedUriLinks[0].lookup(PDFName.of('A'), PDFDict)
+    .get(PDFName.of('URI'))?.toString(),
+  '(https://example.com/docs)')
+const extractedInternalLinks = linkAnnotations(extractedLinked, 1)
+assert.equal(extractedInternalLinks.length, 1,
+  'internal link to a retained page survives extraction')
+assert.equal(destinationPage(extractedLinked, extractedInternalLinks[0]), 0,
+  'internal destination is remapped to the copied target page')
+assert.equal(extractedInternalLinks[0].get(PDFName.of('P'))?.toString(),
+  extractedLinked.getPage(1).ref.toString(),
+  'restored link points at its copied page')
+const extractedOutline = outlineTopLevel(extractedLinked)
+assert.deepEqual(extractedOutline.map(outlineTitle), ['Start', 'End'])
+assert.equal(destinationPage(extractedLinked, extractedOutline[0]), 1)
+assert.equal(destinationPage(extractedLinked, extractedOutline[1]), 0)
+assert.equal(outlineChild(extractedOutline[1]), undefined,
+  'bookmark to an unselected page loses its dropped child')
+
+const deletedLinked = await loadPdfDocument(await deletePdfPages(linked, [2]))
+assert.equal(linkAnnotations(deletedLinked, 0).length, 0,
+  'link to a deleted page is removed')
+assert.equal(linkAnnotations(deletedLinked, 1).length, 0)
+const deletedOutline = outlineTopLevel(deletedLinked)
+assert.deepEqual(deletedOutline.map(outlineTitle), ['Start', 'End'])
+assert.equal(destinationPage(deletedLinked, deletedOutline[0]), 0)
+assert.equal(deletedOutline[1].get(PDFName.of('Dest')), undefined,
+  'bookmark to a deleted page keeps only its surviving children')
+const deletedMiddle = outlineChild(deletedOutline[1])
+assert.ok(deletedMiddle)
+assert.equal(outlineTitle(deletedMiddle), 'Middle')
+assert.equal(destinationPage(deletedLinked, deletedMiddle), 1)
+
+const mergedLinked = await loadPdfDocument(await mergePdfDocuments([linked, linked]))
+assert.equal(destinationPage(mergedLinked, linkAnnotations(mergedLinked, 0)[0]), 2,
+  'first document link targets the first copied page set')
+assert.equal(destinationPage(mergedLinked, linkAnnotations(mergedLinked, 3)[0]), 5,
+  'second document link targets the second copied page set')
+const mergedOutline = outlineTopLevel(mergedLinked)
+assert.deepEqual(mergedOutline.map(outlineTitle), ['Start', 'End', 'Start', 'End'])
+assert.deepEqual(mergedOutline.map(item => destinationPage(mergedLinked, item)),
+  [0, 2, 3, 5], 'merged outlines keep their document page mapping')
+
+const insertedLinked = await loadPdfDocument(
+  await insertPdfPages(linked, await makePdf([[10, 10]], 'Inserted'), 1))
+assert.equal(destinationPage(insertedLinked, linkAnnotations(insertedLinked, 0)[0]), 3,
+  'link destinations follow pages shifted by an insertion')
+const insertedOutline = outlineTopLevel(insertedLinked)
+assert.deepEqual(insertedOutline.map(outlineTitle), ['Start', 'End'])
+assert.deepEqual(insertedOutline.map(item => destinationPage(insertedLinked, item)),
+  [0, 3], 'outline destinations follow inserted pages')
 
 console.log('PDF page operations validation passed')
