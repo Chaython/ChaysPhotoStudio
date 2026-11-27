@@ -11,6 +11,7 @@ export {
   shapePathData,
 } from './pdf-vector-export'
 export type {
+  PdfBlendModeName,
   PdfSignatureFieldOptions,
   VectorPdfOptions,
   VectorPdfResult,

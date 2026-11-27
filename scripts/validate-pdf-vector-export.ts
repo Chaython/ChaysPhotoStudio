@@ -289,7 +289,10 @@ assert.equal(bezier, 'M 0 0 C 10 0 10 20 20 20 C 20 20 0 0 0 0 Z')
 // ---------- blend mapping ----------
 assert.equal(pdfBlendModeFor('multiply'), 'Multiply')
 assert.equal(pdfBlendModeFor('normal'), 'Normal')
-assert.equal(pdfBlendModeFor('hue'), null)
+assert.equal(pdfBlendModeFor('hue'), 'Hue')
+assert.equal(pdfBlendModeFor('saturation'), 'Saturation')
+assert.equal(pdfBlendModeFor('color'), 'Color')
+assert.equal(pdfBlendModeFor('luminosity'), 'Luminosity')
 assert.equal(pdfBlendModeFor('linear-dodge'), null)
 
 const shapeLayer = makeLayer({ kind: 'shape', shape: makeShape() })
@@ -810,7 +813,8 @@ scriptedSourceField.acroField.dict.set(PDFName.of('AA'), scriptedSource.context.
   },
 }))
 const scriptedSourceBytes = await scriptedSource.save()
-const scriptedSourceBlob = new Blob([scriptedSourceBytes], { type: 'application/pdf' })
+const scriptedSourceBlob = new Blob(
+  [scriptedSourceBytes.buffer as ArrayBuffer], { type: 'application/pdf' })
 const scriptedSourceAnnotations = await pdfjsAnnotations(scriptedSourceBlob)
 const scriptedSourceActions = scriptedSourceAnnotations[0]?.actions
 assert.ok(scriptedSourceActions instanceof Map,
@@ -1874,8 +1878,8 @@ const fallbackCases: Array<[string, Layer[], RegExp]> = [
     makeLayer({ kind: 'shape', shape: makeShape(), blendIf }),
   ], /Blend If/],
   ['unsupported blend', [
-    makeLayer({ kind: 'shape', shape: makeShape(), blendMode: 'hue' }),
-  ], /hue/],
+    makeLayer({ kind: 'shape', shape: makeShape(), blendMode: 'linear-dodge' }),
+  ], /linear-dodge/],
 ]
 for (const [name, layers, reason] of fallbackCases) {
   const result = await documentToVectorPdf(makeDoc(layers), options())
@@ -1885,6 +1889,27 @@ for (const [name, layers, reason] of fallbackCases) {
   assert.equal(imageXObjectCount(page), 1, name)
 }
 assert.ok(opaqueFill && opaqueDraw, 'flattened fallback composites onto white before encoding')
+
+// The non-separable PDF blend modes stay structured instead of flattening.
+for (const mode of ['hue', 'saturation', 'color', 'luminosity'] as const) {
+  const blendResult = await documentToVectorPdf(makeDoc([
+    makeLayer({
+      kind: 'shape',
+      shape: makeShape({ stroke: null, strokeWidth: 0 }),
+      blendMode: mode,
+    }),
+  ]), options())
+  assert.equal(blendResult.flattened, false, `${mode} keeps the page structured`)
+  assert.equal(blendResult.vectorLayers, 1, `${mode} stays a native vector path`)
+  const blendPage = (await loadPdf(blendResult.blob)).getPages()[0]
+  const blendStates = blendPage.node.normalizedEntries().Resources
+    .lookupMaybe(PDFName.of('ExtGState'), PDFDict)
+  const blendNames = blendStates
+    ? blendStates.entries().map(([, value]) => value.toString())
+    : []
+  assert.ok(blendNames.some(name => name.includes(`/${mode[0].toUpperCase()}${mode.slice(1)}`)),
+    `${mode} is written as a PDF blend mode`)
+}
 
 // ---------- hidden/artboard-excluded shapes do not keep a page vector ----------
 const hiddenResult = await documentToVectorPdf(makeDoc([

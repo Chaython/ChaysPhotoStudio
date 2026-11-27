@@ -162,7 +162,24 @@ interface LayerSurface {
   y: number
 }
 
-const PDF_BLEND_MODES: Record<BlendMode, PdfBlendMode | null> = {
+/**
+ * pdf-lib's BlendMode enum omits the four non-separable PDF blend modes, but
+ * the PDF specification defines them and readers support them. The enum is a
+ * plain object at runtime, so the missing names can be registered once.
+ */
+const PDF_EXTRA_BLEND_MODES = ['Hue', 'Saturation', 'Color', 'Luminosity'] as const
+for (const mode of PDF_EXTRA_BLEND_MODES) {
+  if (!(mode in PdfBlendMode)) {
+    (PdfBlendMode as unknown as Record<string, string>)[mode] = mode
+  }
+}
+
+/** PDF blend mode names, including the non-separable modes pdf-lib omits. */
+export type PdfBlendModeName =
+  | PdfBlendMode
+  | 'Hue' | 'Saturation' | 'Color' | 'Luminosity'
+
+const PDF_BLEND_MODES: Record<BlendMode, PdfBlendModeName | null> = {
   normal: PdfBlendMode.Normal,
   multiply: PdfBlendMode.Multiply,
   screen: PdfBlendMode.Screen,
@@ -171,20 +188,30 @@ const PDF_BLEND_MODES: Record<BlendMode, PdfBlendMode | null> = {
   lighten: PdfBlendMode.Lighten,
   'color-dodge': PdfBlendMode.ColorDodge,
   'color-burn': PdfBlendMode.ColorBurn,
+  // PDF has no plus-lighter equivalent of CSS linear-dodge.
   'linear-dodge': null,
   'hard-light': PdfBlendMode.HardLight,
   'soft-light': PdfBlendMode.SoftLight,
   difference: PdfBlendMode.Difference,
   exclusion: PdfBlendMode.Exclusion,
-  hue: null,
-  saturation: null,
-  color: null,
-  luminosity: null,
+  hue: 'Hue',
+  saturation: 'Saturation',
+  color: 'Color',
+  luminosity: 'Luminosity',
 }
 
 /** Map an editor blend mode to a PDF blend mode, or null when PDF cannot express it. */
-export function pdfBlendModeFor(mode: BlendMode): PdfBlendMode | null {
+export function pdfBlendModeFor(mode: BlendMode): PdfBlendModeName | null {
   return PDF_BLEND_MODES[mode] ?? null
+}
+
+/**
+ * pdf-lib types its drawing options with its own blend-mode enum. The extra
+ * PDF modes are registered on that enum above, so this cast only satisfies
+ * the compiler.
+ */
+function pdfLibBlendMode(mode: PdfBlendModeName | undefined): PdfBlendMode | undefined {
+  return mode as PdfBlendMode | undefined
 }
 
 /** True when a shape layer can be emitted as a native PDF path without losing effects. */
@@ -1337,7 +1364,7 @@ function addMarkupAnnotation(
   pointsPerPixel: number,
   groupRef: PDFRef | undefined,
   opacity: number,
-  blend: PdfBlendMode | undefined,
+  blend: PdfBlendModeName | undefined,
   includeComment: boolean,
 ): boolean {
   const { bounds } = markup
@@ -2072,7 +2099,7 @@ function drawStaticStructuredText(
   pageHeight: number,
   pointsPerPixel: number,
   fillOpacity: number,
-  blendMode: PdfBlendMode | undefined,
+  blendMode: PdfBlendModeName | undefined,
 ): void {
   const spec = layout.spec
   const clipped = !!(spec.boxWidth && spec.boxHeight)
@@ -2095,7 +2122,7 @@ function drawStaticStructuredText(
     font: layout.font,
     color: layout.fill.color,
     opacity: fillOpacity < 1 ? fillOpacity : undefined,
-    blendMode,
+    blendMode: pdfLibBlendMode(blendMode),
   }
   for (let li = 0; li < layout.lines.length; li++) {
     const line = layout.lines[li]
@@ -2133,7 +2160,7 @@ function drawStaticStructuredText(
           thickness,
           color: layout.fill.color,
           opacity: fillOpacity < 1 ? fillOpacity : undefined,
-          blendMode,
+          blendMode: pdfLibBlendMode(blendMode),
         })
       }
       if (spec.underline) {
@@ -2158,7 +2185,7 @@ async function drawStructuredText(
   pageHeight: number,
   pointsPerPixel: number,
   opacity: number,
-  blendMode: PdfBlendMode | undefined,
+  blendMode: PdfBlendModeName | undefined,
   asField: boolean,
   groupRef: PDFRef,
   registry: PdfFormFieldRegistry,
@@ -2372,7 +2399,7 @@ function drawVectorShape(
   page: PDFPage,
   spec: ShapeSpec,
   layerOpacity: number,
-  blendMode: PdfBlendMode | undefined,
+  blendMode: PdfBlendModeName | undefined,
   pageHeight: number,
   pointsPerPixel: number,
 ): void {
@@ -2380,7 +2407,7 @@ function drawVectorShape(
     x: 0,
     y: pageHeight,
     scale: pointsPerPixel,
-    blendMode,
+    blendMode: pdfLibBlendMode(blendMode),
   }
 
   if (spec.shape === 'line') {
@@ -2636,7 +2663,7 @@ async function drawLayerSurface(
   pageHeight: number,
   pointsPerPixel: number,
   opacity: number,
-  blendMode: PdfBlendMode | undefined,
+  blendMode: PdfBlendModeName | undefined,
 ): Promise<void> {
   const canvas = surface.canvas
   if (!canvas.width || !canvas.height || canvas.width * canvas.height > MAX_LAYER_PIXELS) {
@@ -2650,7 +2677,7 @@ async function drawLayerSurface(
     width: canvas.width * pointsPerPixel,
     height: canvas.height * pointsPerPixel,
     opacity: opacity < 1 ? opacity : undefined,
-    blendMode,
+    blendMode: pdfLibBlendMode(blendMode),
   })
 }
 
