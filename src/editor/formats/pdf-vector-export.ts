@@ -38,21 +38,28 @@ import {
   PDFOperatorNames,
   PDFString,
   TextAlignment,
+  TextRenderingMode,
+  beginText,
   clip,
   degrees,
   drawRectangle,
   drawText,
   endPath,
+  endText,
   popGraphicsState,
   pushGraphicsState,
   rectangle,
   rgb,
   setDashPattern,
   setFillingColor,
+  setFontAndSize,
   setLineJoin,
   setLineWidth,
   setStrokingRgbColor,
+  setTextRenderingMode,
+  showText,
   stroke,
+  rotateAndSkewTextRadiansAndTranslate,
   type PDFCheckBox,
   type PDFDropdown,
   type PDFFont,
@@ -75,6 +82,9 @@ import {
 } from './pdf-fonts'
 
 const MAX_LAYER_PIXELS = 100_000_000
+
+/** Resource names used for the invisible text layer fonts. */
+let pdfInvisibleFontCounter = 0
 /** Standard cubic approximation of a quarter circle. */
 const KAPPA = 0.5522847498307936
 
@@ -458,6 +468,77 @@ function textLinePosition(
     x: layout.alignX(layout.widths[lineIndex]) * pointsPerPixel,
     y: pageHeight - baseline * pointsPerPixel,
   }
+}
+
+/** True when the export keeps the imported page image, so its text is only pixels. */
+function pdfKeepsPageImage(layers: readonly Layer[]): boolean {
+  return layers.some(layer => layer.visible && (layer.opacity ?? 100) > 0 &&
+    layer.pdfSource?.sourceFormat === 'pdf' && layer.pdfSource?.visualReference === true)
+}
+
+/**
+ * Recovered text runs that the page image already shows. They are written as
+ * invisible text so a flat export stays selectable, searchable and copyable
+ * instead of being a picture of words.
+ */
+function pdfInvisibleTextLayers(
+  layers: readonly Layer[],
+): Array<Layer & { text: TextSpec }> {
+  return layers.filter((layer): layer is Layer & { text: TextSpec } =>
+    layer.kind === 'text' && !layer.visible && (layer.opacity ?? 100) > 0 &&
+    layer.pdfSource?.sourceFormat === 'pdf' &&
+    layer.pdfSource?.editableObject === 'text' && !!layer.text)
+}
+
+/**
+ * Write one text layer without painting it. The text rendering mode is set
+ * inside the text object so readers that reset the text state still keep the
+ * glyphs invisible while exposing them for selection and copy.
+ */
+function drawInvisibleText(
+  page: PDFPage,
+  layout: StructuredTextLayout,
+  pageHeight: number,
+  pointsPerPixel: number,
+): void {
+  const fontKey = `IT${pdfInvisibleFontCounter++}`
+  page.node.setFontDictionary(PDFName.of(fontKey), layout.font.ref)
+  for (let li = 0; li < layout.lines.length; li++) {
+    const line = layout.lines[li]
+    if (!line) continue
+    const position = textLinePosition(layout, li, pageHeight, pointsPerPixel)
+    page.pushOperators(
+      beginText(),
+      setTextRenderingMode(TextRenderingMode.Invisible),
+      setFontAndSize(fontKey, layout.sizePdf),
+      rotateAndSkewTextRadiansAndTranslate(0, 0, 0, position.x, position.y),
+      showText(layout.font.encodeText(line)),
+      endText(),
+    )
+  }
+}
+
+/**
+ * Add the recovered text of a page image as an invisible text layer. The page
+ * keeps its exact appearance while the text becomes selectable, searchable and
+ * copyable in readers.
+ */
+async function drawInvisibleTextLayers(
+  pdf: PDFDocument,
+  page: PDFPage,
+  layers: readonly Layer[],
+  provider: PdfFontProvider,
+  pageHeight: number,
+  pointsPerPixel: number,
+): Promise<number> {
+  let count = 0
+  for (const layer of pdfInvisibleTextLayers(layers)) {
+    const layout = await layoutStructuredText(layer, provider, pointsPerPixel, false)
+    if (!layout) continue
+    drawInvisibleText(page, layout, pageHeight, pointsPerPixel)
+    count++
+  }
+  return count
 }
 
 interface TextFieldBounds {
@@ -2710,7 +2791,10 @@ async function flattenedPdf(
   let signedBlob = blob
   let signatureFields = 0
   let linkAnnotations = 0
-  if (options.signatureField || links.length || signatures.length) {
+  // A flat page keeps the imported text as an invisible text layer so the
+  // export stays selectable, searchable and copyable.
+  const invisibleText = pdfKeepsPageImage(layers) ? pdfInvisibleTextLayers(layers) : []
+  if (options.signatureField || links.length || signatures.length || invisibleText.length) {
     const pdf = await PDFDocument.load(
       new Uint8Array(await blob.arrayBuffer()), { updateMetadata: false })
     const [page] = pdf.getPages()
@@ -2733,6 +2817,11 @@ async function flattenedPdf(
       if (addLinkAnnotation(page, link, page.getHeight(), pointsPerPixel)) {
         linkAnnotations++
       }
+    }
+    if (invisibleText.length) {
+      const fonts = new PdfFontProvider(pdf, options.fontLoader)
+      await drawInvisibleTextLayers(pdf, page, layers, fonts,
+        page.getHeight(), pointsPerPixel)
     }
     const bytes = await pdf.save({
       useObjectStreams: true,
@@ -2972,6 +3061,12 @@ export async function documentToVectorPdf(
 
   if (buttonPlans) {
     for (const plan of buttonPlans.plans) finalizeButtonField(plan, !!options.formActions)
+  }
+
+  // Text that only exists in the imported page image is added as an invisible
+  // text layer, so the page stays selectable and searchable.
+  if (pdfKeepsPageImage(layers)) {
+    await drawInvisibleTextLayers(pdf, page, layers, fonts, height, pointsPerPixel)
   }
 
   if (vectorLayers === 0 && textLayers === 0 && buttonFields === 0 &&

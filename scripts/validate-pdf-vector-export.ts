@@ -1890,6 +1890,47 @@ for (const [name, layers, reason] of fallbackCases) {
 }
 assert.ok(opaqueFill && opaqueDraw, 'flattened fallback composites onto white before encoding')
 
+// An imported page image keeps its text as an invisible text layer, so a flat
+// export is still selectable, searchable and copyable.
+const importedPageImage = makeLayer({
+  kind: 'raster',
+  name: 'PDF Page 1 · Visual reference',
+  visible: true,
+  canvas: fakeCanvas(200, 100),
+  pdfSource: { sourceFormat: 'pdf', pageNumber: 1, visualReference: true },
+})
+const importedPageText = makeLayer({
+  kind: 'text',
+  name: 'PDF P1 · Text: Searchable',
+  visible: false,
+  text: makeText({ content: 'Searchable PDF text', x: 10, y: 20, fontSize: 12 }),
+  pdfSource: {
+    sourceFormat: 'pdf', editableObject: 'text', sourceObjectKey: 'pdf:p1:text:0',
+  },
+})
+const importedPageResult = await documentToVectorPdf(
+  makeDoc([importedPageImage, importedPageText]), options())
+assert.equal(importedPageResult.flattened, true, 'the imported page image stays a page image')
+assert.match(await extractedText(importedPageResult.blob), /Searchable PDF text/,
+  'the page image keeps a selectable text layer')
+const importedPageDoc = await loadPdf(importedPageResult.blob)
+const importedPageContent = contentStream(importedPageDoc.getPages()[0])
+assert.ok(importedPageContent.includes('3 Tr'),
+  'the recovered text is written with the invisible text rendering mode')
+const visiblePageResult = await documentToVectorPdf(
+  makeDoc([importedPageImage, makeLayer({
+    kind: 'text',
+    name: 'PDF P1 · Text: Searchable',
+    visible: true,
+    text: makeText({ content: 'Searchable PDF text', x: 10, y: 20, fontSize: 12 }),
+    pdfSource: {
+      sourceFormat: 'pdf', editableObject: 'text', sourceObjectKey: 'pdf:p1:text:0',
+    },
+  })]), options())
+const visiblePageText = await extractedText(visiblePageResult.blob)
+assert.equal((visiblePageText.match(/Searchable PDF text/g) ?? []).length, 1,
+  'visible recovered text is not duplicated by the invisible layer')
+
 // The non-separable PDF blend modes stay structured instead of flattening.
 for (const mode of ['hue', 'saturation', 'color', 'luminosity'] as const) {
   const blendResult = await documentToVectorPdf(makeDoc([

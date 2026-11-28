@@ -645,8 +645,9 @@ export function ExportDialog({ onClose }: DialogProps) {
               Shapes stay sharp and editable in vector apps. Text becomes real PDF text with embedded substitute
               fonts, so it can be selected, copied, searched and edited by PDF tools. Every layer is grouped as a
               toggleable PDF layer, recovered external links stay clickable, and revealed stamps, notes and text
-              markup return as real annotations. Warped or vertical text, masks, effects, clipped groups and
-              adjustment layers rasterize or trigger a flattened fallback.
+              markup return as real annotations. Imported page images keep their recovered text as an invisible text
+              layer, so they stay selectable and searchable. Warped or vertical text, masks, effects, clipped groups
+              and adjustment layers rasterize or trigger a flattened fallback.
             </div>
             <label className={`flex items-center gap-2 text-[11px] pt-1 ${keepVectors
               ? 'cursor-pointer'
