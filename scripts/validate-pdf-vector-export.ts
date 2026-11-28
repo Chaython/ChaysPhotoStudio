@@ -202,7 +202,7 @@ async function pdfjsLayerNames(blob: Blob): Promise<string[]> {
 }
 
 /** Extract text the way a viewer's copy/search feature does. */
-async function extractedText(blob: Blob): Promise<string> {
+async function extractedText(blob: Blob, pageNumber = 1): Promise<string> {
   const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs')
   const task = pdfjs.getDocument({
     data: new Uint8Array(await blob.arrayBuffer()),
@@ -212,7 +212,7 @@ async function extractedText(blob: Blob): Promise<string> {
   } as never)
   const pdf = await task.promise
   try {
-    const page = await pdf.getPage(1)
+    const page = await pdf.getPage(pageNumber)
     const content = await page.getTextContent()
     return content.items.map(item => ('str' in item ? item.str : '')).join(' ')
   } finally {
@@ -2253,7 +2253,8 @@ assert.equal(userHiddenResult.textLayers, 1,
 assert.ok(!(await extractedText(userHiddenResult.blob)).includes('User hidden text'),
   'the hidden text stays out of the export')
 
-// A multi-page import writes one page, so only that page's structure is used.
+// A multi-page import writes one PDF page per imported page, each with its
+// own recovered structure.
 const multiPageResult = await documentToVectorPdf(makeDoc([
   structurePageImage,
   structureText,
@@ -2275,11 +2276,132 @@ const multiPageResult = await documentToVectorPdf(makeDoc([
     },
   }),
 ]), { ...options(), preferPdfStructure: true })
-assert.equal(multiPageResult.textLayers, 1, 'only the exported page is written')
-const multiPageText = await extractedText(multiPageResult.blob)
-assert.match(multiPageText, /Recovered structure text/)
-assert.ok(!multiPageText.includes('Second page text'),
+assert.equal(multiPageResult.textLayers, 2, 'every imported page is written')
+const multiPageDoc = await loadPdf(multiPageResult.blob)
+assert.equal(multiPageDoc.getPageCount(), 2, 'the export has one page per imported page')
+assert.match(await extractedText(multiPageResult.blob, 1), /Recovered structure text/)
+assert.match(await extractedText(multiPageResult.blob, 2), /Second page text/)
+assert.ok(!(await extractedText(multiPageResult.blob, 1)).includes('Second page text'),
   'the structure of another imported page is not stacked on the export')
+
+// Without a structure export every imported page keeps its page image.
+const multiPageImageResult = await documentToVectorPdf(makeDoc([
+  structurePageImage,
+  makeLayer({
+    kind: 'raster',
+    name: 'PDF Page 2 · Visual reference',
+    visible: false,
+    canvas: fakeCanvas(200, 100),
+    pdfSource: {
+      sourceFormat: 'pdf', pageNumber: 2, visualReference: true, defaultHidden: true,
+    },
+  }),
+  makeLayer({
+    kind: 'text',
+    name: 'PDF P2 · Text: Recovered',
+    visible: false,
+    text: makeText({ content: 'Second page text', x: 10, y: 20, fontSize: 12 }),
+    pdfSource: {
+      sourceFormat: 'pdf', pageNumber: 2, editableObject: 'text',
+      sourceObjectKey: 'pdf:p2:text:0', defaultHidden: true,
+    },
+  }),
+]), options())
+assert.equal(multiPageImageResult.flattened, false,
+  'the imported pages are written as PDF pages')
+const multiPageImageDoc = await loadPdf(multiPageImageResult.blob)
+assert.equal(multiPageImageDoc.getPageCount(), 2, 'both imported pages are exported')
+assert.equal(imageXObjectCount(multiPageImageDoc.getPages()[0]), 1,
+  'the first page keeps its page image')
+assert.equal(imageXObjectCount(multiPageImageDoc.getPages()[1]), 1,
+  'the second page keeps its own page image')
+assert.match(await extractedText(multiPageImageResult.blob, 2), /Second page text/,
+  'the second page keeps its recovered text as an invisible text layer')
+
+// Every imported page keeps its own size and raster scale.
+const scaledPageResult = await documentToVectorPdf(makeDoc([
+  makeLayer({
+    kind: 'raster',
+    name: 'PDF Page 1 · Visual reference',
+    visible: true,
+    canvas: fakeCanvas(200, 100),
+    pdfSource: {
+      sourceFormat: 'pdf', pageNumber: 1, visualReference: true, rasterScale: 1,
+    },
+  }),
+  makeLayer({
+    kind: 'raster',
+    name: 'PDF Page 2 · Visual reference',
+    visible: false,
+    canvas: fakeCanvas(100, 50),
+    pdfSource: {
+      sourceFormat: 'pdf', pageNumber: 2, visualReference: true, defaultHidden: true,
+      rasterScale: 2,
+    },
+  }),
+], { resolutionPpi: 72 }), { ...options() })
+const scaledPageDoc = await loadPdf(scaledPageResult.blob)
+assert.equal(scaledPageDoc.getPageCount(), 2, 'both pages are exported')
+assert.deepEqual(scaledPageDoc.getPage(0).getSize(), { width: 200, height: 100 },
+  'the first page keeps the size of its own raster scale')
+assert.deepEqual(scaledPageDoc.getPage(1).getSize(), { width: 50, height: 25 },
+  'the second page keeps the size of its own raster scale')
+
+// A page image the user hid is left out of its page.
+const userHiddenPageResult = await documentToVectorPdf(makeDoc([
+  structurePageImage,
+  makeLayer({
+    kind: 'raster',
+    name: 'PDF Page 2 · Visual reference',
+    visible: false,
+    canvas: fakeCanvas(200, 100),
+    pdfSource: {
+      sourceFormat: 'pdf', pageNumber: 2, visualReference: true, defaultHidden: false,
+    },
+  }),
+  makeLayer({
+    kind: 'text',
+    name: 'PDF P2 · Text: Recovered',
+    visible: false,
+    text: makeText({ content: 'Second page text', x: 10, y: 20, fontSize: 12 }),
+    pdfSource: {
+      sourceFormat: 'pdf', pageNumber: 2, editableObject: 'text',
+      sourceObjectKey: 'pdf:p2:text:0', defaultHidden: true,
+    },
+  }),
+]), { ...options(), preferPdfStructure: true })
+const userHiddenPageDoc = await loadPdf(userHiddenPageResult.blob)
+assert.equal(userHiddenPageDoc.getPageCount(), 2, 'the page is still exported')
+assert.equal(imageXObjectCount(userHiddenPageDoc.getPage(1)), 0,
+  'a page image the user hid is not written back')
+
+// Every page keeps its own optional-content groups, and the catalog lists
+// the layers of all pages in one Layers panel.
+const multiPageGroupResult = await documentToVectorPdf(makeDoc([
+  makeLayer({
+    kind: 'shape', name: 'Page 1 shape', shape: makeShape(),
+    pdfSource: { sourceFormat: 'pdf', pageNumber: 1 },
+  }),
+  makeLayer({
+    kind: 'shape', name: 'Page 2 shape', shape: makeShape(),
+    pdfSource: { sourceFormat: 'pdf', pageNumber: 2 },
+  }),
+]), options())
+assert.equal(multiPageGroupResult.layerGroups, 2, 'each page contributes its own layer group')
+const multiPageGroupDoc = await loadPdf(multiPageGroupResult.blob)
+assert.equal(multiPageGroupDoc.getPageCount(), 2)
+const multiPageOcgs = multiPageGroupDoc.catalog.lookupMaybe(PDFName.of('OCProperties'), PDFDict)
+  ?.lookupMaybe(PDFName.of('OCGs'), PDFArray)
+assert.equal(multiPageOcgs?.size(), 2, 'the catalog lists the layers of every page')
+for (const page of multiPageGroupDoc.getPages()) {
+  const properties = page.node.normalizedEntries().Resources
+    .lookupMaybe(PDFName.of('Properties'), PDFDict)
+  assert.equal(properties?.entries().length, 1,
+    'each page maps its own layer group in its resources')
+}
+assert.deepEqual(await pdfjsLayerNames(multiPageGroupResult.blob),
+  ['Page 1 shape', 'Page 2 shape'],
+  'the Layers panel shows the layers of every exported page')
 
 // The non-separable PDF blend modes stay structured instead of flattening.
 for (const mode of ['hue', 'saturation', 'color', 'luminosity'] as const) {

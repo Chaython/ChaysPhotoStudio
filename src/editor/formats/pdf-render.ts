@@ -132,11 +132,17 @@ export async function renderPdfPages(bytes: Uint8Array, fileName: string): Promi
         if (layers.length === 0) firstScale = size.scale
         width = Math.max(width, canvas.width)
         height = Math.max(height, canvas.height)
+        const firstPage = layers.length === 0
         layers.push({
           kind: 'raster', name: `PDF Page ${index + 1} · Visual reference`,
-          canvas, left: 0, top: 0, visible: layers.length === 0,
+          canvas, left: 0, top: 0, visible: firstPage,
           metadata: { sourceFormat: 'pdf', pageNumber: index + 1, rasterScale: size.scale,
-            visualReference: true },
+            visualReference: true,
+            // Only the first page image starts visible. A PDF export still
+            // writes every imported page, so the later pages keep a marker
+            // that tells the export the image was hidden by the import and
+            // not by the user.
+            ...(firstPage ? {} : { defaultHidden: true }) },
         })
         // Each PDF page retains its pixel-perfect reference. Native text/shape
         // layers are hidden initially so fonts, masks, images, transparency and
@@ -348,12 +354,12 @@ export async function renderPdfPages(bytes: Uint8Array, fileName: string): Promi
       },
       warnings: [
         `Recovered ${recoveredText} editable text runs/fields/links/annotations, ${recoveredVectors} editable vector paths and ${recoveredImages} embedded images. Hidden native layers can be revealed in Layers; hide the PDF visual reference to replace its contents, or export with "Rebuild imported pages from recovered structure" to write the recovered structure instead of the page image.`,
-        'Original PDF page renderings remain the authoritative visible reference. Native text uses substitute fonts where necessary; complex PDF effects, clipping, stencil-masked images and unsupported shapes may remain raster-only. Exported page images keep their recovered text as an invisible text layer, so they stay selectable, searchable and copyable.',
+        'Original PDF page renderings remain the authoritative visible reference. Native text uses substitute fonts where necessary; complex PDF effects, clipping, stencil-masked images and unsupported shapes may remain raster-only. Exported page images keep their recovered text as an invisible text layer, so they stay selectable, searchable and copyable. A PDF export writes one page per imported PDF page, each with its own size, page image and recovered structure.',
         'The original PDF bytes are retained in memory for PDF Page Manager; page reorder, rotation, deletion, extraction and merging preserve untouched PDF text, vectors, images and annotation appearances, and re-register copied AcroForm fields. External links and same-page internal links are recovered as transparent Link layers and written back as clickable annotations on structured export; cross-page destinations remain in the original PDF for Page Manager. Highlights, underlines, strikeouts, notes, free text, ink, geometric annotations, stamps, push-button placeholders and unsigned signature widgets are recovered as native layers; signed signature fields, file attachments, redactions and multimedia annotations stay in the visual reference because they cannot be re-emitted safely.',
         'Field JavaScript actions are recovered from imported form widgets and can be written back with "Keep imported form scripts" during PDF export. The rich-text value and the partial field name of a field are read back from the retained original document when fillable fields are exported; rich-text formatting and XFA form data are not preserved.',
         ...(unsupportedWarning ? [unsupportedWarning] : []),
         ...(truncatedObjects ? ['Editable PDF extraction reached the 512-object or image-memory limit. Remaining content stays in the original page reference.'] : []),
-        ...(pdf.numPages > 1 ? [`Imported ${indices.length} of ${pdf.numPages} PDF pages. Only the first visual reference is initially visible.`] : []),
+        ...(pdf.numPages > 1 ? [`Imported ${indices.length} of ${pdf.numPages} PDF pages. Only the first visual reference is initially visible; a PDF export still writes every imported page.`] : []),
         ...(firstScale < 2 ? ['Page raster size was reduced to fit the safe import memory limit.'] : []),
       ],
     }

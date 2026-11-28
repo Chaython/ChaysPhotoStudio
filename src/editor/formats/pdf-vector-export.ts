@@ -144,6 +144,8 @@ export interface VectorPdfOptions {
 
 export interface VectorPdfResult {
   blob: Blob
+  /** PDF pages written; an imported PDF keeps one page per source page. */
+  pages: number
   /** Shape layers emitted as native PDF vector paths. */
   vectorLayers: number
   /** Text layers emitted as selectable PDF text with an embedded font. */
@@ -524,8 +526,94 @@ function applySourceFieldInfo(
   })
 }
 
+/** One PDF page worth of layers. */
+interface PdfPageGroup {
+  /** Source page number (1-based), or 0 for a document without PDF pages. */
+  pageNumber: number
+  layers: Layer[]
+  /** Page size in document pixels. */
+  width: number
+  height: number
+  /** PDF points per document pixel. */
+  pointsPerPixel: number
+  /** True when the page carries recovered structure besides its page image. */
+  hasStructure: boolean
+}
+
 /**
- * Resolve the layers a structure export writes.
+ * Group the document layers by the imported PDF page they belong to.
+ *
+ * An imported PDF keeps every page in one document: each page contributes a
+ * rendered reference image plus the text, vectors, images and annotations that
+ * were recovered from it. A PDF export writes one page per imported page, so
+ * the layers are grouped by their source page and every group keeps its own
+ * page size and raster scale. Layers the user created in the editor are not
+ * tied to a source page and join the page they were drawn on.
+ */
+function groupPdfPages(
+  layers: readonly Layer[],
+  doc: PsDocument,
+  scale: number,
+  fallbackPointsPerPixel: number,
+  preferStructure: boolean,
+): PdfPageGroup[] {
+  const byPage = new Map<number, Layer[]>()
+  const own: Layer[] = []
+  for (const layer of layers) {
+    const source = layer.pdfSource
+    const page = source?.sourceFormat === 'pdf' ? Number(source.pageNumber) : NaN
+    if (!Number.isFinite(page) || page <= 0) {
+      own.push(layer)
+      continue
+    }
+    const group = byPage.get(page)
+    if (group) group.push(layer)
+    else byPage.set(page, [layer])
+  }
+  if (!byPage.size) {
+    return [{
+      pageNumber: 0,
+      layers: [...layers],
+      width: doc.width,
+      height: doc.height,
+      pointsPerPixel: fallbackPointsPerPixel,
+      hasStructure: false,
+    }]
+  }
+  const groups: PdfPageGroup[] = [...byPage.keys()]
+    .sort((a, b) => a - b)
+    .map(pageNumber => {
+      const groupLayers = byPage.get(pageNumber)!
+      const image = groupLayers.find(layer => layer.pdfSource?.visualReference === true)
+      const rasterScale = Number(image?.pdfSource?.rasterScale)
+      return {
+        pageNumber,
+        layers: groupLayers,
+        width: image?.canvas?.width || doc.width,
+        height: image?.canvas?.height || doc.height,
+        // The page image was rendered at the raster scale of its source page,
+        // so one document pixel is one PDF point divided by that scale.
+        pointsPerPixel: Number.isFinite(rasterScale) && rasterScale > 0
+          ? scale / rasterScale
+          : fallbackPointsPerPixel,
+        // The page image is only replaced when the page really writes
+        // recovered structure; a page whose recovered layers the user hid
+        // keeps its image.
+        hasStructure: groupLayers.some(layer =>
+          layer.pdfSource?.visualReference !== true &&
+          (layer.visible || (preferStructure && layer.pdfSource?.defaultHidden === true))),
+      }
+    })
+  // The user's own layers belong to the page they were drawn on: the one with
+  // the visible reference image, or the first page of the import.
+  const target = groups.find(group => group.layers.some(layer =>
+    layer.pdfSource?.visualReference === true && layer.visible)) ?? groups[0]
+  target.layers = [...target.layers, ...own]
+  return groups
+}
+
+/**
+ * Resolve the layers a page writes.
  *
  * An imported PDF keeps the rendered page as its visible reference and hides
  * the recovered text, vectors, images and annotations behind it. A structure
@@ -533,39 +621,23 @@ function applySourceFieldInfo(
  * dropped for the exported page, and the layers the import hid are written
  * too. Layers the user showed or hid afterwards keep their own visibility.
  *
- * A PDF export writes one page. The exported page is the one whose image is
- * visible, or - when every page image was hidden - the first page with
- * recovered structure. Other imported pages keep their imported state, so a
- * multi-page import never stacks two pages on top of each other.
+ * A PDF export writes every imported page. A page image that the import hid
+ * still belongs to its page, so it is written as that page's content; only a
+ * page image the user hid themselves is left out.
  */
-function structureExportLayers(layers: readonly Layer[]): Layer[] {
-  const recoveredPages = new Set<number>()
-  let visiblePage: number | null = null
-  for (const layer of layers) {
-    const source = layer.pdfSource
-    if (!source || source.sourceFormat !== 'pdf') continue
-    const page = Number(source.pageNumber)
-    if (!Number.isFinite(page)) continue
-    if (source.visualReference === true) {
-      if (visiblePage === null && layer.visible && (layer.opacity ?? 100) > 0) visiblePage = page
-      continue
-    }
-    recoveredPages.add(page)
-  }
-  const exportedPage = visiblePage ?? [...recoveredPages].sort((a, b) => a - b)[0]
-  if (exportedPage === undefined) return [...layers]
+function pageExportLayers(group: PdfPageGroup, preferStructure: boolean): Layer[] {
   const result: Layer[] = []
-  for (const layer of layers) {
+  for (const layer of group.layers) {
     const source = layer.pdfSource
-    if (!source || source.sourceFormat !== 'pdf') { result.push(layer); continue }
-    if (Number(source.pageNumber) !== exportedPage) { result.push(layer); continue }
-    if (source.visualReference === true) {
-      // The recovered structure replaces the page image of the exported page.
-      if (recoveredPages.has(exportedPage)) continue
-      result.push(layer)
+    const isPageImage = source?.sourceFormat === 'pdf' && source.visualReference === true
+    if (isPageImage) {
+      const hiddenByImport = source?.defaultHidden === true
+      if (!layer.visible && !hiddenByImport) continue
+      if (preferStructure && group.hasStructure) continue
+      result.push(layer.visible ? layer : { ...layer, visible: true })
       continue
     }
-    if (source.defaultHidden === true) {
+    if (preferStructure && source?.sourceFormat === 'pdf' && source.defaultHidden === true) {
       result.push({ ...layer, visible: true })
       continue
     }
@@ -2980,8 +3052,8 @@ function endLayerGroup(page: PDFPage): void {
 }
 
 /**
- * Register the layer groups on the page and catalog. Viewers show the OCGs in
- * their Layers panel; content order and default visibility are unchanged.
+ * Register the layer groups on the page. Viewers show the OCGs in their
+ * Layers panel; content order and default visibility are unchanged.
  */
 function registerLayerGroups(
   pdf: PDFDocument,
@@ -2996,7 +3068,19 @@ function registerLayerGroups(
     resources.set(PDFName.of('Properties'), properties)
   }
   for (const group of groups) properties.set(PDFName.of(group.key), group.ref)
+}
 
+/**
+ * Write the catalog optional-content configuration for every exported layer.
+ *
+ * The catalog is document-wide, so all pages contribute their groups: a
+ * multi-page export lists every layer of every page in one Layers panel.
+ */
+function registerOptionalContent(
+  pdf: PDFDocument,
+  groups: readonly PdfLayerGroup[],
+): void {
+  if (!groups.length) return
   const refs = groups.map(group => group.ref)
   pdf.catalog.set(PDFName.of('OCProperties'), pdf.context.obj({
     OCGs: refs,
@@ -3239,78 +3323,55 @@ async function flattenedPdf(
     signedBlob = new Blob([buffer], { type: 'application/pdf' })
   }
   return {
-    blob: signedBlob, vectorLayers: 0, textLayers: 0, textFields: 0, buttonFields: 0,
-    choiceFields: 0, linkAnnotations, stampAnnotations: 0, noteAnnotations: 0,
-    markupAnnotations: 0, freeTextAnnotations: 0, drawingAnnotations: 0,
-    rasterLayers: 0, layerGroups: 0,
+    blob: signedBlob, pages: 1, vectorLayers: 0, textLayers: 0, textFields: 0,
+    buttonFields: 0, choiceFields: 0, linkAnnotations, stampAnnotations: 0,
+    noteAnnotations: 0, markupAnnotations: 0, freeTextAnnotations: 0,
+    drawingAnnotations: 0, rasterLayers: 0, layerGroups: 0,
     signatureFields,
     flattened: true, reason,
   }
 }
 
+/** Counters shared by every page of a structured PDF export. */
+interface PdfExportCounters {
+  vectorLayers: number
+  textLayers: number
+  textFields: number
+  buttonFields: number
+  choiceFields: number
+  signatureFields: number
+  linkAnnotations: number
+  stampAnnotations: number
+  noteAnnotations: number
+  markupAnnotations: number
+  freeTextAnnotations: number
+  drawingAnnotations: number
+  rasterLayers: number
+}
+
 /**
- * Write one PDF page from the active document. Shape layers stay vectors when
- * possible; every other layer is rasterized on its own transparent surface so
- * it keeps its layer order, opacity and PDF-supported blend mode.
+ * Write one PDF page. Shape layers stay vectors when possible; every other
+ * layer is rasterized on its own transparent surface so it keeps its layer
+ * order, opacity and PDF-supported blend mode.
  */
-export async function documentToVectorPdf(
-  doc: PsDocument,
+async function writeStructuredPage(
+  pdf: PDFDocument,
+  pageLayers: readonly Layer[],
+  pageWidth: number,
+  height: number,
+  pointsPerPixel: number,
+  fonts: PdfFontProvider,
+  formFieldRegistry: PdfFormFieldRegistry,
+  markupComments: Set<string>,
+  counters: PdfExportCounters,
   options: VectorPdfOptions,
-): Promise<VectorPdfResult> {
-  const ppi = Number.isFinite(options.ppi) && (options.ppi ?? 0) > 0
-    ? options.ppi!
-    : (doc.resolutionPpi ?? 72)
-  const scale = options.scale ?? 1
-  if (!Number.isFinite(scale) || scale <= 0) throw new Error('Invalid PDF scale')
-  const quality = options.quality ?? 0.92
-  if (!Number.isFinite(quality) || quality <= 0 || quality > 1) throw new Error('Invalid PDF quality')
-  if (!Number.isFinite(doc.width) || !Number.isFinite(doc.height) ||
-      doc.width <= 0 || doc.height <= 0 || doc.width * doc.height > 100_000_000) {
-    throw new Error('Invalid PDF page dimensions')
-  }
-
-  const pointsPerPixel = 72 / ppi * scale
-  const width = doc.width * pointsPerPixel
-  const height = doc.height * pointsPerPixel
-  assertPageSize(width, height)
-
-  const importedLayers = doc.activeArtboardId
-    ? doc.layers.filter(layer => layer.artboardId === undefined || layer.artboardId === doc.activeArtboardId)
-    : doc.layers
-  // Form entries that PDF.js does not expose are read back from the retained
-  // source PDF when the export writes fillable fields.
-  const sourceFields = options.textFields
-    ? await pdfSourceFieldInfo(doc.pdfSource?.bytes)
-    : new Map<string, PdfSourceFieldInfo>()
-  const sourceLayers = applySourceFieldInfo(importedLayers, sourceFields)
-  // A structure export writes the content recovered from an imported PDF
-  // instead of the imported page image.
-  const layers = options.preferPdfStructure
-    ? structureExportLayers(sourceLayers)
-    : sourceLayers
-  const reason = fallbackReason(doc, layers)
-  if (reason) {
-    return flattenedPdf(doc, layers, sourceLayers, reason, width, height, ppi, quality, options)
-  }
-  const structural = layers.some(layer => layer.visible && (layer.opacity ?? 100) > 0 &&
-    (isVectorShapeLayer(layer) || isStructuredTextLayer(layer) || !!pdfLinkSource(layer) ||
-      !!pdfStampSource(layer) || !!pdfNoteSource(layer) || !!pdfMarkupSource(layer) ||
-      !!pdfFreeTextSource(layer) || !!pdfDrawingSource(layer)))
-  if (!structural) {
-    return flattenedPdf(doc, layers, sourceLayers,
-      'no visible layer has native vector or text geometry',
-      width, height, ppi, quality, options)
-  }
-
-  const pdf = await PDFDocument.create()
-  const page = pdf.addPage([width, height])
+): Promise<{ page: PDFPage; groups: PdfLayerGroup[]; failed: boolean }> {
+  const page = pdf.addPage([pageWidth, height])
   // Closed shapes are stroked with round joins in the canvas renderer.
   page.pushOperators(setLineJoin(LineJoinStyle.Round))
-  page.drawRectangle({ x: 0, y: 0, width, height, color: rgb(1, 1, 1) })
-  const fonts = new PdfFontProvider(pdf, options.fontLoader)
-  const buttonPlans = options.textFields ? planButtonFields(layers) : null
-  const formFieldRegistry: PdfFormFieldRegistry = { text: new Map(), choice: new Map() }
-
+  page.drawRectangle({ x: 0, y: 0, width: pageWidth, height, color: rgb(1, 1, 1) })
+  const buttonPlans = options.textFields ? planButtonFields(pageLayers) : null
+  const layerGroups: PdfLayerGroup[] = []
   let vectorLayers = 0
   let textLayers = 0
   let textFields = 0
@@ -3323,19 +3384,15 @@ export async function documentToVectorPdf(
   let markupAnnotations = 0
   let freeTextAnnotations = 0
   let drawingAnnotations = 0
-  const markupComments = new Set<string>()
   let rasterLayers = 0
-  const layerGroups: PdfLayerGroup[] = []
-  for (const [layerIndex, layer] of layers.entries()) {
+  for (const [layerIndex, layer] of pageLayers.entries()) {
     if (!layer.visible) continue
     const opacity = clamp01((layer.opacity ?? 100) / 100)
     if (opacity <= 0) continue
     const blend = pdfBlendModeFor(layer.blendMode)
     if (blend === null) {
       // Defensive: fallbackReason() already rejects unsupported modes.
-      return flattenedPdf(doc, layers, sourceLayers,
-        `the "${layer.blendMode}" blend mode is not available in PDF`,
-        width, height, ppi, quality, options)
+      return { page, groups: layerGroups, failed: true }
     }
     const drawBlend = blend === PdfBlendMode.Normal ? undefined : blend
 
@@ -3516,25 +3573,141 @@ export async function documentToVectorPdf(
 
   // Text that only exists in the imported page image is added as an invisible
   // text layer, so the page stays selectable and searchable.
-  if (pdfKeepsPageImage(layers)) {
-    await drawInvisibleTextLayers(pdf, page, layers, fonts, height, pointsPerPixel)
+  if (pdfKeepsPageImage(pageLayers)) {
+    await drawInvisibleTextLayers(pdf, page, pageLayers, fonts, height, pointsPerPixel)
   }
 
-  if (vectorLayers === 0 && textLayers === 0 && buttonFields === 0 &&
-      signatureFields === 0 && linkAnnotations === 0 && stampAnnotations === 0 &&
-      noteAnnotations === 0 && markupAnnotations === 0 && freeTextAnnotations === 0 &&
-      drawingAnnotations === 0) {
-    return flattenedPdf(doc, layers, sourceLayers,
+  counters.vectorLayers += vectorLayers
+  counters.textLayers += textLayers
+  counters.textFields += textFields
+  counters.buttonFields += buttonFields
+  counters.choiceFields += choiceFields
+  counters.signatureFields += signatureFields
+  counters.linkAnnotations += linkAnnotations
+  counters.stampAnnotations += stampAnnotations
+  counters.noteAnnotations += noteAnnotations
+  counters.markupAnnotations += markupAnnotations
+  counters.freeTextAnnotations += freeTextAnnotations
+  counters.drawingAnnotations += drawingAnnotations
+  counters.rasterLayers += rasterLayers
+  return { page, groups: layerGroups, failed: false }
+}
+
+/**
+ * Write a PDF from the active document.
+ *
+ * Shape layers stay vectors when possible; every other layer is rasterized on
+ * its own transparent surface so it keeps its layer order, opacity and
+ * PDF-supported blend mode. An imported PDF keeps one page per source page:
+ * each page is written with its own size, its own recovered structure and the
+ * layers the user revealed on it.
+ */
+export async function documentToVectorPdf(
+  doc: PsDocument,
+  options: VectorPdfOptions,
+): Promise<VectorPdfResult> {
+  const ppi = Number.isFinite(options.ppi) && (options.ppi ?? 0) > 0
+    ? options.ppi!
+    : (doc.resolutionPpi ?? 72)
+  const scale = options.scale ?? 1
+  if (!Number.isFinite(scale) || scale <= 0) throw new Error('Invalid PDF scale')
+  const quality = options.quality ?? 0.92
+  if (!Number.isFinite(quality) || quality <= 0 || quality > 1) throw new Error('Invalid PDF quality')
+  if (!Number.isFinite(doc.width) || !Number.isFinite(doc.height) ||
+      doc.width <= 0 || doc.height <= 0 || doc.width * doc.height > 100_000_000) {
+    throw new Error('Invalid PDF page dimensions')
+  }
+
+  const pointsPerPixel = 72 / ppi * scale
+  const width = doc.width * pointsPerPixel
+  const height = doc.height * pointsPerPixel
+  assertPageSize(width, height)
+
+  const importedLayers = doc.activeArtboardId
+    ? doc.layers.filter(layer => layer.artboardId === undefined || layer.artboardId === doc.activeArtboardId)
+    : doc.layers
+  // Form entries that PDF.js does not expose are read back from the retained
+  // source PDF when the export writes fillable fields.
+  const sourceFields = options.textFields
+    ? await pdfSourceFieldInfo(doc.pdfSource?.bytes)
+    : new Map<string, PdfSourceFieldInfo>()
+  const sourceLayers = applySourceFieldInfo(importedLayers, sourceFields)
+  // Every imported PDF page becomes a PDF page. A structure export writes the
+  // content recovered from the source instead of the imported page image.
+  const groups = groupPdfPages(
+    sourceLayers, doc, scale, pointsPerPixel, !!options.preferPdfStructure)
+  const pages = groups.map(group => ({
+    group,
+    layers: pageExportLayers(group, !!options.preferPdfStructure),
+  }))
+  const layers = pages.flatMap(page => page.layers)
+  // A flattened fallback writes a single page from the document composite, so
+  // its invisible text overlay comes from the first page.
+  const referenceLayers = pages[0]?.group.layers ?? sourceLayers
+  const reason = fallbackReason(doc, layers)
+  if (reason) {
+    return flattenedPdf(doc, layers, referenceLayers, reason, width, height, ppi, quality, options)
+  }
+  const structural = layers.some(layer => layer.visible && (layer.opacity ?? 100) > 0 &&
+    (isVectorShapeLayer(layer) || isStructuredTextLayer(layer) || !!pdfLinkSource(layer) ||
+      !!pdfStampSource(layer) || !!pdfNoteSource(layer) || !!pdfMarkupSource(layer) ||
+      !!pdfFreeTextSource(layer) || !!pdfDrawingSource(layer)))
+  // A multi-page import writes every page as its own PDF page. Its page images
+  // are embedded as images, so the pages are kept even when no page has
+  // native vector or text geometry to write.
+  const keepsImportedPages = pages.length > 1 && layers.some(layer =>
+    layer.visible && (layer.opacity ?? 100) > 0 &&
+    layer.pdfSource?.sourceFormat === 'pdf' && layer.pdfSource.visualReference === true)
+  if (!structural && !keepsImportedPages) {
+    return flattenedPdf(doc, layers, referenceLayers,
+      'no visible layer has native vector or text geometry',
+      width, height, ppi, quality, options)
+  }
+
+  const pdf = await PDFDocument.create()
+  const fonts = new PdfFontProvider(pdf, options.fontLoader)
+  const formFieldRegistry: PdfFormFieldRegistry = { text: new Map(), choice: new Map() }
+  const markupComments = new Set<string>()
+  const counters: PdfExportCounters = {
+    vectorLayers: 0, textLayers: 0, textFields: 0, buttonFields: 0, choiceFields: 0,
+    signatureFields: 0, linkAnnotations: 0, stampAnnotations: 0, noteAnnotations: 0,
+    markupAnnotations: 0, freeTextAnnotations: 0, drawingAnnotations: 0, rasterLayers: 0,
+  }
+  const allGroups: PdfLayerGroup[] = []
+  let firstPage: PDFPage | null = null
+  for (const page of pages) {
+    const pageWidth = page.group.width * page.group.pointsPerPixel
+    const pageHeight = page.group.height * page.group.pointsPerPixel
+    assertPageSize(pageWidth, pageHeight)
+    const written = await writeStructuredPage(
+      pdf, page.layers, pageWidth, pageHeight, page.group.pointsPerPixel,
+      fonts, formFieldRegistry, markupComments, counters, options)
+    if (written.failed) {
+      return flattenedPdf(doc, layers, referenceLayers,
+        `the "${page.group.pageNumber}" page could not be written as PDF`,
+        width, height, ppi, quality, options)
+    }
+    registerLayerGroups(pdf, written.page, written.groups)
+    allGroups.push(...written.groups)
+    if (!firstPage) firstPage = written.page
+  }
+  const layerGroups = allGroups.length
+  registerOptionalContent(pdf, allGroups)
+
+  if (counters.vectorLayers === 0 && counters.textLayers === 0 && counters.buttonFields === 0 &&
+      counters.signatureFields === 0 && counters.linkAnnotations === 0 &&
+      counters.stampAnnotations === 0 && counters.noteAnnotations === 0 &&
+      counters.markupAnnotations === 0 && counters.freeTextAnnotations === 0 &&
+      counters.drawingAnnotations === 0 && counters.rasterLayers === 0) {
+    return flattenedPdf(doc, layers, referenceLayers,
       'no visible layer could be written as vector, text or form field',
       width, height, ppi, quality, options)
   }
 
-  registerLayerGroups(pdf, page, layerGroups)
-
-  if (options.signatureField) {
-    addSignatureField(pdf, page, width, height,
+  if (options.signatureField && firstPage) {
+    addSignatureField(pdf, firstPage, width, height,
       typeof options.signatureField === 'object' ? options.signatureField : {})
-    signatureFields++
+    counters.signatureFields++
   }
 
   applyPdfMetadata(pdf, defaultPdfMetadata(options.metadata))
@@ -3549,20 +3722,21 @@ export async function documentToVectorPdf(
   const buffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer
   return {
     blob: new Blob([buffer], { type: 'application/pdf' }),
-    vectorLayers,
-    textLayers,
-    textFields,
-    buttonFields,
-    choiceFields,
-    linkAnnotations,
-    stampAnnotations,
-    noteAnnotations,
-    markupAnnotations,
-    freeTextAnnotations,
-    drawingAnnotations,
-    rasterLayers,
-    layerGroups: layerGroups.length,
-    signatureFields,
+    pages: pages.length,
+    vectorLayers: counters.vectorLayers,
+    textLayers: counters.textLayers,
+    textFields: counters.textFields,
+    buttonFields: counters.buttonFields,
+    choiceFields: counters.choiceFields,
+    linkAnnotations: counters.linkAnnotations,
+    stampAnnotations: counters.stampAnnotations,
+    noteAnnotations: counters.noteAnnotations,
+    markupAnnotations: counters.markupAnnotations,
+    freeTextAnnotations: counters.freeTextAnnotations,
+    drawingAnnotations: counters.drawingAnnotations,
+    rasterLayers: counters.rasterLayers,
+    layerGroups,
+    signatureFields: counters.signatureFields,
     flattened: false,
   }
 }
