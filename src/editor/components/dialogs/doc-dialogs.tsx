@@ -295,10 +295,15 @@ export function ExportDialog({ onClose }: DialogProps) {
   const [fillableText, setFillableText] = useState(false)
   const [formScripts, setFormScripts] = useState(false)
   const [signatureField, setSignatureField] = useState(false)
+  const [preferStructure, setPreferStructure] = useState(false)
   const [busy, setBusy] = useState(false)
 
   const info = FORMAT_INFO.find(f => f.id === format) ?? FORMAT_INFO[0]
   const isPsd = format === 'psd' || format === 'psb' || format === 'ora'
+  // An imported PDF can rebuild its pages from the recovered text, vectors,
+  // images and annotations instead of the imported page image.
+  const hasPdfStructure = !!doc?.layers.some(layer =>
+    layer.pdfSource?.sourceFormat === 'pdf' && !!layer.pdfSource?.editableObject)
   // icon entries can't exceed the source dimensions
   const icoPool = ICO_SIZE_POOL.filter(s => s <= Math.min(doc?.width ?? 256, doc?.height ?? 256))
   const effectiveIcoSizes = icoSizes.filter(s => icoPool.includes(s))
@@ -335,6 +340,7 @@ export function ExportDialog({ onClose }: DialogProps) {
           textFields: fillableText,
           formActions: fillableText && formScripts,
           signatureField,
+          preferPdfStructure: preferStructure,
         })
         downloadBlob(result.blob, `${outName}.pdf`)
         const parts = [
@@ -698,6 +704,28 @@ export function ExportDialog({ onClose }: DialogProps) {
               Places an empty AcroForm signature widget in the bottom-right corner so certificate signing tools
               can sign the export. The signature stays a separate object instead of being flattened into the page.
             </div>
+            {hasPdfStructure && (
+              <>
+                <label className={`flex items-center gap-2 text-[11px] pt-1 ${keepVectors
+                  ? 'cursor-pointer'
+                  : 'cursor-not-allowed opacity-50'}`}>
+                  <input
+                    type="checkbox"
+                    checked={preferStructure}
+                    disabled={!keepVectors}
+                    onChange={e => setPreferStructure(e.target.checked)}
+                    className="accent-primary"
+                  />
+                  Rebuild imported pages from recovered structure
+                </label>
+                <div className="text-[9px] text-muted-foreground pl-5">
+                  Writes the text, vectors, images and annotations recovered from the imported PDF instead of the
+                  imported page image, so the pages stay editable and re-fillable. Recovered content uses substitute
+                  fonts and simplified shapes, so the result can differ slightly from the original page rendering.
+                  Pages without recovered content keep their image.
+                </div>
+              </>
+            )}
           </div>
         )}
 

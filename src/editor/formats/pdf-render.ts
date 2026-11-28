@@ -15,6 +15,20 @@ import { pdfImageCanvas, pdfImageCropCanvas, pdfImagePixelSize } from './pdf-ima
 const MAX_RECOVERED_IMAGES = 48
 const MAX_RECOVERED_IMAGE_PIXELS = 32_000_000
 
+/**
+ * Remember which recovered layers the import hid behind the page image.
+ *
+ * A structure export replaces the page image with the recovered text, vectors,
+ * images and annotations, so it needs to know which layers were hidden by the
+ * import and which ones the user chose to hide later. The engine clears the
+ * marker as soon as the user toggles a layer's visibility.
+ */
+function markRecoveredStructure(layers: ParsedDocumentLayer[]): ParsedDocumentLayer[] {
+  return layers.map(layer => layer.visible === false
+    ? { ...layer, metadata: { ...(layer.metadata ?? {}), defaultHidden: true } }
+    : layer)
+}
+
 type PdfImageObjects = {
   get(id: string, callback?: (data: unknown) => void): unknown
 }
@@ -131,7 +145,7 @@ export async function renderPdfPages(bytes: Uint8Array, fileName: string): Promi
           const recovered = pdfEditableText({ items, styles }, viewport.transform as
             [number, number, number, number, number, number], canvas.width, canvas.height, index + 1)
           const budget = Math.max(0, 512 - (recoveredText + recoveredVectors + recoveredImages))
-          const included = recovered.slice(0, budget)
+          const included = markRecoveredStructure(recovered).slice(0, budget)
           recoveredText += included.length
           if (included.length < recovered.length) truncatedObjects = true
           layers.push(...included)
@@ -167,7 +181,7 @@ export async function renderPdfPages(bytes: Uint8Array, fileName: string): Promi
             ...pdfEditableStampAnnotations(widgets, matrix, canvas.width, canvas.height, index + 1),
           ]
           const budget = Math.max(0, 512 - (recoveredText + recoveredVectors + recoveredImages))
-          const included = recovered.slice(0, budget)
+          const included = markRecoveredStructure(recovered).slice(0, budget)
           recoveredText += included.length
           if (included.length < recovered.length) truncatedObjects = true
           layers.push(...included)
@@ -187,7 +201,7 @@ export async function renderPdfPages(bytes: Uint8Array, fileName: string): Promi
             viewport.transform as [number, number, number, number, number, number],
             canvas.width, canvas.height, index + 1)
           const budget = Math.max(0, 512 - (recoveredText + recoveredVectors + recoveredImages))
-          const included = recovered.slice(0, budget)
+          const included = markRecoveredStructure(recovered).slice(0, budget)
           recoveredVectors += included.length
           if (included.length < recovered.length) truncatedObjects = true
           layers.push(...included)
@@ -275,6 +289,7 @@ export async function renderPdfPages(bytes: Uint8Array, fileName: string): Promi
                 sourceObjectId: placement.objId ?? '',
                 sourceTransform: [...placement.matrix],
                 approximateAppearance: placement.approximate,
+                defaultHidden: true,
               },
             })
             recoveredImages++
@@ -316,7 +331,7 @@ export async function renderPdfPages(bytes: Uint8Array, fileName: string): Promi
         importedPages: indices,
       },
       warnings: [
-        `Recovered ${recoveredText} editable text runs/fields/links/annotations, ${recoveredVectors} editable vector paths and ${recoveredImages} embedded images. Hidden native layers can be revealed in Layers; hide the PDF visual reference to replace its contents.`,
+        `Recovered ${recoveredText} editable text runs/fields/links/annotations, ${recoveredVectors} editable vector paths and ${recoveredImages} embedded images. Hidden native layers can be revealed in Layers; hide the PDF visual reference to replace its contents, or export with "Rebuild imported pages from recovered structure" to write the recovered structure instead of the page image.`,
         'Original PDF page renderings remain the authoritative visible reference. Native text uses substitute fonts where necessary; complex PDF effects, clipping, stencil-masked images and unsupported shapes may remain raster-only. Exported page images keep their recovered text as an invisible text layer, so they stay selectable, searchable and copyable.',
         'The original PDF bytes are retained in memory for PDF Page Manager; page reorder, rotation, deletion, extraction and merging preserve untouched PDF text, vectors, images and annotation appearances, and re-register copied AcroForm fields. External links and same-page internal links are recovered as transparent Link layers and written back as clickable annotations on structured export; cross-page destinations remain in the original PDF for Page Manager. Highlights, underlines, strikeouts, notes, free text, ink, geometric annotations, stamps, push-button placeholders and unsigned signature widgets are recovered as native layers; signed signature fields, file attachments, redactions and multimedia annotations stay in the visual reference because they cannot be re-emitted safely.',
         'Field JavaScript actions are recovered from imported form widgets and can be written back with "Keep imported form scripts" during PDF export. Rich-text field formatting, field-level tooltips and XFA form data are not preserved.',

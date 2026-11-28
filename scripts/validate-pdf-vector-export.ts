@@ -1931,6 +1931,100 @@ const visiblePageText = await extractedText(visiblePageResult.blob)
 assert.equal((visiblePageText.match(/Searchable PDF text/g) ?? []).length, 1,
   'visible recovered text is not duplicated by the invisible layer')
 
+// ---------- structure export replaces the imported page image ----------
+const structurePageImage = makeLayer({
+  kind: 'raster',
+  name: 'PDF Page 1 · Visual reference',
+  visible: true,
+  canvas: fakeCanvas(200, 100),
+  pdfSource: { sourceFormat: 'pdf', pageNumber: 1, visualReference: true },
+})
+const structureText = makeLayer({
+  kind: 'text',
+  name: 'PDF P1 · Text: Recovered',
+  visible: false,
+  text: makeText({ content: 'Recovered structure text', x: 10, y: 20, fontSize: 12 }),
+  pdfSource: {
+    sourceFormat: 'pdf', pageNumber: 1, editableObject: 'text',
+    sourceObjectKey: 'pdf:p1:text:0', defaultHidden: true,
+  },
+})
+const structureResult = await documentToVectorPdf(
+  makeDoc([structurePageImage, structureText]), { ...options(), preferPdfStructure: true })
+assert.equal(structureResult.flattened, false,
+  'the recovered structure is written instead of the imported page image')
+assert.equal(structureResult.textLayers, 1, 'the recovered text becomes real PDF text')
+assert.equal(structureResult.rasterLayers, 0, 'the imported page image is not embedded')
+const structureDoc = await loadPdf(structureResult.blob)
+const structurePage = structureDoc.getPages()[0]
+assert.equal(imageXObjectCount(structurePage), 0, 'the page image is not embedded as an image')
+const structureContent = contentStream(structurePage)
+assert.ok(!structureContent.includes('3 Tr'),
+  'the recovered text is visible text, not an invisible overlay')
+assert.match(await extractedText(structureResult.blob), /Recovered structure text/,
+  'the recovered text is selectable in the structure export')
+
+// A page without recovered structure keeps its image so nothing is lost.
+const structureOnlyImage = await documentToVectorPdf(
+  makeDoc([makeLayer({
+    kind: 'raster',
+    name: 'PDF Page 2 · Visual reference',
+    visible: true,
+    canvas: fakeCanvas(200, 100),
+    pdfSource: { sourceFormat: 'pdf', pageNumber: 2, visualReference: true },
+  })]), { ...options(), preferPdfStructure: true })
+assert.equal(structureOnlyImage.flattened, true,
+  'a page without recovered structure keeps its image')
+assert.equal(imageXObjectCount((await loadPdf(structureOnlyImage.blob)).getPages()[0]), 1,
+  'the page image survives a structure export')
+
+// A layer the user hid after the import stays hidden in a structure export.
+const userHiddenText = makeLayer({
+  kind: 'text',
+  name: 'PDF P1 · Text: Hidden by the user',
+  visible: false,
+  text: makeText({ content: 'User hidden text', x: 10, y: 40, fontSize: 12 }),
+  pdfSource: {
+    sourceFormat: 'pdf', pageNumber: 1, editableObject: 'text',
+    sourceObjectKey: 'pdf:p1:text:1', defaultHidden: false,
+  },
+})
+const userHiddenResult = await documentToVectorPdf(
+  makeDoc([structurePageImage, structureText, userHiddenText]),
+  { ...options(), preferPdfStructure: true })
+assert.equal(userHiddenResult.textLayers, 1,
+  'a layer the user hid is not written by a structure export')
+assert.ok(!(await extractedText(userHiddenResult.blob)).includes('User hidden text'),
+  'the hidden text stays out of the export')
+
+// A multi-page import writes one page, so only that page's structure is used.
+const multiPageResult = await documentToVectorPdf(makeDoc([
+  structurePageImage,
+  structureText,
+  makeLayer({
+    kind: 'raster',
+    name: 'PDF Page 2 · Visual reference',
+    visible: false,
+    canvas: fakeCanvas(200, 100),
+    pdfSource: { sourceFormat: 'pdf', pageNumber: 2, visualReference: true },
+  }),
+  makeLayer({
+    kind: 'text',
+    name: 'PDF P2 · Text: Recovered',
+    visible: false,
+    text: makeText({ content: 'Second page text', x: 10, y: 20, fontSize: 12 }),
+    pdfSource: {
+      sourceFormat: 'pdf', pageNumber: 2, editableObject: 'text',
+      sourceObjectKey: 'pdf:p2:text:0', defaultHidden: true,
+    },
+  }),
+]), { ...options(), preferPdfStructure: true })
+assert.equal(multiPageResult.textLayers, 1, 'only the exported page is written')
+const multiPageText = await extractedText(multiPageResult.blob)
+assert.match(multiPageText, /Recovered structure text/)
+assert.ok(!multiPageText.includes('Second page text'),
+  'the structure of another imported page is not stacked on the export')
+
 // The non-separable PDF blend modes stay structured instead of flattening.
 for (const mode of ['hue', 'saturation', 'color', 'luminosity'] as const) {
   const blendResult = await documentToVectorPdf(makeDoc([

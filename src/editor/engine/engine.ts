@@ -1970,6 +1970,13 @@ export class Engine {
     const layer = this.layerById(id)
     if (!doc || !layer) return
     Object.assign(layer, patch)
+    // An imported PDF hides its recovered structure behind the page image. Once
+    // the user shows or hides one of those layers themselves, the choice is
+    // theirs and a structure export must keep it.
+    if ('visible' in patch && layer.pdfSource?.sourceFormat === 'pdf' &&
+        layer.pdfSource.defaultHidden === true) {
+      layer.pdfSource = { ...layer.pdfSource, defaultHidden: false }
+    }
     // keep the active animation frame in sync (Task 9-c) — defensive, no-op
     // when the document has no frame animation
     if (this.timelineActive && doc.frames?.length) {

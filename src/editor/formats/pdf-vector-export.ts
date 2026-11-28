@@ -125,6 +125,12 @@ export interface VectorPdfOptions {
    * form fields. Off by default because exported scripts run in the reader.
    */
   formActions?: boolean
+  /**
+   * Export the structure recovered from an imported PDF - its text, vectors,
+   * images and annotations - instead of the imported page image. The result is
+   * editable and much smaller, but content that could not be recovered is lost.
+   */
+  preferPdfStructure?: boolean
   /** Add an empty AcroForm signature widget so the export can be signed. */
   signatureField?: boolean | PdfSignatureFieldOptions
 }
@@ -477,17 +483,76 @@ function pdfKeepsPageImage(layers: readonly Layer[]): boolean {
 }
 
 /**
+ * Resolve the layers a structure export writes.
+ *
+ * An imported PDF keeps the rendered page as its visible reference and hides
+ * the recovered text, vectors, images and annotations behind it. A structure
+ * export replaces that page image with the recovered content: the reference is
+ * dropped for the exported page, and the layers the import hid are written
+ * too. Layers the user showed or hid afterwards keep their own visibility.
+ *
+ * A PDF export writes one page. The exported page is the one whose image is
+ * visible, or - when every page image was hidden - the first page with
+ * recovered structure. Other imported pages keep their imported state, so a
+ * multi-page import never stacks two pages on top of each other.
+ */
+function structureExportLayers(layers: readonly Layer[]): Layer[] {
+  const recoveredPages = new Set<number>()
+  let visiblePage: number | null = null
+  for (const layer of layers) {
+    const source = layer.pdfSource
+    if (!source || source.sourceFormat !== 'pdf') continue
+    const page = Number(source.pageNumber)
+    if (!Number.isFinite(page)) continue
+    if (source.visualReference === true) {
+      if (visiblePage === null && layer.visible && (layer.opacity ?? 100) > 0) visiblePage = page
+      continue
+    }
+    recoveredPages.add(page)
+  }
+  const exportedPage = visiblePage ?? [...recoveredPages].sort((a, b) => a - b)[0]
+  if (exportedPage === undefined) return [...layers]
+  const result: Layer[] = []
+  for (const layer of layers) {
+    const source = layer.pdfSource
+    if (!source || source.sourceFormat !== 'pdf') { result.push(layer); continue }
+    if (Number(source.pageNumber) !== exportedPage) { result.push(layer); continue }
+    if (source.visualReference === true) {
+      // The recovered structure replaces the page image of the exported page.
+      if (recoveredPages.has(exportedPage)) continue
+      result.push(layer)
+      continue
+    }
+    if (source.defaultHidden === true) {
+      result.push({ ...layer, visible: true })
+      continue
+    }
+    result.push(layer)
+  }
+  return result
+}
+
+/**
  * Recovered text runs that the page image already shows. They are written as
  * invisible text so a flat export stays selectable, searchable and copyable
- * instead of being a picture of words.
+ * instead of being a picture of words. Text the user revealed is skipped: it
+ * is already written as real text and would otherwise be copied twice.
  */
 function pdfInvisibleTextLayers(
   layers: readonly Layer[],
 ): Array<Layer & { text: TextSpec }> {
+  const visibleKeys = new Set<string>()
+  for (const layer of layers) {
+    if (layer.kind !== 'text' || !layer.visible) continue
+    const key = layer.pdfSource?.sourceObjectKey
+    if (typeof key === 'string') visibleKeys.add(key)
+  }
   return layers.filter((layer): layer is Layer & { text: TextSpec } =>
     layer.kind === 'text' && !layer.visible && (layer.opacity ?? 100) > 0 &&
     layer.pdfSource?.sourceFormat === 'pdf' &&
-    layer.pdfSource?.editableObject === 'text' && !!layer.text)
+    layer.pdfSource?.editableObject === 'text' && !!layer.text &&
+    !visibleKeys.has(typeof layer.pdfSource?.sourceObjectKey === 'string'
+      ? layer.pdfSource.sourceObjectKey : ''))
 }
 
 /**
@@ -2765,6 +2830,7 @@ async function drawLayerSurface(
 async function flattenedPdf(
   doc: PsDocument,
   layers: readonly Layer[],
+  referenceLayers: readonly Layer[],
   reason: string,
   width: number,
   height: number,
@@ -2792,8 +2858,12 @@ async function flattenedPdf(
   let signatureFields = 0
   let linkAnnotations = 0
   // A flat page keeps the imported text as an invisible text layer so the
-  // export stays selectable, searchable and copyable.
-  const invisibleText = pdfKeepsPageImage(layers) ? pdfInvisibleTextLayers(layers) : []
+  // export stays selectable, searchable and copyable. The text comes from the
+  // imported layers even when the export writes the recovered structure,
+  // because the flattened composite still shows the rendered page.
+  const invisibleText = pdfKeepsPageImage(referenceLayers)
+    ? pdfInvisibleTextLayers(referenceLayers)
+    : []
   if (options.signatureField || links.length || signatures.length || invisibleText.length) {
     const pdf = await PDFDocument.load(
       new Uint8Array(await blob.arrayBuffer()), { updateMetadata: false })
@@ -2820,7 +2890,7 @@ async function flattenedPdf(
     }
     if (invisibleText.length) {
       const fonts = new PdfFontProvider(pdf, options.fontLoader)
-      await drawInvisibleTextLayers(pdf, page, layers, fonts,
+      await drawInvisibleTextLayers(pdf, page, referenceLayers, fonts,
         page.getHeight(), pointsPerPixel)
     }
     const bytes = await pdf.save({
@@ -2867,18 +2937,24 @@ export async function documentToVectorPdf(
   const height = doc.height * pointsPerPixel
   assertPageSize(width, height)
 
-  const layers = doc.activeArtboardId
+  const sourceLayers = doc.activeArtboardId
     ? doc.layers.filter(layer => layer.artboardId === undefined || layer.artboardId === doc.activeArtboardId)
     : doc.layers
+  // A structure export writes the content recovered from an imported PDF
+  // instead of the imported page image.
+  const layers = options.preferPdfStructure
+    ? structureExportLayers(sourceLayers)
+    : sourceLayers
   const reason = fallbackReason(doc, layers)
   if (reason) {
-    return flattenedPdf(doc, layers, reason, width, height, ppi, quality, options)
+    return flattenedPdf(doc, layers, sourceLayers, reason, width, height, ppi, quality, options)
   }
   const structural = layers.some(layer => layer.visible && (layer.opacity ?? 100) > 0 &&
     (isVectorShapeLayer(layer) || isStructuredTextLayer(layer) || !!pdfLinkSource(layer) ||
       !!pdfStampSource(layer) || !!pdfNoteSource(layer) || !!pdfMarkupSource(layer)))
   if (!structural) {
-    return flattenedPdf(doc, layers, 'no visible layer has native vector or text geometry',
+    return flattenedPdf(doc, layers, sourceLayers,
+      'no visible layer has native vector or text geometry',
       width, height, ppi, quality, options)
   }
 
@@ -2911,7 +2987,7 @@ export async function documentToVectorPdf(
     const blend = pdfBlendModeFor(layer.blendMode)
     if (blend === null) {
       // Defensive: fallbackReason() already rejects unsupported modes.
-      return flattenedPdf(doc, layers,
+      return flattenedPdf(doc, layers, sourceLayers,
         `the "${layer.blendMode}" blend mode is not available in PDF`,
         width, height, ppi, quality, options)
     }
@@ -3072,7 +3148,7 @@ export async function documentToVectorPdf(
   if (vectorLayers === 0 && textLayers === 0 && buttonFields === 0 &&
       signatureFields === 0 && linkAnnotations === 0 && stampAnnotations === 0 &&
       noteAnnotations === 0 && markupAnnotations === 0) {
-    return flattenedPdf(doc, layers,
+    return flattenedPdf(doc, layers, sourceLayers,
       'no visible layer could be written as vector, text or form field',
       width, height, ppi, quality, options)
   }
