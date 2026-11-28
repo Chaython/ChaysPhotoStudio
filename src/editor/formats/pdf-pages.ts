@@ -596,7 +596,11 @@ function copyPdfOutlines(out: PDFDocument, maps: readonly PdfCopiedPageMap[]): n
  * prunes widgets whose pages were not copied and renames duplicate field names
  * when several source PDFs are merged.
  */
-function restoreCopiedAcroForm(out: PDFDocument, sources: readonly PDFDocument[]): void {
+function restoreCopiedAcroForm(
+  out: PDFDocument,
+  sources: readonly PDFDocument[],
+  maps: readonly PdfCopiedPageMap[] = [],
+): void {
   const presentWidgets = new Set<string>()
   /** Terminal fields (the dictionaries that own FT) reached from live widgets. */
   const terminalFields = new Map<string, PDFRef>()
@@ -604,10 +608,18 @@ function restoreCopiedAcroForm(out: PDFDocument, sources: readonly PDFDocument[]
   const liveFields = new Map<string, PDFRef>()
   /** Root fields, which are the entries that belong in AcroForm.Fields. */
   const rootFields = new Map<string, PDFRef>()
+  /** Source document that owns each live field, used for its default resources. */
+  const fieldSources = new Map<string, number>()
+  /** Copied page reference to the source document it came from. */
+  const pageSources = new Map<string, number>()
+  maps.forEach((map, index) => {
+    for (const page of map.pages.values()) pageSources.set(page.ref.toString(), index)
+  })
 
   for (const page of out.getPages()) {
     const annots = page.node.Annots()
     if (!annots) continue
+    const pageSource = pageSources.get(page.ref.toString())
     for (let index = 0; index < annots.size(); index++) {
       const annotRef = annots.get(index)
       if (!(annotRef instanceof PDFRef)) continue
@@ -633,6 +645,9 @@ function restoreCopiedAcroForm(out: PDFDocument, sources: readonly PDFDocument[]
       if (!hasFieldType) continue
       terminalFields.set(terminalRef.toString(), terminalRef)
       liveFields.set(terminalRef.toString(), terminalRef)
+      if (pageSource !== undefined && !fieldSources.has(terminalRef.toString())) {
+        fieldSources.set(terminalRef.toString(), pageSource)
+      }
 
       // AcroForm.Fields contains roots only; child fields stay reachable
       // through their parent's Kids array.
@@ -646,6 +661,9 @@ function restoreCopiedAcroForm(out: PDFDocument, sources: readonly PDFDocument[]
         rootRef = parent
         root = parentDict
         liveFields.set(rootRef.toString(), rootRef)
+        if (pageSource !== undefined && !fieldSources.has(rootRef.toString())) {
+          fieldSources.set(rootRef.toString(), pageSource)
+        }
       }
       rootFields.set(rootRef.toString(), rootRef)
     }
@@ -726,6 +744,30 @@ function restoreCopiedAcroForm(out: PDFDocument, sources: readonly PDFDocument[]
   }
   if (sigFlags) acroForm.dict.set(PDFName.of('SigFlags'), PDFNumber.of(sigFlags))
   if (needAppearances) acroForm.dict.set(PDFName.of('NeedAppearances'), PDFBool.True)
+
+  // Merged documents often use the same default resource names - `/Helv` for
+  // different fonts, for example - so the first document would win and the
+  // other fields would render with the wrong face when a viewer regenerates
+  // their appearance. Give every field the default resources of the document it
+  // came from; a field-level `/DR` takes precedence over the form-wide one.
+  const sourceResourceRefs = new Map<number, PDFRef>()
+  for (const [fieldKey, sourceIndex] of fieldSources) {
+    const fieldRef = liveFields.get(fieldKey)
+    const source = sources[sourceIndex]
+    if (!fieldRef || !source) continue
+    const field = out.context.lookup(fieldRef, PDFDict)
+    if (!field || field.get(PDFName.of('DR'))) continue
+    let resourceRef = sourceResourceRefs.get(sourceIndex)
+    if (!resourceRef) {
+      const sourceAcroForm = source.catalog.lookupMaybe(PDFName.of('AcroForm'), PDFDict)
+      const resources = sourceAcroForm?.lookupMaybe(PDFName.of('DR'), PDFDict)
+      if (!resources) continue
+      const copier = PDFObjectCopier.for(source.context, out.context)
+      resourceRef = out.context.register(copier.copy(resources))
+      sourceResourceRefs.set(sourceIndex, resourceRef)
+    }
+    field.set(PDFName.of('DR'), resourceRef)
+  }
 }
 
 export function applyPdfMetadata(doc: PDFDocument, metadata?: PdfMetadata): void {
@@ -768,7 +810,7 @@ async function copyPagesToNewDocument(
   indices.forEach((originalIndex, position) => pages.set(originalIndex, out.getPage(position)))
   const pageMap: PdfCopiedPageMap = { source, pages }
   restorePdfPageLinks(out, [pageMap], detachedLinks)
-  restoreCopiedAcroForm(out, [source])
+  restoreCopiedAcroForm(out, [source], [pageMap])
   copyPdfOutlines(out, [pageMap])
   return out
 }
@@ -870,7 +912,7 @@ export async function insertPdfPages(
     pages: new Map(added.map((page, index) => [index, page])),
   }
   restorePdfPageLinks(out, [baseMap, insertedMap], [...detachedBase, ...detachedInserted])
-  restoreCopiedAcroForm(out, [base, inserted])
+  restoreCopiedAcroForm(out, [base, inserted], [baseMap, insertedMap])
   copyPdfOutlines(out, [baseMap, insertedMap])
   return savePdfDocument(out)
 }
@@ -897,7 +939,7 @@ export async function mergePdfDocuments(
     maps.push({ source: doc, pages: new Map(copied.map((page, index) => [index, page])) })
   }
   restorePdfPageLinks(out, maps, detachedLinks)
-  restoreCopiedAcroForm(out, docs)
+  restoreCopiedAcroForm(out, docs, maps)
   copyPdfOutlines(out, maps)
   return savePdfDocument(out)
 }

@@ -1,7 +1,7 @@
 import { strict as assert } from 'node:assert'
 import {
   PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFNumber, PDFSignature,
-  PDFString, PDFTextField,
+  PDFString, PDFTextField, StandardFonts,
 } from 'pdf-lib'
 import {
   assertPdfBytes, deletePdfPages, extractPdfPages, insertPdfPages, loadPdfDocument,
@@ -27,8 +27,36 @@ async function makeFormPdf(name: string, value: string, pages = 1): Promise<Uint
   return doc.save()
 }
 
-async function makeMultiWidgetFormPdf(): Promise<Uint8Array> {
+/** A form whose default resources name the font `/Helv`, like most writers do. */
+async function makeNamedFontFormPdf(
+  name: string,
+  value: string,
+  standardFont: StandardFonts,
+): Promise<Uint8Array> {
   const doc = await PDFDocument.create()
+  const page = doc.addPage([200, 200])
+  const font = await doc.embedFont(standardFont)
+  const field = doc.getForm().createTextField(name)
+  field.setText(value)
+  field.addToPage(page, { x: 20, y: 20, width: 120, height: 24 })
+  const acroForm = doc.getForm().acroForm.dict
+  let resources = acroForm.lookupMaybe(PDFName.of('DR'), PDFDict)
+  if (!resources) {
+    resources = doc.context.obj({})
+    acroForm.set(PDFName.of('DR'), resources)
+  }
+  let fonts = resources.lookupMaybe(PDFName.of('Font'), PDFDict)
+  if (!fonts) {
+    fonts = doc.context.obj({})
+    resources.set(PDFName.of('Font'), fonts)
+  }
+  fonts.set(PDFName.of('Helv'), font.ref)
+  acroForm.set(PDFName.of('DA'), PDFString.of('/Helv 0 Tf 0 g'))
+  field.acroField.dict.set(PDFName.of('DA'), PDFString.of('/Helv 0 Tf 0 g'))
+  return doc.save()
+}
+
+async function makeMultiWidgetFormPdf(): Promise<Uint8Array> {  const doc = await PDFDocument.create()
   const first = doc.addPage([200, 200])
   const second = doc.addPage([200, 200])
   const field = doc.getForm().createTextField('Shared')
@@ -286,6 +314,25 @@ assert.deepEqual(fieldNames(mergedForm), ['Name', 'Name_2'],
   'merged documents keep independent fields with unique names')
 assert.equal(fieldText(mergedForm, 'Name'), 'Alice')
 assert.equal(fieldText(mergedForm, 'Name_2'), 'Alice')
+
+// Merged forms that use the same default resource name keep their own font.
+const mergedFonts = await loadPdfDocument(await mergePdfDocuments([
+  await makeNamedFontFormPdf('First', 'A', StandardFonts.Helvetica),
+  await makeNamedFontFormPdf('Second', 'B', StandardFonts.TimesRoman),
+]))
+const firstFont = mergedFonts.getForm().getField('First').acroField.dict
+  .lookup(PDFName.of('DR'), PDFDict)
+  ?.lookupMaybe(PDFName.of('Font'), PDFDict)
+  ?.lookupMaybe(PDFName.of('Helv'), PDFDict)
+  ?.lookup(PDFName.of('BaseFont'))?.toString()
+const secondFont = mergedFonts.getForm().getField('Second').acroField.dict
+  .lookup(PDFName.of('DR'), PDFDict)
+  ?.lookupMaybe(PDFName.of('Font'), PDFDict)
+  ?.lookupMaybe(PDFName.of('Helv'), PDFDict)
+  ?.lookup(PDFName.of('BaseFont'))?.toString()
+assert.equal(firstFont, '/Helvetica', 'the first field keeps its own default font')
+assert.equal(secondFont, '/Times-Roman',
+  'the second field keeps its own default font instead of the first document\'s')
 
 // A field whose widgets span pages stays one field when pages are reordered or
 // when an inserted page splits the document.
