@@ -9,6 +9,7 @@ import {
   pdfEditableFreeTextAnnotations, pdfEditableDrawingAnnotations,
   pdfEditablePushButtonWidgets, pdfEditableSignatureWidgets,
   pdfEditableStampAnnotations, pdfEditableImages,
+  pdfUnsupportedAnnotationTypes, pdfUnsupportedAnnotationWarning,
 } from './pdf-native'
 import { pdfImageCanvas, pdfImageCropCanvas, pdfImagePixelSize } from './pdf-image-data'
 
@@ -111,6 +112,7 @@ export async function renderPdfPages(bytes: Uint8Array, fileName: string): Promi
     let recoveredText = 0, recoveredVectors = 0, recoveredImages = 0
     let recoveredImagePixels = 0
     let truncatedObjects = false
+    const unsupportedAnnotations = new Map<string, number>()
     for (const index of indices) {
       const page = await pdf.getPage(index + 1)
       try {
@@ -187,6 +189,19 @@ export async function renderPdfPages(bytes: Uint8Array, fileName: string): Promi
           layers.push(...included)
         } catch {
           // Unsupported PDF form appearances remain safely in the visual reference.
+        }
+        // Report the annotation types the editor cannot recover, so the user
+        // knows they stay inside the imported page image. Print-only
+        // annotations (printer marks, trap nets) are included as well.
+        try {
+          const allAnnotations = await page.getAnnotations({ intent: 'any' })
+          for (const annotation of allAnnotations) {
+            const subtype = typeof annotation?.subtype === 'string' ? annotation.subtype : ''
+            if (!subtype || !pdfUnsupportedAnnotationTypes.has(subtype)) continue
+            unsupportedAnnotations.set(subtype, (unsupportedAnnotations.get(subtype) ?? 0) + 1)
+          }
+        } catch {
+          // Annotation diagnostics are optional; the page image is unaffected.
         }
         let operatorList: Awaited<ReturnType<typeof page.getOperatorList>> | null = null
         if (recoveredText + recoveredVectors + recoveredImages < 512) try {
@@ -314,6 +329,7 @@ export async function renderPdfPages(bytes: Uint8Array, fileName: string): Promi
       }
     }
     if (!layers.length || !layers[0].canvas) throw new Error('PDF yielded no rendered pages')
+    const unsupportedWarning = pdfUnsupportedAnnotationWarning(unsupportedAnnotations)
     const composite = createCanvas(width, height)
     const compositeCtx = ctx2d(composite)
     compositeCtx.fillStyle = '#ffffff'
@@ -335,6 +351,7 @@ export async function renderPdfPages(bytes: Uint8Array, fileName: string): Promi
         'Original PDF page renderings remain the authoritative visible reference. Native text uses substitute fonts where necessary; complex PDF effects, clipping, stencil-masked images and unsupported shapes may remain raster-only. Exported page images keep their recovered text as an invisible text layer, so they stay selectable, searchable and copyable.',
         'The original PDF bytes are retained in memory for PDF Page Manager; page reorder, rotation, deletion, extraction and merging preserve untouched PDF text, vectors, images and annotation appearances, and re-register copied AcroForm fields. External links and same-page internal links are recovered as transparent Link layers and written back as clickable annotations on structured export; cross-page destinations remain in the original PDF for Page Manager. Highlights, underlines, strikeouts, notes, free text, ink, geometric annotations, stamps, push-button placeholders and unsigned signature widgets are recovered as native layers; signed signature fields, file attachments, redactions and multimedia annotations stay in the visual reference because they cannot be re-emitted safely.',
         'Field JavaScript actions are recovered from imported form widgets and can be written back with "Keep imported form scripts" during PDF export. Rich-text field formatting, field-level tooltips and XFA form data are not preserved.',
+        ...(unsupportedWarning ? [unsupportedWarning] : []),
         ...(truncatedObjects ? ['Editable PDF extraction reached the 512-object or image-memory limit. Remaining content stays in the original page reference.'] : []),
         ...(pdf.numPages > 1 ? [`Imported ${indices.length} of ${pdf.numPages} PDF pages. Only the first visual reference is initially visible.`] : []),
         ...(firstScale < 2 ? ['Page raster size was reduced to fit the safe import memory limit.'] : []),

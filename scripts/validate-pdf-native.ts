@@ -5,7 +5,8 @@ import {
   pdfEditableNoteAnnotations, pdfEditableFreeTextAnnotations,
   pdfEditableDrawingAnnotations, pdfEditablePushButtonWidgets,
   pdfEditableSignatureWidgets, pdfEditableStampAnnotations,
-  pdfEditableImages, pdfFieldActions, safePdfLinkUrl, type PdfOps,
+  pdfEditableImages, pdfFieldActions, safePdfLinkUrl,
+  pdfUnsupportedAnnotationTypes, pdfUnsupportedAnnotationWarning, type PdfOps,
 } from '../src/editor/formats/pdf-native'
 import { pdfImagePixels, pdfImagePixelSize } from '../src/editor/formats/pdf-image-data'
 
@@ -32,6 +33,23 @@ check(text[0].metadata?.sourceTextIndex === 0 && text[0].metadata?.sourceText ==
   'PDF text keeps its source item index and original value')
 check(JSON.stringify(text[0].metadata?.sourceTextTransform) === JSON.stringify([16, 0, 0, 16, 12, 44]),
   'PDF text keeps its original transform')
+
+// Annotation types the editor cannot recover are reported to the user.
+check(pdfUnsupportedAnnotationTypes.has('Watermark') && pdfUnsupportedAnnotationTypes.has('PrinterMark'),
+  'watermarks and printer marks are known unsupported annotation types')
+check(pdfUnsupportedAnnotationWarning(new Map()) === null,
+  'no warning when every annotation was recovered')
+check(pdfUnsupportedAnnotationWarning(new Map([['Link', 3]])) === null,
+  'recovered annotation types do not trigger a warning')
+const unsupportedWarning = pdfUnsupportedAnnotationWarning(new Map([
+  ['Watermark', 2], ['PrinterMark', 1], ['Link', 5],
+]))
+check(unsupportedWarning !== null && unsupportedWarning.includes('watermarks (2)'),
+  'the warning names the unsupported annotations and their count')
+check(unsupportedWarning !== null && unsupportedWarning.includes('printer marks (1)'),
+  'the warning lists print-only annotations')
+check(unsupportedWarning !== null && !unsupportedWarning.includes('Link'),
+  'recovered annotations stay out of the warning')
 
 const ops: PdfOps = {
   save: 10, restore: 11, transform: 12,

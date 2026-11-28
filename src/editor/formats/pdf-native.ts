@@ -6,6 +6,41 @@
 import type { ParsedDocumentLayer } from './document-parser-types'
 import type { PathAnchor } from '../types'
 
+/**
+ * Annotation types the editor keeps inside the imported page image because
+ * they cannot be recovered as editable objects.
+ */
+export const pdfUnsupportedAnnotationTypes = new Map<string, string>([
+  ['Caret', 'caret marks'],
+  ['Watermark', 'watermarks'],
+  ['Popup', 'pop-up notes'],
+  ['Screen', 'screen annotations'],
+  ['Movie', 'movie annotations'],
+  ['Sound', 'sound annotations'],
+  ['3D', '3D annotations'],
+  ['PrinterMark', 'printer marks'],
+  ['TrapNet', 'trap nets'],
+  ['FileAttachment', 'file attachments'],
+  ['Redact', 'redactions'],
+  ['RichMedia', 'rich media'],
+  ['Projection', 'projections'],
+])
+
+/**
+ * Build the import warning for annotation types that stay in the page image.
+ * Returns null when every annotation was recovered.
+ */
+export function pdfUnsupportedAnnotationWarning(
+  counts: ReadonlyMap<string, number>,
+): string | null {
+  const parts = [...counts.entries()]
+    .filter(([subtype]) => pdfUnsupportedAnnotationTypes.has(subtype))
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .map(([subtype, count]) => `${pdfUnsupportedAnnotationTypes.get(subtype)} (${count})`)
+  if (!parts.length) return null
+  return `Annotations the editor cannot recover stay inside the imported page image: ${parts.join(', ')}.`
+}
+
 // PDF.js 6.4.299 OPS (public pdfjsLib.OPS) and DrawOPS from its evaluator.
 export interface PdfOps {
   save: number; restore: number; transform: number
