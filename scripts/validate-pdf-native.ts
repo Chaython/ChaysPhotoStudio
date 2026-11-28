@@ -9,6 +9,7 @@ import {
   pdfUnsupportedAnnotationTypes, pdfUnsupportedAnnotationWarning, type PdfOps,
 } from '../src/editor/formats/pdf-native'
 import { pdfImagePixels, pdfImagePixelSize } from '../src/editor/formats/pdf-image-data'
+import { pdfRichTextPlainText } from '../src/editor/formats/pdf-form-source'
 
 function check(ok: unknown, message: string) {
   if (!ok) throw new Error('PDF native editable-object validation: ' + message)
@@ -50,6 +51,16 @@ check(unsupportedWarning !== null && unsupportedWarning.includes('printer marks 
   'the warning lists print-only annotations')
 check(unsupportedWarning !== null && !unsupportedWarning.includes('Link'),
   'recovered annotations stay out of the warning')
+
+// A rich-text value keeps its words, line breaks and entities.
+check(pdfRichTextPlainText('<body><p>Hello <b>rich</b> text</p></body>') === 'Hello rich text',
+  'rich-text markup is reduced to plain text')
+check(pdfRichTextPlainText('one<br/>two') === 'one\ntwo', 'rich-text line breaks survive')
+const amp = String.fromCharCode(38)
+check(pdfRichTextPlainText(`a ${amp}amp; b ${amp}lt;c${amp}gt;`) === 'a & b <c>',
+  'rich-text entities are decoded')
+check(pdfRichTextPlainText('&#65;&#x42;') === 'AB', 'rich-text numeric entities are decoded')
+check(pdfRichTextPlainText('') === '', 'an empty rich-text value stays empty')
 
 const ops: PdfOps = {
   save: 10, restore: 11, transform: 12,

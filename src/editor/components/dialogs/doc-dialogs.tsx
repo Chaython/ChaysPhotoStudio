@@ -672,7 +672,9 @@ export function ExportDialog({ onClose }: DialogProps) {
               click and type. Revealed imported checkboxes, radio buttons, dropdowns, list boxes and unsigned
               signature fields become real form controls with their source names, values, defaults, option lists,
               editing flags and rectangles. Widgets recovered from one source field stay linked, so an edit updates
-              every copy. Decorated text, translucent layers and flattened pages stay static.
+              every copy. The rich-text value and the partial field name of an imported field are read back from the
+              original document, so their content and page mapping survive. Decorated text, translucent layers and
+              flattened pages stay static.
             </div>
             <label className={`flex items-center gap-2 text-[11px] pt-1 ${fillableText
               ? 'cursor-pointer'

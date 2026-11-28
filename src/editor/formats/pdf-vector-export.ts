@@ -72,6 +72,7 @@ import {
 import type { BlendMode, Layer, PsDocument, ShapeSpec, TextSpec } from '../types'
 import { applyPdfMetadata, MAX_PDF_PAGE_POINTS, type PdfMetadata } from './pdf-pages'
 import { safePdfLinkUrl, pdfStandardStampName } from './pdf-native'
+import { pdfSourceFieldInfo, type PdfSourceFieldInfo } from './pdf-form-source'
 import { canvasPageSourcesToPdf, defaultPdfMetadata } from './pdf-multipage-export'
 import {
   PdfFontProvider,
@@ -483,6 +484,37 @@ function pdfKeepsPageImage(layers: readonly Layer[]): boolean {
 }
 
 /**
+ * Merge the form entries recovered from the original PDF bytes into the
+ * imported layers. PDF.js does not expose the rich-text value (`/RV`) or the
+ * partial field name (`/TI`) of a field, so they are read from the retained
+ * source document and matched by the fully qualified field name. A rich-text
+ * value also fills an empty recovered text widget, so the field keeps its
+ * content even though its formatting cannot be reproduced.
+ */
+function applySourceFieldInfo(
+  layers: readonly Layer[],
+  fields: ReadonlyMap<string, PdfSourceFieldInfo>,
+): Layer[] {
+  if (!fields.size) return [...layers]
+  return layers.map(layer => {
+    const source = layer.pdfSource
+    if (!source || source.sourceFormat !== 'pdf') return layer
+    const name = typeof source.sourceFieldName === 'string' ? source.sourceFieldName : ''
+    if (!name) return layer
+    const info = fields.get(name)
+    if (!info) return layer
+    const pdfSource: Record<string, unknown> = { ...source }
+    if (info.richText) pdfSource.sourceRichText = info.richText
+    if (info.partialName) pdfSource.sourcePartialName = info.partialName
+    const text = layer.kind === 'text' && layer.text &&
+      !(layer.text.content ?? '').trim() && info.richText
+      ? { ...layer.text, content: info.richText }
+      : layer.text
+    return { ...layer, pdfSource, text }
+  })
+}
+
+/**
  * Resolve the layers a structure export writes.
  *
  * An imported PDF keeps the rendered page as its visible reference and hides
@@ -647,6 +679,8 @@ interface PdfTextFieldSource {
   alignment?: TextAlignment
   comb: boolean
   tooltip?: string
+  /** Source `/TI` partial field name of a field split across pages. */
+  partialName?: string
   /** Source `/DV` default text, used by viewers when resetting the form. */
   defaultValue?: string
   doNotScroll: boolean
@@ -775,6 +809,9 @@ function pdfTextFieldSource(layer: Layer): PdfTextFieldSource {
   const tooltip = typeof source.sourceTooltip === 'string' && source.sourceTooltip.trim()
     ? source.sourceTooltip.slice(0, 2000)
     : undefined
+  const partialName = typeof source.sourcePartialName === 'string' && source.sourcePartialName.trim()
+    ? source.sourcePartialName.slice(0, 2000)
+    : undefined
   const defaultValue = typeof source.sourceDefaultValue === 'string' &&
     source.sourceDefaultValue.length <= 2000
     ? source.sourceDefaultValue
@@ -793,6 +830,7 @@ function pdfTextFieldSource(layer: Layer): PdfTextFieldSource {
     alignment,
     comb: source.sourceComb === true && maxLength !== undefined,
     tooltip,
+    partialName,
     defaultValue,
     doNotScroll: source.sourceDoNotScroll === true ||
       (flags & PDF_FIELD_FLAG_DO_NOT_SCROLL) !== 0,
@@ -2011,6 +2049,10 @@ function drawTextFormField(
     field.acroField.dict.set(PDFName.of('TU'), PDFHexString.fromText(source.tooltip))
     widget.dict.set(PDFName.of('TU'), PDFHexString.fromText(source.tooltip))
   }
+  if (source.partialName) {
+    // `/TI` names one part of a field that is split across several pages.
+    field.acroField.dict.set(PDFName.of('TI'), PDFHexString.fromText(source.partialName))
+  }
   const appearance = pdf.context.formXObject(
     textFieldAppearanceOperators(layout, bounds, pageHeight, pointsPerPixel),
     {
@@ -2937,9 +2979,15 @@ export async function documentToVectorPdf(
   const height = doc.height * pointsPerPixel
   assertPageSize(width, height)
 
-  const sourceLayers = doc.activeArtboardId
+  const importedLayers = doc.activeArtboardId
     ? doc.layers.filter(layer => layer.artboardId === undefined || layer.artboardId === doc.activeArtboardId)
     : doc.layers
+  // Form entries that PDF.js does not expose are read back from the retained
+  // source PDF when the export writes fillable fields.
+  const sourceFields = options.textFields
+    ? await pdfSourceFieldInfo(doc.pdfSource?.bytes)
+    : new Map<string, PdfSourceFieldInfo>()
+  const sourceLayers = applySourceFieldInfo(importedLayers, sourceFields)
   // A structure export writes the content recovered from an imported PDF
   // instead of the imported page image.
   const layers = options.preferPdfStructure

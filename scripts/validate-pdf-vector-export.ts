@@ -850,6 +850,41 @@ assert.equal(scriptedRoundTripActions?.lookup(PDFName.of('K'), PDFDict)
   'AFNumber_Format(2, 0, 0, 0, "", false);',
   'recovered scripts survive a full import and export round trip')
 
+// The rich-text value and the partial field name are read from the source PDF,
+// because PDF.js does not report them.
+const richSource = await PDFDocument.create()
+const richPage = richSource.addPage([240, 120])
+const richSourceField = richSource.getForm().createTextField('Bio')
+richSourceField.addToPage(richPage, { x: 20, y: 70, width: 100, height: 20 })
+richSourceField.acroField.dict.set(PDFName.of('RV'),
+  PDFHexString.fromText('<body><p>Hello <b>rich</b> text</p></body>'))
+richSourceField.acroField.dict.set(PDFName.of('TI'), PDFHexString.fromText('Bio part 1'))
+const richBytes = await richSource.save()
+const richLayer = makeLayer({
+  kind: 'text',
+  name: 'PDF P1 · Field: Bio',
+  text: makeText({ content: '', x: 22, y: 72, fontSize: 14 }),
+  pdfSource: {
+    sourceFormat: 'pdf',
+    editableObject: 'formText',
+    sourceFieldName: 'Bio',
+    sourceWidgetRect: [20, 70, 100, 20],
+  },
+})
+const richResult = await documentToVectorPdf(makeDoc([richLayer], {
+  pdfSource: {
+    bytes: new Uint8Array(richBytes),
+    fileName: 'rich.pdf',
+    pageCount: 1,
+    importedPages: [0],
+  },
+}), { ...options(), textFields: true })
+const richField = (await loadPdf(richResult.blob)).getForm().getTextField('Bio')
+assert.equal(richField.getText(), 'Hello rich text',
+  'the rich-text value of the source field fills the exported field')
+assert.equal(richField.acroField.dict.lookup(PDFName.of('TI'), PDFHexString)?.decodeText(),
+  'Bio part 1', 'the partial field name is written back')
+
 // Revealed imported unsigned signature widgets become empty signature fields.
 const importedSignatureLayer = makeLayer({
   kind: 'shape',
