@@ -162,6 +162,10 @@ async function pdfjsAnnotations(blob: Blob): Promise<Array<{
   contentsObj?: { str?: string }
   quadPoints?: number[]
   rect?: number[]
+  inkLists?: ArrayLike<number>[]
+  vertices?: ArrayLike<number>
+  lineCoordinates?: number[]
+  borderStyle?: { width?: number; rawWidth?: number }
   actions?: unknown
 }>> {
   const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs')
@@ -1588,6 +1592,178 @@ assert.match(
   new TextDecoder('latin1').decode(
     decodePDFRawStream(freeTextAppearance as PDFRawStream).decode()),
   /Tj/, 'the free-text appearance draws the text')
+
+// Recovered ink and geometric annotations are written back as real PDF
+// annotations instead of plain page graphics.
+const inkAnchors = [
+  { x: 10, y: 10, inX: 0, inY: 0, outX: 0, outY: 0, pair: false },
+  { x: 50, y: 10, inX: 0, inY: 0, outX: 0, outY: 0, pair: false },
+  { x: 50, y: 30, inX: 0, inY: 0, outX: 0, outY: 0, pair: false },
+]
+const importedInkLayer = makeLayer({
+  kind: 'shape',
+  name: 'PDF P1 · Ink 1: Signed',
+  shape: makeShape({
+    shape: 'path', x: 10, y: 10, w: 40, h: 20,
+    fill: null, fillOpacity: 0,
+    stroke: '#cc0000', strokeWidth: 2, strokeOpacity: 100,
+    pathAnchors: inkAnchors, pathClosed: false,
+  }),
+  pdfSource: {
+    sourceFormat: 'pdf',
+    editableObject: 'annotationInk',
+    sourceObjectKey: 'pdf:p1:ink0:0',
+    sourceAnnotationSubtype: 'Ink',
+    sourceWidgetRect: [10, 10, 40, 20],
+    sourceColor: '#cc0000',
+    sourceOpacity: 1,
+    sourceStrokeWidth: 2,
+    sourceContents: 'Signed',
+    sourceTitle: 'Reviewer',
+  },
+})
+const inkResult = await documentToVectorPdf(makeDoc([importedInkLayer]), options())
+assert.equal(inkResult.drawingAnnotations, 1, 'a recovered ink stroke becomes an annotation')
+assert.equal(inkResult.vectorLayers, 0, 'the ink is not drawn twice as page graphics')
+const inkDoc = await loadPdf(inkResult.blob)
+const inkAnnots = inkDoc.getPage(0).node.Annots()
+assert.ok(inkAnnots && inkAnnots.size() === 1, 'ink annotation is attached to the page')
+const inkAnnot = inkDoc.context.lookup(inkAnnots.get(0), PDFDict)
+assert.equal(inkAnnot?.get(PDFName.of('Subtype'))?.toString(), '/Ink')
+assert.equal(inkAnnot?.get(PDFName.of('F'))?.toString(), '4', 'ink annotations are printable')
+assert.equal(inkAnnot?.lookup(PDFName.of('Contents'), PDFHexString)?.decodeText(), 'Signed')
+assert.equal(inkAnnot?.lookup(PDFName.of('T'), PDFHexString)?.decodeText(), 'Reviewer')
+assert.ok(inkAnnot?.get(PDFName.of('OC')), 'ink visibility follows the layer group')
+const inkList = inkAnnot?.lookup(PDFName.of('InkList'), PDFArray)
+assert.ok(inkList && inkList.size() === 1, 'the ink stroke is written as one ink list')
+const inkStroke = inkList!.get(0) as PDFArray
+assert.equal(inkStroke.size(), 6, 'the ink stroke keeps its three points')
+assert.equal(Math.round(Number(inkStroke.get(0).toString()) * 100) / 100, 7.2,
+  'ink points use PDF page coordinates')
+assert.equal(Math.round(Number(inkStroke.get(1).toString()) * 100) / 100, 64.8,
+  'ink points are flipped into PDF space')
+const inkBorder = inkAnnot?.lookup(PDFName.of('BS'), PDFDict)
+assert.equal(Math.round(Number(inkBorder?.lookup(PDFName.of('W'))?.toString()) * 100) / 100, 1.44,
+  'the ink border width scales with the page')
+assert.ok(inkAnnot?.lookup(PDFName.of('AP'), PDFDict)?.get(PDFName.of('N')),
+  'ink has a generated appearance')
+const inkAppearanceRef = inkAnnot?.lookup(PDFName.of('AP'), PDFDict)?.lookup(PDFName.of('N'))
+const inkAppearance = inkAppearanceRef ? inkDoc.context.lookup(inkAppearanceRef) : null
+assert.ok(inkAppearance instanceof PDFRawStream, 'the ink appearance is a stream')
+const inkAppearanceText = new TextDecoder('latin1').decode(
+  decodePDFRawStream(inkAppearance as PDFRawStream).decode())
+assert.match(inkAppearanceText, /m\n/, 'the ink appearance starts a path')
+assert.match(inkAppearanceText, /S\n/, 'the ink appearance strokes the path')
+const inkReaders = await pdfjsAnnotations(inkResult.blob)
+assert.equal(inkReaders.length, 1)
+assert.equal(inkReaders[0].subtype, 'Ink')
+assert.equal(inkReaders[0].contentsObj?.str, 'Signed',
+  'readers still show the ink comment')
+assert.equal(inkReaders[0].inkLists?.length, 1, 'readers recover the ink stroke')
+assert.equal(inkReaders[0].inkLists?.[0]?.length, 6,
+  'readers recover the three ink points')
+assert.equal(Math.round((inkReaders[0].borderStyle?.width ?? 0) * 100) / 100, 1.44,
+  'readers keep the ink stroke width')
+
+// A polygon keeps its vertices and interior color.
+const polygonAnchors = [
+  { x: 20, y: 20, inX: 0, inY: 0, outX: 0, outY: 0, pair: false },
+  { x: 80, y: 20, inX: 0, inY: 0, outX: 0, outY: 0, pair: false },
+  { x: 50, y: 60, inX: 0, inY: 0, outX: 0, outY: 0, pair: false },
+]
+const importedPolygonLayer = makeLayer({
+  kind: 'shape',
+  name: 'PDF P1 · Polygon: Area',
+  shape: makeShape({
+    shape: 'path', x: 20, y: 20, w: 60, h: 40,
+    fill: '#00aa00', fillOpacity: 100,
+    stroke: '#003300', strokeWidth: 1, strokeOpacity: 100,
+    pathAnchors: polygonAnchors, pathClosed: true,
+  }),
+  pdfSource: {
+    sourceFormat: 'pdf',
+    editableObject: 'annotationShape',
+    sourceObjectKey: 'pdf:p1:poly:1',
+    sourceAnnotationSubtype: 'Polygon',
+    sourceWidgetRect: [20, 20, 60, 40],
+    sourceColor: '#003300',
+    sourceInteriorColor: '#00aa00',
+    sourceOpacity: 1,
+    sourceStrokeWidth: 1,
+  },
+})
+const polygonResult = await documentToVectorPdf(makeDoc([importedPolygonLayer]), options())
+assert.equal(polygonResult.drawingAnnotations, 1)
+const polygonDoc = await loadPdf(polygonResult.blob)
+const polygonAnnot = polygonDoc.context.lookup(
+  polygonDoc.getPage(0).node.Annots()!.get(0), PDFDict)
+assert.equal(polygonAnnot?.get(PDFName.of('Subtype'))?.toString(), '/Polygon')
+const polygonVertices = polygonAnnot?.lookup(PDFName.of('Vertices'), PDFArray)
+assert.ok(polygonVertices && polygonVertices.size() === 6,
+  'the polygon keeps its three vertices')
+const polygonInterior = polygonAnnot?.lookup(PDFName.of('IC'), PDFArray)
+assert.ok(polygonInterior && polygonInterior.size() === 3,
+  'the polygon keeps its interior color')
+assert.equal(Math.round(Number(polygonInterior!.get(0).toString()) * 100) / 100, 0,
+  'the interior color is stored as PDF color components')
+const polygonReaders = await pdfjsAnnotations(polygonResult.blob)
+assert.equal(polygonReaders[0].subtype, 'Polygon')
+assert.equal(polygonReaders[0].vertices?.length, 6,
+  'readers recover the polygon vertices')
+
+// A line annotation keeps its endpoints.
+const importedLineLayer = makeLayer({
+  kind: 'shape',
+  name: 'PDF P1 · Line: Arrow',
+  shape: makeShape({
+    shape: 'path', x: 10, y: 40, w: 60, h: 0,
+    fill: null, fillOpacity: 0,
+    stroke: '#000000', strokeWidth: 1, strokeOpacity: 100,
+    pathAnchors: [
+      { x: 10, y: 40, inX: 0, inY: 0, outX: 0, outY: 0, pair: false },
+      { x: 70, y: 40, inX: 0, inY: 0, outX: 0, outY: 0, pair: false },
+    ],
+    pathClosed: false,
+  }),
+  pdfSource: {
+    sourceFormat: 'pdf',
+    editableObject: 'annotationShape',
+    sourceObjectKey: 'pdf:p1:line:2',
+    sourceAnnotationSubtype: 'Line',
+    sourceWidgetRect: [10, 40, 60, 0],
+    sourceColor: '#000000',
+    sourceOpacity: 1,
+    sourceStrokeWidth: 1,
+  },
+})
+const drawingLineResult = await documentToVectorPdf(makeDoc([importedLineLayer]), options())
+assert.equal(drawingLineResult.drawingAnnotations, 1)
+const drawingLineDoc = await loadPdf(drawingLineResult.blob)
+const drawingLineAnnot = drawingLineDoc.context.lookup(
+  drawingLineDoc.getPage(0).node.Annots()!.get(0), PDFDict)
+assert.equal(drawingLineAnnot?.get(PDFName.of('Subtype'))?.toString(), '/Line')
+const drawingLineCoords = drawingLineAnnot?.lookup(PDFName.of('L'), PDFArray)
+assert.ok(drawingLineCoords && drawingLineCoords.size() === 4,
+  'the line keeps its two endpoints')
+const drawingLineReaders = await pdfjsAnnotations(drawingLineResult.blob)
+assert.equal(drawingLineReaders[0].subtype, 'Line')
+assert.equal(drawingLineReaders[0].lineCoordinates?.length, 4,
+  'readers recover the line endpoints')
+
+// A hidden drawing layer is not re-emitted; its pixels stay in the reference.
+const hiddenInkResult = await documentToVectorPdf(
+  makeDoc([{ ...importedInkLayer, visible: false }]), options())
+assert.equal(hiddenInkResult.drawingAnnotations, 0)
+
+// Layer opacity carries over to the drawing annotation.
+const translucentInkResult = await documentToVectorPdf(
+  makeDoc([{ ...importedInkLayer, opacity: 40 }]), options())
+assert.equal(translucentInkResult.drawingAnnotations, 1)
+const translucentInkDoc = await loadPdf(translucentInkResult.blob)
+const translucentInkAnnot = translucentInkDoc.context.lookup(
+  translucentInkDoc.getPage(0).node.Annots()!.get(0), PDFDict)
+assert.equal(Number(translucentInkAnnot?.lookup(PDFName.of('CA'))?.toString()), 0.4,
+  'drawing opacity follows the layer opacity')
 
 // Unknown or non-standard icon names fall back to the standard Note icon.
 const oddIconResult = await documentToVectorPdf(makeDoc([{

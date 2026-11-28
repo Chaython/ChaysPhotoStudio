@@ -39,13 +39,19 @@ import {
   PDFString,
   TextAlignment,
   TextRenderingMode,
+  appendBezierCurve,
   beginText,
   clip,
+  closePath,
   degrees,
   drawRectangle,
   drawText,
   endPath,
   endText,
+  fill as fillPath,
+  fillAndStroke,
+  lineTo,
+  moveTo,
   popGraphicsState,
   pushGraphicsState,
   rectangle,
@@ -158,6 +164,8 @@ export interface VectorPdfResult {
   markupAnnotations: number
   /** Recovered free-text annotations written back as FreeText annotations. */
   freeTextAnnotations: number
+  /** Recovered ink and geometric annotations written back as PDF annotations. */
+  drawingAnnotations: number
   /** Layers embedded as transparent raster images. */
   rasterLayers: number
   /** Toggleable optional-content groups written for the exported layers. */
@@ -1387,7 +1395,215 @@ function addFreeTextAnnotation(
   return true
 }
 
-interface PdfNoteSource {  bounds: TextFieldBounds
+const PDF_DRAWING_SUBTYPES = new Set([
+  'Ink', 'Line', 'Square', 'Circle', 'PolyLine', 'Polygon',
+])
+
+type PdfDrawingSubtype =
+  | 'Ink' | 'Line' | 'Square' | 'Circle' | 'PolyLine' | 'Polygon'
+
+interface PdfDrawingSource {
+  subtype: PdfDrawingSubtype
+  /** Canvas-space points (Y grows down). */
+  points: Array<{ x: number; y: number }>
+  /** Bezier control offsets relative to each point. */
+  controls: Array<{ inX: number; inY: number; outX: number; outY: number }>
+  closed: boolean
+  stroke: PdfColor | null
+  fill: PdfColor | null
+  strokeWidth: number
+  contents: string
+  author?: string
+}
+
+/**
+ * Recovered ink and geometric annotations are stored as hidden vector paths.
+ * They are written back as real PDF annotations, so the marks stay editable
+ * objects in PDF readers instead of becoming plain page graphics.
+ */
+function pdfDrawingSource(layer: Layer): PdfDrawingSource | null {
+  const source = layer.pdfSource
+  if (!source || source.sourceFormat !== 'pdf') return null
+  const kind = source.editableObject
+  if (kind !== 'annotationInk' && kind !== 'annotationShape') return null
+  const subtype = typeof source.sourceAnnotationSubtype === 'string'
+    ? source.sourceAnnotationSubtype : ''
+  if (!PDF_DRAWING_SUBTYPES.has(subtype)) return null
+  const spec = layer.shape
+  if (!spec || spec.shape !== 'path' || !spec.pathAnchors?.length) return null
+  if (spec.pathAnchors.length > 4000) return null
+  const points: Array<{ x: number; y: number }> = []
+  const controls: Array<{ inX: number; inY: number; outX: number; outY: number }> = []
+  for (const anchor of spec.pathAnchors) {
+    if (!Number.isFinite(anchor.x) || !Number.isFinite(anchor.y)) return null
+    points.push({ x: anchor.x, y: anchor.y })
+    controls.push({
+      inX: Number.isFinite(anchor.inX) ? anchor.inX : 0,
+      inY: Number.isFinite(anchor.inY) ? anchor.inY : 0,
+      outX: Number.isFinite(anchor.outX) ? anchor.outX : 0,
+      outY: Number.isFinite(anchor.outY) ? anchor.outY : 0,
+    })
+  }
+  if (subtype === 'Line') {
+    if (points.length < 2) return null
+  } else if (subtype !== 'Square' && subtype !== 'Circle' && points.length < 2) {
+    return null
+  }
+  const strokeValue = spec.stroke && !isNoColor(spec.stroke)
+    ? spec.stroke
+    : typeof source.sourceColor === 'string' ? source.sourceColor : ''
+  const stroke = strokeValue ? parsePdfColor(strokeValue) : null
+  const fillValue = spec.fill && !isNoColor(spec.fill)
+    ? spec.fill
+    : typeof source.sourceInteriorColor === 'string' ? source.sourceInteriorColor : ''
+  const fill = fillValue ? parsePdfColor(fillValue) : null
+  if (!stroke && !fill) return null
+  const rawWidth = Number(spec.strokeWidth ?? source.sourceStrokeWidth ?? 1)
+  const strokeWidth = Number.isFinite(rawWidth) ? Math.max(0, Math.min(64, rawWidth)) : 1
+  const contents = typeof source.sourceContents === 'string'
+    ? source.sourceContents.replace(/\s+/g, ' ').trim().slice(0, 5000) : ''
+  const author = typeof source.sourceTitle === 'string'
+    ? source.sourceTitle.replace(/\s+/g, ' ').trim().slice(0, 2000) || undefined
+    : undefined
+  return {
+    subtype: subtype as PdfDrawingSubtype,
+    points, controls,
+    closed: spec.pathClosed === true,
+    stroke, fill, strokeWidth, contents, author,
+  }
+}
+
+/**
+ * Write an ink or geometric annotation. The recovered geometry is written both
+ * as the annotation entries (`/InkList`, `/L`, `/Vertices`, `/Rect`) and as a
+ * generated appearance, so readers show the original marks and editors can
+ * still move or restyle them.
+ */
+function addDrawingAnnotation(
+  pdf: PDFDocument,
+  page: PDFPage,
+  drawing: PdfDrawingSource,
+  pageHeight: number,
+  pointsPerPixel: number,
+  groupRef: PDFRef | undefined,
+  opacity: number,
+): boolean {
+  const { points, controls } = drawing
+  if (points.length < 2) return false
+  const pdfPoints = points.map(point => ({
+    x: point.x * pointsPerPixel,
+    y: pageHeight - point.y * pointsPerPixel,
+  }))
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity
+  for (const point of pdfPoints) {
+    if (point.x < minX) minX = point.x
+    if (point.x > maxX) maxX = point.x
+    if (point.y < minY) minY = point.y
+    if (point.y > maxY) maxY = point.y
+  }
+  if (!Number.isFinite(minX) || !Number.isFinite(minY) ||
+      !Number.isFinite(maxX) || !Number.isFinite(maxY)) return false
+  const lineWidth = Math.max(0.1, drawing.strokeWidth * pointsPerPixel)
+  // The stroke is centered on the path, so the rectangle keeps room for it.
+  const pad = lineWidth / 2
+  const rectX = minX - pad
+  const rectY = minY - pad
+  // Readers ignore a border wider than half the annotation box, so thin
+  // annotations keep a box that is a little wider than twice the stroke.
+  const minSize = lineWidth * 2 + 0.05
+  const rectWidth = Math.max(minSize, maxX - minX + pad * 2)
+  const rectHeight = Math.max(minSize, maxY - minY + pad * 2)
+
+  const operators: PDFOperator[] = [pushGraphicsState()]
+  operators.push(setLineWidth(lineWidth))
+  if (drawing.stroke) {
+    operators.push(setStrokingRgbColor(
+      drawing.stroke.color.red, drawing.stroke.color.green, drawing.stroke.color.blue))
+  }
+  if (drawing.fill) operators.push(setFillingColor(drawing.fill.color))
+  const first = pdfPoints[0]
+  operators.push(moveTo(first.x - rectX, first.y - rectY))
+  for (let index = 1; index < pdfPoints.length; index++) {
+    const previous = controls[index - 1]
+    const current = controls[index]
+    const curved = previous.outX !== 0 || previous.outY !== 0 ||
+      current.inX !== 0 || current.inY !== 0
+    const target = pdfPoints[index]
+    if (curved) {
+      const start = pdfPoints[index - 1]
+      operators.push(appendBezierCurve(
+        start.x - rectX + previous.outX * pointsPerPixel,
+        start.y - rectY - previous.outY * pointsPerPixel,
+        target.x - rectX + current.inX * pointsPerPixel,
+        target.y - rectY - current.inY * pointsPerPixel,
+        target.x - rectX,
+        target.y - rectY,
+      ))
+    } else {
+      operators.push(lineTo(target.x - rectX, target.y - rectY))
+    }
+  }
+  if (drawing.closed) operators.push(closePath())
+  if (drawing.fill && drawing.stroke) operators.push(fillAndStroke())
+  else if (drawing.fill) operators.push(fillPath())
+  else operators.push(stroke())
+  operators.push(popGraphicsState())
+
+  const appearance = pdf.context.formXObject(operators, {
+    BBox: [0, 0, rectWidth, rectHeight],
+    Matrix: [1, 0, 0, 1, 0, 0],
+  })
+  const strokeColor = drawing.stroke?.color ?? rgb(0, 0, 0)
+  const annotation = pdf.context.obj({
+    Type: 'Annot',
+    Subtype: drawing.subtype,
+    Rect: [rectX, rectY, rectX + rectWidth, rectY + rectHeight],
+    Border: [0, 0, 0],
+    F: 4,
+    C: [strokeColor.red, strokeColor.green, strokeColor.blue],
+    AP: { N: pdf.context.register(appearance) },
+  })
+  if (drawing.fill) {
+    annotation.set(PDFName.of('IC'), pdf.context.obj([
+      drawing.fill.color.red, drawing.fill.color.green, drawing.fill.color.blue,
+    ]))
+  }
+  if (drawing.stroke) {
+    // A solid border is written without a dash array: readers treat `/D [0]`
+    // as "no border" and would drop the stroke width.
+    annotation.set(PDFName.of('BS'), pdf.context.obj({
+      Type: 'Border', W: lineWidth, S: 'S',
+    }))
+  }
+  if (drawing.subtype === 'Ink') {
+    const inkList: number[] = []
+    for (const point of pdfPoints) inkList.push(point.x, point.y)
+    annotation.set(PDFName.of('InkList'), pdf.context.obj([[...inkList]]))
+  } else if (drawing.subtype === 'Line') {
+    const start = pdfPoints[0]
+    const end = pdfPoints[1]
+    annotation.set(PDFName.of('L'), pdf.context.obj([
+      start.x, start.y, end.x, end.y,
+    ]))
+  } else if (drawing.subtype === 'PolyLine' || drawing.subtype === 'Polygon') {
+    const vertices: number[] = []
+    for (const point of pdfPoints) vertices.push(point.x, point.y)
+    annotation.set(PDFName.of('Vertices'), pdf.context.obj(vertices))
+  }
+  if (drawing.contents) {
+    annotation.set(PDFName.of('Contents'), PDFHexString.fromText(drawing.contents))
+  }
+  if (drawing.author) {
+    annotation.set(PDFName.of('T'), PDFHexString.fromText(drawing.author))
+  }
+  if (opacity < 1) annotation.set(PDFName.of('CA'), pdf.context.obj(opacity))
+  if (groupRef) annotation.set(PDFName.of('OC'), groupRef)
+  page.node.addAnnot(pdf.context.register(annotation))
+  return true
+}
+
+interface PdfNoteSource {
+  bounds: TextFieldBounds
   contents: string
   author?: string
   color: ReturnType<typeof rgb>
@@ -3025,7 +3241,8 @@ async function flattenedPdf(
   return {
     blob: signedBlob, vectorLayers: 0, textLayers: 0, textFields: 0, buttonFields: 0,
     choiceFields: 0, linkAnnotations, stampAnnotations: 0, noteAnnotations: 0,
-    markupAnnotations: 0, freeTextAnnotations: 0, rasterLayers: 0, layerGroups: 0,
+    markupAnnotations: 0, freeTextAnnotations: 0, drawingAnnotations: 0,
+    rasterLayers: 0, layerGroups: 0,
     signatureFields,
     flattened: true, reason,
   }
@@ -3078,7 +3295,7 @@ export async function documentToVectorPdf(
   const structural = layers.some(layer => layer.visible && (layer.opacity ?? 100) > 0 &&
     (isVectorShapeLayer(layer) || isStructuredTextLayer(layer) || !!pdfLinkSource(layer) ||
       !!pdfStampSource(layer) || !!pdfNoteSource(layer) || !!pdfMarkupSource(layer) ||
-      !!pdfFreeTextSource(layer)))
+      !!pdfFreeTextSource(layer) || !!pdfDrawingSource(layer)))
   if (!structural) {
     return flattenedPdf(doc, layers, sourceLayers,
       'no visible layer has native vector or text geometry',
@@ -3105,6 +3322,7 @@ export async function documentToVectorPdf(
   let noteAnnotations = 0
   let markupAnnotations = 0
   let freeTextAnnotations = 0
+  let drawingAnnotations = 0
   const markupComments = new Set<string>()
   let rasterLayers = 0
   const layerGroups: PdfLayerGroup[] = []
@@ -3232,6 +3450,18 @@ export async function documentToVectorPdf(
       }
     }
 
+    const drawing = pdfDrawingSource(layer)
+    if (drawing && drawBlend === undefined) {
+      const group = createLayerGroup(pdf, layerGroupName(layer, layerIndex), layerGroups.length)
+      layerGroups.push(group)
+      beginLayerGroup(page, group)
+      const added = addDrawingAnnotation(
+        pdf, page, drawing, height, pointsPerPixel, group.ref, opacity)
+      if (added) drawingAnnotations++
+      endLayerGroup(page)
+      if (added) continue
+    }
+
     if (isVectorShapeLayer(layer)) {
       const group = createLayerGroup(pdf, layerGroupName(layer, layerIndex), layerGroups.length)
       layerGroups.push(group)
@@ -3292,7 +3522,8 @@ export async function documentToVectorPdf(
 
   if (vectorLayers === 0 && textLayers === 0 && buttonFields === 0 &&
       signatureFields === 0 && linkAnnotations === 0 && stampAnnotations === 0 &&
-      noteAnnotations === 0 && markupAnnotations === 0 && freeTextAnnotations === 0) {
+      noteAnnotations === 0 && markupAnnotations === 0 && freeTextAnnotations === 0 &&
+      drawingAnnotations === 0) {
     return flattenedPdf(doc, layers, sourceLayers,
       'no visible layer could be written as vector, text or form field',
       width, height, ppi, quality, options)
@@ -3328,6 +3559,7 @@ export async function documentToVectorPdf(
     noteAnnotations,
     markupAnnotations,
     freeTextAnnotations,
+    drawingAnnotations,
     rasterLayers,
     layerGroups: layerGroups.length,
     signatureFields,
