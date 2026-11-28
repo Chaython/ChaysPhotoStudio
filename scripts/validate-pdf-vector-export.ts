@@ -2,8 +2,8 @@ import { strict as assert } from 'node:assert'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
-  PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFNumber, PDFRawStream, PDFRef,
-  PDFStream, PDFString, TextAlignment, decodePDFRawStream, type PDFPage,
+  PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFNumber, PDFRawStream,
+  PDFRef, PDFStream, PDFString, TextAlignment, decodePDFRawStream, type PDFPage,
 } from 'pdf-lib'
 import {
   documentToVectorPdf, isStructuredTextLayer, pdfBlendModeFor, shapePathData,
@@ -1586,6 +1586,78 @@ assert.equal(hiddenLinkResult.linkAnnotations, 0)
 const hiddenLinkAnnots = (await loadPdf(hiddenLinkResult.blob)).getPage(0).node.Annots()
 assert.ok(!hiddenLinkAnnots || hiddenLinkAnnots.size() === 0,
   'hidden and unsafe links do not create annotations')
+
+// A link that points at another imported page keeps working: the destination
+// names the page of the export and uses the scale of the target page.
+const crossPageLink = makeLayer({
+  kind: 'shape',
+  name: 'PDF P1 · Link: XYZ destination',
+  shape: makeShape({ shape: 'rect', x: 20, y: 30, w: 100, h: 20 }),
+  visible: true,
+  pdfSource: {
+    sourceFormat: 'pdf', pageNumber: 1, editableObject: 'link',
+    sourceObjectKey: 'pdf:p1:link:0',
+    sourceWidgetRect: [20, 30, 100, 20],
+    sourceDest: { type: 'XYZ', args: [30, 60, null], targetPage: 2 },
+    sourcePageScale: 2,
+    sourcePageOriginX: 10,
+    sourcePageOriginY: 20,
+  },
+})
+const crossPageResult = await documentToVectorPdf(makeDoc([
+  makeLayer({
+    kind: 'raster', name: 'PDF Page 1 · Visual reference', visible: true,
+    canvas: fakeCanvas(200, 100),
+    pdfSource: { sourceFormat: 'pdf', pageNumber: 1, visualReference: true },
+  }),
+  crossPageLink,
+  makeLayer({
+    kind: 'raster', name: 'PDF Page 2 · Visual reference', visible: false,
+    canvas: fakeCanvas(200, 100),
+    pdfSource: {
+      sourceFormat: 'pdf', pageNumber: 2, visualReference: true, defaultHidden: true,
+    },
+  }),
+]), options())
+assert.equal(crossPageResult.linkAnnotations, 1, 'the cross-page link is written')
+const crossPageDoc = await loadPdf(crossPageResult.blob)
+assert.equal(crossPageDoc.getPageCount(), 2, 'the export keeps both imported pages')
+const crossPageAnnots = crossPageDoc.getPage(0).node.Annots()
+assert.ok(crossPageAnnots && crossPageAnnots.size() === 1,
+  'the cross-page link is attached to the first page')
+const crossPageAnnot = crossPageDoc.context.lookup(crossPageAnnots.get(0), PDFDict)
+const crossPageDest = crossPageAnnot?.lookup(PDFName.of('Dest'), PDFArray)
+assert.ok(crossPageDest, 'the cross-page link has a destination array')
+const crossPageValues = crossPageDest.asArray()
+assert.ok(crossPageValues[0] instanceof PDFRef, 'the destination names a page reference')
+assert.equal(crossPageValues[0].toString(), crossPageDoc.getPage(1).ref.toString(),
+  'the destination points at the second exported page')
+assert.equal(crossPageValues[1].toString(), '/XYZ')
+assert.deepEqual(crossPageValues.slice(2).map(value =>
+  value.toString() === 'null' ? null : Math.round(Number(value.toString()) * 100) / 100),
+[28.8, 57.6, null],
+  'the destination coordinates scale with the target page')
+const crossPageAnnotations = await pdfjsAnnotations(crossPageResult.blob)
+assert.equal(crossPageAnnotations.length, 1)
+assert.ok(Array.isArray(crossPageAnnotations[0].dest),
+  'the reader resolves the cross-page destination')
+
+// A link whose target page is not part of the export is left out.
+const missingTargetResult = await documentToVectorPdf(makeDoc([
+  makeLayer({
+    kind: 'raster', name: 'PDF Page 1 · Visual reference', visible: true,
+    canvas: fakeCanvas(200, 100),
+    pdfSource: { sourceFormat: 'pdf', pageNumber: 1, visualReference: true },
+  }),
+  makeLayer({
+    ...crossPageLink,
+    pdfSource: { ...crossPageLink.pdfSource, sourceDest: {
+      type: 'XYZ', args: [30, 60, null], targetPage: 9,
+    } },
+  }),
+]), options())
+assert.equal(missingTargetResult.linkAnnotations, 0,
+  'a link to a page that is not exported is left out')
 
 // Recovered stamps are written back as Stamp annotations with an appearance.
 const importedStampLayer = makeLayer({

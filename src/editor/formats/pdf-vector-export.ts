@@ -1266,12 +1266,16 @@ interface PdfInternalLinkDest {
   scale: number
   originX: number
   originY: number
+  /** Source page number (1-based) the destination points at. */
+  targetPage: number
 }
 
 interface PdfLinkSource {
   url?: string
   dest?: PdfInternalLinkDest
   bounds: TextFieldBounds
+  /** Source page number (1-based) of the page that carries the link. */
+  pageNumber: number
 }
 
 const PDF_INTERNAL_LINK_DEST_ARGS: Record<string, readonly [number, number]> = {
@@ -1282,7 +1286,9 @@ const PDF_INTERNAL_LINK_DEST_ARGS: Record<string, readonly [number, number]> = {
 function pdfInternalLinkDest(source: Record<string, unknown>): PdfInternalLinkDest | null {
   const raw = source.sourceDest
   if (!raw || typeof raw !== 'object') return null
-  const { type, args } = raw as { type?: unknown; args?: unknown }
+  const { type, args, targetPage } = raw as {
+    type?: unknown; args?: unknown; targetPage?: unknown
+  }
   if (typeof type !== 'string') return null
   const range = PDF_INTERNAL_LINK_DEST_ARGS[type]
   if (!range || !Array.isArray(args) ||
@@ -1298,12 +1304,14 @@ function pdfInternalLinkDest(source: Record<string, unknown>): PdfInternalLinkDe
   const originY = Number(source.sourcePageOriginY ?? 0)
   if (!(scale > 0 && Number.isFinite(scale)) ||
       !Number.isFinite(originX) || !Number.isFinite(originY)) return null
-  return { type, args: values, scale, originX, originY }
+  const page = Number(targetPage)
+  if (!Number.isFinite(page) || page < 1) return null
+  return { type, args: values, scale, originX, originY, targetPage: Math.round(page) }
 }
 
 /**
  * Recovered link layers are transparent shapes that carry the source rectangle
- * and either a URI or a same-page destination in `layer.pdfSource`. They are
+ * and either a URI or an internal destination in `layer.pdfSource`. They are
  * written as annotations instead of page content, so they stay clickable
  * without changing the visual page.
  */
@@ -1328,7 +1336,14 @@ function pdfLinkSource(layer: Layer): PdfLinkSource | null {
       bounds = { x: shape.x, top: shape.y, width: shape.w, height: shape.h }
     }
   }
-  return bounds ? { ...(url ? { url } : { dest: dest! }), bounds } : null
+  const pageNumber = Number(source.pageNumber)
+  return bounds
+    ? {
+      ...(url ? { url } : { dest: dest! }),
+      bounds,
+      pageNumber: Number.isFinite(pageNumber) && pageNumber > 0 ? Math.round(pageNumber) : 0,
+    }
+    : null
 }
 
 interface PdfStampSource {
@@ -1426,12 +1441,25 @@ function scaledInternalLinkArgs(
   }
 }
 
-/** Write a clickable URI or same-page GoTo annotation in page space. */
+/** A link whose destination points at a page that is written later. */
+interface PendingPdfLink {
+  annotation: PDFDict
+  dest: PdfInternalLinkDest
+}
+
+/**
+ * Write a clickable URI or GoTo annotation in page space.
+ *
+ * A destination that points at another page is written after every page
+ * exists, so the target page reference can be used.
+ */
 function addLinkAnnotation(
   page: PDFPage,
   link: PdfLinkSource,
   pageHeight: number,
   pointsPerPixel: number,
+  pending: PendingPdfLink[],
+  targetPages: ReadonlySet<number>,
 ): boolean {
   const { bounds, url, dest } = link
   const x1 = bounds.x * pointsPerPixel
@@ -1439,6 +1467,12 @@ function addLinkAnnotation(
   const x2 = (bounds.x + bounds.width) * pointsPerPixel
   const y2 = pageHeight - bounds.top * pointsPerPixel
   if (!(x2 > x1 && y2 > y1)) return false
+  if (dest && dest.targetPage !== link.pageNumber &&
+      !targetPages.has(dest.targetPage)) {
+    // The target page is not part of the export, so the link is left out
+    // instead of pointing at a page that does not exist.
+    return false
+  }
   const annotation = page.doc.context.obj({
     Type: 'Annot',
     Subtype: 'Link',
@@ -1446,18 +1480,44 @@ function addLinkAnnotation(
     Border: [0, 0, 0],
     // Print flag keeps links usable when the PDF is printed to paper.
     F: 4,
-    ...(url
-      ? { A: { S: 'URI', URI: PDFString.of(url) } }
-      : {
-          Dest: [
-            page.ref,
-            PDFName.of(dest!.type),
-            ...scaledInternalLinkArgs(dest!, pointsPerPixel),
-          ],
-        }),
   })
+  if (url) {
+    annotation.set(PDFName.of('A'),
+      page.doc.context.obj({ S: 'URI', URI: PDFString.of(url) }))
+  } else if (dest) {
+    if (dest.targetPage === link.pageNumber) {
+      annotation.set(PDFName.of('Dest'), page.doc.context.obj([
+        page.ref,
+        PDFName.of(dest.type),
+        ...scaledInternalLinkArgs(dest, pointsPerPixel),
+      ]))
+    } else {
+      pending.push({ annotation, dest })
+    }
+  }
   page.node.addAnnot(page.doc.context.register(annotation))
   return true
+}
+
+/**
+ * Point the deferred links at the pages of the export. A destination whose
+ * target page is not part of the export keeps no action, so the link does
+ * not lead nowhere.
+ */
+function resolvePendingLinks(
+  pdf: PDFDocument,
+  pending: readonly PendingPdfLink[],
+  targets: ReadonlyMap<number, { page: PDFPage; pointsPerPixel: number }>,
+): void {
+  for (const link of pending) {
+    const target = targets.get(link.dest.targetPage)
+    if (!target) continue
+    link.annotation.set(PDFName.of('Dest'), pdf.context.obj([
+      target.page.ref,
+      PDFName.of(link.dest.type),
+      ...scaledInternalLinkArgs(link.dest, target.pointsPerPixel),
+    ]))
+  }
 }
 
 /** Keep only characters the appearance font can encode, so a stamp never
@@ -3499,6 +3559,8 @@ interface FlattenedPage {
   width: number
   /** Page height in document pixels. */
   height: number
+  /** Source page number (1-based), or 0 for a document without PDF pages. */
+  pageNumber: number
 }
 
 async function flattenedPdf(
@@ -3533,7 +3595,12 @@ async function flattenedPdf(
           width: page.group.width * page.group.pointsPerPixel,
           height: page.group.height * page.group.pointsPerPixel,
         },
-        page: { layers: page.layers, width: page.group.width, height: page.group.height },
+        page: {
+          layers: page.layers,
+          width: page.group.width,
+          height: page.group.height,
+          pageNumber: page.group.pageNumber,
+        },
       })
     }
     if (rendered.length === exportPages.length) {
@@ -3547,7 +3614,7 @@ async function flattenedPdf(
     const canvas = options.flatten()
     if (!canvas || !canvas.width || !canvas.height) throw new Error('PDF flatten failed')
     sources.push({ canvas, width, height })
-    pages.push({ layers: [...referenceLayers], width: doc.width, height: doc.height })
+    pages.push({ layers: [...referenceLayers], width: doc.width, height: doc.height, pageNumber: 0 })
   }
   const blob = await canvasPageSourcesToPdf(sources, ppi, quality, {
     metadata: options.metadata,
@@ -3578,14 +3645,25 @@ async function flattenedPdf(
     const pdf = await PDFDocument.load(
       new Uint8Array(await blob.arrayBuffer()), { updateMetadata: false })
     const pdfPages = pdf.getPages()
+    // Every page of the export is known, so a link may point at another one.
+    const linkTargets = new Map<number, { page: PDFPage; pointsPerPixel: number }>()
+    const pageScales = pdfPages.map((page, index) => {
+      const descriptor = pages[index]
+      const pointsPerPixel = descriptor && descriptor.width > 0
+        ? page.getWidth() / descriptor.width
+        : 1
+      if (descriptor?.pageNumber) {
+        linkTargets.set(descriptor.pageNumber, { page, pointsPerPixel })
+      }
+      return pointsPerPixel
+    })
+    const pendingLinks: PendingPdfLink[] = []
     for (const [index, page] of pdfPages.entries()) {
       const work = pageWork[index]
       const descriptor = pages[index]
       if (!work || !descriptor) continue
       // The document pixels of the page map to its PDF points.
-      const pointsPerPixel = descriptor.width > 0
-        ? page.getWidth() / descriptor.width
-        : 1
+      const pointsPerPixel = pageScales[index]
       if (options.signatureField && index === 0) {
         addSignatureField(pdf, page, page.getWidth(), page.getHeight(),
           typeof options.signatureField === 'object' ? options.signatureField : {})
@@ -3601,7 +3679,8 @@ async function flattenedPdf(
         signatureFields++
       }
       for (const link of work.links) {
-        if (addLinkAnnotation(page, link, page.getHeight(), pointsPerPixel)) {
+        if (addLinkAnnotation(page, link, page.getHeight(), pointsPerPixel,
+          pendingLinks, new Set(linkTargets.keys()))) {
           linkAnnotations++
         }
       }
@@ -3611,6 +3690,7 @@ async function flattenedPdf(
           page.getHeight(), pointsPerPixel, true)
       }
     }
+    resolvePendingLinks(pdf, pendingLinks, linkTargets)
     const bytes = await pdf.save({
       useObjectStreams: true,
       addDefaultPage: false,
@@ -3664,6 +3744,8 @@ async function writeStructuredPage(
   markupComments: Set<string>,
   counters: PdfExportCounters,
   options: VectorPdfOptions,
+  pendingLinks: PendingPdfLink[],
+  targetPages: ReadonlySet<number>,
 ): Promise<{ page: PDFPage; groups: PdfLayerGroup[]; failed: boolean }> {
   const page = pdf.addPage([pageWidth, height])
   // Closed shapes are stroked with round joins in the canvas renderer.
@@ -3697,7 +3779,9 @@ async function writeStructuredPage(
 
     const link = pdfLinkSource(layer)
     if (link) {
-      if (addLinkAnnotation(page, link, height, pointsPerPixel)) linkAnnotations++
+      if (addLinkAnnotation(page, link, height, pointsPerPixel, pendingLinks, targetPages)) {
+        linkAnnotations++
+      }
       continue
     }
 
@@ -3974,6 +4058,9 @@ export async function documentToVectorPdf(
     markupAnnotations: 0, freeTextAnnotations: 0, drawingAnnotations: 0, rasterLayers: 0,
   }
   const allGroups: PdfLayerGroup[] = []
+  const pendingLinks: PendingPdfLink[] = []
+  const targetPages = new Set(pages.map(page => page.group.pageNumber))
+  const writtenPages: Array<{ page: PDFPage; group: PdfPageGroup }> = []
   let firstPage: PDFPage | null = null
   for (const page of pages) {
     const pageWidth = page.group.width * page.group.pointsPerPixel
@@ -3981,7 +4068,8 @@ export async function documentToVectorPdf(
     assertPageSize(pageWidth, pageHeight)
     const written = await writeStructuredPage(
       pdf, page.layers, pageWidth, pageHeight, page.group.pointsPerPixel,
-      page.group.unitFactor, fonts, formFieldRegistry, markupComments, counters, options)
+      page.group.unitFactor, fonts, formFieldRegistry, markupComments, counters, options,
+      pendingLinks, targetPages)
     if (written.failed) {
       return flattenedPdf(doc, referenceLayers,
         `the "${page.group.pageNumber}" page could not be written as PDF`,
@@ -3989,8 +4077,14 @@ export async function documentToVectorPdf(
     }
     registerLayerGroups(pdf, written.page, written.groups)
     allGroups.push(...written.groups)
+    writtenPages.push({ page: written.page, group: page.group })
     if (!firstPage) firstPage = written.page
   }
+  // A link that points at another page is completed once every page exists.
+  resolvePendingLinks(pdf, pendingLinks, new Map(writtenPages.map(entry => [
+    entry.group.pageNumber,
+    { page: entry.page, pointsPerPixel: entry.group.pointsPerPixel },
+  ])))
   const layerGroups = allGroups.length
   registerOptionalContent(pdf, allGroups)
 

@@ -990,6 +990,27 @@ export function safePdfLinkUrl(value: unknown): string | null {
   return url
 }
 
+/**
+ * One page of the imported document, as an internal destination can target it.
+ *
+ * A destination stores its coordinates in the default user space of the page
+ * it points at, so the scale and the view-box origin of that page are needed
+ * to place the target correctly in the exported PDF.
+ */
+export interface PdfLinkPage {
+  /** Page reference key (`num:gen`), when the source document has one. */
+  refKey?: string
+  /** Source page number (1-based). */
+  pageNumber: number
+  /** Pixels per default user-space unit on the page. */
+  scale: number
+  /** Lower-left corner of the view box in default user space. */
+  originX: number
+  originY: number
+  /** Clockwise rotation of the page. */
+  rotation?: number
+}
+
 export interface PdfLinkRecoveryOptions {
   /** PDF.js page reference, used to recognize same-page destinations. */
   pageRef?: { num: number; gen: number } | null
@@ -1005,6 +1026,11 @@ export interface PdfLinkRecoveryOptions {
   pageRotation?: number
   /** Named destinations resolved through the document catalog. */
   namedDestinations?: ReadonlyMap<string, readonly unknown[] | null>
+  /**
+   * The imported pages, indexed by their source page index. A destination may
+   * point at any of them, so a cross-page link can be recovered as well.
+   */
+  pages?: readonly (PdfLinkPage | undefined)[]
 }
 
 const PDF_LINK_DEST_ARGS: Record<string, readonly [number, number]> = {
@@ -1049,6 +1075,41 @@ function pdfDestPageMatches(
 
 /** A destination is safe to re-emit only when it targets this exported page.
  * Cross-page destinations stay with the original PDF through Page Manager. */
+/**
+ * The page an internal destination points at.
+ *
+ * A destination stores either a page reference or a page index. When the
+ * imported pages are known, any of them can be the target, so a link may
+ * cross pages. Without that list only a destination on the page that carries
+ * the link is safe to re-emit.
+ */
+function pdfDestTargetPage(
+  dest: readonly unknown[], options: PdfLinkRecoveryOptions,
+): PdfLinkPage | null {
+  const pages = options.pages
+  const page = dest[0]
+  if (pages?.length) {
+    if (typeof page === 'number') return pages[page] ?? null
+    if (!page || typeof page !== 'object') return null
+    const ref = page as { num?: unknown; gen?: unknown }
+    const key = `${ref.num}:${ref.gen}`
+    return pages.find(entry => entry?.refKey === key) ?? null
+  }
+  if (!pdfDestPageMatches(dest, options.pageRef, options.pageIndex)) return null
+  return {
+    pageNumber: (options.pageIndex ?? 0) + 1,
+    scale: Number(options.pageScale),
+    originX: Number(options.pageOriginX ?? 0),
+    originY: Number(options.pageOriginY ?? 0),
+    rotation: options.pageRotation ?? 0,
+  }
+}
+
+/**
+ * A destination is safe to re-emit when it points at a page of the import.
+ * The destination is expressed in the default user space of that page, so the
+ * scale and the view-box origin of the target page are kept.
+ */
 function pdfInternalLinkDest(
   value: unknown, options: PdfLinkRecoveryOptions | undefined,
 ): {
@@ -1057,23 +1118,28 @@ function pdfInternalLinkDest(
   scale: number
   originX: number
   originY: number
+  /** Source page number (1-based) the destination points at. */
+  targetPage: number
 } | null {
   if (!options || (options.pageRotation ?? 0) !== 0) return null
-  const scale = Number(options.pageScale)
-  const originX = Number(options.pageOriginX ?? 0)
-  const originY = Number(options.pageOriginY ?? 0)
-  if (!(scale > 0 && Number.isFinite(scale)) ||
-      !Number.isFinite(originX) || !Number.isFinite(originY)) return null
   const resolved = typeof value === 'string'
     ? options.namedDestinations?.get(value)
     : value
   if (!Array.isArray(resolved) || resolved.length < 2) return null
-  if (!pdfDestPageMatches(resolved, options.pageRef, options.pageIndex)) return null
+  const target = pdfDestTargetPage(resolved, options)
+  if (!target) return null
+  // A rotated page cannot be mapped to the exported raster orientation safely.
+  if ((target.rotation ?? 0) !== 0) return null
+  const scale = Number(target.scale)
+  const originX = Number(target.originX ?? 0)
+  const originY = Number(target.originY ?? 0)
+  if (!(scale > 0 && Number.isFinite(scale)) ||
+      !Number.isFinite(originX) || !Number.isFinite(originY)) return null
   const type = pdfDestType(resolved[1])
   if (!type) return null
   const args = pdfDestArgs(resolved, type)
   if (!args) return null
-  return { type, args, scale, originX, originY }
+  return { type, args, scale, originX, originY, targetPage: target.pageNumber }
 }
 
 /** Recover external link annotations, URI push-button actions and same-page
@@ -1117,7 +1183,9 @@ export function pdfEditableLinkAnnotations(
         sourceWidgetIndex: index, sourceWidgetId: annotation.id ?? '',
         sourceWidgetRect: [rect.x, rect.y, rect.w, rect.h],
         ...(url ? { sourceUrl: url } : {
-          sourceDest: { type: dest!.type, args: dest!.args },
+          sourceDest: {
+            type: dest!.type, args: dest!.args, targetPage: dest!.targetPage,
+          },
           sourcePageScale: dest!.scale,
           sourcePageOriginX: dest!.originX,
           sourcePageOriginY: dest!.originY,

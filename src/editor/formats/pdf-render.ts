@@ -1,7 +1,7 @@
 import type { ParsedDocument, ParsedDocumentLayer } from './document-parser-types'
 import { createCanvas, ctx2d } from '../utils/canvas'
 import { choosePdfPages } from './pdf-page-picker'
-import { MAX_PDF_BYTES, MAX_PDF_TOTAL_PIXELS, pdfRenderSize, selectedPdfPages, checkPdfPixelBudget } from './pdf-import-plan'
+import { MAX_PDF_BYTES, MAX_PDF_TOTAL_PIXELS, pdfRenderSize, selectedPdfPages, checkPdfPixelBudget, type PdfRenderSize } from './pdf-import-plan'
 import {
   pdfEditableText, pdfEditableVectors, pdfEditableTextWidgets,
   pdfEditableButtonWidgets, pdfEditableChoiceWidgets, pdfEditableLinkAnnotations,
@@ -10,6 +10,7 @@ import {
   pdfEditablePushButtonWidgets, pdfEditableSignatureWidgets,
   pdfEditableStampAnnotations, pdfEditableImages,
   pdfUnsupportedAnnotationTypes, pdfUnsupportedAnnotationWarning,
+  type PdfLinkPage,
 } from './pdf-native'
 import { pdfImageCanvas, pdfImageCropCanvas, pdfImagePixelSize } from './pdf-image-data'
 
@@ -84,12 +85,9 @@ export async function renderPdfPages(bytes: Uint8Array, fileName: string): Promi
     pdf = await task.promise // rejects for invalid, corrupt and encrypted PDFs
     const choice = await choosePdfPages(fileName, pdf.numPages)
     const indices = selectedPdfPages(pdf.numPages, choice)
-    // Named destinations are document-scoped; resolve them once when the
-    // imported document represents a single page that structured export can
-    // target. Multi-page imports keep their links in the original PDF.
-    const namedDestinations = indices.length === 1
-      ? await pdf.getDestinations().catch(() => undefined)
-      : undefined
+    // Named destinations are document-scoped; resolve them once so a link can
+    // point at a named destination of any imported page.
+    const namedDestinations = await pdf.getDestinations().catch(() => undefined)
     // Signed signature fields cannot be re-registered in a newly written PDF:
     // their byte range covers the original file. Ask PDF.js which field names
     // carry a valid signature so those widgets stay raster-only. If signature
@@ -113,13 +111,33 @@ export async function renderPdfPages(bytes: Uint8Array, fileName: string): Promi
     let recoveredImagePixels = 0
     let truncatedObjects = false
     const unsupportedAnnotations = new Map<string, number>()
+    // The pages of the import are known before the annotations of the first
+    // page are recovered, so a link may point at another imported page. The
+    // destination coordinates live in the default user space of the target
+    // page, so its scale and view-box origin are kept as well.
+    const linkPages: (PdfLinkPage | undefined)[] = new Array(pdf.numPages)
+    const pageSizes = new Map<number, PdfRenderSize>()
+    for (const index of indices) {
+      const page = await pdf.getPage(index + 1)
+      const natural = page.getViewport({ scale: 1 })
+      const size = pdfRenderSize(natural.width, natural.height)
+      pixels = checkPdfPixelBudget(pixels, size.pixels)
+      if (pixels > MAX_PDF_TOTAL_PIXELS) throw new Error('PDF raster budget exceeded')
+      pageSizes.set(index, size)
+      linkPages[index] = {
+        refKey: `${page.ref.num}:${page.ref.gen}`,
+        pageNumber: index + 1,
+        // The viewport transform multiplies the requested scale by /UserUnit,
+        // and destination coordinates are relative to the view box origin.
+        scale: size.scale * page.userUnit,
+        originX: page.view[0], originY: page.view[1],
+        rotation: page.rotate,
+      }
+    }
     for (const index of indices) {
       const page = await pdf.getPage(index + 1)
       try {
-        const natural = page.getViewport({ scale: 1 })
-        const size = pdfRenderSize(natural.width, natural.height)
-        pixels = checkPdfPixelBudget(pixels, size.pixels)
-        if (pixels > MAX_PDF_TOTAL_PIXELS) throw new Error('PDF raster budget exceeded')
+        const size = pageSizes.get(index)!
         const viewport = page.getViewport({ scale: size.scale })
         const canvas = createCanvas(size.width, size.height)
         const context = ctx2d(canvas)
@@ -177,7 +195,7 @@ export async function renderPdfPages(bytes: Uint8Array, fileName: string): Promi
             ...pdfEditableButtonWidgets(widgets, matrix, canvas.width, canvas.height, index + 1),
             ...pdfEditablePushButtonWidgets(widgets, matrix, canvas.width, canvas.height, index + 1),
             ...pdfEditableLinkAnnotations(widgets, matrix, canvas.width, canvas.height, index + 1,
-              indices.length === 1 ? {
+              {
                 pageRef: page.ref, pageIndex: index,
                 // The viewport transform multiplies the requested scale by
                 // /UserUnit, and destination coordinates are relative to the
@@ -185,7 +203,9 @@ export async function renderPdfPages(bytes: Uint8Array, fileName: string): Promi
                 pageScale: size.scale * page.userUnit,
                 pageOriginX: page.view[0], pageOriginY: page.view[1],
                 pageRotation: page.rotate, namedDestinations,
-              } : undefined),
+                // Every imported page can be the target of a destination.
+                pages: linkPages,
+              }),
             ...pdfEditableMarkupAnnotations(widgets, matrix, canvas.width, canvas.height, index + 1),
             ...pdfEditableNoteAnnotations(widgets, matrix, canvas.width, canvas.height, index + 1),
             ...pdfEditableFreeTextAnnotations(widgets, matrix, canvas.width, canvas.height, index + 1),

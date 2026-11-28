@@ -571,6 +571,33 @@ const rotatedLinkLayers = pdfEditableLinkAnnotations([
 check(rotatedLinkLayers.length === 0,
   'rotated pages keep internal destinations in the original PDF reference')
 
+// A destination that points at another imported page is recovered as well: the
+// coordinates live in the default user space of the target page.
+const crossPageDest = [{ num: 9, gen: 0 }, { name: 'XYZ' }, 30, 40, 0]
+const crossPageLinkLayers = pdfEditableLinkAnnotations([
+  { subtype: 'Link', dest: crossPageDest, rect: [10, 10, 110, 40], id: 'cross-1' },
+  { subtype: 'Link', dest: [{ num: 11, gen: 0 }, { name: 'Fit' }],
+    rect: [10, 50, 110, 80], id: 'cross-2' },
+], [1, 0, 0, -1, 0, 240], 400, 240, 6, {
+  pageRef: { num: 4, gen: 0 }, pageIndex: 0,
+  pageScale: 2, pageOriginX: 10, pageOriginY: 20, pageRotation: 0,
+  pages: [
+    { refKey: '4:0', pageNumber: 1, scale: 2, originX: 10, originY: 20, rotation: 0 },
+    { refKey: '9:0', pageNumber: 7, scale: 3, originX: 5, originY: 6, rotation: 0 },
+    { refKey: '11:0', pageNumber: 9, scale: 3, originX: 5, originY: 6, rotation: 90 },
+  ],
+})
+check(crossPageLinkLayers.length === 1,
+  'a destination on another imported page recovers; a rotated target does not')
+const crossDest = crossPageLinkLayers[0].metadata?.sourceDest as
+  { type: string; args: Array<number | null>; targetPage: number }
+check(crossDest.type === 'XYZ' && crossDest.targetPage === 7,
+  'the destination keeps the page it points at')
+check(crossPageLinkLayers[0].metadata?.sourcePageScale === 3 &&
+  crossPageLinkLayers[0].metadata?.sourcePageOriginX === 5 &&
+  crossPageLinkLayers[0].metadata?.sourcePageOriginY === 6,
+  'the scale and the view-box origin of the target page are retained')
+
 const highlightQuad = [10, 10, 110, 10, 10, 30, 110, 30]
 const markupLayers = pdfEditableMarkupAnnotations([
   { subtype: 'Highlight', quadPoints: highlightQuad, color: [255, 255, 0],
