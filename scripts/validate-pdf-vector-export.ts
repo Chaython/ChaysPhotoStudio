@@ -1544,6 +1544,51 @@ assert.equal(noteAnnotations[0].subtype, 'Text')
 assert.equal(noteAnnotations[0].contentsObj?.str, 'Check the crop',
   'readers can still read the note comment')
 
+// Recovered free text is written back as a FreeText annotation.
+const importedFreeTextLayer = makeLayer({
+  kind: 'text',
+  name: 'PDF P1 · Free text: Approved',
+  text: makeText({ content: 'Approved', x: 22, y: 24, fontSize: 12, color: '#112233' }),
+  pdfSource: {
+    sourceFormat: 'pdf',
+    editableObject: 'annotationFreeText',
+    sourceWidgetRect: [20, 20, 100, 24],
+    sourceColor: '#112233',
+    sourceFontSize: 12,
+    sourceContents: 'Approved',
+  },
+})
+const freeTextResult = await documentToVectorPdf(makeDoc([importedFreeTextLayer]), options())
+assert.equal(freeTextResult.freeTextAnnotations, 1,
+  'a recovered free-text annotation is written as an annotation')
+assert.equal(freeTextResult.textLayers, 0,
+  'the free text is not written twice as page text')
+const freeTextDoc = await loadPdf(freeTextResult.blob)
+const freeTextAnnots = freeTextDoc.getPage(0).node.Annots()
+assert.ok(freeTextAnnots && freeTextAnnots.size() === 1,
+  'free-text annotation is attached to the page')
+const freeTextAnnot = freeTextDoc.context.lookup(freeTextAnnots.get(0), PDFDict)
+assert.equal(freeTextAnnot?.get(PDFName.of('Subtype'))?.toString(), '/FreeText')
+assert.equal(freeTextAnnot?.lookup(PDFName.of('Contents'), PDFHexString)?.decodeText(), 'Approved')
+assert.ok(freeTextAnnot?.lookup(PDFName.of('AP'), PDFDict)?.get(PDFName.of('N')),
+  'free text has a generated text appearance')
+assert.ok(freeTextAnnot?.get(PDFName.of('OC')), 'free-text visibility follows the layer group')
+const freeTextReaders = await pdfjsAnnotations(freeTextResult.blob)
+assert.equal(freeTextReaders.length, 1)
+assert.equal(freeTextReaders[0].subtype, 'FreeText')
+assert.equal(freeTextReaders[0].contentsObj?.str, 'Approved',
+  'readers can still read the free-text comment')
+const freeTextAppearanceRef = freeTextAnnot?.lookup(PDFName.of('AP'), PDFDict)
+  ?.lookup(PDFName.of('N'))
+const freeTextAppearance = freeTextAppearanceRef
+  ? freeTextDoc.context.lookup(freeTextAppearanceRef) : null
+assert.ok(freeTextAppearance instanceof PDFRawStream,
+  'the free-text appearance is a stream')
+assert.match(
+  new TextDecoder('latin1').decode(
+    decodePDFRawStream(freeTextAppearance as PDFRawStream).decode()),
+  /Tj/, 'the free-text appearance draws the text')
+
 // Unknown or non-standard icon names fall back to the standard Note icon.
 const oddIconResult = await documentToVectorPdf(makeDoc([{
   ...importedNoteLayer,

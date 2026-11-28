@@ -156,6 +156,8 @@ export interface VectorPdfResult {
   noteAnnotations: number
   /** Recovered text markup written back as Highlight/Underline/StrikeOut/Squiggly annotations. */
   markupAnnotations: number
+  /** Recovered free-text annotations written back as FreeText annotations. */
+  freeTextAnnotations: number
   /** Layers embedded as transparent raster images. */
   rasterLayers: number
   /** Toggleable optional-content groups written for the exported layers. */
@@ -1308,8 +1310,84 @@ async function addStampAnnotation(
   return true
 }
 
-interface PdfNoteSource {
+interface PdfFreeTextSource {
   bounds: TextFieldBounds
+  contents: string
+  color: ReturnType<typeof rgb>
+  colorAlpha: number
+}
+
+/**
+ * Recovered free-text annotations are hidden text layers. They are written as
+ * real FreeText annotations, so the note stays an editable comment in PDF
+ * editors instead of becoming plain page text.
+ */
+function pdfFreeTextSource(layer: Layer): PdfFreeTextSource | null {
+  const source = layer.pdfSource
+  if (!source || source.sourceFormat !== 'pdf' ||
+      source.editableObject !== 'annotationFreeText') return null
+  const rawRect = source.sourceWidgetRect
+  if (!Array.isArray(rawRect) || rawRect.length !== 4 ||
+      !rawRect.every(value => typeof value === 'number' && Number.isFinite(value))) return null
+  const [x, y, width, height] = rawRect as number[]
+  if (!(width >= 0.5 && height >= 0.5 && width <= 4096 && height <= 4096)) return null
+  const contents = typeof source.sourceContents === 'string' ? source.sourceContents : ''
+  if (!contents.trim()) return null
+  const requested = typeof source.sourceColor === 'string' ? source.sourceColor : '#000000'
+  const parsed = parsePdfColor(requested) ?? { color: rgb(0, 0, 0), alpha: 1 }
+  return {
+    bounds: { x, top: y, width, height },
+    contents: contents.slice(0, 5000),
+    color: parsed.color,
+    colorAlpha: parsed.alpha,
+  }
+}
+
+/** Write a recovered free-text annotation with a generated text appearance. */
+function addFreeTextAnnotation(
+  pdf: PDFDocument,
+  page: PDFPage,
+  freeText: PdfFreeTextSource,
+  layout: StructuredTextLayout,
+  pageHeight: number,
+  pointsPerPixel: number,
+  groupRef: PDFRef | undefined,
+  opacity: number,
+): boolean {
+  const { bounds } = freeText
+  const x1 = bounds.x * pointsPerPixel
+  const y1 = pageHeight - (bounds.top + bounds.height) * pointsPerPixel
+  const width = bounds.width * pointsPerPixel
+  const height = bounds.height * pointsPerPixel
+  if (!(width > 0 && height > 0)) return false
+  const fontResource = { [layout.font.name]: layout.font.ref }
+  const appearance = pdf.context.formXObject(
+    textFieldAppearanceOperators(layout, bounds, pageHeight, pointsPerPixel),
+    {
+      BBox: [0, 0, width, height],
+      Matrix: [1, 0, 0, 1, 0, 0],
+      Resources: { Font: fontResource },
+    },
+  )
+  const annotation = pdf.context.obj({
+    Type: 'Annot',
+    Subtype: 'FreeText',
+    Rect: [x1, y1, x1 + width, y1 + height],
+    Border: [0, 0, 0],
+    F: 4,
+    C: [freeText.color.red, freeText.color.green, freeText.color.blue],
+    DA: `${setFillingColor(layout.fill.color)} ${PDFName.of(layout.font.name).toString()} ${num(layout.sizePdf)} Tf`,
+    AP: { N: pdf.context.register(appearance) },
+    Resources: { Font: fontResource },
+  })
+  annotation.set(PDFName.of('Contents'), PDFHexString.fromText(freeText.contents))
+  if (opacity < 1) annotation.set(PDFName.of('CA'), pdf.context.obj(opacity))
+  if (groupRef) annotation.set(PDFName.of('OC'), groupRef)
+  page.node.addAnnot(pdf.context.register(annotation))
+  return true
+}
+
+interface PdfNoteSource {  bounds: TextFieldBounds
   contents: string
   author?: string
   color: ReturnType<typeof rgb>
@@ -2947,7 +3025,7 @@ async function flattenedPdf(
   return {
     blob: signedBlob, vectorLayers: 0, textLayers: 0, textFields: 0, buttonFields: 0,
     choiceFields: 0, linkAnnotations, stampAnnotations: 0, noteAnnotations: 0,
-    markupAnnotations: 0, rasterLayers: 0, layerGroups: 0,
+    markupAnnotations: 0, freeTextAnnotations: 0, rasterLayers: 0, layerGroups: 0,
     signatureFields,
     flattened: true, reason,
   }
@@ -2999,7 +3077,8 @@ export async function documentToVectorPdf(
   }
   const structural = layers.some(layer => layer.visible && (layer.opacity ?? 100) > 0 &&
     (isVectorShapeLayer(layer) || isStructuredTextLayer(layer) || !!pdfLinkSource(layer) ||
-      !!pdfStampSource(layer) || !!pdfNoteSource(layer) || !!pdfMarkupSource(layer)))
+      !!pdfStampSource(layer) || !!pdfNoteSource(layer) || !!pdfMarkupSource(layer) ||
+      !!pdfFreeTextSource(layer)))
   if (!structural) {
     return flattenedPdf(doc, layers, sourceLayers,
       'no visible layer has native vector or text geometry',
@@ -3025,6 +3104,7 @@ export async function documentToVectorPdf(
   let stampAnnotations = 0
   let noteAnnotations = 0
   let markupAnnotations = 0
+  let freeTextAnnotations = 0
   const markupComments = new Set<string>()
   let rasterLayers = 0
   const layerGroups: PdfLayerGroup[] = []
@@ -3135,6 +3215,23 @@ export async function documentToVectorPdf(
       continue
     }
 
+    const freeText = pdfFreeTextSource(layer)
+    if (freeText && layer.kind === 'text' && layer.text) {
+      const textLayer = layer as Layer & { text: TextSpec }
+      const layout = await layoutStructuredText(textLayer, fonts, pointsPerPixel, false)
+      if (layout) {
+        const group = createLayerGroup(pdf, layerGroupName(layer, layerIndex), layerGroups.length)
+        layerGroups.push(group)
+        beginLayerGroup(page, group)
+        const added = addFreeTextAnnotation(
+          pdf, page, freeText, layout, height, pointsPerPixel, group.ref,
+          opacity * freeText.colorAlpha)
+        if (added) freeTextAnnotations++
+        endLayerGroup(page)
+        if (added) continue
+      }
+    }
+
     if (isVectorShapeLayer(layer)) {
       const group = createLayerGroup(pdf, layerGroupName(layer, layerIndex), layerGroups.length)
       layerGroups.push(group)
@@ -3195,7 +3292,7 @@ export async function documentToVectorPdf(
 
   if (vectorLayers === 0 && textLayers === 0 && buttonFields === 0 &&
       signatureFields === 0 && linkAnnotations === 0 && stampAnnotations === 0 &&
-      noteAnnotations === 0 && markupAnnotations === 0) {
+      noteAnnotations === 0 && markupAnnotations === 0 && freeTextAnnotations === 0) {
     return flattenedPdf(doc, layers, sourceLayers,
       'no visible layer could be written as vector, text or form field',
       width, height, ppi, quality, options)
@@ -3230,6 +3327,7 @@ export async function documentToVectorPdf(
     stampAnnotations,
     noteAnnotations,
     markupAnnotations,
+    freeTextAnnotations,
     rasterLayers,
     layerGroups: layerGroups.length,
     signatureFields,
