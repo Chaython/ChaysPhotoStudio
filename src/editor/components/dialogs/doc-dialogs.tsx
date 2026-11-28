@@ -337,6 +337,9 @@ export function ExportDialog({ onClose }: DialogProps) {
           metadata: includeMetadata ? pdfMetadataForDocument(outName, doc.metadata) : undefined,
           prepareLayer: layer => engine.preparedLayerCanvas(layer.id),
           flatten: () => compositeDocument(doc),
+          flattenPage: (layers, width, height) => compositeDocument(doc, undefined, {
+            layers, size: { width, height },
+          }),
           textFields: fillableText,
           formActions: fillableText && formScripts,
           signatureField,

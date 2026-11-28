@@ -6962,6 +6962,9 @@ export class Engine {
           : pdfMetadataForDocument(opts.fileName || doc.name, doc.metadata),
         prepareLayer: layer => prepareLayer(doc, layer),
         flatten: () => compositeDocument(doc),
+        flattenPage: (layers, width, height) => compositeDocument(doc, undefined, {
+          layers, size: { width, height },
+        }),
       })
       downloadBlob(result.blob, `${opts.fileName || doc.name}.pdf`)
       return

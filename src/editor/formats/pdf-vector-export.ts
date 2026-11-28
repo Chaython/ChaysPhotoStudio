@@ -81,7 +81,7 @@ import type { BlendMode, Layer, PsDocument, ShapeSpec, TextSpec } from '../types
 import { applyPdfMetadata, MAX_PDF_PAGE_POINTS, type PdfMetadata } from './pdf-pages'
 import { safePdfLinkUrl, pdfStandardStampName } from './pdf-native'
 import { pdfSourceFieldInfo, type PdfSourceFieldInfo } from './pdf-form-source'
-import { canvasPageSourcesToPdf, defaultPdfMetadata } from './pdf-multipage-export'
+import { canvasPageSourcesToPdf, defaultPdfMetadata, type PdfPageSource } from './pdf-multipage-export'
 import {
   PdfFontProvider,
   pdfFontCanEncode,
@@ -120,6 +120,12 @@ export interface VectorPdfOptions {
   prepareLayer: (layer: Layer) => HTMLCanvasElement | null
   /** Full flattened composite, used only when vectors cannot be preserved. */
   flatten: () => HTMLCanvasElement
+  /**
+   * Flatten one page of an imported PDF. A fallback keeps every imported page,
+   * so the caller renders the layers of a single source page into a canvas of
+   * the requested document-pixel size.
+   */
+  flattenPage?: (layers: readonly Layer[], width: number, height: number) => HTMLCanvasElement | null
   /** Override for the bundled PDF font loader; used by validation harnesses. */
   fontLoader?: PdfFontLoader
   /**
@@ -551,6 +557,12 @@ interface PdfPageGroup {
   hasStructure: boolean
 }
 
+/** One exported PDF page: the page group and the layers it writes. */
+interface PdfPageExport {
+  group: PdfPageGroup
+  layers: Layer[]
+}
+
 /**
  * Group the document layers by the imported PDF page they belong to.
  *
@@ -667,18 +679,25 @@ function pageExportLayers(group: PdfPageGroup, preferStructure: boolean): Layer[
  * invisible text so a flat export stays selectable, searchable and copyable
  * instead of being a picture of words. Text the user revealed is skipped: it
  * is already written as real text and would otherwise be copied twice.
+ *
+ * A flattened page paints every text layer into the page image, so it asks for
+ * the visible runs as well: nothing else in the file carries their words.
  */
 function pdfInvisibleTextLayers(
   layers: readonly Layer[],
+  includeVisible = false,
 ): Array<Layer & { text: TextSpec }> {
   const visibleKeys = new Set<string>()
-  for (const layer of layers) {
-    if (layer.kind !== 'text' || !layer.visible) continue
-    const key = layer.pdfSource?.sourceObjectKey
-    if (typeof key === 'string') visibleKeys.add(key)
+  if (!includeVisible) {
+    for (const layer of layers) {
+      if (layer.kind !== 'text' || !layer.visible) continue
+      const key = layer.pdfSource?.sourceObjectKey
+      if (typeof key === 'string') visibleKeys.add(key)
+    }
   }
   return layers.filter((layer): layer is Layer & { text: TextSpec } =>
-    layer.kind === 'text' && !layer.visible && (layer.opacity ?? 100) > 0 &&
+    layer.kind === 'text' && (includeVisible || !layer.visible) &&
+    (layer.opacity ?? 100) > 0 &&
     layer.pdfSource?.sourceFormat === 'pdf' &&
     layer.pdfSource?.editableObject === 'text' && !!layer.text &&
     !visibleKeys.has(typeof layer.pdfSource?.sourceObjectKey === 'string'
@@ -725,9 +744,10 @@ async function drawInvisibleTextLayers(
   provider: PdfFontProvider,
   pageHeight: number,
   pointsPerPixel: number,
+  includeVisible = false,
 ): Promise<number> {
   let count = 0
-  for (const layer of pdfInvisibleTextLayers(layers)) {
+  for (const layer of pdfInvisibleTextLayers(layers, includeVisible)) {
     const layout = await layoutStructuredText(layer, provider, pointsPerPixel, false)
     if (!layout) continue
     drawInvisibleText(page, layout, pageHeight, pointsPerPixel)
@@ -3472,9 +3492,17 @@ async function drawLayerSurface(
   })
 }
 
+/** One flattened PDF page: the layers it renders and its size in document pixels. */
+interface FlattenedPage {
+  layers: Layer[]
+  /** Page width in document pixels. */
+  width: number
+  /** Page height in document pixels. */
+  height: number
+}
+
 async function flattenedPdf(
   doc: PsDocument,
-  layers: readonly Layer[],
   referenceLayers: readonly Layer[],
   reason: string,
   width: number,
@@ -3482,61 +3510,106 @@ async function flattenedPdf(
   ppi: number,
   quality: number,
   options: VectorPdfOptions,
+  exportPages: readonly PdfPageExport[] = [],
 ): Promise<VectorPdfResult> {
-  const canvas = options.flatten()
-  if (!canvas || !canvas.width || !canvas.height) throw new Error('PDF flatten failed')
-  const blob = await canvasPageSourcesToPdf([{ canvas, width, height }], ppi, quality, {
+  // An imported PDF keeps one page per source page. A fallback must not drop
+  // them, so every page is flattened on its own when the caller can render a
+  // single page.
+  const sources: PdfPageSource[] = []
+  const pages: FlattenedPage[] = []
+  if (exportPages.length > 1 && options.flattenPage) {
+    const rendered: { source: PdfPageSource; page: FlattenedPage }[] = []
+    for (const page of exportPages) {
+      const canvas = options.flattenPage(page.layers, page.group.width, page.group.height)
+      if (!canvas || !canvas.width || !canvas.height) {
+        // A page that cannot be rendered on its own falls back to the document
+        // composite, so the export never drops one of the imported pages.
+        rendered.length = 0
+        break
+      }
+      rendered.push({
+        source: {
+          canvas,
+          width: page.group.width * page.group.pointsPerPixel,
+          height: page.group.height * page.group.pointsPerPixel,
+        },
+        page: { layers: page.layers, width: page.group.width, height: page.group.height },
+      })
+    }
+    if (rendered.length === exportPages.length) {
+      for (const entry of rendered) {
+        sources.push(entry.source)
+        pages.push(entry.page)
+      }
+    }
+  }
+  if (!sources.length) {
+    const canvas = options.flatten()
+    if (!canvas || !canvas.width || !canvas.height) throw new Error('PDF flatten failed')
+    sources.push({ canvas, width, height })
+    pages.push({ layers: [...referenceLayers], width: doc.width, height: doc.height })
+  }
+  const blob = await canvasPageSourcesToPdf(sources, ppi, quality, {
     metadata: options.metadata,
   })
-  const links = layers
-    .filter(layer => layer.visible && (layer.opacity ?? 100) > 0)
-    .map(pdfLinkSource)
-    .filter((link): link is PdfLinkSource => !!link)
-  const signatures = options.textFields
-    ? layers
-      .filter(layer => layer.visible && (layer.opacity ?? 100) > 0 &&
-        (layer.blendMode ?? 'normal') === 'normal')
-      .map(pdfSignatureFieldSource)
-      .filter((source): source is PdfSignatureSource => !!source)
-    : []
   let signedBlob = blob
   let signatureFields = 0
   let linkAnnotations = 0
-  // A flat page keeps the imported text as an invisible text layer so the
-  // export stays selectable, searchable and copyable. The text comes from the
-  // imported layers even when the export writes the recovered structure,
-  // because the flattened composite still shows the rendered page.
-  const invisibleText = pdfKeepsPageImage(referenceLayers)
-    ? pdfInvisibleTextLayers(referenceLayers)
-    : []
-  if (options.signatureField || links.length || signatures.length || invisibleText.length) {
+  const pageWork = pages.map(page => {
+    const visible = page.layers.filter(layer =>
+      layer.visible && (layer.opacity ?? 100) > 0)
+    const links = visible.map(pdfLinkSource)
+      .filter((link): link is PdfLinkSource => !!link)
+    const signatures = options.textFields
+      ? visible
+        .filter(layer => (layer.blendMode ?? 'normal') === 'normal')
+        .map(pdfSignatureFieldSource)
+        .filter((source): source is PdfSignatureSource => !!source)
+      : []
+    // A flat page paints the words into the page image, so the recovered text
+    // is added back as an invisible text layer. The page stays selectable,
+    // searchable and copyable even though the fallback writes no real text.
+    const invisibleText = pdfInvisibleTextLayers(page.layers, true)
+    return { links, signatures, invisibleText }
+  })
+  const hasWork = pageWork.some(work =>
+    work.links.length || work.signatures.length || work.invisibleText.length)
+  if (options.signatureField || hasWork) {
     const pdf = await PDFDocument.load(
       new Uint8Array(await blob.arrayBuffer()), { updateMetadata: false })
-    const [page] = pdf.getPages()
-    const pointsPerPixel = width > 0 ? page.getWidth() / width : 1
-    if (options.signatureField) {
-      addSignatureField(pdf, page, page.getWidth(), page.getHeight(),
-        typeof options.signatureField === 'object' ? options.signatureField : {})
-      signatureFields++
-    }
-    for (const source of signatures) {
-      const bounds = source.bounds
-      addSignatureWidget(pdf, page,
-        uniqueFieldName(pdf, source.fieldName ?? 'Signature', 'Signature'),
-        bounds.x * pointsPerPixel,
-        page.getHeight() - (bounds.top + bounds.height) * pointsPerPixel,
-        bounds.width * pointsPerPixel, bounds.height * pointsPerPixel, source)
-      signatureFields++
-    }
-    for (const link of links) {
-      if (addLinkAnnotation(page, link, page.getHeight(), pointsPerPixel)) {
-        linkAnnotations++
+    const pdfPages = pdf.getPages()
+    for (const [index, page] of pdfPages.entries()) {
+      const work = pageWork[index]
+      const descriptor = pages[index]
+      if (!work || !descriptor) continue
+      // The document pixels of the page map to its PDF points.
+      const pointsPerPixel = descriptor.width > 0
+        ? page.getWidth() / descriptor.width
+        : 1
+      if (options.signatureField && index === 0) {
+        addSignatureField(pdf, page, page.getWidth(), page.getHeight(),
+          typeof options.signatureField === 'object' ? options.signatureField : {})
+        signatureFields++
       }
-    }
-    if (invisibleText.length) {
-      const fonts = new PdfFontProvider(pdf, options.fontLoader)
-      await drawInvisibleTextLayers(pdf, page, referenceLayers, fonts,
-        page.getHeight(), pointsPerPixel)
+      for (const source of work.signatures) {
+        const bounds = source.bounds
+        addSignatureWidget(pdf, page,
+          uniqueFieldName(pdf, source.fieldName ?? 'Signature', 'Signature'),
+          bounds.x * pointsPerPixel,
+          page.getHeight() - (bounds.top + bounds.height) * pointsPerPixel,
+          bounds.width * pointsPerPixel, bounds.height * pointsPerPixel, source)
+        signatureFields++
+      }
+      for (const link of work.links) {
+        if (addLinkAnnotation(page, link, page.getHeight(), pointsPerPixel)) {
+          linkAnnotations++
+        }
+      }
+      if (work.invisibleText.length) {
+        const fonts = new PdfFontProvider(pdf, options.fontLoader)
+        await drawInvisibleTextLayers(pdf, page, descriptor.layers, fonts,
+          page.getHeight(), pointsPerPixel, true)
+      }
     }
     const bytes = await pdf.save({
       useObjectStreams: true,
@@ -3548,7 +3621,7 @@ async function flattenedPdf(
     signedBlob = new Blob([buffer], { type: 'application/pdf' })
   }
   return {
-    blob: signedBlob, pages: 1, vectorLayers: 0, textLayers: 0, textFields: 0,
+    blob: signedBlob, pages: sources.length, vectorLayers: 0, textLayers: 0, textFields: 0,
     buttonFields: 0, choiceFields: 0, linkAnnotations, stampAnnotations: 0,
     noteAnnotations: 0, markupAnnotations: 0, freeTextAnnotations: 0,
     drawingAnnotations: 0, rasterLayers: 0, layerGroups: 0,
@@ -3862,7 +3935,7 @@ export async function documentToVectorPdf(
   // content recovered from the source instead of the imported page image.
   const groups = groupPdfPages(
     sourceLayers, doc, scale, pointsPerPixel, !!options.preferPdfStructure)
-  const pages = groups.map(group => ({
+  const pages: PdfPageExport[] = groups.map(group => ({
     group,
     layers: pageExportLayers(group, !!options.preferPdfStructure),
   }))
@@ -3872,7 +3945,8 @@ export async function documentToVectorPdf(
   const referenceLayers = pages[0]?.group.layers ?? sourceLayers
   const reason = fallbackReason(doc, layers)
   if (reason) {
-    return flattenedPdf(doc, layers, referenceLayers, reason, width, height, ppi, quality, options)
+    return flattenedPdf(doc, referenceLayers, reason, width, height, ppi, quality, options,
+      pages)
   }
   const structural = layers.some(layer => layer.visible && (layer.opacity ?? 100) > 0 &&
     (isVectorShapeLayer(layer) || isStructuredTextLayer(layer) || !!pdfLinkSource(layer) ||
@@ -3885,9 +3959,9 @@ export async function documentToVectorPdf(
     layer.visible && (layer.opacity ?? 100) > 0 &&
     layer.pdfSource?.sourceFormat === 'pdf' && layer.pdfSource.visualReference === true)
   if (!structural && !keepsImportedPages) {
-    return flattenedPdf(doc, layers, referenceLayers,
+    return flattenedPdf(doc, referenceLayers,
       'no visible layer has native vector or text geometry',
-      width, height, ppi, quality, options)
+      width, height, ppi, quality, options, pages)
   }
 
   const pdf = await PDFDocument.create()
@@ -3909,9 +3983,9 @@ export async function documentToVectorPdf(
       pdf, page.layers, pageWidth, pageHeight, page.group.pointsPerPixel,
       page.group.unitFactor, fonts, formFieldRegistry, markupComments, counters, options)
     if (written.failed) {
-      return flattenedPdf(doc, layers, referenceLayers,
+      return flattenedPdf(doc, referenceLayers,
         `the "${page.group.pageNumber}" page could not be written as PDF`,
-        width, height, ppi, quality, options)
+        width, height, ppi, quality, options, pages)
     }
     registerLayerGroups(pdf, written.page, written.groups)
     allGroups.push(...written.groups)
@@ -3925,9 +3999,9 @@ export async function documentToVectorPdf(
       counters.stampAnnotations === 0 && counters.noteAnnotations === 0 &&
       counters.markupAnnotations === 0 && counters.freeTextAnnotations === 0 &&
       counters.drawingAnnotations === 0 && counters.rasterLayers === 0) {
-    return flattenedPdf(doc, layers, referenceLayers,
+    return flattenedPdf(doc, referenceLayers,
       'no visible layer could be written as vector, text or form field',
-      width, height, ppi, quality, options)
+      width, height, ppi, quality, options, pages)
   }
 
   if (options.signatureField && firstPage) {

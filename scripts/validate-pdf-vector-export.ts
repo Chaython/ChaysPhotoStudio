@@ -2554,6 +2554,64 @@ assert.deepEqual(await pdfjsLayerNames(multiPageGroupResult.blob),
   ['Page 1 shape', 'Page 2 shape'],
   'the Layers panel shows the layers of every exported page')
 
+// A fallback of a multi-page import keeps every imported page: each page is
+// flattened on its own and keeps its own recovered text.
+const flattenCalls: Array<{ layers: readonly Layer[]; width: number; height: number }> = []
+const multiPageFallbackResult = await documentToVectorPdf(makeDoc([
+  structurePageImage,
+  makeLayer({
+    kind: 'text',
+    name: 'PDF P1 · Text: Recovered',
+    visible: false,
+    text: makeText({ content: 'First page words', x: 10, y: 20, fontSize: 12 }),
+    pdfSource: {
+      sourceFormat: 'pdf', pageNumber: 1, editableObject: 'text',
+      sourceObjectKey: 'pdf:p1:text:0', defaultHidden: true,
+    },
+  }),
+  makeLayer({
+    kind: 'raster',
+    name: 'PDF Page 2 · Visual reference',
+    visible: false,
+    canvas: fakeCanvas(200, 100),
+    pdfSource: {
+      sourceFormat: 'pdf', pageNumber: 2, visualReference: true, defaultHidden: true,
+    },
+  }),
+  makeLayer({
+    kind: 'text',
+    name: 'PDF P2 · Text: Recovered',
+    visible: false,
+    text: makeText({ content: 'Second page words', x: 10, y: 20, fontSize: 12 }),
+    pdfSource: {
+      sourceFormat: 'pdf', pageNumber: 2, editableObject: 'text',
+      sourceObjectKey: 'pdf:p2:text:0', defaultHidden: true,
+    },
+  }),
+], { channelTarget: 'r' }), {
+  ...options(),
+  flattenPage: (layers, width, height) => {
+    flattenCalls.push({ layers, width, height })
+    return fakeCanvas(width, height)
+  },
+})
+assert.equal(multiPageFallbackResult.flattened, true, 'the fallback flattens the pages')
+assert.equal(multiPageFallbackResult.pages, 2, 'the fallback keeps every imported page')
+assert.equal(flattenCalls.length, 2, 'every imported page is flattened on its own')
+assert.ok(flattenCalls[1]?.layers.some(layer =>
+  layer.pdfSource?.visualReference === true && layer.visible),
+  'a page image the import hid is still drawn on its own page')
+const multiPageFallbackDoc = await loadPdf(multiPageFallbackResult.blob)
+assert.equal(multiPageFallbackDoc.getPageCount(), 2, 'the flattened export has both pages')
+assert.equal(imageXObjectCount(multiPageFallbackDoc.getPage(0)), 1,
+  'the first flattened page keeps its image')
+assert.equal(imageXObjectCount(multiPageFallbackDoc.getPage(1)), 1,
+  'the second flattened page keeps its image')
+assert.match(await extractedText(multiPageFallbackResult.blob, 1), /First page words/,
+  'the first flattened page keeps its recovered text searchable')
+assert.match(await extractedText(multiPageFallbackResult.blob, 2), /Second page words/,
+  'the second flattened page keeps its recovered text searchable')
+
 // The non-separable PDF blend modes stay structured instead of flattening.
 for (const mode of ['hue', 'saturation', 'color', 'luminosity'] as const) {
   const blendResult = await documentToVectorPdf(makeDoc([

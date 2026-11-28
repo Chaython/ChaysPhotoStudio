@@ -940,23 +940,34 @@ export function getSamplingComposite(
   return out
 }
 
-export function compositeDocument(doc: PsDocument, target?: HTMLCanvasElement, opts?: { applyChannelTarget?: boolean }): HTMLCanvasElement {
-  const out = target ?? createCanvas(doc.width, doc.height)
-  if (out.width !== doc.width || out.height !== doc.height) { out.width = doc.width; out.height = doc.height }
+/**
+ * Composite the document into a canvas.
+ *
+ * `opts.layers` renders only the given layers, in the given order. The PDF
+ * export uses it to flatten one page of an imported PDF: the pages of an
+ * import share the document space, so a page is composited on its own.
+ * `opts.size` limits the size of the returned canvas; the composite is
+ * cropped to it.
+ */
+export function compositeDocument(doc: PsDocument, target?: HTMLCanvasElement, opts?: { applyChannelTarget?: boolean; layers?: readonly Layer[]; size?: { width: number; height: number } }): HTMLCanvasElement {
+  const width = Math.max(1, Math.round(opts?.size?.width ?? doc.width))
+  const height = Math.max(1, Math.round(opts?.size?.height ?? doc.height))
+  const out = target ?? createCanvas(width, height)
+  if (out.width !== width || out.height !== height) { out.width = width; out.height = height }
   const applyTarget = opts?.applyChannelTarget ?? true
 
   // When an artboard is active, only render layers assigned to that artboard
   // (artboardId matches) plus layers with no artboardId (appear in all).
-  const renderLayers = doc.activeArtboardId
+  const renderLayers = opts?.layers ?? (doc.activeArtboardId
     ? doc.layers.filter(l => l.artboardId === undefined || l.artboardId === doc.activeArtboardId)
-    : doc.layers
+    : doc.layers)
 
   // LIVE LAYER-DRAG fast path: 3 drawImages from the cached split instead of
   // the full (allocation-heavy) pipeline — checked BEFORE the GL path because
   // it is faster on both software and hardware GL. Blend-if and preview
   // adjustments are skipped during the drag (restored exactly on commit).
   const ld = doc._liveDrag
-  if (ld && doc.channelView === 'rgb' && !doc.previewAdjustment) {
+  if (ld && !opts?.layers && doc.channelView === 'rgb' && !doc.previewAdjustment) {
     const outCtx = ctx2d(out)
     outCtx.clearRect(0, 0, out.width, out.height)
     outCtx.drawImage(ld.below, 0, 0)
@@ -1008,11 +1019,14 @@ export function compositeDocument(doc: PsDocument, target?: HTMLCanvasElement, o
 
   // GPU fast path (WebGL2) — mirrors this exact pipeline; falls back to the
   // CPU path below for unsupported features (blend-if, unsupported adjustment
-  // types, filter previews) or when GL is unavailable/disabled.
-  if (glCompositeDocument(doc, out)) return out
+  // types, filter previews) or when GL is unavailable/disabled. The GPU path
+  // always composites the whole document, so a layer subset or a cropped
+  // canvas uses the CPU path.
+  const cropped = width !== doc.width || height !== doc.height
+  if (!opts?.layers && !cropped && glCompositeDocument(doc, out)) return out
 
   const outCtx = ctx2d(out)
-  outCtx.clearRect(0, 0, doc.width, doc.height)
+  outCtx.clearRect(0, 0, out.width, out.height)
 
   const acc = getScratch(doc.width, doc.height)
   const accCtx = ctx2d(acc)
