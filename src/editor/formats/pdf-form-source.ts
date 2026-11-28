@@ -3,12 +3,21 @@
  *
  * PDF.js reports the field name, value, default value, flags, tooltip (`/TU`)
  * and additional actions of a widget, but it drops the rich-text value
- * (`/RV`) and the partial field name (`/TI`) of a field. Both live in the
- * source document, which the editor keeps in memory after an import, so the
- * missing entries are read back from the original bytes with pdf-lib and
- * matched to the recovered widgets by their fully qualified field name.
+ * (`/RV`), the partial field name (`/TI`), the quadding (`/Q`) of a choice
+ * field and the action (`/A`) of a field. All of them live in the source
+ * document, which the editor keeps in memory after an import, so the missing
+ * entries are read back from the original bytes with pdf-lib and matched to
+ * the recovered widgets by their fully qualified field name.
  */
-import { PDFDict, PDFHexString, PDFName, PDFString } from 'pdf-lib'
+import {
+  PDFArray,
+  PDFDict,
+  PDFHexString,
+  PDFName,
+  PDFNumber,
+  PDFRawStream,
+  PDFString,
+} from 'pdf-lib'
 import { loadPdfDocument } from './pdf-pages'
 
 export interface PdfSourceFieldInfo {
@@ -16,6 +25,10 @@ export interface PdfSourceFieldInfo {
   richText?: string
   /** Partial field name (`/TI`) of a field split across pages. */
   partialName?: string
+  /** Quadding (`/Q`): 0 left, 1 center, 2 right. */
+  quadding?: number
+  /** JavaScript of the field action (`/A`). */
+  actionScripts?: string[]
 }
 
 function decodePdfText(value: unknown): string | null {
@@ -69,6 +82,80 @@ function inheritedPartialName(dict: PDFDict): string | null {
   return null
 }
 
+/** Read an inheritable number entry from a field dictionary chain. */
+function inheritedNumber(dict: PDFDict, key: string): number | null {
+  let current: PDFDict | undefined = dict
+  for (let depth = 0; current && depth < 16; depth++) {
+    const value = current.lookupMaybe(PDFName.of(key), PDFNumber)
+    if (value) return value.asNumber()
+    current = current.lookupMaybe(PDFName.of('Parent'), PDFDict)
+  }
+  return null
+}
+
+const MAX_ACTION_SCRIPTS = 8
+const MAX_ACTION_SCRIPT_LENGTH = 10000
+const MAX_ACTION_DEPTH = 4
+
+/** Decode the text of a JavaScript action, which may be a string or a stream. */
+function pdfActionText(value: unknown): string {
+  const text = decodePdfText(value)
+  if (text !== null) return text
+  if (value instanceof PDFRawStream) {
+    const bytes = value.getContents()
+    if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
+      let result = ''
+      for (let index = 2; index + 1 < bytes.length; index += 2) {
+        result += String.fromCharCode((bytes[index] << 8) | bytes[index + 1])
+      }
+      return result
+    }
+    return value.getContentsString()
+  }
+  return ''
+}
+
+/**
+ * Collect the JavaScript of an action dictionary. A field action may chain
+ * several actions through `/Next`; only JavaScript is kept, because the other
+ * action types cannot be reproduced safely.
+ */
+function pdfActionScripts(value: unknown, depth = 0): string[] {
+  if (depth > MAX_ACTION_DEPTH) return []
+  const dict = value instanceof PDFDict ? value : null
+  if (!dict) return []
+  const scripts: string[] = []
+  const type = dict.lookupMaybe(PDFName.of('S'), PDFName)
+  if (type && decodePdfText(type) === 'JavaScript') {
+    const text = pdfActionText(dict.lookup(PDFName.of('JS'))).trim()
+    if (text) scripts.push(text.slice(0, MAX_ACTION_SCRIPT_LENGTH))
+  }
+  const next = dict.lookup(PDFName.of('Next'))
+  const chain = next instanceof PDFArray ? next.asArray() : next ? [next] : []
+  for (const entry of chain) {
+    const resolved = entry instanceof PDFRawStream || entry instanceof PDFDict
+      ? entry
+      : (dict.context.lookup(entry))
+    scripts.push(...pdfActionScripts(resolved, depth + 1))
+    if (scripts.length >= MAX_ACTION_SCRIPTS) break
+  }
+  return scripts.slice(0, MAX_ACTION_SCRIPTS)
+}
+
+/** Read the JavaScript action (`/A`) of a field dictionary. */
+function fieldActionScripts(dict: PDFDict): string[] {
+  const action = dict.lookup(PDFName.of('A'))
+  if (action instanceof PDFArray) {
+    const scripts: string[] = []
+    for (const entry of action.asArray()) {
+      scripts.push(...pdfActionScripts(dict.context.lookup(entry)))
+      if (scripts.length >= MAX_ACTION_SCRIPTS) break
+    }
+    return scripts
+  }
+  return pdfActionScripts(action)
+}
+
 /**
  * Read the form entries PDF.js does not expose from the original PDF bytes.
  * Returns a map of fully qualified field name to the recovered entries.
@@ -86,6 +173,9 @@ export async function pdfSourceFieldInfo(
     return fields
   }
   try {
+    // The AcroForm dictionary may define a default quadding for every field.
+    const formQuadding = pdf.getForm().acroForm.dict.lookupMaybe(PDFName.of('Q'), PDFNumber)
+      ?.asNumber()
     for (const field of pdf.getForm().getFields()) {
       const name = field.getName()
       if (!name) continue
@@ -98,7 +188,12 @@ export async function pdfSourceFieldInfo(
       }
       const partialName = inheritedPartialName(dict)
       if (partialName) info.partialName = partialName.slice(0, 2000)
-      if (info.richText || info.partialName) fields.set(name, info)
+      const quadding = inheritedNumber(dict, 'Q') ?? formQuadding
+      if (quadding === 0 || quadding === 1 || quadding === 2) info.quadding = quadding
+      const actionScripts = fieldActionScripts(dict)
+      if (actionScripts.length) info.actionScripts = actionScripts
+      if (info.richText || info.partialName || info.quadding !== undefined ||
+          info.actionScripts) fields.set(name, info)
     }
   } catch {
     // A malformed form dictionary must not break the export.

@@ -628,7 +628,10 @@ export interface PdfTextWidget {
   fieldFlags?: number
   backgroundColor?: ArrayLike<number> | null
   borderColor?: ArrayLike<number> | null
-  borderStyle?: { width?: number }
+  /** Widget border style (`/BS`): width, style name and dash array. */
+  borderStyle?: { width?: number; style?: number | string; dashArray?: number[] } | null
+  /** Widget rotation from the appearance characteristics (`/MK /R`). */
+  rotation?: number
   /** Text-markup annotations expose their quads, color and comment. */
   quadPoints?: number[]
   color?: ArrayLike<number> | null
@@ -782,6 +785,7 @@ export function pdfEditableTextWidgets(
       : undefined
     const defaultValue = pdfDefaultStrings(annotation.defaultFieldValue, 1)[0]
     const actions = pdfFieldActions(annotation)
+    const border = pdfWidgetBorderInfo(annotation)
     layers.push({
       kind: 'text',
       name: `PDF P${pageNumber} · Field: ${(annotation.fieldName || 'Text').slice(0, 50)}`,
@@ -807,6 +811,12 @@ export function pdfEditableTextWidgets(
         sourceDefaultValue: defaultValue,
         sourceFieldActions: actions,
         sourceFieldFlags: Number.isInteger(annotation.fieldFlags) ? annotation.fieldFlags : 0,
+        sourceBorderWidth: border?.width,
+        sourceBorderStyle: border?.style,
+        sourceBorderDash: border?.dashArray,
+        sourceBorderColor: border?.borderColor,
+        sourceBackgroundColor: border?.backgroundColor,
+        sourceWidgetRotation: border?.rotation,
         readOnlyField: annotation.readOnly === true, approximateAppearance: true,
       },
     })
@@ -914,6 +924,7 @@ export function pdfEditableButtonWidgets(
       ? Boolean(annotation.buttonValue) && defaultValue === annotation.buttonValue
       : defaultValue !== undefined && defaultValue !== 'Off' && defaultValue !== ''
     const actions = pdfFieldActions(annotation)
+    const border = pdfWidgetBorderInfo(annotation)
     layers.push({
       kind: 'shape',
       name: `PDF P${pageNumber} · ${annotation.radioButton ? 'Radio' : 'Checkbox'}: ${(annotation.fieldName || 'Button').slice(0, 50)}`,
@@ -938,6 +949,12 @@ export function pdfEditableButtonWidgets(
           ? annotation.alternativeText.slice(0, 2000)
           : undefined,
         sourceFieldFlags: Number.isInteger(annotation.fieldFlags) ? annotation.fieldFlags : 0,
+        sourceBorderWidth: border?.width,
+        sourceBorderStyle: border?.style,
+        sourceBorderDash: border?.dashArray,
+        sourceBorderColor: border?.borderColor,
+        sourceBackgroundColor: border?.backgroundColor,
+        sourceWidgetRotation: border?.rotation,
         readOnlyField: annotation.readOnly === true, approximateAppearance: true,
       },
     })
@@ -1609,6 +1626,78 @@ function pdfWidgetColor(value: unknown): number[] | undefined {
   return color.map(component => Math.max(0, Math.min(255, Math.round(component))))
 }
 
+/** Border style names PDF defines for the `/BS /S` entry. */
+const PDF_BORDER_STYLE_NAMES = new Set(['S', 'D', 'B', 'I', 'U'])
+
+/**
+ * PDF.js reports the border style as its own enum: 1 solid, 2 dashed,
+ * 3 beveled, 4 inset and 5 underline. The names are the PDF `/BS /S` values.
+ */
+const PDF_BORDER_STYLE_BY_ENUM: Record<number, string> = {
+  1: 'S', 2: 'D', 3: 'B', 4: 'I', 5: 'U',
+}
+
+/** Translate a reported border style into the PDF `/BS /S` name. */
+function pdfBorderStyleName(value: unknown): string | undefined {
+  if (typeof value === 'number') return PDF_BORDER_STYLE_BY_ENUM[value]
+  if (typeof value === 'string' && PDF_BORDER_STYLE_NAMES.has(value)) return value
+  return undefined
+}
+
+/**
+ * Widget border and appearance characteristics.
+ *
+ * PDF.js reports the border style of every annotation (`/BS`) and the widget
+ * appearance characteristics (`/MK`): border color, background color and the
+ * widget rotation. The values are kept so a re-registered widget keeps the
+ * border and colors of the imported control.
+ */
+export interface PdfWidgetBorder {
+  /** Border width in PDF points; 0 means the widget has no border. */
+  width?: number
+  /** Border style: S solid, D dashed, B beveled, I inset, U underline. */
+  style?: string
+  /** Dash array of a dashed border. */
+  dashArray?: number[]
+  /** Border color (`/MK /BC`). */
+  borderColor?: number[]
+  /** Background color (`/MK /BG`). */
+  backgroundColor?: number[]
+  /** Widget rotation in degrees (`/MK /R`). */
+  rotation?: number
+}
+
+/** Read the border style and appearance characteristics of a widget. */
+export function pdfWidgetBorderInfo(annotation: PdfTextWidget): PdfWidgetBorder | undefined {
+  const style = annotation.borderStyle
+  const width = style && typeof style.width === 'number' && Number.isFinite(style.width)
+    ? Math.max(0, Math.min(8, style.width))
+    : undefined
+  const name = style ? pdfBorderStyleName(style.style) : undefined
+  const dash = style && Array.isArray(style.dashArray)
+    ? style.dashArray
+      .filter((value): value is number =>
+        typeof value === 'number' && Number.isFinite(value) && value >= 0)
+      .slice(0, 16)
+    : undefined
+  const borderColor = pdfWidgetColor(annotation.borderColor)
+  const backgroundColor = pdfWidgetColor(annotation.backgroundColor)
+  const rotation = Number.isInteger(annotation.rotation) &&
+    annotation.rotation! % 90 === 0 && annotation.rotation !== 0
+    ? annotation.rotation!
+    : undefined
+  if (width === undefined && !name && !dash?.length && !borderColor && !backgroundColor &&
+      rotation === undefined) return undefined
+  return {
+    width,
+    style: name,
+    dashArray: dash?.length ? dash : undefined,
+    borderColor,
+    backgroundColor,
+    rotation,
+  }
+}
+
 /** Push buttons cannot be re-created by pdf-lib. Recover their box, colors and
  * label as a hidden native placeholder so the control is not silently lost. */
 export function pdfEditablePushButtonWidgets(
@@ -1687,7 +1776,8 @@ export function pdfEditableChoiceWidgets(
     const fontSize = Math.max(4, Math.min(96,
       (rect.h - 4) / (lineCount * 1.2) * 0.8))
     const content = shown.join('\n') || ' '
-    const borderWidth = annotation.borderStyle?.width
+    const border = pdfWidgetBorderInfo(annotation)
+    const borderWidth = border?.width ?? annotation.borderStyle?.width
     layers.push({
       kind: 'text',
       name: `PDF P${pageNumber} · ${combo ? 'Dropdown' : 'List'}: ${(annotation.fieldName || 'Choice').slice(0, 50)}`,
@@ -1722,11 +1812,14 @@ export function pdfEditableChoiceWidgets(
         sourceChoiceCombo: combo,
         sourceChoiceMultiSelect: annotation.multiSelect === true,
         sourceChoiceEditable: ((annotation.fieldFlags ?? 0) & 0x40000) !== 0,
-        sourceBackgroundColor: pdfWidgetColor(annotation.backgroundColor),
-        sourceBorderColor: pdfWidgetColor(annotation.borderColor),
+        sourceBackgroundColor: border?.backgroundColor ?? pdfWidgetColor(annotation.backgroundColor),
+        sourceBorderColor: border?.borderColor ?? pdfWidgetColor(annotation.borderColor),
         sourceBorderWidth: typeof borderWidth === 'number' && Number.isFinite(borderWidth)
           ? Math.max(0, Math.min(8, borderWidth))
           : undefined,
+        sourceBorderStyle: border?.style,
+        sourceBorderDash: border?.dashArray,
+        sourceWidgetRotation: border?.rotation,
         approximateAppearance: true,
       },
     })

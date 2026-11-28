@@ -2,8 +2,8 @@ import { strict as assert } from 'node:assert'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
-  PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFRawStream, PDFRef, PDFStream,
-  PDFString, TextAlignment, decodePDFRawStream, type PDFPage,
+  PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFNumber, PDFRawStream, PDFRef,
+  PDFStream, PDFString, TextAlignment, decodePDFRawStream, type PDFPage,
 } from 'pdf-lib'
 import {
   documentToVectorPdf, isStructuredTextLayer, pdfBlendModeFor, shapePathData,
@@ -888,6 +888,157 @@ assert.equal(richField.getText(), 'Hello rich text',
   'the rich-text value of the source field fills the exported field')
 assert.equal(richField.acroField.dict.lookup(PDFName.of('TI'), PDFHexString)?.decodeText(),
   'Bio part 1', 'the partial field name is written back')
+
+// The border style and the appearance characteristics of a widget are recovered
+// from the imported document and written back into the exported field.
+const borderedSource = await PDFDocument.create()
+const borderedPage = borderedSource.addPage([240, 120])
+const borderedField = borderedSource.getForm().createTextField('Bordered')
+borderedField.setText('Ada')
+borderedField.addToPage(borderedPage, { x: 20, y: 70, width: 100, height: 20 })
+const borderedWidget = borderedField.acroField.getWidgets()[0]
+borderedWidget.dict.set(PDFName.of('BS'), borderedSource.context.obj({
+  Type: PDFName.of('Border'), W: 2, S: PDFName.of('D'), D: [3, 2],
+}))
+borderedWidget.dict.set(PDFName.of('MK'), borderedSource.context.obj({
+  BC: [0, 0, 0], BG: [1, 1, 1], R: 0,
+}))
+const borderedBytes = await borderedSource.save()
+const borderedBlob = new Blob(
+  [borderedBytes.buffer as ArrayBuffer], { type: 'application/pdf' })
+const borderedAnnotations = await pdfjsAnnotations(borderedBlob)
+const borderedRecovered = pdfEditableTextWidgets(
+  borderedAnnotations as never, [1, 0, 0, -1, 0, 120], 240, 120, 1)
+const borderedMetadata = borderedRecovered[0]?.metadata ?? {}
+assert.equal(borderedMetadata.sourceBorderWidth, 2, 'the widget border width is recovered')
+assert.equal(borderedMetadata.sourceBorderStyle, 'D', 'the widget border style is recovered')
+assert.deepEqual(borderedMetadata.sourceBorderDash, [3, 2], 'the widget dash array is recovered')
+assert.deepEqual(borderedMetadata.sourceBorderColor, [0, 0, 0],
+  'the widget border color is recovered')
+assert.deepEqual(borderedMetadata.sourceBackgroundColor, [255, 255, 255],
+  'the widget background color is recovered')
+const borderedResult = await documentToVectorPdf(makeDoc([
+  makeLayer({
+    kind: 'text',
+    name: 'PDF P1 · Field: Bordered',
+    text: makeText({ content: 'Ada', x: 22, y: 72, fontSize: 14 }),
+    pdfSource: {
+      ...borderedMetadata,
+      sourceFormat: 'pdf',
+      editableObject: 'formText',
+    },
+  }),
+]), { ...options(), textFields: true })
+const borderedExport = (await loadPdf(borderedResult.blob)).getForm().getTextField('Bordered')
+const borderedExportWidget = borderedExport.acroField.getWidgets()[0]
+const exportedBorder = borderedExportWidget.dict.lookup(PDFName.of('BS'), PDFDict)
+assert.equal(exportedBorder?.lookup(PDFName.of('W'), PDFNumber)?.asNumber(), 2,
+  'the widget border width is written back')
+assert.equal(exportedBorder?.lookup(PDFName.of('S'), PDFName)?.decodeText(), 'D',
+  'the widget border style is written back')
+assert.deepEqual(exportedBorder?.lookup(PDFName.of('D'), PDFArray)?.asArray()
+  .map(entry => (entry as PDFNumber).asNumber()), [3, 2],
+  'the widget dash array is written back')
+const exportedCharacteristics = borderedExportWidget.dict.lookup(PDFName.of('MK'), PDFDict)
+assert.deepEqual(exportedCharacteristics?.lookup(PDFName.of('BC'), PDFArray)?.asArray()
+  .map(entry => (entry as PDFNumber).asNumber()), [0, 0, 0],
+  'the widget border color is written back')
+assert.deepEqual(exportedCharacteristics?.lookup(PDFName.of('BG'), PDFArray)?.asArray()
+  .map(entry => (entry as PDFNumber).asNumber()), [1, 1, 1],
+  'the widget background color is written back')
+
+// The quadding and the field action of an imported field are read from the
+// retained source bytes, because PDF.js does not report them.
+const detailedSource = await PDFDocument.create()
+const detailedPage = detailedSource.addPage([240, 120])
+const detailedChoice = detailedSource.getForm().createDropdown('Country')
+detailedChoice.setOptions(['Canada', 'Mexico'])
+detailedChoice.select('Canada')
+detailedChoice.addToPage(detailedPage, { x: 20, y: 70, width: 100, height: 20 })
+detailedChoice.acroField.dict.set(PDFName.of('Q'), detailedSource.context.obj(1))
+const detailedText = detailedSource.getForm().createTextField('Total')
+detailedText.setText('42')
+detailedText.addToPage(detailedPage, { x: 20, y: 40, width: 100, height: 20 })
+detailedText.acroField.dict.set(PDFName.of('A'), detailedSource.context.obj({
+  S: PDFName.of('JavaScript'),
+  JS: PDFHexString.fromText('event.value = "changed";'),
+}))
+const detailedBytes = await detailedSource.save()
+const detailedLayer = makeLayer({
+  kind: 'text',
+  name: 'PDF P1 · Dropdown: Country',
+  text: makeText({ content: 'Canada', x: 22, y: 72, fontSize: 14 }),
+  pdfSource: {
+    sourceFormat: 'pdf',
+    editableObject: 'formChoice',
+    sourceFieldName: 'Country',
+    sourceWidgetRect: [20, 70, 100, 20],
+    sourceChoiceCombo: true,
+    sourceChoiceOptions: [{ value: 'Canada', display: 'Canada' }],
+    sourceFieldValue: ['Canada'],
+  },
+})
+const detailedResult = await documentToVectorPdf(makeDoc([detailedLayer], {
+  pdfSource: {
+    bytes: new Uint8Array(detailedBytes),
+    fileName: 'detailed.pdf',
+    pageCount: 1,
+    importedPages: [0],
+  },
+}), { ...options(), textFields: true })
+const detailedChoiceField = (await loadPdf(detailedResult.blob)).getForm().getDropdown('Country')
+assert.equal(detailedChoiceField.acroField.dict.lookup(PDFName.of('Q'), PDFNumber)?.asNumber(),
+  1, 'the quadding of the source field is written back')
+
+const detailedActionResult = await documentToVectorPdf(makeDoc([
+  makeLayer({
+    kind: 'text',
+    name: 'PDF P1 · Field: Total',
+    text: makeText({ content: '42', x: 22, y: 42, fontSize: 14 }),
+    pdfSource: {
+      sourceFormat: 'pdf',
+      editableObject: 'formText',
+      sourceFieldName: 'Total',
+      sourceWidgetRect: [20, 40, 100, 20],
+    },
+  }),
+], {
+  pdfSource: {
+    bytes: new Uint8Array(detailedBytes),
+    fileName: 'detailed.pdf',
+    pageCount: 1,
+    importedPages: [0],
+  },
+}), { ...options(), textFields: true, formActions: true })
+const detailedTextField = (await loadPdf(detailedActionResult.blob)).getForm().getTextField('Total')
+const detailedAction = detailedTextField.acroField.dict.lookup(PDFName.of('A'), PDFDict)
+assert.equal(detailedAction?.lookup(PDFName.of('S'), PDFName)?.decodeText(), 'JavaScript',
+  'the field action is written as a JavaScript action')
+assert.equal(detailedAction?.lookup(PDFName.of('JS'), PDFHexString)?.decodeText(),
+  'event.value = "changed";', 'the field action keeps its script')
+const plainActionResult = await documentToVectorPdf(makeDoc([
+  makeLayer({
+    kind: 'text',
+    name: 'PDF P1 · Field: Total',
+    text: makeText({ content: '42', x: 22, y: 42, fontSize: 14 }),
+    pdfSource: {
+      sourceFormat: 'pdf',
+      editableObject: 'formText',
+      sourceFieldName: 'Total',
+      sourceWidgetRect: [20, 40, 100, 20],
+    },
+  }),
+], {
+  pdfSource: {
+    bytes: new Uint8Array(detailedBytes),
+    fileName: 'detailed.pdf',
+    pageCount: 1,
+    importedPages: [0],
+  },
+}), { ...options(), textFields: true })
+assert.equal((await loadPdf(plainActionResult.blob)).getForm().getTextField('Total')
+  .acroField.dict.get(PDFName.of('A')), undefined,
+  'the field action stays out of the export unless scripts are requested')
 
 // Revealed imported unsigned signature widgets become empty signature fields.
 const importedSignatureLayer = makeLayer({

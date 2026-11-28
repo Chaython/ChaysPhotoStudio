@@ -138,6 +138,10 @@ export async function renderPdfPages(bytes: Uint8Array, fileName: string): Promi
           canvas, left: 0, top: 0, visible: firstPage,
           metadata: { sourceFormat: 'pdf', pageNumber: index + 1, rasterScale: size.scale,
             visualReference: true,
+            // The source page may scale its user space units; the export needs
+            // the factor to keep source lengths (a widget border width) in
+            // the same proportion as the page.
+            sourceUserUnit: page.userUnit || 1,
             // Only the first page image starts visible. A PDF export still
             // writes every imported page, so the later pages keep a marker
             // that tells the export the image was hidden by the import and

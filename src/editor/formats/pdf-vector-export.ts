@@ -43,6 +43,7 @@ import {
   beginText,
   clip,
   closePath,
+  colorToComponents,
   degrees,
   drawRectangle,
   drawText,
@@ -74,6 +75,7 @@ import {
   type PDFRadioGroup,
   type PDFRef,
   type PDFTextField,
+  type PDFWidgetAnnotation,
 } from 'pdf-lib'
 import type { BlendMode, Layer, PsDocument, ShapeSpec, TextSpec } from '../types'
 import { applyPdfMetadata, MAX_PDF_PAGE_POINTS, type PdfMetadata } from './pdf-pages'
@@ -497,11 +499,12 @@ function pdfKeepsPageImage(layers: readonly Layer[]): boolean {
 
 /**
  * Merge the form entries recovered from the original PDF bytes into the
- * imported layers. PDF.js does not expose the rich-text value (`/RV`) or the
- * partial field name (`/TI`) of a field, so they are read from the retained
- * source document and matched by the fully qualified field name. A rich-text
- * value also fills an empty recovered text widget, so the field keeps its
- * content even though its formatting cannot be reproduced.
+ * imported layers. PDF.js does not expose the rich-text value (`/RV`), the
+ * partial field name (`/TI`), the quadding (`/Q`) of a choice field or the
+ * action (`/A`) of a field, so they are read from the retained source
+ * document and matched by the fully qualified field name. A rich-text value
+ * also fills an empty recovered text widget, so the field keeps its content
+ * even though its formatting cannot be reproduced.
  */
 function applySourceFieldInfo(
   layers: readonly Layer[],
@@ -518,6 +521,8 @@ function applySourceFieldInfo(
     const pdfSource: Record<string, unknown> = { ...source }
     if (info.richText) pdfSource.sourceRichText = info.richText
     if (info.partialName) pdfSource.sourcePartialName = info.partialName
+    if (info.quadding !== undefined) pdfSource.sourceQuadding = info.quadding
+    if (info.actionScripts?.length) pdfSource.sourceActionScripts = info.actionScripts
     const text = layer.kind === 'text' && layer.text &&
       !(layer.text.content ?? '').trim() && info.richText
       ? { ...layer.text, content: info.richText }
@@ -536,6 +541,12 @@ interface PdfPageGroup {
   height: number
   /** PDF points per document pixel. */
   pointsPerPixel: number
+  /**
+   * Exported PDF points per source PDF point. The source page may declare a
+   * `/UserUnit`, and the export scale multiplies the page, so a length kept in
+   * source points (a widget border width) has to be scaled by this factor.
+   */
+  unitFactor: number
   /** True when the page carries recovered structure besides its page image. */
   hasStructure: boolean
 }
@@ -577,6 +588,7 @@ function groupPdfPages(
       width: doc.width,
       height: doc.height,
       pointsPerPixel: fallbackPointsPerPixel,
+      unitFactor: 1,
       hasStructure: false,
     }]
   }
@@ -586,6 +598,7 @@ function groupPdfPages(
       const groupLayers = byPage.get(pageNumber)!
       const image = groupLayers.find(layer => layer.pdfSource?.visualReference === true)
       const rasterScale = Number(image?.pdfSource?.rasterScale)
+      const userUnit = Number(image?.pdfSource?.sourceUserUnit)
       return {
         pageNumber,
         layers: groupLayers,
@@ -596,6 +609,9 @@ function groupPdfPages(
         pointsPerPixel: Number.isFinite(rasterScale) && rasterScale > 0
           ? scale / rasterScale
           : fallbackPointsPerPixel,
+        // The exported page is the source page scaled by the export scale and
+        // by the source `/UserUnit`.
+        unitFactor: (Number.isFinite(userUnit) && userUnit > 0 ? userUnit : 1) * scale,
         // The page image is only replaced when the page really writes
         // recovered structure; a page whose recovered layers the user hid
         // keeps its image.
@@ -750,6 +766,53 @@ function textFieldBounds(layout: StructuredTextLayout): TextFieldBounds {
   }
 }
 
+/**
+ * Border and appearance characteristics of a recovered widget.
+ *
+ * The values come from the imported document: PDF.js reports the border style
+ * (`/BS`) and the widget appearance characteristics (`/MK`) of every widget, so
+ * a re-registered field keeps the border, background and rotation of the
+ * imported control.
+ */
+interface PdfWidgetAppearance {
+  /** Border width in source PDF points; 0 means the widget has no border. */
+  width: number
+  /** Border style: S solid, D dashed, B beveled, I inset, U underline. */
+  style?: string
+  /** Dash array of a dashed border. */
+  dashArray?: number[]
+  /** Border color from `/MK /BC`. */
+  borderColor?: ReturnType<typeof rgb>
+  /** Background color from `/MK /BG`. */
+  backgroundColor?: ReturnType<typeof rgb>
+  /** Widget rotation from `/MK /R`. */
+  rotation?: number
+}
+
+/** Read the recovered border and appearance characteristics of a widget. */
+function pdfWidgetAppearance(source: Record<string, unknown>): PdfWidgetAppearance | null {
+  const width = Number(source.sourceBorderWidth)
+  const style = typeof source.sourceBorderStyle === 'string' ? source.sourceBorderStyle : undefined
+  const rawDash = source.sourceBorderDash
+  const dashArray = Array.isArray(rawDash)
+    ? rawDash.filter((value): value is number =>
+      typeof value === 'number' && Number.isFinite(value) && value >= 0).slice(0, 16)
+    : undefined
+  const borderColor = pdfSourceRgb(source.sourceBorderColor)
+  const backgroundColor = pdfSourceRgb(source.sourceBackgroundColor)
+  const rotation = Number(source.sourceWidgetRotation)
+  if (!Number.isFinite(width) && !style && !dashArray?.length && !borderColor &&
+      !backgroundColor && !Number.isFinite(rotation)) return null
+  return {
+    width: Number.isFinite(width) ? Math.max(0, Math.min(8, width)) : 0,
+    style,
+    dashArray: dashArray?.length ? dashArray : undefined,
+    borderColor,
+    backgroundColor,
+    rotation: Number.isFinite(rotation) ? rotation : undefined,
+  }
+}
+
 interface PdfTextFieldSource {
   fieldName?: string
   bounds?: TextFieldBounds
@@ -770,6 +833,12 @@ interface PdfTextFieldSource {
   fileSelect: boolean
   /** Recovered JavaScript additional actions, re-emitted as `/AA`. */
   actions: PdfFieldAction[]
+  /** JavaScript of the field action (`/A`), re-emitted with the actions. */
+  actionScripts: string[]
+  /** Source quadding (`/Q`) of the field. */
+  quadding?: number
+  /** Recovered border and appearance characteristics of the widget. */
+  appearance: PdfWidgetAppearance | null
   /** True when this layer is a recovered widget rather than ordinary text. */
   recovered: boolean
 }
@@ -821,6 +890,27 @@ function pdfFieldActionsFromSource(source: Record<string, unknown>): PdfFieldAct
 }
 
 /**
+ * Read the JavaScript of the field action (`/A`) from the source metadata.
+ * PDF.js does not report the action of a field, so it is read back from the
+ * retained source document.
+ */
+function pdfFieldActionScriptsFromSource(source: Record<string, unknown>): string[] {
+  const raw = source.sourceActionScripts
+  if (!Array.isArray(raw)) return []
+  return raw
+    .filter((script): script is string =>
+      typeof script === 'string' && script.trim().length > 0)
+    .map(script => script.slice(0, MAX_FIELD_ACTION_SCRIPT_LENGTH))
+    .slice(0, MAX_FIELD_ACTION_SCRIPTS)
+}
+
+/** Read the quadding (`/Q`) of a field: 0 left, 1 center, 2 right. */
+function pdfFieldQuaddingFromSource(source: Record<string, unknown>): number | undefined {
+  const value = Number(source.sourceQuadding)
+  return value === 0 || value === 1 || value === 2 ? value : undefined
+}
+
+/**
  * Write recovered JavaScript additional actions into a field's `/AA` entry.
  * Each event holds one JavaScript action dictionary, or an array when the
  * source field chained several scripts for that event.
@@ -839,6 +929,63 @@ function writeFieldActions(
       scripts.length === 1 ? scripts[0] : pdf.context.obj(scripts))
   }
   dict.set(PDFName.of('AA'), additional)
+}
+
+/**
+ * Write the JavaScript of a field action (`/A`) back into the field
+ * dictionary. A source field may chain several scripts; they are written as a
+ * `/Next` chain so every script still runs.
+ */
+function writeFieldAction(
+  pdf: PDFDocument, dict: PDFDict, scripts: readonly string[],
+): void {
+  if (!scripts.length) return
+  const actions = scripts.map(script => pdf.context.obj({
+    S: PDFName.of('JavaScript'),
+    JS: PDFHexString.fromText(script),
+  }))
+  const first = actions[0]
+  let last = first
+  for (let index = 1; index < actions.length; index++) {
+    last.set(PDFName.of('Next'), actions[index])
+    last = actions[index]
+  }
+  dict.set(PDFName.of('A'), first)
+}
+
+/**
+ * Write the recovered border style (`/BS`) and appearance characteristics
+ * (`/MK`) of a widget, so a reader that regenerates the field appearance keeps
+ * the border and the colors of the imported control. The border width is kept
+ * in source points, so it is scaled to the units of the exported page.
+ */
+function writeWidgetAppearance(
+  pdf: PDFDocument, widget: PDFWidgetAnnotation, appearance: PdfWidgetAppearance,
+  unitFactor: number,
+): void {
+  const border: Record<string, number | string | number[] | undefined> = {
+    Type: 'Border',
+    W: Math.max(0, Math.min(8, appearance.width)) * unitFactor,
+  }
+  if (appearance.style) border.S = appearance.style
+  // Only a dashed border uses the dash array. PDF.js reports its own default
+  // array for every border, so it is written for the dashed style alone.
+  if (appearance.style === 'D' && appearance.dashArray?.length &&
+      appearance.dashArray[0] > 0) {
+    border.D = appearance.dashArray.map(value => value * unitFactor)
+  }
+  widget.dict.set(PDFName.of('BS'), pdf.context.obj(border))
+  const characteristics: Record<string, number | number[] | undefined> = {}
+  if (appearance.rotation) characteristics.R = appearance.rotation
+  if (appearance.borderColor) {
+    characteristics.BC = colorToComponents(appearance.borderColor)
+  }
+  if (appearance.backgroundColor) {
+    characteristics.BG = colorToComponents(appearance.backgroundColor)
+  }
+  if (Object.keys(characteristics).length) {
+    widget.dict.set(PDFName.of('MK'), pdf.context.obj(characteristics))
+  }
 }
 
 /**
@@ -864,7 +1011,7 @@ function pdfTextFieldSource(layer: Layer): PdfTextFieldSource {
     return {
       multiline: false, readOnly: false, required: false, exportable: true,
       comb: false, doNotScroll: false, doNotSpellCheck: false, fileSelect: false,
-      actions: [],
+      actions: [], actionScripts: [], appearance: null,
       recovered: false,
     }
   }
@@ -919,6 +1066,9 @@ function pdfTextFieldSource(layer: Layer): PdfTextFieldSource {
     doNotSpellCheck: (flags & PDF_FIELD_FLAG_DO_NOT_SPELL_CHECK) !== 0,
     fileSelect: (flags & PDF_FIELD_FLAG_FILE_SELECT) !== 0,
     actions: pdfFieldActionsFromSource(source),
+    actionScripts: pdfFieldActionScriptsFromSource(source),
+    quadding: pdfFieldQuaddingFromSource(source),
+    appearance: pdfWidgetAppearance(source),
     recovered: true,
   }
 }
@@ -947,6 +1097,12 @@ interface PdfChoiceSource {
   doNotSpellCheck: boolean
   /** Recovered JavaScript additional actions, re-emitted as `/AA`. */
   actions: PdfFieldAction[]
+  /** JavaScript of the field action (`/A`), re-emitted with the actions. */
+  actionScripts: string[]
+  /** Source quadding (`/Q`) of the field. */
+  quadding?: number
+  /** Recovered border and appearance characteristics of the widget. */
+  appearance: PdfWidgetAppearance | null
   displayText: string
   backgroundColor?: ReturnType<typeof rgb>
   borderColor?: ReturnType<typeof rgb>
@@ -1031,6 +1187,9 @@ function pdfChoiceFieldSource(layer: Layer): PdfChoiceSource | null {
     commitOnSelect: (flags & PDF_FIELD_FLAG_COMMIT_ON_SEL_CHANGE) !== 0,
     doNotSpellCheck: (flags & PDF_FIELD_FLAG_DO_NOT_SPELL_CHECK) !== 0,
     actions: pdfFieldActionsFromSource(source),
+    actionScripts: pdfFieldActionScriptsFromSource(source),
+    quadding: pdfFieldQuaddingFromSource(source),
+    appearance: pdfWidgetAppearance(source),
     backgroundColor: pdfSourceRgb(source.sourceBackgroundColor),
     borderColor: pdfSourceRgb(source.sourceBorderColor),
     borderWidth: typeof source.sourceBorderWidth === 'number' &&
@@ -1985,6 +2144,8 @@ interface PdfButtonSource {
   tooltip?: string
   /** Recovered JavaScript additional actions, re-emitted as `/AA`. */
   actions: PdfFieldAction[]
+  /** Recovered border and appearance characteristics of the widget. */
+  appearance: PdfWidgetAppearance | null
   bounds: TextFieldBounds
 }
 
@@ -2033,6 +2194,7 @@ function pdfButtonSource(layer: Layer): PdfButtonSource | null {
     exportable: (Number(source.sourceFieldFlags) & PDF_FIELD_FLAG_NO_EXPORT) === 0,
     tooltip,
     actions: pdfFieldActionsFromSource(source),
+    appearance: pdfWidgetAppearance(source),
     bounds: { x, top, width, height },
   }
 }
@@ -2171,6 +2333,7 @@ function addButtonWidget(
   groupRef: PDFRef,
   pageHeight: number,
   pointsPerPixel: number,
+  unitFactor: number,
 ): void {
   const source = pdfButtonSource(layer)
   const field = plan.field
@@ -2210,6 +2373,9 @@ function addButtonWidget(
   widget.dict.set(PDFName.of('OC'), groupRef)
   if (source.tooltip) {
     widget.dict.set(PDFName.of('TU'), PDFHexString.fromText(source.tooltip))
+  }
+  if (source.appearance) {
+    writeWidgetAppearance(page.doc, widget, source.appearance, unitFactor)
   }
   if (source.checked && !plan.addedCheckedLayer) plan.addedCheckedLayer = layer
 }
@@ -2326,6 +2492,38 @@ function textFieldAppearanceOperators(
 }
 
 /**
+ * Draw the background and border of a recovered widget inside its appearance
+ * stream, so a structure export keeps the frame of the imported control.
+ * PDF.js only draws a border when the widget declares a border color, so the
+ * border is skipped without one.
+ */
+function widgetBoxOperators(
+  width: number,
+  height: number,
+  appearance: PdfWidgetAppearance | null,
+  unitFactor: number,
+): PDFOperator[] {
+  if (!appearance) return []
+  const borderWidth = Math.max(0, Math.min(8, appearance.width)) * unitFactor
+  const borderColor = appearance.borderColor
+  const strokeWidth = borderWidth > 0 && borderColor ? borderWidth : 0
+  if (strokeWidth <= 0 && !appearance.backgroundColor) return []
+  const inset = strokeWidth / 2
+  return drawRectangle({
+    x: inset,
+    y: inset,
+    width: Math.max(0, width - strokeWidth),
+    height: Math.max(0, height - strokeWidth),
+    color: appearance.backgroundColor,
+    borderColor: strokeWidth > 0 ? borderColor : undefined,
+    borderWidth: strokeWidth > 0 ? strokeWidth : 0,
+    rotate: degrees(0),
+    xSkew: degrees(0),
+    ySkew: degrees(0),
+  })
+}
+
+/**
  * Replace one text layer with an AcroForm text field. The initial appearance
  * reuses the static writer's exact layout, while `/DA` and the form's `/DR`
  * resources let viewers regenerate edited values with the same embedded face.
@@ -2341,6 +2539,7 @@ function drawTextFormField(
   groupRef: PDFRef,
   registry: PdfFormFieldRegistry,
   formActions: boolean,
+  unitFactor: number,
 ): 'created' | 'widget' | false {
   const pdf = page.doc
   const form = pdf.getForm()
@@ -2368,9 +2567,12 @@ function drawTextFormField(
     field.setText(layout.content)
     if (layout.lines.length > 1 || source.multiline) field.enableMultiline()
     field.setAlignment(source.alignment ??
-      (layout.spec.align === 'center'
-        ? TextAlignment.Center
-        : layout.spec.align === 'right' ? TextAlignment.Right : TextAlignment.Left))
+      (source.quadding === 1 ? TextAlignment.Center
+        : source.quadding === 2 ? TextAlignment.Right
+          : source.quadding === 0 ? TextAlignment.Left
+            : layout.spec.align === 'center'
+              ? TextAlignment.Center
+              : layout.spec.align === 'right' ? TextAlignment.Right : TextAlignment.Left))
     if (source.readOnly) field.enableReadOnly()
     if (source.required) field.enableRequired()
     if (!source.exportable) field.disableExporting()
@@ -2383,6 +2585,9 @@ function drawTextFormField(
     }
     if (formActions && source.actions.length) {
       writeFieldActions(pdf, field.acroField.dict, source.actions)
+    }
+    if (formActions && source.actionScripts.length) {
+      writeFieldAction(pdf, field.acroField.dict, source.actionScripts)
     }
   } else if (!field.getText() && layout.content) {
     // A later widget may be the first one that carries the field's value.
@@ -2419,8 +2624,14 @@ function drawTextFormField(
     // `/TI` names one part of a field that is split across several pages.
     field.acroField.dict.set(PDFName.of('TI'), PDFHexString.fromText(source.partialName))
   }
+  if (source.appearance) {
+    writeWidgetAppearance(pdf, widget, source.appearance, unitFactor)
+  }
   const appearance = pdf.context.formXObject(
-    textFieldAppearanceOperators(layout, bounds, pageHeight, pointsPerPixel),
+    [
+      ...widgetBoxOperators(rectWidth, rectHeight, source.appearance, unitFactor),
+      ...textFieldAppearanceOperators(layout, bounds, pageHeight, pointsPerPixel),
+    ],
     {
       BBox: [0, 0, rectWidth, rectHeight],
       Matrix: [1, 0, 0, 1, 0, 0],
@@ -2505,6 +2716,7 @@ function drawChoiceFormField(
   groupRef: PDFRef,
   registry: PdfFormFieldRegistry,
   formActions: boolean,
+  unitFactor: number,
 ): 'created' | 'widget' | false {
   const pdf = page.doc
   const form = pdf.getForm()
@@ -2542,8 +2754,15 @@ function drawChoiceFormField(
       field.acroField.setFlagTo(PDF_FIELD_FLAG_DO_NOT_SPELL_CHECK, true)
     }
     if (source.combo && source.editable) (field as PDFDropdown).enableEditing()
+    if (source.quadding !== undefined) {
+      // pdf-lib cannot align a choice field, so the quadding is written raw.
+      field.acroField.dict.set(PDFName.of('Q'), pdf.context.obj(source.quadding))
+    }
     if (formActions && source.actions.length) {
       writeFieldActions(pdf, field.acroField.dict, source.actions)
+    }
+    if (formActions && source.actionScripts.length) {
+      writeFieldAction(pdf, field.acroField.dict, source.actionScripts)
     }
     // addToPage generates a throwaway appearance from the current options.
     // Start with an empty list before the hand-built appearance is installed.
@@ -2625,6 +2844,9 @@ function drawChoiceFormField(
     // `/TU` is inheritable, but some readers only read the widget dictionary.
     field.acroField.dict.set(PDFName.of('TU'), PDFHexString.fromText(source.tooltip))
     widget.dict.set(PDFName.of('TU'), PDFHexString.fromText(source.tooltip))
+  }
+  if (source.appearance) {
+    writeWidgetAppearance(pdf, widget, source.appearance, unitFactor)
   }
 
   const appearance = pdf.context.formXObject(
@@ -2744,6 +2966,7 @@ async function drawStructuredText(
   groupRef: PDFRef,
   registry: PdfFormFieldRegistry,
   formActions: boolean,
+  unitFactor: number,
 ): Promise<'text' | 'field' | 'fieldWidget' | 'choice' | 'choiceWidget' | false> {
   const layout = await layoutStructuredText(layer, provider, pointsPerPixel, asField)
   if (!layout) return false
@@ -2752,13 +2975,15 @@ async function drawStructuredText(
   const choice = asField ? pdfChoiceFieldSource(layer) : null
   if (choice) {
     const written = drawChoiceFormField(
-      page, layer, layout, choice, pageHeight, pointsPerPixel, groupRef, registry, formActions)
+      page, layer, layout, choice, pageHeight, pointsPerPixel, groupRef, registry,
+      formActions, unitFactor)
     if (written === 'created') return 'choice'
     if (written === 'widget') return 'choiceWidget'
   }
   if (!choice && asField) {
     const written = drawTextFormField(
-      page, layer, layout, pageHeight, pointsPerPixel, groupRef, registry, formActions)
+      page, layer, layout, pageHeight, pointsPerPixel, groupRef, registry, formActions,
+      unitFactor)
     if (written === 'created') return 'field'
     if (written === 'widget') return 'fieldWidget'
   }
@@ -3360,6 +3585,7 @@ async function writeStructuredPage(
   pageWidth: number,
   height: number,
   pointsPerPixel: number,
+  unitFactor: number,
   fonts: PdfFontProvider,
   formFieldRegistry: PdfFormFieldRegistry,
   markupComments: Set<string>,
@@ -3467,7 +3693,7 @@ async function writeStructuredPage(
         buttonPlan.field = createButtonField(pdf, buttonPlan, layer)
         buttonFields++
       }
-      addButtonWidget(page, buttonPlan, layer, group.ref, height, pointsPerPixel)
+      addButtonWidget(page, buttonPlan, layer, group.ref, height, pointsPerPixel, unitFactor)
       endLayerGroup(page)
       continue
     }
@@ -3536,7 +3762,7 @@ async function writeStructuredPage(
       const asField = !!options.textFields && canBecomeFormField(layer)
       const written = await drawStructuredText(
         page, layer, fonts, height, pointsPerPixel, opacity, drawBlend, asField,
-        group.ref, formFieldRegistry, !!options.formActions)
+        group.ref, formFieldRegistry, !!options.formActions, unitFactor)
       if (written) {
         endLayerGroup(page)
         textLayers++
@@ -3681,7 +3907,7 @@ export async function documentToVectorPdf(
     assertPageSize(pageWidth, pageHeight)
     const written = await writeStructuredPage(
       pdf, page.layers, pageWidth, pageHeight, page.group.pointsPerPixel,
-      fonts, formFieldRegistry, markupComments, counters, options)
+      page.group.unitFactor, fonts, formFieldRegistry, markupComments, counters, options)
     if (written.failed) {
       return flattenedPdf(doc, layers, referenceLayers,
         `the "${page.group.pageNumber}" page could not be written as PDF`,
