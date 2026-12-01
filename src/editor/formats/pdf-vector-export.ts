@@ -532,6 +532,7 @@ function applySourceFieldInfo(
     if (!info) return layer
     const pdfSource: Record<string, unknown> = { ...source }
     if (info.richText) pdfSource.sourceRichText = info.richText
+    if (info.richTextXml) pdfSource.sourceRichTextXml = info.richTextXml
     if (info.partialName) pdfSource.sourcePartialName = info.partialName
     if (info.quadding !== undefined) pdfSource.sourceQuadding = info.quadding
     if (info.actionScripts?.length) pdfSource.sourceActionScripts = info.actionScripts
@@ -854,6 +855,10 @@ interface PdfTextFieldSource {
   partialName?: string
   /** Source `/DV` default text, used by viewers when resetting the form. */
   defaultValue?: string
+  /** Source `/RV` rich-text value, written back with its formatting. */
+  richTextXml?: string
+  /** Plain text of the source `/RV` value, used to detect an edited value. */
+  richText?: string
   doNotScroll: boolean
   doNotSpellCheck: boolean
   fileSelect: boolean
@@ -1071,6 +1076,15 @@ function pdfTextFieldSource(layer: Layer): PdfTextFieldSource {
     source.sourceDefaultValue.length <= 2000
     ? source.sourceDefaultValue
     : undefined
+  const richTextXml = typeof source.sourceRichTextXml === 'string' &&
+    source.sourceRichTextXml.length > 0 &&
+    source.sourceRichTextXml.length <= 100000
+    ? source.sourceRichTextXml
+    : undefined
+  const richText = typeof source.sourceRichText === 'string' &&
+    source.sourceRichText.length <= 10000
+    ? source.sourceRichText
+    : undefined
   const flags = Number.isInteger(source.sourceFieldFlags)
     ? Number(source.sourceFieldFlags)
     : 0
@@ -1087,6 +1101,8 @@ function pdfTextFieldSource(layer: Layer): PdfTextFieldSource {
     tooltip,
     partialName,
     defaultValue,
+    richTextXml,
+    richText,
     doNotScroll: source.sourceDoNotScroll === true ||
       (flags & PDF_FIELD_FLAG_DO_NOT_SCROLL) !== 0,
     doNotSpellCheck: (flags & PDF_FIELD_FLAG_DO_NOT_SPELL_CHECK) !== 0,
@@ -2926,6 +2942,11 @@ function drawTextFormField(
     if (source.fileSelect) field.enableFileSelection()
     if (source.defaultValue !== undefined) {
       field.acroField.dict.set(PDFName.of('DV'), PDFHexString.fromText(source.defaultValue))
+    }
+    // The rich-text value keeps its formatting as long as the text of the
+    // field was not changed in the editor.
+    if (source.richTextXml && source.richText === layout.content) {
+      field.acroField.dict.set(PDFName.of('RV'), PDFHexString.fromText(source.richTextXml))
     }
     if (formActions && source.actions.length) {
       writeFieldActions(pdf, field.acroField.dict, source.actions)

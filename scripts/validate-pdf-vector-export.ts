@@ -669,6 +669,7 @@ assert.ok(Math.abs(importedRect.y - 36) < 0.01, 'source widget y is preserved')
 assert.ok(Math.abs(importedRect.width - 72) < 0.01, 'source widget width is preserved')
 assert.ok(Math.abs(importedRect.height - 14.4) < 0.01, 'source widget height is preserved')
 
+
 // Widgets recovered from one source field become widgets of one field so a
 // viewer edit updates every occurrence instead of creating detached fields.
 const groupedTextLayers = [30, 60].map((top, index) => makeLayer({
@@ -888,6 +889,35 @@ assert.equal(richField.getText(), 'Hello rich text',
   'the rich-text value of the source field fills the exported field')
 assert.equal(richField.acroField.dict.lookup(PDFName.of('TI'), PDFHexString)?.decodeText(),
   'Bio part 1', 'the partial field name is written back')
+assert.equal(richField.acroField.dict.lookup(PDFName.of('RV'), PDFHexString)?.decodeText(),
+  '<body><p>Hello <b>rich</b> text</p></body>',
+  'the rich-text value keeps its formatting')
+
+// A value that was edited in the editor drops the formatting of the source.
+const editedRichResult = await documentToVectorPdf(makeDoc([
+  makeLayer({
+    kind: 'text',
+    name: 'PDF P1 · Field: Bio',
+    text: makeText({ content: 'Edited text', x: 22, y: 72, fontSize: 14 }),
+    pdfSource: {
+      sourceFormat: 'pdf',
+      editableObject: 'formText',
+      sourceFieldName: 'Bio',
+      sourceWidgetRect: [20, 70, 100, 20],
+    },
+  }),
+], {
+  pdfSource: {
+    bytes: new Uint8Array(richBytes),
+    fileName: 'rich.pdf',
+    pageCount: 1,
+    importedPages: [0],
+  },
+}), { ...options(), textFields: true })
+const editedRichField = (await loadPdf(editedRichResult.blob)).getForm().getTextField('Bio')
+assert.equal(editedRichField.getText(), 'Edited text')
+assert.equal(editedRichField.acroField.dict.lookup(PDFName.of('RV')), undefined,
+  'an edited value drops the formatting of the source')
 
 // The border style and the appearance characteristics of a widget are recovered
 // from the imported document and written back into the exported field.

@@ -23,6 +23,11 @@ import { loadPdfDocument } from './pdf-pages'
 export interface PdfSourceFieldInfo {
   /** Plain text of the rich-text value (`/RV`). */
   richText?: string
+  /**
+   * The rich-text value (`/RV`) with its formatting. It is written back to
+   * the exported field, so a rich text keeps its bold, italic and color runs.
+   */
+  richTextXml?: string
   /** Partial field name (`/TI`) of a field split across pages. */
   partialName?: string
   /** Quadding (`/Q`): 0 left, 1 center, 2 right. */
@@ -30,6 +35,9 @@ export interface PdfSourceFieldInfo {
   /** JavaScript of the field action (`/A`). */
   actionScripts?: string[]
 }
+
+/** The longest rich-text value that is kept for the export. */
+const MAX_RICH_TEXT_XML = 100_000
 
 function decodePdfText(value: unknown): string | null {
   if (value instanceof PDFString || value instanceof PDFHexString || value instanceof PDFName) {
@@ -185,6 +193,7 @@ export async function pdfSourceFieldInfo(
       if (richText) {
         const plain = pdfRichTextPlainText(richText)
         if (plain) info.richText = plain.slice(0, 10000)
+        if (richText.length <= MAX_RICH_TEXT_XML) info.richTextXml = richText
       }
       const partialName = inheritedPartialName(dict)
       if (partialName) info.partialName = partialName.slice(0, 2000)
@@ -192,7 +201,7 @@ export async function pdfSourceFieldInfo(
       if (quadding === 0 || quadding === 1 || quadding === 2) info.quadding = quadding
       const actionScripts = fieldActionScripts(dict)
       if (actionScripts.length) info.actionScripts = actionScripts
-      if (info.richText || info.partialName || info.quadding !== undefined ||
+      if (info.richText || info.richTextXml || info.partialName || info.quadding !== undefined ||
           info.actionScripts) fields.set(name, info)
     }
   } catch {
