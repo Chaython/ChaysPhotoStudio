@@ -2028,6 +2028,49 @@ assert.equal(secondLabel?.lookup(PDFName.of('S'), PDFName).decodeText(), 'D',
 assert.equal(secondLabel?.lookup(PDFName.of('P'), PDFString).decodeText(), 'A-',
   'the label keeps its prefix')
 
+// The named destinations of an imported PDF are written back by their name.
+const namedResult = await documentToVectorPdf(makeDoc([
+  makeLayer({
+    kind: 'shape', name: 'Page 1 shape', shape: makeShape(),
+    pdfSource: { sourceFormat: 'pdf', pageNumber: 1 },
+  }),
+], {
+  pdfSource: {
+    bytes: new Uint8Array(viewerBytes),
+    fileName: 'viewer.pdf',
+    pageCount: 3,
+    importedPages: [0],
+    namedDestinations: [
+      {
+        name: 'chapter',
+        dest: {
+          type: 'XYZ', args: [10, 20, null], scale: 2, originX: 0, originY: 0,
+          targetPage: 1,
+        },
+      },
+      {
+        name: 'missing',
+        dest: {
+          type: 'Fit', args: [], scale: 2, originX: 0, originY: 0, targetPage: 3,
+        },
+      },
+    ],
+  },
+}), options())
+const namedDoc = await loadPdf(namedResult.blob)
+const namedTree = namedDoc.catalog.lookupMaybe(PDFName.of('Names'), PDFDict)
+  ?.lookupMaybe(PDFName.of('Dests'), PDFDict)
+const namedList = namedTree?.lookupMaybe(PDFName.of('Names'), PDFArray)
+assert.equal(namedList?.size(), 2, 'a destination without a page in the export is dropped')
+assert.equal(namedList?.get(0).toString(), '(chapter)',
+  'the named destination keeps its name')
+const namedDest = namedList?.get(1)
+assert.ok(namedDest instanceof PDFArray, 'the named destination points at a destination')
+assert.equal(namedDest.get(0).toString(), namedDoc.getPage(0).ref.toString(),
+  'the named destination points at the exported page')
+assert.ok(Math.abs(Number(namedDest.get(2).toString()) - 14.4) < 0.01,
+  'the named destination is scaled into the exported page')
+
 // Recovered notes are written back as Text annotations with a generated icon.
 const importedNoteLayer = makeLayer({
   kind: 'shape',

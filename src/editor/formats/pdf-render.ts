@@ -9,7 +9,7 @@ import {
   pdfEditableFreeTextAnnotations, pdfEditableDrawingAnnotations,
   pdfEditablePushButtonWidgets, pdfEditableSignatureWidgets,
   pdfEditableStampAnnotations, pdfEditableImages, pdfEditableOutline,
-  pdfEditableFileAttachmentAnnotations,
+  pdfEditableFileAttachmentAnnotations, pdfEditableNamedDestinations,
   pdfUnsupportedAnnotationTypes, pdfUnsupportedAnnotationWarning,
   type PdfLinkPage,
 } from './pdf-native'
@@ -141,6 +141,10 @@ export async function renderPdfPages(bytes: Uint8Array, fileName: string): Promi
     // The bookmarks are recovered once every imported page is known, because a
     // bookmark may point at any of them.
     const recoveredOutline = pdfEditableOutline(outline, { pages: linkPages, namedDestinations })
+    // The named destinations are recovered as well, so other documents and
+    // tools can still reach the places of the document by their name.
+    const recoveredDestinations = pdfEditableNamedDestinations(
+      namedDestinations, { pages: linkPages })
     for (const index of indices) {
       const page = await pdf.getPage(index + 1)
       try {
@@ -385,6 +389,9 @@ export async function renderPdfPages(bytes: Uint8Array, fileName: string): Promi
         pageCount: pdf.numPages,
         importedPages: indices,
         ...(recoveredOutline.length ? { outline: recoveredOutline } : {}),
+        ...(recoveredDestinations.length
+          ? { namedDestinations: recoveredDestinations }
+          : {}),
       },
       warnings: [
         `Recovered ${recoveredText} editable text runs/fields/links/annotations, ${recoveredVectors} editable vector paths and ${recoveredImages} embedded images. Hidden native layers can be revealed in Layers; hide the PDF visual reference to replace its contents, or export with "Rebuild imported pages from recovered structure" to write the recovered structure instead of the page image.`,

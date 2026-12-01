@@ -70,6 +70,7 @@ import {
   rotateAndSkewTextRadiansAndTranslate,
   type PDFCheckBox,
   type PDFDropdown,
+  type PDFObject,
   type PDFFont,
   type PDFOptionList,
   type PDFPage,
@@ -79,7 +80,8 @@ import {
   type PDFWidgetAnnotation,
 } from 'pdf-lib'
 import type {
-  BlendMode, Layer, PdfSourceOutline, PsDocument, ShapeSpec, TextSpec,
+  BlendMode, Layer, PdfSourceNamedDestination, PdfSourceOutline, PsDocument,
+  ShapeSpec, TextSpec,
 } from '../types'
 import { applyPdfMetadata, MAX_PDF_PAGE_POINTS, type PdfMetadata } from './pdf-pages'
 import { safePdfLinkUrl, pdfStandardStampName } from './pdf-native'
@@ -1622,6 +1624,42 @@ function writePdfOutlineItems(
   }
   const count = written.reduce((sum, entry) => sum + 1 + entry.count, 0)
   return { first: written[0].ref, last: written[written.length - 1].ref, count }
+}
+
+/**
+ * Write the named destinations of an imported PDF into the exported document.
+ *
+ * A named destination is a label for a place in the document. Other documents
+ * and tools reach it by its name, so the name and its target are written into
+ * the name tree of the catalog.
+ */
+export function writePdfNamedDestinations(
+  pdf: PDFDocument,
+  destinations: readonly PdfSourceNamedDestination[] | undefined,
+  targets: ReadonlyMap<number, PdfOutlineTarget>,
+): number {
+  if (!destinations?.length) return 0
+  const entries: PDFObject[] = []
+  for (const entry of destinations) {
+    const target = targets.get(entry.dest.targetPage)
+    if (!target) continue
+    entries.push(PDFString.of(entry.name), pdf.context.obj([
+      target.page.ref,
+      PDFName.of(entry.dest.type),
+      ...scaledInternalLinkArgs(entry.dest, target.pointsPerPixel),
+    ]))
+  }
+  if (!entries.length) return 0
+  const names = pdf.catalog.lookupMaybe(PDFName.of('Names'), PDFDict)
+  const tree = pdf.context.obj({ Names: pdf.context.obj(entries) })
+  if (names) {
+    names.set(PDFName.of('Dests'), pdf.context.register(tree))
+  } else {
+    pdf.catalog.set(PDFName.of('Names'), pdf.context.obj({
+      Dests: pdf.context.register(tree),
+    }))
+  }
+  return entries.length / 2
 }
 
 /**
@@ -4006,6 +4044,7 @@ async function flattenedPdf(
     resolvePendingLinks(pdf, pendingLinks, linkTargets)
     // The bookmarks of an imported PDF survive the flattened fallback as well.
     const outlineCount = writePdfOutline(pdf, outline, linkTargets)
+    writePdfNamedDestinations(pdf, doc.pdfSource?.namedDestinations, linkTargets)
     const attachmentCount = sourceIndex?.embeddedFiles(pdf) ?? 0
     sourceIndex?.viewerSettings(
       pdf,
@@ -4438,6 +4477,8 @@ export async function documentToVectorPdf(
   // The bookmarks of an imported PDF are written back with their destinations
   // pointing at the pages of this export.
   const outlineCount = writePdfOutline(pdf, doc.pdfSource?.outline, pageTargets)
+  // The named destinations of an imported PDF are written back as well.
+  writePdfNamedDestinations(pdf, doc.pdfSource?.namedDestinations, pageTargets)
   // The embedded files of an imported PDF are copied into the export, so the
   // attachments of the document survive.
   const attachmentCount = sourceAnnotations?.embeddedFiles(pdf) ?? 0

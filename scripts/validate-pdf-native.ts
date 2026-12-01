@@ -6,7 +6,7 @@ import {
   pdfEditableDrawingAnnotations, pdfEditablePushButtonWidgets,
   pdfEditableSignatureWidgets, pdfEditableStampAnnotations,
   pdfEditableImages, pdfEditableOutline, pdfFieldActions, safePdfLinkUrl,
-  pdfEditableFileAttachmentAnnotations,
+  pdfEditableFileAttachmentAnnotations, pdfEditableNamedDestinations,
   pdfUnsupportedAnnotationTypes, pdfUnsupportedAnnotationWarning, type PdfOps,
 } from '../src/editor/formats/pdf-native'
 import { pdfImagePixels, pdfImagePixelSize } from '../src/editor/formats/pdf-image-data'
@@ -893,3 +893,24 @@ check(attachmentLayers[0].metadata?.sourceFileName === 'notes.txt',
   'the paperclip keeps the name of its file')
 check(attachmentLayers[0].metadata?.sourceFileDescription === 'Some notes',
   'the paperclip keeps the description of its file')
+
+// Named destinations keep their name and their target.
+const namedDestinations = pdfEditableNamedDestinations(new Map([
+  ['chapter', [{ num: 3, gen: 0 }, { name: 'XYZ' }, 100, 200, null] as const],
+  ['appendix', [{ num: 4, gen: 0 }, { name: 'Fit' }] as const],
+  ['outside', [{ num: 9, gen: 0 }, { name: 'Fit' }] as const],
+]), {
+  pages: [
+    { refKey: '3:0', pageNumber: 1, scale: 2, originX: 0, originY: 0, rotation: 0 },
+    { refKey: '4:0', pageNumber: 2, scale: 2, originX: 0, originY: 0, rotation: 0 },
+  ],
+})
+check(namedDestinations.length === 2, 'a destination outside the import is dropped')
+check(namedDestinations[0].name === 'appendix' || namedDestinations[0].name === 'chapter',
+  'a named destination keeps its name')
+check(namedDestinations.some(entry => entry.name === 'chapter' &&
+  entry.dest.type === 'XYZ' && entry.dest.targetPage === 1 &&
+  entry.dest.args[0] === 100),
+  'a named destination keeps its target')
+check(pdfEditableNamedDestinations(null, { pages: [] }).length === 0,
+  'a document without named destinations recovers none')

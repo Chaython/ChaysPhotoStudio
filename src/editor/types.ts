@@ -681,6 +681,14 @@ export interface PdfSourceOutline {
   items: PdfSourceOutline[]
 }
 
+/** A named destination of an imported PDF. */
+export interface PdfSourceNamedDestination {
+  /** The name other documents and tools use to reach the destination. */
+  name: string
+  /** The destination the name points at. */
+  dest: PdfSourceOutlineDest
+}
+
 /** Original PDF container retained in memory for lossless page operations.
  *  Deliberately excluded from project serialization: the raster layers remain
  *  the editable source of truth, while this preserves untouched pages. */
@@ -692,6 +700,8 @@ export interface PdfSourceFile {
   importedPages: number[]
   /** Bookmarks of the imported PDF, written back by a structured export. */
   outline?: PdfSourceOutline[]
+  /** Named destinations of the imported PDF, written back by a structured export. */
+  namedDestinations?: PdfSourceNamedDestination[]
 }
 
 export interface ImageMetadata {

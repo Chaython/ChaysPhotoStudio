@@ -4,7 +4,9 @@
 // glyph substitutions, patterns, clipping, forms, and anything not representable
 // by the editor's native TextSpec / ShapeSpec structures.
 import type { ParsedDocumentLayer } from './document-parser-types'
-import type { PathAnchor, PdfSourceOutline, PdfSourceOutlineDest } from '../types'
+import type {
+  PathAnchor, PdfSourceNamedDestination, PdfSourceOutline, PdfSourceOutlineDest,
+} from '../types'
 
 /**
  * Annotation types the editor keeps inside the imported page image because
@@ -1296,6 +1298,29 @@ export function pdfEditableOutline(
     return entries
   }
   return walk(outline, 0)
+}
+
+/**
+ * Recover the named destinations of an imported PDF.
+ *
+ * A named destination is a label for a place in the document. Other documents
+ * and tools reach it by its name, so the name and its target are kept. Only a
+ * destination that points at an imported page can be written back.
+ */
+export function pdfEditableNamedDestinations(
+  destinations: ReadonlyMap<string, readonly unknown[]> | null | undefined,
+  options: PdfLinkRecoveryOptions,
+): PdfSourceNamedDestination[] {
+  if (!destinations?.size) return []
+  const result: PdfSourceNamedDestination[] = []
+  const names = [...destinations.keys()].sort((a, b) => a.localeCompare(b))
+  for (const name of names.slice(0, 512)) {
+    if (!name || name.length > 512 || /[\u0000-\u001f\u007f]/.test(name)) continue
+    const dest = pdfOutlineDest(destinations.get(name), options)
+    if (!dest) continue
+    result.push({ name, dest })
+  }
+  return result
 }
 
 /** Annotation colors are byte components; turn them into a CSS hex color. */
