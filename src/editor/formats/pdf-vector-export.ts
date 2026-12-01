@@ -875,6 +875,23 @@ function pdfInvisibleTextLayers(
 }
 
 /**
+ * True when the source painted the text of the layer invisibly.
+ *
+ * A scanned page carries its words in a text layer that is never painted, so
+ * the words stay searchable without showing over the picture. The import hides
+ * such a text behind the page image, and the export writes it as invisible
+ * text again. A text the user showed is written as it is, so an edit of it
+ * stays visible.
+ */
+function pdfInvisibleSourceText(layer: Layer): boolean {
+  const source = layer.pdfSource
+  if (!source || source.sourceFormat !== 'pdf') return false
+  if (source.editableObject !== 'text') return false
+  if (source.sourceInvisibleText !== true) return false
+  return source.defaultHidden === true
+}
+
+/**
  * Write one text layer without painting it. The text rendering mode is set
  * inside the text object so readers that reset the text state still keep the
  * glyphs invisible while exposing them for selection and copy.
@@ -3557,6 +3574,13 @@ async function drawStructuredText(
 ): Promise<'text' | 'field' | 'fieldWidget' | 'choice' | 'choiceWidget' | false> {
   const layout = await layoutStructuredText(layer, provider, pointsPerPixel, asField)
   if (!layout) return false
+  // A scanned page carries its words in a text layer that the source never
+  // painted. The words stay searchable, but they must not appear over the
+  // scan, so they are written as invisible text again.
+  if (pdfInvisibleSourceText(layer)) {
+    drawInvisibleText(page, layout, pageHeight, pointsPerPixel)
+    return 'text'
+  }
   const fillOpacity = clamp01(layout.fill.alpha * opacity)
   if (fillOpacity <= 0) return 'text'
   const choice = asField ? pdfChoiceFieldSource(layer) : null

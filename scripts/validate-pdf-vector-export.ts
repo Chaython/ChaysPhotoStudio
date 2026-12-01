@@ -3,8 +3,9 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFNumber, PDFRawStream,
-  PDFRef, PDFStream, PDFString, StandardFonts, TextAlignment, decodePDFRawStream,
-  degrees, rgb, type PDFPage,
+  PDFRef, PDFStream, PDFString, StandardFonts, TextAlignment, TextRenderingMode,
+  beginText, decodePDFRawStream, degrees, endText, rgb, rotateAndSkewTextRadiansAndTranslate,
+  setFontAndSize, setTextRenderingMode, showText, type PDFPage,
 } from 'pdf-lib'
 import {
   documentToVectorPdf, isStructuredTextLayer, pdfBlendModeFor, shapePathData,
@@ -12,7 +13,7 @@ import {
 } from '../src/editor/formats/pdf-export'
 import {
   pdfEditableChoiceWidgets, pdfEditableLinkAnnotations, pdfEditableMarkupAnnotations,
-  pdfEditableTextWidgets,
+  pdfEditableText, pdfEditableTextWidgets, pdfInvisibleTextIndexes,
 } from '../src/editor/formats/pdf-native'
 import type { BlendIfSettings, Layer, PsDocument, ShapeSpec, TextSpec } from '../src/editor/types'
 
@@ -197,6 +198,38 @@ async function pdfjsLayerNames(blob: Blob): Promise<string[]> {
   try {
     const config = await pdf.getOptionalContentConfig()
     return [...config].map(([, group]) => group.name).sort()
+  } finally {
+    await task.destroy()
+  }
+}
+
+/** The text layers the import recovers from a page of a PDF. */
+async function pdfjsRecoveredTextLayers(bytes: Uint8Array): Promise<Layer[]> {
+  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs')
+  const task = pdfjs.getDocument({
+    // PDF.js hands the buffer to its worker, so the caller keeps its own copy.
+    data: new Uint8Array(bytes),
+    useWorkerFetch: false,
+    isEvalSupported: false,
+    disableFontFace: true,
+  } as never)
+  const pdf = await task.promise
+  try {
+    const page = await pdf.getPage(1)
+    const viewport = page.getViewport({ scale: 1 })
+    const { items, styles } = await page.getTextContent({ disableNormalization: false })
+    const list = await page.getOperatorList()
+    const invisible = pdfInvisibleTextIndexes(list, pdfjs.OPS, items)
+    const recovered = pdfEditableText({ items, styles }, viewport.transform as
+      [number, number, number, number, number, number],
+      viewport.width, viewport.height, 1, invisible)
+    return recovered.map(parsed => makeLayer({
+      kind: 'text',
+      name: parsed.name,
+      visible: false,
+      text: makeText(parsed.text as Partial<TextSpec>),
+      pdfSource: { ...(parsed.metadata ?? {}), defaultHidden: true },
+    }))
   } finally {
     await task.destroy()
   }
@@ -1166,8 +1199,8 @@ const formResourceExport = formResourceDoc.getForm().getTextField('Name')
 const [formResourceExportWidget] = formResourceExport.acroField.getWidgets()
 const formResourceExportAppearance = formResourceExportWidget.dict
   .lookup(PDFName.of('AP'), PDFDict)?.lookup(PDFName.of('N'))
-const formResourceExportStream = typeof formResourceExportAppearance === 'PDFRef'
-  ? formResourceDoc.context.lookup(formResourceExportAppearance as PDFRef)
+const formResourceExportStream = formResourceExportAppearance instanceof PDFRef
+  ? formResourceDoc.context.lookup(formResourceExportAppearance)
   : formResourceExportAppearance
 assert.ok(formResourceExportStream instanceof PDFStream,
   'the appearance of the imported widget is kept')
@@ -4389,6 +4422,62 @@ assert.equal(formXObjects(signedMarkDoc.getPage(0)).length, 2,
   'the page keeps the original content and the mark of the signature')
 assert.match(contentStream(signedMarkDoc.getPage(0)), /SourceAnnotation/,
   'the mark of the signature is drawn on the page')
+
+// ---------- text the source never painted stays invisible ----------
+// A scanned page carries its words in a text layer that is not painted. The
+// import marks that text, and the export writes it as invisible text again,
+// so the words stay searchable without showing over the picture.
+const invisibleSource = await PDFDocument.create()
+const invisiblePage = invisibleSource.addPage([240, 120])
+const invisibleFont = await invisibleSource.embedFont(StandardFonts.Helvetica)
+invisiblePage.drawText('Visible heading', { x: 20, y: 90, size: 12, font: invisibleFont })
+invisiblePage.node.setFontDictionary(PDFName.of('F1'), invisibleFont.ref)
+invisiblePage.pushOperators(
+  beginText(),
+  setTextRenderingMode(TextRenderingMode.Invisible),
+  setFontAndSize('F1', 12),
+  rotateAndSkewTextRadiansAndTranslate(0, 0, 0, 20, 50),
+  showText(invisibleFont.encodeText('Scanned words')),
+  endText(),
+)
+const invisibleBytes = await invisibleSource.save()
+const invisibleLayers = await pdfjsRecoveredTextLayers(invisibleBytes)
+assert.equal(invisibleLayers.length, 2, 'the text of the page is recovered')
+const invisibleScanned = invisibleLayers.find(layer => layer.text?.content === 'Scanned words')
+assert.ok(invisibleScanned, 'the words of the scan are recovered')
+assert.equal(invisibleScanned.pdfSource?.sourceInvisibleText, true,
+  'the text the source never painted is marked as invisible')
+assert.equal(invisibleLayers.find(layer => layer.text?.content === 'Visible heading')
+  ?.pdfSource?.sourceInvisibleText, undefined,
+  'the painted text is not marked as invisible')
+const invisibleResult = await documentToVectorPdf(makeDoc([
+  makeLayer({
+    kind: 'raster',
+    name: 'PDF Page 1 · Visual reference',
+    visible: true,
+    canvas: fakeCanvas(240, 120),
+    pdfSource: {
+      sourceFormat: 'pdf', pageNumber: 1, visualReference: true, rasterScale: 1,
+      sourceUserUnit: 1,
+    },
+  }),
+  ...invisibleLayers,
+], {
+  width: 240,
+  height: 120,
+  pdfSource: {
+    bytes: new Uint8Array(invisibleBytes),
+    fileName: 'scanned.pdf',
+    pageCount: 1,
+    importedPages: [0],
+  },
+}), { ...options(), preferPdfStructure: true })
+assert.equal(invisibleResult.flattened, false, 'the scanned page is written as PDF')
+const invisibleStream = contentStream((await loadPdf(invisibleResult.blob)).getPage(0))
+assert.equal((invisibleStream.match(/3 Tr/g) ?? []).length, 1,
+  'only the words of the scan are written as invisible text')
+assert.match(await extractedText(invisibleResult.blob), /Scanned words/,
+  'the words of the scan stay searchable')
 
 // ---------- an annotation the editor cannot edit is carried over ----------
 // A multimedia annotation has no editable form in the editor, but the

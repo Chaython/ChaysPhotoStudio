@@ -59,6 +59,8 @@ export interface PdfOps {
   paintImageXObjectRepeat?: number; paintInlineImageXObjectGroup?: number
   paintFormXObjectBegin?: number; paintFormXObjectEnd?: number
   beginAnnotation?: number; endAnnotation?: number
+  /** Text operators are optional so existing harnesses keep working. */
+  setTextRenderingMode?: number; showText?: number
 }
 export interface PdfOperatorList {
   fnArray: ArrayLike<number>
@@ -222,8 +224,103 @@ function fontFamily(name: unknown): string {
   return cleaned.slice(0, 90) || 'Arial'
 }
 
+/**
+ * The text runs of a page with the way they were painted.
+ *
+ * A scanned page often carries a text layer that is never painted: the text
+ * rendering mode 3 keeps the words searchable without showing them. The
+ * operator list of the page says which runs were painted that way, so the
+ * import can keep such a run invisible instead of printing it over the scan.
+ */
+interface PdfTextRun {
+  text: string
+  invisible: boolean
+}
+
+function pdfTextRuns(list: PdfOperatorList, ops: PdfOps): PdfTextRun[] {
+  const runs: PdfTextRun[] = []
+  const showText = ops.showText
+  if (showText === undefined) return runs
+  const length = Math.min(list.fnArray.length, list.argsArray.length, MAX_OPS)
+  let mode = 0
+  for (let index = 0; index < length; index++) {
+    const fn = list.fnArray[index]
+    if (fn === ops.setTextRenderingMode) {
+      const value = Number(list.argsArray[index]?.[0])
+      mode = Number.isFinite(value) ? value : 0
+      continue
+    }
+    if (fn !== showText) continue
+    const glyphs = list.argsArray[index]?.[0]
+    if (!Array.isArray(glyphs)) continue
+    let text = ''
+    for (const glyph of glyphs) {
+      const unicode = (glyph as { unicode?: unknown } | null | undefined)?.unicode
+      if (typeof unicode === 'string') text += unicode
+      else if (typeof unicode === 'number') text += String.fromCharCode(unicode)
+    }
+    runs.push({ text, invisible: mode === 3 })
+  }
+  return runs
+}
+
+/** The words of a text run, without the spaces a layout may add. */
+function pdfTextKey(text: string): string {
+  return text.replace(/\s+/g, '')
+}
+
+/**
+ * The text of a page that the source did not paint.
+ *
+ * The text of a page and the text runs of its operator list describe the same
+ * words in the same order, so the runs are matched to the text items to learn
+ * which items were painted invisibly. A text item that cannot be matched keeps
+ * its painted look, because a wrong guess would hide words the reader expects
+ * to see.
+ */
+export function pdfInvisibleTextIndexes(
+  list: PdfOperatorList, ops: PdfOps, items: readonly PdfTextItem[],
+): Set<number> {
+  const invisible = new Set<number>()
+  const runs = pdfTextRuns(list, ops)
+  if (!runs.length || !items.length) return invisible
+  let runIndex = 0
+  for (let itemIndex = 0; itemIndex < items.length; itemIndex++) {
+    const item = items[itemIndex]
+    const text = pdfTextKey(typeof item?.str === 'string' ? item.str : '')
+    // A text item without words carries no run of its own.
+    if (!text) continue
+    let matched = 0
+    let key = ''
+    while (runIndex < runs.length) {
+      const run = runs[runIndex]
+      key += pdfTextKey(run.text)
+      matched++
+      runIndex++
+      if (key === text) break
+      if (!text.startsWith(key)) {
+        // The run belongs to another item, so this one stays as it was.
+        runIndex -= matched
+        matched = 0
+        break
+      }
+    }
+    if (!matched) continue
+    let hidden = true
+    for (let offset = 1; offset <= matched; offset++) {
+      if (!runs[runIndex - offset].invisible) {
+        hidden = false
+        break
+      }
+    }
+    if (hidden) invisible.add(itemIndex)
+  }
+  return invisible
+}
+
 export function pdfEditableText(
   content: PdfTextContent, viewport: PdfMatrix, width: number, height: number, pageNumber: number,
+  invisible?: ReadonlySet<number>,
 ): ParsedDocumentLayer[] {
   const layers: ParsedDocumentLayer[] = []
   const items = Array.isArray(content.items) ? content.items : []
@@ -254,7 +351,8 @@ export function pdfEditableText(
       metadata: { sourceFormat: 'pdf', pageNumber, editableObject: 'text', 
         originalFontName: item.fontName ?? '', sourceTextIndex: itemIndex,
         sourceObjectKey: `pdf:p${pageNumber}:text:${itemIndex}`,
-        sourceTextTransform: [...item.transform!], sourceText: item.str, approximateAppearance: true },
+        sourceTextTransform: [...item.transform!], sourceText: item.str, approximateAppearance: true,
+        ...(invisible?.has(itemIndex) ? { sourceInvisibleText: true } : {}) },
     })
   }
   return layers

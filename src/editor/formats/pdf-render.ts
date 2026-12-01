@@ -10,6 +10,7 @@ import {
   pdfEditablePushButtonWidgets, pdfEditableSignatureWidgets,
   pdfEditableStampAnnotations, pdfEditableImages, pdfEditableOutline,
   pdfEditableFileAttachmentAnnotations, pdfEditableNamedDestinations,
+  pdfInvisibleTextIndexes,
   pdfUnsupportedAnnotationTypes, pdfUnsupportedAnnotationWarning,
   type PdfLinkPage,
 } from './pdf-native'
@@ -191,10 +192,23 @@ export async function renderPdfPages(bytes: Uint8Array, fileName: string): Promi
         // layers are hidden initially so fonts, masks, images, transparency and
         // unsupported effects never unexpectedly change the imported image.
         // Reveal desired edit layers and hide the reference to replace content.
+        // The operator list is read first: it says which text runs the source
+        // painted invisibly, the way a scanned page carries its words.
+        let operatorList: Awaited<ReturnType<typeof page.getOperatorList>> | null = null
+        if (recoveredText + recoveredVectors + recoveredImages < 512) try {
+          operatorList = await page.getOperatorList()
+        } catch {
+          // Do not fail an otherwise correctly rendered PDF due to missing
+          // operator list support or an unrepresentable PDF object.
+        }
         if (recoveredText + recoveredVectors + recoveredImages < 512) try {
           const { items, styles } = await page.getTextContent({ disableNormalization: false })
+          const invisible = operatorList
+            ? pdfInvisibleTextIndexes(operatorList, pdfjs.OPS, items)
+            : null
           const recovered = pdfEditableText({ items, styles }, viewport.transform as
-            [number, number, number, number, number, number], canvas.width, canvas.height, index + 1)
+            [number, number, number, number, number, number], canvas.width, canvas.height,
+            index + 1, invisible ?? undefined)
           const budget = Math.max(0, 512 - (recoveredText + recoveredVectors + recoveredImages))
           const included = markRecoveredStructure(recovered).slice(0, budget)
           recoveredText += included.length
@@ -255,13 +269,6 @@ export async function renderPdfPages(bytes: Uint8Array, fileName: string): Promi
           }
         } catch {
           // Annotation diagnostics are optional; the page image is unaffected.
-        }
-        let operatorList: Awaited<ReturnType<typeof page.getOperatorList>> | null = null
-        if (recoveredText + recoveredVectors + recoveredImages < 512) try {
-          operatorList = await page.getOperatorList()
-        } catch {
-          // Do not fail an otherwise correctly rendered PDF due to missing
-          // operator list support or an unrepresentable PDF object.
         }
         const contentStart = layers.length
         if (operatorList && recoveredText + recoveredVectors + recoveredImages < 512) try {
