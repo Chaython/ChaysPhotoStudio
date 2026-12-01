@@ -1,7 +1,7 @@
 import type { ParsedDocument, ParsedDocumentLayer } from './document-parser-types'
 import { createCanvas, ctx2d } from '../utils/canvas'
 import { choosePdfPages } from './pdf-page-picker'
-import { MAX_PDF_BYTES, MAX_PDF_TOTAL_PIXELS, pdfRenderSize, selectedPdfPages, checkPdfPixelBudget, type PdfRenderSize } from './pdf-import-plan'
+import { MAX_PDF_BYTES, MAX_PDF_TOTAL_PIXELS, pdfRenderSize, selectedPdfPages, checkPdfPixelBudget, pdfIsEncrypted, type PdfRenderSize } from './pdf-import-plan'
 import {
   pdfEditableText, pdfEditableVectors, pdfEditableTextWidgets,
   pdfEditableButtonWidgets, pdfEditableChoiceWidgets, pdfEditableLinkAnnotations,
@@ -115,6 +115,10 @@ export async function renderPdfPages(bytes: Uint8Array, fileName: string): Promi
     let recoveredText = 0, recoveredVectors = 0, recoveredImages = 0
     let recoveredImagePixels = 0
     let truncatedObjects = false
+    // An encrypted document cannot be read back: the content of its pages is
+    // locked, so the export keeps the page images instead of the original
+    // content.
+    const encrypted = pdfIsEncrypted(bytes)
     const unsupportedAnnotations = new Map<string, number>()
     // The pages of the import are known before the annotations of the first
     // page are recovered, so a link may point at another imported page. The
@@ -410,6 +414,9 @@ export async function renderPdfPages(bytes: Uint8Array, fileName: string): Promi
           : []),
         'Field JavaScript actions are recovered from imported form widgets and can be written back with "Keep imported form scripts" during PDF export. The rich-text value and the partial field name of a field are read back from the retained original document when fillable fields are exported; rich-text formatting and XFA form data are not preserved.',
         ...(unsupportedWarning ? [unsupportedWarning] : []),
+        ...(encrypted
+          ? ['This PDF is encrypted, so its original content cannot be read back: a PDF export keeps the page images. Export with "Rebuild imported pages from recovered structure" to write the recovered text and vectors instead.']
+          : []),
         ...(truncatedObjects ? ['Editable PDF extraction reached the 512-object or image-memory limit. Remaining content stays in the original page reference.'] : []),
         ...(pdf.numPages > 1 ? [`Imported ${indices.length} of ${pdf.numPages} PDF pages. Only the first visual reference is initially visible; a PDF export still writes every imported page.`] : []),
         ...(firstScale < 2 ? ['Page raster size was reduced to fit the safe import memory limit.'] : []),

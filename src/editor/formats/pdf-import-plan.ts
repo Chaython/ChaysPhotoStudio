@@ -49,3 +49,81 @@ export function checkPdfPixelBudget(alreadyRendered: number, nextPixels: number)
   }
   return alreadyRendered + nextPixels
 }
+
+/** The bytes of the name of the encryption dictionary of a PDF. */
+const PDF_ENCRYPT_NAME = [0x2f, 0x45, 0x6e, 0x63, 0x72, 0x79, 0x70, 0x74]
+
+/**
+ * True when the bytes of a PDF hold an encrypted document.
+ *
+ * The trailer of an encrypted document names its encryption dictionary. The
+ * dictionary sits in the trailer or in the dictionary of a cross-reference
+ * stream, and neither of them is compressed, so the name is found in the
+ * bytes. The entry is always an indirect reference inside a dictionary, and
+ * both are checked: a text that happens to read "/Encrypt 12 0 R" is not an
+ * encrypted document.
+ */
+export function pdfIsEncrypted(bytes: Uint8Array): boolean {
+  const limit = bytes.length - PDF_ENCRYPT_NAME.length
+  for (let start = 0; start <= limit; start++) {
+    let match = true
+    for (let index = 0; index < PDF_ENCRYPT_NAME.length; index++) {
+      if (bytes[start + index] !== PDF_ENCRYPT_NAME[index]) {
+        match = false
+        break
+      }
+    }
+    if (!match) continue
+    if (!pdfInsideDictionary(bytes, start)) continue
+    let index = start + PDF_ENCRYPT_NAME.length
+    while (index < bytes.length && isPdfSpace(bytes[index])) index++
+    // The object number of the dictionary.
+    let digits = 0
+    while (index < bytes.length && bytes[index] >= 0x30 && bytes[index] <= 0x39) {
+      index++
+      digits++
+    }
+    if (!digits) continue
+    while (index < bytes.length && isPdfSpace(bytes[index])) index++
+    // The generation number of the dictionary.
+    digits = 0
+    while (index < bytes.length && bytes[index] >= 0x30 && bytes[index] <= 0x39) {
+      index++
+      digits++
+    }
+    if (!digits) continue
+    while (index < bytes.length && isPdfSpace(bytes[index])) index++
+    if (bytes[index] === 0x52 || bytes[index] === 0x72) return true
+  }
+  return false
+}
+
+/**
+ * True when the place in the bytes sits inside a dictionary.
+ *
+ * The name of the encryption dictionary is an entry of the trailer or of the
+ * dictionary of a cross-reference stream, so it sits between the two angle
+ * brackets of a dictionary.
+ */
+function pdfInsideDictionary(bytes: Uint8Array, at: number): boolean {
+  let opened = -1
+  let closed = -1
+  const from = Math.max(0, at - 1024)
+  for (let index = at - 1; index >= from; index--) {
+    if (bytes[index] === 0x3c && index > 0 && bytes[index - 1] === 0x3c) {
+      opened = index
+      break
+    }
+    if (bytes[index] === 0x3e && index > 0 && bytes[index - 1] === 0x3e) {
+      closed = index
+      break
+    }
+  }
+  if (opened < 0) return false
+  return closed < 0 || opened > closed
+}
+
+/** True for the white space of a PDF file. */
+function isPdfSpace(byte: number): boolean {
+  return byte === 0x20 || byte === 0x0a || byte === 0x0d || byte === 0x09 || byte === 0x00
+}
