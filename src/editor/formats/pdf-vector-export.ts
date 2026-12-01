@@ -221,6 +221,12 @@ export interface VectorPdfResult {
   attachments: number
   /** Named destinations of the imported document written back into the export. */
   namedDestinations: number
+  /** True when the open action of the imported document was kept. */
+  openAction: boolean
+  /** Page transitions and display durations copied from the imported document. */
+  pageTransitions: number
+  /** Page thumbnails copied from the imported document. */
+  pageThumbnails: number
   /** True when the document information of the imported document was kept. */
   documentInfo: boolean
   /** AcroForm signature widgets added to the page. */
@@ -4287,6 +4293,9 @@ async function flattenedPdf(
   let bookmarks = 0
   let attachments = 0
   let namedDestinations = 0
+  let openAction = false
+  let pageTransitions = 0
+  let pageThumbnails = 0
   const pageWork = pages.map(page => {
     const visible = page.layers.filter(layer =>
       layer.visible && (layer.opacity ?? 100) > 0)
@@ -4365,6 +4374,21 @@ async function flattenedPdf(
       pdf,
       new Map(pages.map((descriptor, index) => [descriptor.pageNumber, index])),
       { outline: outlineCount > 0, attachments: attachmentCount > 0, layers: false })
+    // The open action and the page extras of the source document are copied as
+    // well, so the flattened export reads like the source.
+    const openAction = sourceIndex?.openAction(
+      pdf,
+      new Map(pages.map((descriptor, index) => [descriptor.pageNumber, pdfPages[index]])),
+    ) ?? false
+    let pageTransitions = 0
+    let pageThumbnails = 0
+    for (const [index, page] of pdfPages.entries()) {
+      const descriptor = pages[index]
+      if (!descriptor) continue
+      const extras = sourceIndex?.pageExtras(pdf, descriptor.pageNumber, page)
+      pageTransitions += extras?.transitions ?? 0
+      pageThumbnails += extras?.thumbnails ?? 0
+    }
     const bytes = await pdf.save({
       useObjectStreams: true,
       addDefaultPage: false,
@@ -4383,7 +4407,8 @@ async function flattenedPdf(
     noteAnnotations: 0, markupAnnotations: 0, freeTextAnnotations: 0,
     drawingAnnotations: 0, attachmentAnnotations: 0, rasterLayers: 0, layerGroups: 0,
     sourcePages: 0,
-    bookmarks, attachments, namedDestinations, documentInfo,
+    bookmarks, attachments, namedDestinations, openAction, pageTransitions, pageThumbnails,
+    documentInfo,
     signatureFields,
     flattened: true, reason,
   }
@@ -4820,6 +4845,8 @@ export async function documentToVectorPdf(
   const targetPages = new Set(pages.map(page => page.group.pageNumber))
   const writtenPages: Array<{ page: PDFPage; group: PdfPageGroup }> = []
   let sourcePages = 0
+  let pageTransitions = 0
+  let pageThumbnails = 0
   let firstPage: PDFPage | null = null
   for (const [pageIndex, page] of pages.entries()) {
     const pageWidth = page.group.width * page.group.pointsPerPixel
@@ -4850,6 +4877,11 @@ export async function documentToVectorPdf(
     registerLayerGroups(pdf, written.page, written.groups)
     allGroups.push(...written.groups)
     writtenPages.push({ page: written.page, group: page.group })
+    // The transition, the display duration and the thumbnail of the source
+    // page are copied into the page of the export.
+    const extras = sourceAnnotations?.pageExtras(pdf, page.group.pageNumber, written.page)
+    pageTransitions += extras?.transitions ?? 0
+    pageThumbnails += extras?.thumbnails ?? 0
     if (!firstPage) firstPage = written.page
   }
   // Every page of the export is known, so a link or a bookmark may point at
@@ -4879,6 +4911,12 @@ export async function documentToVectorPdf(
       attachments: attachmentCount > 0,
       layers: allGroups.length > 0,
     })
+  // The open action of the source document is copied, so the export opens
+  // where the source opened.
+  const openAction = sourceAnnotations?.openAction(
+    pdf,
+    new Map(writtenPages.map(entry => [entry.group.pageNumber, entry.page])),
+  ) ?? false
   const layerGroups = allGroups.length
   registerOptionalContent(pdf, allGroups)
 
@@ -4938,6 +4976,9 @@ export async function documentToVectorPdf(
     bookmarks: outlineCount,
     attachments: attachmentCount,
     namedDestinations: namedDestinationCount,
+    openAction,
+    pageTransitions,
+    pageThumbnails,
     documentInfo: !!metadata && !!sourceAnnotations?.documentInfo() &&
       Object.keys(sourceAnnotations.documentInfo()).length > 0,
     signatureFields: counters.signatureFields,

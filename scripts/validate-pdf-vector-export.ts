@@ -2119,6 +2119,100 @@ assert.equal(namedDest.get(0).toString(), namedDoc.getPage(0).ref.toString(),
 assert.ok(Math.abs(Number(namedDest.get(2).toString()) - 14.4) < 0.01,
   'the named destination is scaled into the exported page')
 
+// The open action of an imported PDF is kept, and the page it names is
+// remapped to the page of the export.
+const openSource = await PDFDocument.create()
+const openPage = openSource.addPage([100, 50])
+const openFont = await openSource.embedFont(StandardFonts.Helvetica)
+openPage.drawText('Open action page', { x: 10, y: 30, size: 8, font: openFont })
+openSource.catalog.set(PDFName.of('OpenAction'), openSource.context.obj([
+  openPage.ref, PDFName.of('XYZ'), 10, 20, null,
+]))
+// The transition, the display duration and the thumbnail describe how the
+// page is shown, so they are copied as well.
+openPage.node.set(PDFName.of('Trans'), openSource.context.obj({ S: 'W', D: 1 }))
+openPage.node.set(PDFName.of('Dur'), PDFNumber.of(3))
+openPage.node.set(PDFName.of('Thumb'), openSource.context.register(
+  openSource.context.stream(Uint8Array.of(255, 0, 0), {
+    Type: 'XObject', Subtype: 'Image', Width: 1, Height: 1,
+    ColorSpace: 'DeviceRGB', BitsPerComponent: 8,
+  })))
+const openBytes = await openSource.save()
+const openResult = await documentToVectorPdf(makeDoc([
+  makeLayer({
+    kind: 'raster',
+    name: 'PDF Page 1 · Visual reference',
+    visible: true,
+    canvas: fakeCanvas(200, 100),
+    pdfSource: {
+      sourceFormat: 'pdf', pageNumber: 1, visualReference: true, rasterScale: 1,
+      sourceUserUnit: 1,
+    },
+  }),
+], {
+  pdfSource: {
+    bytes: new Uint8Array(openBytes),
+    fileName: 'open.pdf',
+    pageCount: 1,
+    importedPages: [0],
+  },
+}), options())
+assert.equal(openResult.openAction, true, 'the export reports the open action it kept')
+assert.equal(openResult.pageTransitions, 2,
+  'the export reports the transition and the duration it kept')
+assert.equal(openResult.pageThumbnails, 1, 'the export reports the thumbnail it kept')
+const openDoc = await loadPdf(openResult.blob)
+const openAction = openDoc.catalog.lookupMaybe(PDFName.of('OpenAction'), PDFArray)
+assert.ok(openAction, 'the export keeps the open action')
+assert.equal(openAction.get(0).toString(), openDoc.getPage(0).ref.toString(),
+  'the open action points at the exported page')
+// The source page is half the size of the exported page, so its coordinates
+// are doubled.
+assert.ok(Math.abs(Number(openAction.get(2).toString()) - 20) < 0.01,
+  'the open action is scaled into the exported page')
+assert.ok(Math.abs(Number(openAction.get(3).toString()) - 40) < 0.01,
+  'the height of the open action is scaled into the exported page')
+const openWritten = openDoc.getPage(0)
+assert.equal(openWritten.node.lookupMaybe(PDFName.of('Trans'), PDFDict)
+  ?.lookup(PDFName.of('S'), PDFName).decodeText(), 'W',
+  'the transition of the source page is copied')
+assert.equal(openWritten.node.lookup(PDFName.of('Dur'), PDFNumber).asNumber(), 3,
+  'the display duration of the source page is copied')
+assert.ok(openWritten.node.lookupMaybe(PDFName.of('Thumb'), PDFStream),
+  'the thumbnail of the source page is copied')
+
+// An open action that would run a script is not carried over.
+const scriptSource = await PDFDocument.create()
+const scriptPage = scriptSource.addPage([100, 50])
+scriptSource.catalog.set(PDFName.of('OpenAction'), scriptSource.context.obj({
+  S: 'JavaScript', JS: PDFString.of('app.alert("hello")'),
+}))
+const scriptBytes = await scriptSource.save()
+const scriptResult = await documentToVectorPdf(makeDoc([
+  makeLayer({
+    kind: 'raster',
+    name: 'PDF Page 1 · Visual reference',
+    visible: true,
+    canvas: fakeCanvas(100, 50),
+    pdfSource: {
+      sourceFormat: 'pdf', pageNumber: 1, visualReference: true, rasterScale: 1,
+      sourceUserUnit: 1,
+    },
+  }),
+], {
+  pdfSource: {
+    bytes: new Uint8Array(scriptBytes),
+    fileName: 'script.pdf',
+    pageCount: 1,
+    importedPages: [0],
+  },
+}), options())
+assert.equal(scriptResult.openAction, false,
+  'an open action that runs a script is not carried over')
+const scriptDoc = await loadPdf(scriptResult.blob)
+assert.equal(scriptDoc.catalog.get(PDFName.of('OpenAction')), undefined,
+  'the export has no open action')
+
 // The document information of an imported PDF survives the export.
 const infoSource = await PDFDocument.create()
 infoSource.addPage([240, 120])

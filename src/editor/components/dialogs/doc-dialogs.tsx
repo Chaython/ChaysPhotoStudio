@@ -401,6 +401,15 @@ export function ExportDialog({ onClose }: DialogProps) {
         if (result.namedDestinations) {
           parts.push(`${result.namedDestinations} named destination${result.namedDestinations === 1 ? '' : 's'}`)
         }
+        if (result.openAction) {
+          parts.push('open action')
+        }
+        if (result.pageTransitions) {
+          parts.push(`${result.pageTransitions} page transition${result.pageTransitions === 1 ? '' : 's'}`)
+        }
+        if (result.pageThumbnails) {
+          parts.push(`${result.pageThumbnails} page thumbnail${result.pageThumbnails === 1 ? '' : 's'}`)
+        }
         if (result.documentInfo) {
           parts.push('document information')
         }

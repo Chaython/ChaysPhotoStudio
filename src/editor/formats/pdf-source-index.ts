@@ -570,32 +570,18 @@ export class PdfSourceIndex {
     width: number,
     height: number,
   ): PDFRef | null {
-    if (!Number.isFinite(width) || !Number.isFinite(height) ||
-        width <= 0 || height <= 0) return null
+    const transform = this.pageTransform(pageNumber, width, height)
+    if (!transform) return null
     const page = this.source.getPages()[pageNumber - 1]
     if (!page) return null
-    let box: SourcePageBox | null = null
-    try {
-      box = this.pageBox(page)
-    } catch {
-      return null
-    }
-    if (!box) return null
     const contents = this.decodeContents(page)
     if (!contents || !contents.length) return null
-    const viewWidth = box.x1 - box.x0
-    const viewHeight = box.y1 - box.y0
-    const rotated = box.rotation === 90 || box.rotation === 270
-    const scaleX = (rotated ? height : width) / viewWidth
-    const scaleY = (rotated ? width : height) / viewHeight
-    if (!Number.isFinite(scaleX) || !Number.isFinite(scaleY) ||
-        scaleX <= 0 || scaleY <= 0) return null
     const dict = {
       Type: 'XObject',
       Subtype: 'Form',
       FormType: 1,
-      BBox: [box.x0, box.y0, box.x1, box.y1],
-      Matrix: pageContentMatrix(box, scaleX, scaleY),
+      BBox: [transform.box.x0, transform.box.y0, transform.box.x1, transform.box.y1],
+      Matrix: transform.matrix,
     }
     let resources: PDFDict | null = null
     try {
@@ -608,6 +594,41 @@ export class PdfSourceIndex {
       stream.dict.set(PDFName.of('Resources'), this.copier(pdf).copy(resources))
     }
     return pdf.context.register(stream)
+  }
+
+  /**
+   * The matrix that maps the user space of a source page onto a page of the
+   * export.
+   *
+   * The rotation of the source page is part of the matrix, and the horizontal
+   * and the vertical scale are separate, because the raster of the import is
+   * rounded to whole pixels and the exported page is therefore a little
+   * smaller than the source page.
+   */
+  private pageTransform(
+    pageNumber: number,
+    width: number,
+    height: number,
+  ): { box: SourcePageBox; matrix: number[] } | null {
+    if (!Number.isFinite(width) || !Number.isFinite(height) ||
+        width <= 0 || height <= 0) return null
+    const page = this.source.getPages()[pageNumber - 1]
+    if (!page) return null
+    let box: SourcePageBox | null = null
+    try {
+      box = this.pageBox(page)
+    } catch {
+      return null
+    }
+    if (!box) return null
+    const viewWidth = box.x1 - box.x0
+    const viewHeight = box.y1 - box.y0
+    const rotated = box.rotation === 90 || box.rotation === 270
+    const scaleX = (rotated ? height : width) / viewWidth
+    const scaleY = (rotated ? width : height) / viewHeight
+    if (!Number.isFinite(scaleX) || !Number.isFinite(scaleY) ||
+        scaleX <= 0 || scaleY <= 0) return null
+    return { box, matrix: pageContentMatrix(box, scaleX, scaleY) }
   }
 
   /**
@@ -628,23 +649,9 @@ export class PdfSourceIndex {
     width: number,
     height: number,
   ): StaticPdfAppearance[] {
-    const page = this.source.getPages()[pageNumber - 1]
-    if (!page) return []
-    let box: SourcePageBox | null = null
-    try {
-      box = this.pageBox(page)
-    } catch {
-      return []
-    }
-    if (!box) return []
-    const viewWidth = box.x1 - box.x0
-    const viewHeight = box.y1 - box.y0
-    const rotated = box.rotation === 90 || box.rotation === 270
-    const scaleX = (rotated ? height : width) / viewWidth
-    const scaleY = (rotated ? width : height) / viewHeight
-    if (!Number.isFinite(scaleX) || !Number.isFinite(scaleY) ||
-        scaleX <= 0 || scaleY <= 0) return []
-    const matrix = pageContentMatrix(box, scaleX, scaleY)
+    const transform = this.pageTransform(pageNumber, width, height)
+    if (!transform) return []
+    const matrix = transform.matrix
     const result: StaticPdfAppearance[] = []
     for (const annotation of this.unplacedAnnotations(pageNumber, recovered)) {
       const rect = pdfRectNumbers(annotation.lookupMaybe(PDFName.of('Rect'), PDFArray))
@@ -724,6 +731,160 @@ export class PdfSourceIndex {
       }))
     }
     return entries.length
+  }
+
+  /**
+   * Copy the open action of the source document into the export.
+   *
+   * The open action tells a viewer where the document opens. Only a jump to a
+   * page is carried over: a script or a file would run or open something the
+   * export must not bring along. The page of the destination is remapped to
+   * the page of the export, and its coordinates are moved with it.
+   */
+  openAction(
+    pdf: PDFDocument,
+    pages: ReadonlyMap<number, PDFPage>,
+  ): boolean {
+    const raw = this.source.catalog.get(PDFName.of('OpenAction'))
+    if (!raw) return false
+    const copier = this.copier(pdf)
+    const action = raw instanceof PDFRef ? this.source.context.lookup(raw) : raw
+    // A named destination: the export writes the named destinations of the
+    // source back, so the name still finds its page.
+    if (action instanceof PDFName || action instanceof PDFString) {
+      pdf.catalog.set(PDFName.of('OpenAction'), copier.copy(action))
+      return true
+    }
+    if (action instanceof PDFArray) {
+      const destination = this.remapDestination(pdf, action, pages)
+      if (!destination) return false
+      pdf.catalog.set(PDFName.of('OpenAction'), destination)
+      return true
+    }
+    if (action instanceof PDFDict) {
+      // Only a jump to a page is safe to carry over.
+      if (action.get(PDFName.of('S'))?.toString() !== '/GoTo') return false
+      const rawDestination = action.get(PDFName.of('D'))
+      const array = rawDestination instanceof PDFRef
+        ? this.source.context.lookupMaybe(rawDestination, PDFArray)
+        : rawDestination
+      if (!(array instanceof PDFArray)) return false
+      const destination = this.remapDestination(pdf, array, pages)
+      if (!destination) return false
+      const copied = copier.copy(action)
+      if (!(copied instanceof PDFDict)) return false
+      copied.set(PDFName.of('D'), destination)
+      pdf.catalog.set(PDFName.of('OpenAction'), copied)
+      return true
+    }
+    return false
+  }
+
+  /**
+   * Rebuild a destination of the source document for the exported document.
+   *
+   * The destination names a page of the source, so the page of the export is
+   * written instead. The coordinates of the destination live in the user space
+   * of the source page, so they are mapped onto the exported page with the
+   * matrix of the page.
+   */
+  private remapDestination(
+    pdf: PDFDocument,
+    array: PDFArray,
+    pages: ReadonlyMap<number, PDFPage>,
+  ): PDFArray | null {
+    if (array.size() < 1) return null
+    const first = array.get(0)
+    let pageNumber: number | null = null
+    if (first instanceof PDFRef) {
+      pageNumber = this.pageNumberOf(first)
+    } else if (first instanceof PDFNumber) {
+      const value = first.asNumber()
+      // A number in a destination is the index of a page of the document.
+      pageNumber = Number.isSafeInteger(value) && value >= 0 ? value + 1 : null
+    }
+    if (pageNumber === null) return null
+    const target = pages.get(pageNumber)
+    if (!target) return null
+    const copier = this.copier(pdf)
+    const rest = array.asArray().slice(1)
+    const transform = this.pageTransform(pageNumber, target.getWidth(), target.getHeight())
+    if (transform) {
+      // A destination of the form /XYZ names the point of the page that is put
+      // in the top left corner of the view.
+      const left = rest[1]
+      const top = rest[2]
+      if (left instanceof PDFNumber && top instanceof PDFNumber) {
+        const [a, b, c, d, e, f] = transform.matrix
+        const x = left.asNumber()
+        const y = top.asNumber()
+        rest[1] = pdf.context.obj(a * x + c * y + e)
+        rest[2] = pdf.context.obj(b * x + d * y + f)
+      }
+    }
+    return pdf.context.obj([
+      target.ref,
+      ...rest.map(value => copier.copy(value)),
+    ])
+  }
+
+  /** The number of the page of the source document that a reference names. */
+  private pageNumberOf(ref: PDFRef): number | null {
+    const key = ref.toString()
+    for (const [index, page] of this.source.getPages().entries()) {
+      if (page.ref.toString() === key) return index + 1
+    }
+    return null
+  }
+
+  /**
+   * Copy the extras of a source page into the exported page.
+   *
+   * The transition, the display duration and the thumbnail describe how a page
+   * is shown. They are copied into the page of the export, so a presentation
+   * keeps its effects and a viewer still finds the picture of the page.
+   */
+  pageExtras(
+    pdf: PDFDocument,
+    pageNumber: number,
+    target: PDFPage,
+  ): { transitions: number; thumbnails: number } {
+    const page = this.source.getPages()[pageNumber - 1]
+    if (!page) return { transitions: 0, thumbnails: 0 }
+    let transitions = 0
+    let thumbnails = 0
+    const copier = this.copier(pdf)
+    const transition = page.node.get(PDFName.of('Trans'))
+    if (transition) {
+      const value = transition instanceof PDFRef
+        ? this.source.context.lookup(transition)
+        : transition
+      if (value instanceof PDFArray || value instanceof PDFDict) {
+        target.node.set(PDFName.of('Trans'), copier.copy(value))
+        transitions++
+      }
+    }
+    const duration = page.node.get(PDFName.of('Dur'))
+    if (duration) {
+      const value = duration instanceof PDFRef
+        ? this.source.context.lookup(duration)
+        : duration
+      if (value instanceof PDFNumber) {
+        target.node.set(PDFName.of('Dur'), copier.copy(value))
+        transitions++
+      }
+    }
+    const thumbnail = page.node.get(PDFName.of('Thumb'))
+    if (thumbnail) {
+      const value = thumbnail instanceof PDFRef
+        ? this.source.context.lookup(thumbnail)
+        : thumbnail
+      if (value instanceof PDFStream) {
+        target.node.set(PDFName.of('Thumb'), copier.copy(value))
+        thumbnails++
+      }
+    }
+    return { transitions, thumbnails }
   }
 
   /**
