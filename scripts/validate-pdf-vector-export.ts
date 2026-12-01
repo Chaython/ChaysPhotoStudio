@@ -13,7 +13,7 @@ import {
 } from '../src/editor/formats/pdf-export'
 import {
   pdfEditableChoiceWidgets, pdfEditableLinkAnnotations, pdfEditableMarkupAnnotations,
-  pdfEditableText, pdfEditableTextWidgets, pdfInvisibleTextIndexes,
+  pdfEditableText, pdfEditableTextWidgets, pdfInvisibleTextIndexes, type PdfTextItem,
 } from '../src/editor/formats/pdf-native'
 import type { BlendIfSettings, Layer, PsDocument, ShapeSpec, TextSpec } from '../src/editor/types'
 
@@ -219,8 +219,10 @@ async function pdfjsRecoveredTextLayers(bytes: Uint8Array): Promise<Layer[]> {
     const viewport = page.getViewport({ scale: 1 })
     const { items, styles } = await page.getTextContent({ disableNormalization: false })
     const list = await page.getOperatorList()
-    const invisible = pdfInvisibleTextIndexes(list, pdfjs.OPS, items)
-    const recovered = pdfEditableText({ items, styles }, viewport.transform as
+    // PDF.js marks some items as marked content instead of text.
+    const textItems = items as unknown as PdfTextItem[]
+    const invisible = pdfInvisibleTextIndexes(list, pdfjs.OPS, textItems)
+    const recovered = pdfEditableText({ items: textItems, styles }, viewport.transform as
       [number, number, number, number, number, number],
       viewport.width, viewport.height, 1, invisible)
     return recovered.map(parsed => makeLayer({
