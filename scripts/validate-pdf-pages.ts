@@ -3,6 +3,7 @@ import {
   PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFNumber, PDFRawStream,
   PDFSignature, PDFString, PDFTextField, StandardFonts,
 } from 'pdf-lib'
+import type { PDFObject, PDFRef } from 'pdf-lib'
 import {
   assertPdfBytes, deletePdfPages, extractPdfPages, insertPdfPages, loadPdfDocument,
   mergePdfDocuments, applyPdfMetadata, readPdfInfo, reorderPdfPages, rotatePdfPages,
@@ -200,6 +201,45 @@ async function makeCatalogStructuresPdf(): Promise<Uint8Array> {
     Subtype: 'XML',
   })
   doc.catalog.set(PDFName.of('Metadata'), doc.context.register(packet))
+  return doc.save()
+}
+
+/** A tagged PDF: marked content with a structure tree. */
+async function makeTaggedPdf(pages = 2): Promise<Uint8Array> {
+  const doc = await PDFDocument.create()
+  const context = doc.context
+  const font = await doc.embedFont(StandardFonts.Helvetica)
+  const elements: PDFRef[] = []
+  const nums: PDFObject[] = []
+  for (let index = 0; index < pages; index++) {
+    const page = doc.addPage([200, 200])
+    page.node.setFontDictionary(PDFName.of('F1'), font.ref)
+    const content = [
+      '/P <</MCID 0>> BDC',
+      `BT /F1 12 Tf 20 150 Td (Page heading ${index + 1}) Tj ET`,
+      'EMC',
+    ].join('\n')
+    const stream = context.flateStream(new TextEncoder().encode(content), {})
+    page.node.set(PDFName.of('Contents'), context.obj([context.register(stream)]))
+    const heading = context.obj({
+      Type: 'StructElem', S: 'H1', T: PDFString.of(`Heading ${index + 1}`), Pg: page.ref,
+      K: context.obj([0]),
+    })
+    const headingRef = context.register(heading)
+    elements.push(headingRef)
+    nums.push(PDFNumber.of(index), context.obj([headingRef]))
+    page.node.set(PDFName.of('StructParents'), context.obj(index))
+  }
+  const documentElement = context.obj({
+    Type: 'StructElem', S: 'Document', K: context.obj(elements),
+  })
+  const documentRef = context.register(documentElement)
+  doc.catalog.set(PDFName.of('StructTreeRoot'), context.register(context.obj({
+    Type: 'StructTreeRoot',
+    K: context.obj([documentRef]),
+    ParentTree: context.register(context.obj({ Nums: context.obj(nums) })),
+  })))
+  doc.catalog.set(PDFName.of('MarkInfo'), context.obj({ Marked: true }))
   return doc.save()
 }
 
@@ -514,5 +554,76 @@ const structuredPacket = structured.context.lookup(structured.catalog.lookup(PDF
 assert.ok(structuredPacket instanceof PDFRawStream, 'the XMP packet of the source is copied')
 assert.match(new TextDecoder().decode(structuredPacket.getContents()), /<x:xmpmeta/,
   'the XMP packet keeps its content')
+
+// ---------- The structure of a tagged PDF survives page operations ----------
+const tagged = await makeTaggedPdf(2)
+
+const extractedTagged = await loadPdfDocument(await extractPdfPages(tagged, [1]))
+const taggedRoot = extractedTagged.catalog.lookupMaybe(PDFName.of('StructTreeRoot'), PDFDict)
+assert.ok(taggedRoot, 'the structure tree survives extraction')
+const taggedKids = taggedRoot.lookupMaybe(PDFName.of('K'), PDFArray)
+assert.equal(taggedKids?.size(), 1, 'the tree keeps its document element')
+const taggedDocument = extractedTagged.context.lookup(taggedKids!.get(0))
+assert.ok(taggedDocument instanceof PDFDict, 'the document element is a dictionary')
+const taggedElements = taggedDocument.lookupMaybe(PDFName.of('K'), PDFArray)
+assert.equal(taggedElements?.size(), 1, 'only the elements of the copied pages are kept')
+const taggedHeading = extractedTagged.context.lookup(taggedElements!.get(0))
+assert.ok(taggedHeading instanceof PDFDict, 'the heading is a dictionary')
+assert.equal(taggedHeading.get(PDFName.of('Pg'))?.toString(),
+  extractedTagged.getPage(0).ref.toString(), 'the heading points at the copied page')
+assert.equal(taggedHeading.lookupMaybe(PDFName.of('K'), PDFArray)?.get(0).toString(), '0',
+  'the marked content keeps its number')
+assert.equal(extractedTagged.getPage(0).node.get(PDFName.of('StructParents'))?.toString(), '0',
+  'the page points at its entry of the parent tree')
+const taggedParentTree = taggedRoot.lookupMaybe(PDFName.of('ParentTree'), PDFDict)
+assert.ok(taggedParentTree, 'the parent tree survives extraction')
+const taggedNums = taggedParentTree.lookupMaybe(PDFName.of('Nums'), PDFArray)
+assert.equal(taggedNums?.size(), 2, 'the parent tree holds the page')
+const taggedTreeArray = extractedTagged.context.lookup(taggedNums!.get(1))
+assert.ok(taggedTreeArray instanceof PDFArray, 'the parent tree entry is a list')
+assert.equal(extractedTagged.context.lookup(taggedTreeArray.get(0)), taggedHeading,
+  'the parent tree points at the element of the marked content')
+
+const reorderedTagged = await loadPdfDocument(await reorderPdfPages(tagged, [1, 0]))
+const reorderedElements = reorderedTagged.catalog
+  .lookupMaybe(PDFName.of('StructTreeRoot'), PDFDict)
+  ?.lookupMaybe(PDFName.of('K'), PDFArray)
+assert.equal(reorderedElements?.size(), 1, 'the tree survives a reordering')
+const reorderedDocument = reorderedTagged.context.lookup(reorderedElements!.get(0))
+assert.ok(reorderedDocument instanceof PDFDict, 'the document element is a dictionary')
+const reorderedHeadings = reorderedDocument.lookupMaybe(PDFName.of('K'), PDFArray)
+assert.equal(reorderedHeadings?.size(), 2, 'both pages keep their element')
+const reorderedHeading = reorderedTagged.context.lookup(reorderedHeadings!.get(0))
+assert.ok(reorderedHeading instanceof PDFDict, 'the heading is a dictionary')
+assert.equal(reorderedHeading.get(PDFName.of('Pg'))?.toString(),
+  reorderedTagged.getPage(1).ref.toString(),
+  'the element follows its page through a reordering')
+const reorderedSecondHeading = reorderedTagged.context.lookup(reorderedHeadings!.get(1))
+assert.ok(reorderedSecondHeading instanceof PDFDict, 'the heading is a dictionary')
+assert.equal(reorderedSecondHeading.get(PDFName.of('Pg'))?.toString(),
+  reorderedTagged.getPage(0).ref.toString(),
+  'the element of the moved page points at its new place')
+
+const mergedTagged = await loadPdfDocument(await mergePdfDocuments([tagged, tagged]))
+const mergedRoot = mergedTagged.catalog.lookupMaybe(PDFName.of('StructTreeRoot'), PDFDict)
+assert.ok(mergedRoot, 'the merged document carries a structure tree')
+const mergedKids = mergedRoot.lookupMaybe(PDFName.of('K'), PDFArray)
+assert.equal(mergedKids?.size(), 2, 'the trees of both documents are merged')
+const mergedFirst = mergedTagged.context.lookup(mergedKids!.get(0))
+assert.ok(mergedFirst instanceof PDFDict, 'the first document element is a dictionary')
+const mergedFirstHeadings = mergedFirst.lookupMaybe(PDFName.of('K'), PDFArray)
+assert.equal(mergedFirstHeadings?.size(), 2, 'the first document keeps its elements')
+const mergedFirstHeading = mergedTagged.context.lookup(mergedFirstHeadings!.get(0))
+assert.ok(mergedFirstHeading instanceof PDFDict, 'the heading is a dictionary')
+assert.equal(mergedFirstHeading.get(PDFName.of('Pg'))?.toString(),
+  mergedTagged.getPage(0).ref.toString(), 'the first document keeps its page')
+const mergedSecond = mergedTagged.context.lookup(mergedKids!.get(1))
+assert.ok(mergedSecond instanceof PDFDict, 'the second document element is a dictionary')
+const mergedSecondHeadings = mergedSecond.lookupMaybe(PDFName.of('K'), PDFArray)
+assert.equal(mergedSecondHeadings?.size(), 2, 'the second document keeps its elements')
+const mergedSecondHeading = mergedTagged.context.lookup(mergedSecondHeadings!.get(0))
+assert.ok(mergedSecondHeading instanceof PDFDict, 'the heading is a dictionary')
+assert.equal(mergedSecondHeading.get(PDFName.of('Pg'))?.toString(),
+  mergedTagged.getPage(2).ref.toString(), 'the second document keeps its page')
 
 console.log('PDF page operations validation passed')

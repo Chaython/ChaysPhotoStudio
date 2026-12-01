@@ -23,6 +23,11 @@ import {
 } from 'pdf-lib'
 import type { PDFObject, PDFPage } from 'pdf-lib'
 import { MAX_PDF_BYTES } from './pdf-import-plan'
+import {
+  copyPdfStructureTree,
+  pdfStructureRoles,
+  writePdfStructureTree,
+} from './pdf-structure'
 
 export const MAX_PDF_OPERATION_PAGES = 512
 export const MAX_PDF_PAGE_POINTS = 14_400
@@ -811,6 +816,153 @@ function copyPdfPageLabels(out: PDFDocument, maps: readonly PdfCopiedPageMap[]):
   return 1
 }
 
+/** The content streams of a page, in the order of the page. */
+function pdfContentStreamRefs(page: PDFPage): Array<PDFRef | null> {
+  const contents = page.node.get(PDFName.of('Contents'))
+  if (contents instanceof PDFRef) return [contents]
+  if (contents instanceof PDFArray) {
+    return contents.asArray().map(entry => (entry instanceof PDFRef ? entry : null))
+  }
+  return []
+}
+
+/**
+ * The copied content streams of the pages of a source.
+ *
+ * The copy of a page keeps the streams of the page in the same order, so the
+ * stream of the source and its copy are found next to each other.
+ */
+function pdfCopiedContentStreams(map: PdfCopiedPageMap): Map<string, PDFRef> {
+  const streams = new Map<string, PDFRef>()
+  for (const [sourceIndex, copiedPage] of map.pages) {
+    const sourcePage = map.source.getPages()[sourceIndex]
+    if (!sourcePage) continue
+    const original = pdfContentStreamRefs(sourcePage)
+    const copied = pdfContentStreamRefs(copiedPage)
+    for (let index = 0; index < original.length; index++) {
+      const from = original[index]
+      const to = copied[index]
+      if (from && to) streams.set(from.toString(), to)
+    }
+  }
+  return streams
+}
+
+/**
+ * The names that the roles of a source get in the output document.
+ *
+ * Two documents can use the same name for different roles, so a role that
+ * means something else in the output gets a name of its own. The roles of the
+ * output are the roles of its role map and the standard roles that its
+ * elements use for themselves.
+ */
+function pdfStructureRenames(
+  source: PDFDocument,
+  root: PDFDict,
+  roles: Map<string, string>,
+  direct: Set<string>,
+  index: number,
+): Map<string, string> {
+  const renames = new Map<string, string>()
+  const used = pdfStructureRoles(source, root)
+  const fresh = (role: string): string => {
+    let name = `${role}_${index}`
+    let counter = 1
+    while (roles.has(name) || direct.has(name)) name = `${role}_${index}_${counter++}`
+    return name
+  }
+  for (const [role, name] of used.custom) {
+    const existing = roles.get(role)
+    if (existing === undefined && !direct.has(role)) {
+      roles.set(role, name)
+      continue
+    }
+    if (existing === name) continue
+    const renamed = fresh(role)
+    renames.set(role, renamed)
+    roles.set(renamed, name)
+  }
+  for (const role of used.direct) {
+    if (roles.has(role)) {
+      const renamed = fresh(role)
+      renames.set(role, renamed)
+      roles.set(renamed, role)
+    } else {
+      direct.add(role)
+    }
+  }
+  return renames
+}
+
+/**
+ * Copy the logical structure of the sources into the output document.
+ *
+ * A tagged PDF holds the meaning of its content: the headings, the paragraphs,
+ * the tables and the figures. The structure tree of every source is copied
+ * with the elements of the pages that were copied, and the trees are merged
+ * into the one tree of the output.
+ */
+function copyPdfStructureTrees(out: PDFDocument, maps: readonly PdfCopiedPageMap[]): number {
+  const elements: PDFObject[] = []
+  const roles = new Map<string, string>()
+  const direct = new Set<string>()
+  const ids: Array<[string, PDFObject]> = []
+  const parentTree = new Map<number, Map<number, PDFRef>>()
+  const parentPages = new Map<number, PDFPage>()
+  let key = 0
+  let overflow = false
+  for (const [index, map] of maps.entries()) {
+    const root = map.source.catalog.lookupMaybe(PDFName.of('StructTreeRoot'), PDFDict)
+    if (!root) continue
+    const pages = new Map<number, PDFPage>()
+    for (const [sourceIndex, page] of map.pages) pages.set(sourceIndex + 1, page)
+    const streams = pdfCopiedContentStreams(map)
+    const renames = pdfStructureRenames(map.source, root, roles, direct, index)
+    const copy = copyPdfStructureTree(out, map.source, root, {
+      pages,
+      // The content of a page of the output is the content of the copied page.
+      content: (pageNumber, streamRef) => {
+        const page = pages.get(pageNumber)
+        if (!page) return null
+        if (streamRef) {
+          const mapped = streams.get(streamRef)
+          if (mapped) return mapped
+        }
+        return pdfContentStreamRefs(page)[0] ?? null
+      },
+      role: role => renames.get(role) ?? role,
+    })
+    elements.push(...copy.elements)
+    for (const [key, value] of copy.ids) {
+      if (!ids.some(([name]) => name === key)) ids.push([key, value])
+    }
+    if (copy.overflow) overflow = true
+    for (const pageNumber of [...copy.pages].sort((a, b) => a - b)) {
+      const page = pages.get(pageNumber)
+      const marked = copy.parentTree.get(pageNumber)
+      if (!page || !marked) continue
+      parentPages.set(key, page)
+      parentTree.set(key, marked)
+      key++
+    }
+  }
+  // A page without structure carries no number of a parent tree, so the
+  // number of the source is removed from the copied page.
+  const structured = new Set([...parentPages.values()].map(page => page.ref.toString()))
+  for (const source of maps) {
+    for (const page of source.pages.values()) {
+      if (!structured.has(page.ref.toString())) {
+        page.node.delete(PDFName.of('StructParents'))
+      }
+    }
+  }
+  if (overflow) {
+    parentTree.clear()
+    parentPages.clear()
+  }
+  return writePdfStructureTree(out, { elements, roles, ids, parentTree }, parentPages)
+}
+
 /** Copy the XMP packet of the source document into the output document. */
 function copyPdfXmp(out: PDFDocument, maps: readonly PdfCopiedPageMap[]): number {
   let copied = 0
@@ -843,6 +995,7 @@ function copyPdfDocumentStructures(
     outline: outline > 0,
     attachments: attachments > 0,
   })
+  copyPdfStructureTrees(out, maps)
   copyPdfXmp(out, maps)
   return { attachments, destinations, settings }
 }
