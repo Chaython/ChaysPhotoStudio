@@ -4,7 +4,7 @@
 // glyph substitutions, patterns, clipping, forms, and anything not representable
 // by the editor's native TextSpec / ShapeSpec structures.
 import type { ParsedDocumentLayer } from './document-parser-types'
-import type { PathAnchor } from '../types'
+import type { PathAnchor, PdfSourceOutline, PdfSourceOutlineDest } from '../types'
 
 /**
  * Annotation types the editor keeps inside the imported page image because
@@ -1119,6 +1119,32 @@ function pdfDestTargetPage(
 }
 
 /**
+ * Resolve a destination into its style, its arguments and the page it points
+ * at. A named destination is resolved through the document catalog; an
+ * explicit destination array is used as it is.
+ */
+function pdfResolvedDest(
+  value: unknown, options: PdfLinkRecoveryOptions | undefined,
+): {
+  type: string
+  args: Array<number | null>
+  target: PdfLinkPage
+} | null {
+  if (!options) return null
+  const resolved = typeof value === 'string'
+    ? options.namedDestinations?.get(value)
+    : value
+  if (!Array.isArray(resolved) || resolved.length < 2) return null
+  const target = pdfDestTargetPage(resolved, options)
+  if (!target) return null
+  const type = pdfDestType(resolved[1])
+  if (!type) return null
+  const args = pdfDestArgs(resolved, type)
+  if (!args) return null
+  return { type, args, target }
+}
+
+/**
  * A destination is safe to re-emit when it points at a page of the import.
  * The destination is expressed in the default user space of that page, so the
  * scale and the view-box origin of the target page are kept.
@@ -1135,12 +1161,9 @@ function pdfInternalLinkDest(
   targetPage: number
 } | null {
   if (!options || (options.pageRotation ?? 0) !== 0) return null
-  const resolved = typeof value === 'string'
-    ? options.namedDestinations?.get(value)
-    : value
-  if (!Array.isArray(resolved) || resolved.length < 2) return null
-  const target = pdfDestTargetPage(resolved, options)
-  if (!target) return null
+  const resolved = pdfResolvedDest(value, options)
+  if (!resolved) return null
+  const { type, args, target } = resolved
   // A rotated page cannot be mapped to the exported raster orientation safely.
   if ((target.rotation ?? 0) !== 0) return null
   const scale = Number(target.scale)
@@ -1148,10 +1171,6 @@ function pdfInternalLinkDest(
   const originY = Number(target.originY ?? 0)
   if (!(scale > 0 && Number.isFinite(scale)) ||
       !Number.isFinite(originX) || !Number.isFinite(originY)) return null
-  const type = pdfDestType(resolved[1])
-  if (!type) return null
-  const args = pdfDestArgs(resolved, type)
-  if (!args) return null
   return { type, args, scale, originX, originY, targetPage: target.pageNumber }
 }
 
@@ -1208,6 +1227,74 @@ export function pdfEditableLinkAnnotations(
     })
   }
   return layers
+}
+
+/** One bookmark of the PDF.js outline tree. */
+export interface PdfOutlineItem {
+  title?: unknown
+  url?: unknown
+  unsafeUrl?: unknown
+  dest?: unknown
+  count?: unknown
+  items?: readonly PdfOutlineItem[]
+}
+
+/**
+ * The destination of a bookmark, in the user space of its target page.
+ */
+function pdfOutlineDest(
+  value: unknown, options: PdfLinkRecoveryOptions,
+): PdfSourceOutlineDest | null {
+  const resolved = pdfResolvedDest(value, options)
+  if (!resolved) return null
+  const { type, args, target } = resolved
+  // A rotated page cannot be mapped to the exported raster orientation safely.
+  if ((target.rotation ?? 0) !== 0) return null
+  const scale = Number(target.scale)
+  const originX = Number(target.originX ?? 0)
+  const originY = Number(target.originY ?? 0)
+  if (!(scale > 0 && Number.isFinite(scale)) ||
+      !Number.isFinite(originX) || !Number.isFinite(originY)) return null
+  return { type, args, scale, originX, originY, targetPage: target.pageNumber }
+}
+
+/**
+ * Recover the bookmarks of an imported PDF.
+ *
+ * A bookmark keeps its title, its children and its target. Only a destination
+ * that points at an imported page and a safe web address can be written back;
+ * every other bookmark keeps its title so the navigation survives even when
+ * the target cannot be mapped.
+ */
+export function pdfEditableOutline(
+  outline: readonly PdfOutlineItem[] | null | undefined,
+  options: PdfLinkRecoveryOptions,
+): PdfSourceOutline[] {
+  const walk = (
+    items: readonly PdfOutlineItem[] | null | undefined, depth: number,
+  ): PdfSourceOutline[] => {
+    if (!items?.length || depth > 32) return []
+    const entries: PdfSourceOutline[] = []
+    for (const item of items.slice(0, 2000)) {
+      if (!item || typeof item !== 'object') continue
+      const title = typeof item.title === 'string'
+        ? item.title.replace(/\s+/g, ' ').trim().slice(0, 512)
+        : ''
+      const children = walk(item.items, depth + 1)
+      if (!title && !children.length) continue
+      const url = safePdfLinkUrl(item.url ?? item.unsafeUrl)
+      const dest = pdfOutlineDest(item.dest, options)
+      entries.push({
+        title: title || 'Untitled',
+        ...(dest ? { dest } : {}),
+        ...(url ? { url } : {}),
+        ...(Number(item.count) < 0 ? { closed: true } : {}),
+        items: children,
+      })
+    }
+    return entries
+  }
+  return walk(outline, 0)
 }
 
 /** Annotation colors are byte components; turn them into a CSS hex color. */

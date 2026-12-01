@@ -8,7 +8,7 @@ import {
   pdfEditableMarkupAnnotations, pdfEditableNoteAnnotations,
   pdfEditableFreeTextAnnotations, pdfEditableDrawingAnnotations,
   pdfEditablePushButtonWidgets, pdfEditableSignatureWidgets,
-  pdfEditableStampAnnotations, pdfEditableImages,
+  pdfEditableStampAnnotations, pdfEditableImages, pdfEditableOutline,
   pdfUnsupportedAnnotationTypes, pdfUnsupportedAnnotationWarning,
   type PdfLinkPage,
 } from './pdf-native'
@@ -88,6 +88,9 @@ export async function renderPdfPages(bytes: Uint8Array, fileName: string): Promi
     // Named destinations are document-scoped; resolve them once so a link can
     // point at a named destination of any imported page.
     const namedDestinations = await pdf.getDestinations().catch(() => undefined)
+    // Bookmarks are document-scoped as well. They are recovered here so a
+    // structured export can write them back with their destinations.
+    const outline = await pdf.getOutline().catch(() => null)
     // Signed signature fields cannot be re-registered in a newly written PDF:
     // their byte range covers the original file. Ask PDF.js which field names
     // carry a valid signature so those widgets stay raster-only. If signature
@@ -134,6 +137,9 @@ export async function renderPdfPages(bytes: Uint8Array, fileName: string): Promi
         rotation: page.rotate,
       }
     }
+    // The bookmarks are recovered once every imported page is known, because a
+    // bookmark may point at any of them.
+    const recoveredOutline = pdfEditableOutline(outline, { pages: linkPages, namedDestinations })
     for (const index of indices) {
       const page = await pdf.getPage(index + 1)
       try {
@@ -375,11 +381,15 @@ export async function renderPdfPages(bytes: Uint8Array, fileName: string): Promi
         fileName,
         pageCount: pdf.numPages,
         importedPages: indices,
+        ...(recoveredOutline.length ? { outline: recoveredOutline } : {}),
       },
       warnings: [
         `Recovered ${recoveredText} editable text runs/fields/links/annotations, ${recoveredVectors} editable vector paths and ${recoveredImages} embedded images. Hidden native layers can be revealed in Layers; hide the PDF visual reference to replace its contents, or export with "Rebuild imported pages from recovered structure" to write the recovered structure instead of the page image.`,
         'Original PDF page renderings remain the authoritative visible reference. Native text uses substitute fonts where necessary; complex PDF effects, clipping, stencil-masked images and unsupported shapes may remain raster-only. Exported page images keep their recovered text as an invisible text layer, so they stay selectable, searchable and copyable. A PDF export writes one page per imported PDF page, each with its own size, page image and recovered structure.',
         'The original PDF bytes are retained in memory for PDF Page Manager; page reorder, rotation, deletion, extraction and merging preserve untouched PDF text, vectors, images and annotation appearances, and re-register copied AcroForm fields. External links and same-page internal links are recovered as transparent Link layers and written back as clickable annotations on structured export; cross-page destinations remain in the original PDF for Page Manager. Highlights, underlines, strikeouts, notes, free text, ink, geometric annotations, stamps, push-button placeholders and unsigned signature widgets are recovered as native layers; signed signature fields, file attachments, redactions and multimedia annotations stay in the visual reference because they cannot be re-emitted safely.',
+        ...(recoveredOutline.length
+          ? [`Recovered ${recoveredOutline.length} PDF bookmarks with their titles, nesting and destinations; a PDF export writes them back into the exported document.`]
+          : []),
         'Field JavaScript actions are recovered from imported form widgets and can be written back with "Keep imported form scripts" during PDF export. The rich-text value and the partial field name of a field are read back from the retained original document when fillable fields are exported; rich-text formatting and XFA form data are not preserved.',
         ...(unsupportedWarning ? [unsupportedWarning] : []),
         ...(truncatedObjects ? ['Editable PDF extraction reached the 512-object or image-memory limit. Remaining content stays in the original page reference.'] : []),

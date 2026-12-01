@@ -653,6 +653,34 @@ export interface EditableImageMetadata {
   rating?: number
 }
 
+/** The destination of a bookmark, in the user space of its target page. */
+export interface PdfSourceOutlineDest {
+  /** Destination style: XYZ, Fit, FitH, FitV, FitR, FitB, FitBH or FitBV. */
+  type: string
+  /** Destination arguments, following the destination style. */
+  args: Array<number | null>
+  /** Pixels per default user-space unit on the target page. */
+  scale: number
+  /** Lower-left corner of the target page's view box in default user space. */
+  originX: number
+  originY: number
+  /** Source page number (1-based) the destination points at. */
+  targetPage: number
+}
+
+/** A bookmark of an imported PDF. */
+export interface PdfSourceOutline {
+  title: string
+  /** Internal destination of the bookmark. */
+  dest?: PdfSourceOutlineDest
+  /** Safe external address of the bookmark. */
+  url?: string
+  /** The bookmark starts closed in the viewer. */
+  closed?: boolean
+  /** Nested bookmarks. */
+  items: PdfSourceOutline[]
+}
+
 /** Original PDF container retained in memory for lossless page operations.
  *  Deliberately excluded from project serialization: the raster layers remain
  *  the editable source of truth, while this preserves untouched pages. */
@@ -662,6 +690,8 @@ export interface PdfSourceFile {
   pageCount: number
   /** Zero-based page indices rendered into this document. */
   importedPages: number[]
+  /** Bookmarks of the imported PDF, written back by a structured export. */
+  outline?: PdfSourceOutline[]
 }
 
 export interface ImageMetadata {

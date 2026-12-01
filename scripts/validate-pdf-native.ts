@@ -5,7 +5,7 @@ import {
   pdfEditableNoteAnnotations, pdfEditableFreeTextAnnotations,
   pdfEditableDrawingAnnotations, pdfEditablePushButtonWidgets,
   pdfEditableSignatureWidgets, pdfEditableStampAnnotations,
-  pdfEditableImages, pdfFieldActions, safePdfLinkUrl,
+  pdfEditableImages, pdfEditableOutline, pdfFieldActions, safePdfLinkUrl,
   pdfUnsupportedAnnotationTypes, pdfUnsupportedAnnotationWarning, type PdfOps,
 } from '../src/editor/formats/pdf-native'
 import { pdfImagePixels, pdfImagePixelSize } from '../src/editor/formats/pdf-image-data'
@@ -824,3 +824,48 @@ const resolvedHexColor = pdfEditableVectors({
 }, ops, viewport, 400, 240, 1)
 check(resolvedHexColor.length === 1 && resolvedHexColor[0].shape?.fill === '#ff0000',
   'PDF.js resolved CSS hex color produces a native editable filled path')
+
+// Bookmarks keep their title, their nesting and their destination.
+const outline = pdfEditableOutline([
+  {
+    title: 'Chapter 1',
+    dest: [{ num: 3, gen: 0 }, { name: 'XYZ' }, 100, 200, null],
+    count: -2,
+    items: [
+      { title: 'Named target', dest: 'chapter', items: [] },
+      { title: 'Website', url: 'https://example.com/', items: [] },
+      { title: 'Script', url: 'javascript:alert(1)', items: [] },
+      { title: 'Missing page', dest: [{ num: 9, gen: 0 }, { name: 'Fit' }], items: [] },
+      { title: 'Rotated page', dest: [{ num: 4, gen: 0 }, { name: 'Fit' }], items: [] },
+    ],
+  },
+  { title: 'Appendix', count: 1, items: [] },
+  { title: '   ', items: [] },
+], {
+  pages: [
+    { refKey: '3:0', pageNumber: 1, scale: 2, originX: 0, originY: 0, rotation: 0 },
+    { refKey: '4:0', pageNumber: 2, scale: 2, originX: 0, originY: 0, rotation: 90 },
+  ],
+  namedDestinations: new Map([['chapter', [{ num: 3, gen: 0 }, { name: 'Fit' }]]]),
+})
+check(outline.length === 2, 'a bookmark without a title and without children is dropped')
+check(outline[0].title === 'Chapter 1', 'the bookmark keeps its title')
+check(outline[0].closed === true, 'a closed bookmark keeps its closed state')
+check(outline[1].closed === undefined, 'an open bookmark stays open')
+check(outline[0].dest?.type === 'XYZ' && outline[0].dest?.targetPage === 1 &&
+  outline[0].dest?.args.length === 3 && outline[0].dest?.args[0] === 100 &&
+  outline[0].dest?.scale === 2,
+  'the bookmark keeps its destination and the scale of its target page')
+check(outline[0].items.length === 5, 'every nested bookmark is recovered')
+check(outline[0].items[0].dest?.type === 'Fit' && outline[0].items[0].dest?.targetPage === 1,
+  'a named destination is resolved to its page')
+check(outline[0].items[1].url === 'https://example.com/',
+  'a safe web address is kept')
+check(outline[0].items[2].url === undefined,
+  'an unsafe web address is dropped')
+check(outline[0].items[3].dest === undefined && outline[0].items[3].title === 'Missing page',
+  'a destination that points at a page outside the import keeps the bookmark')
+check(outline[0].items[4].dest === undefined,
+  'a destination on a rotated page is not re-emitted')
+check(pdfEditableOutline(null, { pages: [] }).length === 0,
+  'a document without bookmarks recovers none')

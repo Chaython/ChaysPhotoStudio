@@ -34,6 +34,7 @@ import {
   PDFDocument,
   PDFHexString,
   PDFName,
+  PDFNumber,
   PDFOperator,
   PDFOperatorNames,
   PDFString,
@@ -77,7 +78,9 @@ import {
   type PDFTextField,
   type PDFWidgetAnnotation,
 } from 'pdf-lib'
-import type { BlendMode, Layer, PsDocument, ShapeSpec, TextSpec } from '../types'
+import type {
+  BlendMode, Layer, PdfSourceOutline, PsDocument, ShapeSpec, TextSpec,
+} from '../types'
 import { applyPdfMetadata, MAX_PDF_PAGE_POINTS, type PdfMetadata } from './pdf-pages'
 import { safePdfLinkUrl, pdfStandardStampName } from './pdf-native'
 import { pdfSourceFieldInfo, type PdfSourceFieldInfo } from './pdf-form-source'
@@ -1426,8 +1429,17 @@ function pdfStampSource(layer: Layer): PdfStampSource | null {
   }
 }
 
+/**
+ * Scale the coordinates of an internal destination into the page space of the
+ * exported document.
+ *
+ * A destination is expressed in the default user space of its target page, so
+ * the distance from the view-box origin is scaled by the pixels per source
+ * unit and by the points per pixel of the exported page.
+ */
 function scaledInternalLinkArgs(
-  dest: PdfInternalLinkDest, pointsPerPixel: number,
+  dest: Pick<PdfInternalLinkDest, 'type' | 'args' | 'scale' | 'originX' | 'originY'>,
+  pointsPerPixel: number,
 ): Array<number | null> {
   const factor = dest.scale * pointsPerPixel
   const scale = (value: number | null | undefined, origin: number) =>
@@ -1529,6 +1541,93 @@ function resolvePendingLinks(
       ...scaledInternalLinkArgs(link.dest, target.pointsPerPixel),
     ]))
   }
+}
+
+/** The page a bookmark points at, with the scale of that page. */
+interface PdfOutlineTarget {
+  page: PDFPage
+  pointsPerPixel: number
+}
+
+/** One written bookmark and the number of bookmarks below it. */
+interface WrittenPdfOutline {
+  first: PDFRef
+  last: PDFRef
+  count: number
+}
+
+/**
+ * Write one level of the bookmark tree.
+ *
+ * A bookmark keeps its title, its nesting and its target. An internal
+ * destination is written against the page of the export that carries it, and
+ * its coordinates are scaled from the user space of the source page.
+ */
+function writePdfOutlineItems(
+  pdf: PDFDocument,
+  items: readonly PdfSourceOutline[],
+  parent: PDFRef,
+  targets: ReadonlyMap<number, PdfOutlineTarget>,
+): WrittenPdfOutline | null {
+  const written: Array<{ ref: PDFRef; count: number }> = []
+  for (const item of items) {
+    const dict = pdf.context.obj({})
+    const ref = pdf.context.register(dict)
+    dict.set(PDFName.of('Parent'), parent)
+    dict.set(PDFName.of('Title'), PDFHexString.fromText(item.title || 'Untitled'))
+    const target = item.dest ? targets.get(item.dest.targetPage) : undefined
+    if (item.dest && target) {
+      dict.set(PDFName.of('Dest'), pdf.context.obj([
+        target.page.ref,
+        PDFName.of(item.dest.type),
+        ...scaledInternalLinkArgs(item.dest, target.pointsPerPixel),
+      ]))
+    } else if (item.url) {
+      dict.set(PDFName.of('A'), pdf.context.obj({
+        S: 'URI', URI: PDFString.of(item.url),
+      }))
+    }
+    const children = writePdfOutlineItems(pdf, item.items ?? [], ref, targets)
+    if (children) {
+      dict.set(PDFName.of('First'), children.first)
+      dict.set(PDFName.of('Last'), children.last)
+      dict.set(PDFName.of('Count'),
+        PDFNumber.of(item.closed ? -children.count : children.count))
+    }
+    written.push({ ref, count: children?.count ?? 0 })
+  }
+  if (!written.length) return null
+  for (let index = 0; index < written.length; index++) {
+    const dict = pdf.context.lookup(written[index].ref, PDFDict)
+    if (index > 0) dict.set(PDFName.of('Prev'), written[index - 1].ref)
+    if (index + 1 < written.length) dict.set(PDFName.of('Next'), written[index + 1].ref)
+  }
+  const count = written.reduce((sum, entry) => sum + 1 + entry.count, 0)
+  return { first: written[0].ref, last: written[written.length - 1].ref, count }
+}
+
+/**
+ * Write the bookmarks of an imported PDF into the exported document.
+ *
+ * A bookmark whose target page is not part of the export keeps its title and
+ * its children, so the navigation of the document survives even when a
+ * destination cannot be mapped.
+ */
+export function writePdfOutline(
+  pdf: PDFDocument,
+  outline: readonly PdfSourceOutline[] | undefined,
+  targets: ReadonlyMap<number, PdfOutlineTarget>,
+): number {
+  if (!outline?.length) return 0
+  const root = pdf.context.obj({ Type: 'Outlines' })
+  const rootRef = pdf.context.register(root)
+  const written = writePdfOutlineItems(pdf, outline, rootRef, targets)
+  if (!written) return 0
+  root.set(PDFName.of('First'), written.first)
+  root.set(PDFName.of('Last'), written.last)
+  root.set(PDFName.of('Count'), PDFNumber.of(written.count))
+  pdf.catalog.set(PDFName.of('Outlines'), rootRef)
+  return written.count
 }
 
 /** Keep only characters the appearance font can encode, so a stamp never
@@ -3690,7 +3789,14 @@ async function flattenedPdf(
     const canvas = options.flatten()
     if (!canvas || !canvas.width || !canvas.height) throw new Error('PDF flatten failed')
     sources.push({ canvas, width, height })
-    pages.push({ layers: [...referenceLayers], width: doc.width, height: doc.height, pageNumber: 0 })
+    // A single imported page is flattened as the document composite, so its
+    // bookmarks can still point at that page.
+    pages.push({
+      layers: [...referenceLayers],
+      width: doc.width,
+      height: doc.height,
+      pageNumber: exportPages.length === 1 ? exportPages[0].group.pageNumber : 0,
+    })
   }
   const blob = await canvasPageSourcesToPdf(sources, ppi, quality, {
     metadata: options.metadata,
@@ -3717,7 +3823,8 @@ async function flattenedPdf(
   })
   const hasWork = pageWork.some(work =>
     work.links.length || work.signatures.length || work.invisibleText.length)
-  if (options.signatureField || hasWork) {
+  const outline = doc.pdfSource?.outline
+  if (options.signatureField || hasWork || outline?.length) {
     const pdf = await PDFDocument.load(
       new Uint8Array(await blob.arrayBuffer()), { updateMetadata: false })
     const pdfPages = pdf.getPages()
@@ -3767,6 +3874,8 @@ async function flattenedPdf(
       }
     }
     resolvePendingLinks(pdf, pendingLinks, linkTargets)
+    // The bookmarks of an imported PDF survive the flattened fallback as well.
+    writePdfOutline(pdf, outline, linkTargets)
     const bytes = await pdf.save({
       useObjectStreams: true,
       addDefaultPage: false,
@@ -4162,11 +4271,17 @@ export async function documentToVectorPdf(
     writtenPages.push({ page: written.page, group: page.group })
     if (!firstPage) firstPage = written.page
   }
-  // A link that points at another page is completed once every page exists.
-  resolvePendingLinks(pdf, pendingLinks, new Map(writtenPages.map(entry => [
+  // Every page of the export is known, so a link or a bookmark may point at
+  // another one.
+  const pageTargets = new Map(writtenPages.map(entry => [
     entry.group.pageNumber,
     { page: entry.page, pointsPerPixel: entry.group.pointsPerPixel },
-  ])))
+  ]))
+  // A link that points at another page is completed once every page exists.
+  resolvePendingLinks(pdf, pendingLinks, pageTargets)
+  // The bookmarks of an imported PDF are written back with their destinations
+  // pointing at the pages of this export.
+  writePdfOutline(pdf, doc.pdfSource?.outline, pageTargets)
   const layerGroups = allGroups.length
   registerOptionalContent(pdf, allGroups)
 

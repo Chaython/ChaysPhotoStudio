@@ -1775,6 +1775,93 @@ assert.ok(new TextDecoder('latin1').decode(
   decodePDFRawStream(appearanceStream).decode()).includes('0 1 0 rg'),
   'the original stamp appearance is copied into the export')
 
+// The bookmarks of an imported PDF are written back with their destinations.
+const outlineResult = await documentToVectorPdf(makeDoc([
+  makeLayer({
+    kind: 'shape', name: 'Page 1 shape', shape: makeShape(),
+    pdfSource: { sourceFormat: 'pdf', pageNumber: 1 },
+  }),
+  makeLayer({
+    kind: 'shape', name: 'Page 2 shape', shape: makeShape(),
+    pdfSource: { sourceFormat: 'pdf', pageNumber: 2 },
+  }),
+], {
+  pdfSource: {
+    bytes: new Uint8Array(appearanceBytes),
+    fileName: 'outline.pdf',
+    pageCount: 2,
+    importedPages: [0, 1],
+    outline: [
+      {
+        title: 'Cover',
+        dest: {
+          type: 'XYZ', args: [10, 20, null], scale: 2, originX: 0, originY: 0,
+          targetPage: 1,
+        },
+        items: [],
+      },
+      {
+        title: 'Chapter',
+        closed: true,
+        items: [
+          {
+            title: 'Section',
+            dest: {
+              type: 'XYZ', args: [30, 40, null], scale: 2, originX: 0, originY: 0,
+              targetPage: 2,
+            },
+            items: [],
+          },
+        ],
+      },
+      { title: 'Website', url: 'https://example.com/', items: [] },
+    ],
+  },
+}), options())
+const outlineDoc = await loadPdf(outlineResult.blob)
+const outlineRoot = outlineDoc.catalog.lookupMaybe(PDFName.of('Outlines'), PDFDict)
+assert.ok(outlineRoot, 'the catalog carries the bookmark tree')
+const outlineItems: PDFDict[] = []
+let outlineCursor = outlineRoot.get(PDFName.of('First'))
+for (let guard = 0; outlineCursor && guard < 32; guard++) {
+  const item = outlineDoc.context.lookupMaybe(outlineCursor, PDFDict)
+  if (!item) break
+  outlineItems.push(item)
+  outlineCursor = item.get(PDFName.of('Next'))
+}
+assert.equal(outlineItems.length, 3, 'every bookmark is written back')
+const outlineTitle = (item: PDFDict): string => {
+  const title = item.get(PDFName.of('Title'))
+  return title instanceof PDFHexString || title instanceof PDFString
+    ? title.decodeText() : ''
+}
+assert.equal(outlineTitle(outlineItems[0]), 'Cover')
+assert.equal(outlineTitle(outlineItems[1]), 'Chapter')
+assert.equal(outlineTitle(outlineItems[2]), 'Website')
+const coverDest = outlineItems[0].lookupMaybe(PDFName.of('Dest'), PDFArray)
+assert.ok(coverDest, 'a bookmark keeps its destination')
+assert.equal(coverDest.get(0).toString(), outlineDoc.getPage(0).ref.toString(),
+  'the destination points at the exported page')
+assert.equal(coverDest.get(1).toString(), '/XYZ')
+assert.ok(Math.abs(Number(coverDest.get(2).toString()) - 14.4) < 0.01,
+  'the destination coordinates are scaled into the exported page')
+assert.ok(Math.abs(Number(coverDest.get(3).toString()) - 28.8) < 0.01,
+  'the destination height is scaled into the exported page')
+const chapterChild = outlineItems[1].lookupMaybe(PDFName.of('First'), PDFDict)
+assert.ok(chapterChild, 'a nested bookmark is written back')
+assert.equal(outlineTitle(chapterChild), 'Section')
+const childDest = chapterChild.lookupMaybe(PDFName.of('Dest'), PDFArray)
+assert.ok(childDest, 'a nested bookmark keeps its destination')
+assert.equal(childDest.get(0).toString(), outlineDoc.getPage(1).ref.toString(),
+  'a nested destination points at the second exported page')
+assert.ok(Number(outlineItems[1].lookup(PDFName.of('Count'))?.toString()) < 0,
+  'a closed bookmark keeps its closed state')
+const websiteAction = outlineItems[2].lookupMaybe(PDFName.of('A'), PDFDict)
+assert.equal(websiteAction?.get(PDFName.of('S'))?.toString(), '/URI',
+  'a bookmark with a web address keeps its action')
+assert.equal(websiteAction?.get(PDFName.of('URI'))?.toString(), '(https://example.com/)',
+  'the web address of a bookmark is kept')
+
 // Recovered notes are written back as Text annotations with a generated icon.
 const importedNoteLayer = makeLayer({
   kind: 'shape',
