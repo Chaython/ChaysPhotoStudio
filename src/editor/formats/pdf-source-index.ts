@@ -63,6 +63,8 @@ function annotationKey(pageNumber: number, subtype: string, rect: readonly numbe
  * annotation can be found again in the retained bytes.
  */
 export interface RecoveredPdfAnnotation {
+  /** True when the layer stands for a form control rather than an annotation. */
+  form: boolean
   /** The subtype of the annotation, for example `Link` or `Text`. */
   subtype: string
   /** The rectangle of the annotation in the points of the source document. */
@@ -395,32 +397,43 @@ export class PdfSourceIndex {
     pageNumber: number,
     recovered: readonly RecoveredPdfAnnotation[],
   ): readonly PDFDict[] {
-    const pool = recovered
-      .filter(entry => entry.subtype !== 'Widget')
+    // A widget is a form control, so it is matched with a recovered control.
+    const widgets = recovered
+      .filter(entry => entry.form)
+      .map(entry => annotationRectKey(entry.rect))
+    const annotations = recovered
+      .filter(entry => !entry.form)
       .map(entry => ({ subtype: entry.subtype, rect: annotationRectKey(entry.rect) }))
     const unplaced: PDFDict[] = []
     for (const annotation of this.visibleAnnotationsOf(pageNumber)) {
-      // A widget is a form control; the export writes it as a field.
       const subtype = annotation.lookupMaybe(PDFName.of('Subtype'), PDFName)?.decodeText()
-      if (subtype === 'Widget') continue
       const rect = pdfRectNumbers(annotation.lookupMaybe(PDFName.of('Rect'), PDFArray))
       // An annotation without a rectangle cannot be placed on the page.
       if (!rect) {
-        unplaced.push(annotation)
+        if (subtype !== 'Widget') unplaced.push(annotation)
         continue
       }
       const key = annotationRectKey(rect)
+      if (subtype === 'Widget') {
+        const index = widgets.indexOf(key)
+        if (index < 0) {
+          unplaced.push(annotation)
+          continue
+        }
+        widgets.splice(index, 1)
+        continue
+      }
       // The subtype of the source annotation is the exact mark of a recovered
       // layer. A layer without a subtype only matches by its rectangle.
-      let index = pool.findIndex(entry => entry.subtype === subtype && entry.rect === key)
+      let index = annotations.findIndex(entry => entry.subtype === subtype && entry.rect === key)
       if (index < 0) {
-        index = pool.findIndex(entry => !entry.subtype && entry.rect === key)
+        index = annotations.findIndex(entry => !entry.subtype && entry.rect === key)
       }
       if (index < 0) {
         unplaced.push(annotation)
         continue
       }
-      pool.splice(index, 1)
+      annotations.splice(index, 1)
     }
     return unplaced
   }
@@ -437,7 +450,7 @@ export class PdfSourceIndex {
     recovered: readonly RecoveredPdfAnnotation[],
   ): boolean {
     const pool = recovered
-      .filter(entry => entry.subtype === 'Widget')
+      .filter(entry => entry.form)
       .map(entry => annotationRectKey(entry.rect))
     for (const widget of this.widgetsOf(pageNumber)) {
       const rect = pdfRectNumbers(widget.lookupMaybe(PDFName.of('Rect'), PDFArray))

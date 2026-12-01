@@ -599,7 +599,7 @@ function recoveredSourceAnnotations(group: PdfPageGroup): RecoveredPdfAnnotation
     const subtype = typeof info.sourceAnnotationSubtype === 'string'
       ? info.sourceAnnotationSubtype
       : form ? 'Widget' : ''
-    recovered.push({ subtype, rect: (rect as number[]).slice() })
+    recovered.push({ form, subtype, rect: (rect as number[]).slice() })
   }
   return recovered
 }
@@ -4376,12 +4376,10 @@ async function flattenedPdf(
       { outline: outlineCount > 0, attachments: attachmentCount > 0, layers: false })
     // The open action and the page extras of the source document are copied as
     // well, so the flattened export reads like the source.
-    const openAction = sourceIndex?.openAction(
+    openAction = sourceIndex?.openAction(
       pdf,
       new Map(pages.map((descriptor, index) => [descriptor.pageNumber, pdfPages[index]])),
     ) ?? false
-    let pageTransitions = 0
-    let pageThumbnails = 0
     for (const [index, page] of pdfPages.entries()) {
       const descriptor = pages[index]
       if (!descriptor) continue
