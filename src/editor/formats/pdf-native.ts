@@ -817,6 +817,9 @@ export function pdfEditableTextWidgets(
         sourceWidgetIndex: index, sourceWidgetId: annotation.id ?? '',
         sourceFieldName: annotation.fieldName ?? '', sourceText: value,
         sourceWidgetRect: [rect.x, rect.y, rect.w, rect.h],
+        // The rectangle in the points of the source document finds the widget
+        // in the retained bytes, so its original appearance can be copied.
+        sourcePdfRect: pdfAnnotationPdfRect(annotation),
         sourceMultiline: annotation.multiLine === true,
         sourceRequired: annotation.required === true,
         sourceMaxLength: maxLength,
@@ -895,6 +898,9 @@ export function pdfEditableSignatureWidgets(
         sourceWidgetIndex: index, sourceWidgetId: annotation.id ?? '',
         sourceFieldName: annotation.fieldName ?? '',
         sourceWidgetRect: [rect.x, rect.y, rect.w, rect.h],
+        // The rectangle in the points of the source document finds the widget
+        // in the retained bytes, so its original appearance can be copied.
+        sourcePdfRect: pdfAnnotationPdfRect(annotation),
         sourceRequired: annotation.required === true,
         sourceTooltip: tooltip,
         sourceFieldFlags: Number.isInteger(annotation.fieldFlags) ? annotation.fieldFlags : 0,
@@ -958,6 +964,9 @@ export function pdfEditableButtonWidgets(
         sourceFieldName: annotation.fieldName ?? '',
         sourceFieldValue: typeof value === 'string' ? value.slice(0, 2000) : value === true,
         buttonValue: annotation.buttonValue ?? '', checked,
+        // The rectangle in the points of the source document finds the widget
+        // in the retained bytes, so its original appearance can be copied.
+        sourcePdfRect: pdfAnnotationPdfRect(annotation),
         sourceDefaultValue: defaultValue, defaultChecked,
         sourceFieldActions: actions,
         sourceRequired: annotation.required === true,
@@ -1982,6 +1991,9 @@ export function pdfEditablePushButtonWidgets(
         sourceFieldName: annotation.fieldName ?? '',
         sourceButtonLabel: label,
         sourceWidgetRect: [rect.x, rect.y, rect.w, rect.h],
+        // The rectangle in the points of the source document finds the widget
+        // in the retained bytes, so its original appearance can be copied.
+        sourcePdfRect: pdfAnnotationPdfRect(annotation),
         approximateAppearance: true,
       },
     })
@@ -2049,6 +2061,9 @@ export function pdfEditableChoiceWidgets(
         sourceDefaultValue: defaults,
         sourceFieldActions: pdfFieldActions(annotation),
         sourceWidgetRect: [rect.x, rect.y, rect.w, rect.h],
+        // The rectangle in the points of the source document finds the widget
+        // in the retained bytes, so its original appearance can be copied.
+        sourcePdfRect: pdfAnnotationPdfRect(annotation),
         sourceMultiline: !combo,
         sourceRequired: annotation.required === true,
         sourceTooltip: typeof annotation.alternativeText === 'string'

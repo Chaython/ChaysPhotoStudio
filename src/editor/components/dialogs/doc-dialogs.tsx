@@ -704,10 +704,11 @@ export function ExportDialog({ onClose }: DialogProps) {
               Eligible horizontal text becomes an AcroForm text field with the same embedded font, so recipients can
               click and type. Revealed imported checkboxes, radio buttons, dropdowns, list boxes and unsigned
               signature fields become real form controls with their source names, values, defaults, option lists,
-              editing flags and rectangles. Widgets recovered from one source field stay linked, so an edit updates
-              every copy. The rich-text value and the partial field name of an imported field are read back from the
-              original document, so their content and page mapping survive. Decorated text, translucent layers and
-              flattened pages stay static.
+              editing flags and rectangles. The controls of an untouched imported form are re-registered as fields as
+              well, so the export stays a fillable form. Widgets recovered from one source field stay linked, so an
+              edit updates every copy. The rich-text value and the partial field name of an imported field are read
+              back from the original document, so their content and page mapping survive. Decorated text, translucent
+              layers and flattened pages stay static.
             </div>
             <label className={`flex items-center gap-2 text-[11px] pt-1 ${fillableText
               ? 'cursor-pointer'
@@ -761,7 +762,9 @@ export function ExportDialog({ onClose }: DialogProps) {
                 </div>
                 <div className="text-[9px] text-muted-foreground pl-5">
                   Without this option an untouched imported page is written from the original PDF content, so its
-                  text, vectors and images stay real PDF objects that can be selected, searched and edited.
+                  text, vectors and images stay real PDF objects that can be selected, searched and edited. The form
+                  controls of an imported form keep the appearance of the imported widget, or become real fields when
+                  "Make text and form layers fillable" is on.
                 </div>
               </>
             )}

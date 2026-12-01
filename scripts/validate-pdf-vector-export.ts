@@ -3033,6 +3033,236 @@ const formPageResult = await documentToVectorPdf(makeDoc([
 assert.equal(formPageResult.sourcePages, 0,
   'a page with a form field keeps its image')
 
+// An imported form that the user did not touch keeps its fields: the page is
+// written from the original content and every widget becomes a real field.
+const formContentSource = await PDFDocument.create()
+const formContentPage = formContentSource.addPage([200, 100])
+const formContentFont = await formContentSource.embedFont(StandardFonts.Helvetica)
+formContentPage.drawText('Form page content', {
+  x: 20, y: 85, size: 10, font: formContentFont,
+})
+const formContentWidget = formContentSource.getForm().createTextField('full name')
+formContentWidget.addToPage(formContentPage, { x: 20, y: 60, width: 120, height: 20 })
+formContentWidget.setText('Ada Lovelace')
+const formContentBytes = await formContentSource.save()
+// The import keeps the rectangle of the widget in the points of the source and
+// in the pixels of the rendered page.
+const formContentRect = formContentWidget.acroField.getWidgets()[0].getRectangle()
+const formContentPdfRect = [
+  formContentRect.x, formContentRect.y,
+  formContentRect.x + formContentRect.width, formContentRect.y + formContentRect.height,
+]
+const formContentCanvasRect = [
+  formContentRect.x, 100 - (formContentRect.y + formContentRect.height),
+  formContentRect.width, formContentRect.height,
+]
+const formContentResult = await documentToVectorPdf(makeDoc([
+  makeLayer({
+    kind: 'raster',
+    name: 'PDF Page 1 · Visual reference',
+    visible: true,
+    canvas: fakeCanvas(200, 100),
+    pdfSource: {
+      sourceFormat: 'pdf', pageNumber: 1, visualReference: true, rasterScale: 1,
+      sourceUserUnit: 1,
+    },
+  }),
+  makeLayer({
+    kind: 'text',
+    name: 'PDF P1 · Field: full name',
+    visible: false,
+    text: makeText({ content: 'Ada Lovelace', x: 22, y: 22, fontSize: 14 }),
+    pdfSource: {
+      sourceFormat: 'pdf', pageNumber: 1, editableObject: 'formText',
+      sourceObjectKey: 'pdf:p1:widget:0', sourceFieldName: 'full name',
+      sourceText: 'Ada Lovelace', sourceWidgetRect: formContentCanvasRect,
+      sourcePdfRect: formContentPdfRect, defaultHidden: true,
+    },
+  }),
+], {
+  pdfSource: {
+    bytes: new Uint8Array(formContentBytes),
+    fileName: 'form.pdf',
+    pageCount: 1,
+    importedPages: [0],
+  },
+}), { ...options(), textFields: true })
+assert.equal(formContentResult.sourcePages, 1,
+  'a form page is written from the original content')
+assert.equal(formContentResult.textFields, 1,
+  'the imported field is written as a fillable field')
+assert.equal(formContentResult.rasterLayers, 0,
+  'the page image is not needed when the fields are real')
+const formContentDoc = await loadPdf(formContentResult.blob)
+const formContentField = formContentDoc.getForm().getTextField('full name')
+assert.equal(formContentField.getText(), 'Ada Lovelace',
+  'the imported field keeps its value')
+assert.equal(imageXObjectCount(formContentDoc.getPages()[0]), 0,
+  'the page image is not embedded')
+assert.equal(formXObjects(formContentDoc.getPages()[0]).length, 1,
+  'the original content of the page is a form of the export')
+assert.match(await extractedText(formContentResult.blob), /Form page content/,
+  'the text of the form page is selectable')
+const formContentWidgetDict = formContentField.acroField.getWidgets()[0]
+const formContentAppearance = formContentWidgetDict.dict.lookupMaybe(PDFName.of('AP'), PDFDict)
+const formContentNormal = formContentAppearance?.get(PDFName.of('N'))
+assert.ok(formContentNormal instanceof PDFRef,
+  'the imported field has a normal appearance')
+const formContentStream = formContentDoc.context.lookup(formContentNormal)
+assert.ok(formContentStream instanceof PDFRawStream, 'the appearance is a stream')
+const formContentStreamText = Buffer.from(
+  decodePDFRawStream(formContentStream).decode()).toString('latin1')
+assert.match(formContentStreamText, /Helvetica/,
+  'the field keeps the font of the imported widget')
+assert.match(formContentStreamText, /416461204C6F76656C616365/,
+  'the field keeps the value of the imported widget')
+
+// Without fillable fields the form page keeps its image, because the fields
+// of the source cannot be written as real fields.
+const formImageResult = await documentToVectorPdf(makeDoc([
+  makeLayer({
+    kind: 'raster',
+    name: 'PDF Page 1 · Visual reference',
+    visible: true,
+    canvas: fakeCanvas(200, 100),
+    pdfSource: {
+      sourceFormat: 'pdf', pageNumber: 1, visualReference: true, rasterScale: 1,
+      sourceUserUnit: 1,
+    },
+  }),
+  makeLayer({
+    kind: 'text',
+    name: 'PDF P1 · Field: full name',
+    visible: false,
+    text: makeText({ content: 'Ada Lovelace', x: 22, y: 22, fontSize: 14 }),
+    pdfSource: {
+      sourceFormat: 'pdf', pageNumber: 1, editableObject: 'formText',
+      sourceObjectKey: 'pdf:p1:widget:0', sourceFieldName: 'full name',
+      sourceText: 'Ada Lovelace', sourceWidgetRect: formContentCanvasRect,
+      sourcePdfRect: formContentPdfRect, defaultHidden: true,
+    },
+  }),
+], {
+  pdfSource: {
+    bytes: new Uint8Array(formContentBytes),
+    fileName: 'form.pdf',
+    pageCount: 1,
+    importedPages: [0],
+  },
+}), options())
+assert.equal(formImageResult.sourcePages, 1,
+  'a form page without fillable fields keeps its original content')
+assert.equal(formImageResult.flattened, false,
+  'a form page without fillable fields is not flattened')
+assert.equal(formImageResult.textFields, 0,
+  'a form page without fillable fields has no fields')
+const formImageDoc = await loadPdf(formImageResult.blob)
+assert.equal(formXObjects(formImageDoc.getPages()[0]).length, 2,
+  'the page keeps the original content and the appearance of the control')
+assert.match(await extractedText(formImageResult.blob), /Form page content/,
+  'the text of the form page stays selectable')
+// The appearance of the control is drawn at the place of the imported widget:
+// the widget starts at (19.5, 19.5) of the page and the page keeps the size
+// of the source.
+const formImageContent = contentStream(formImageDoc.getPages()[0])
+assert.match(formImageContent, /\/SourceWidget[\w-]* Do/,
+  'the page draws the appearance of the control')
+assert.match(formImageContent, /1 0 0 1 19\.5 59\.5 cm/,
+  'the appearance of the control is placed on the page')
+
+// A field whose text the bundled fonts cannot lay out keeps the appearance of
+// the imported widget, so the page does not lose the control.
+const cjkResult = await documentToVectorPdf(makeDoc([
+  makeLayer({
+    kind: 'raster',
+    name: 'PDF Page 1 · Visual reference',
+    visible: true,
+    canvas: fakeCanvas(200, 100),
+    pdfSource: {
+      sourceFormat: 'pdf', pageNumber: 1, visualReference: true, rasterScale: 1,
+      sourceUserUnit: 1,
+    },
+  }),
+  makeLayer({
+    kind: 'text',
+    name: 'PDF P1 · Field: full name',
+    visible: false,
+    text: makeText({ content: '名前', x: 22, y: 22, fontSize: 14 }),
+    pdfSource: {
+      sourceFormat: 'pdf', pageNumber: 1, editableObject: 'formText',
+      sourceObjectKey: 'pdf:p1:widget:0', sourceFieldName: 'full name',
+      sourceText: 'Ada Lovelace', sourceWidgetRect: formContentCanvasRect,
+      sourcePdfRect: formContentPdfRect, defaultHidden: true,
+    },
+  }),
+], {
+  pdfSource: {
+    bytes: new Uint8Array(formContentBytes),
+    fileName: 'form.pdf',
+    pageCount: 1,
+    importedPages: [0],
+  },
+}), { ...options(), textFields: true })
+assert.equal(cjkResult.sourcePages, 1,
+  'a form page with text the fonts cannot lay out keeps its content')
+assert.equal(cjkResult.textFields, 0, 'the field cannot be written as a field')
+const cjkDoc = await loadPdf(cjkResult.blob)
+assert.equal(formXObjects(cjkDoc.getPages()[0]).length, 2,
+  'the page keeps the original content and the appearance of the widget')
+
+// A page with a note keeps its original content: the popup of the note is the
+// window of the comment, not a mark on the page.
+const popupSource = await PDFDocument.create()
+const popupPage = popupSource.addPage([200, 100])
+const popupFont = await popupSource.embedFont(StandardFonts.Helvetica)
+popupPage.drawText('Page with a note', { x: 20, y: 85, size: 10, font: popupFont })
+const popupNote = popupSource.context.obj({
+  Type: 'Annot', Subtype: 'Text', Rect: [20, 60, 40, 80], F: 4,
+  Contents: PDFString.of('A note on the page'), T: PDFString.of('Reviewer'),
+})
+const popup = popupSource.context.obj({
+  Type: 'Annot', Subtype: 'Popup', Rect: [40, 60, 240, 120], F: 4,
+  Parent: popupSource.context.register(popupNote),
+})
+popupPage.node.addAnnot(popupSource.context.register(popupNote))
+popupPage.node.addAnnot(popupSource.context.register(popup))
+const popupBytes = await popupSource.save()
+const popupResult = await documentToVectorPdf(makeDoc([
+  makeLayer({
+    kind: 'raster',
+    name: 'PDF Page 1 · Visual reference',
+    visible: true,
+    canvas: fakeCanvas(200, 100),
+    pdfSource: {
+      sourceFormat: 'pdf', pageNumber: 1, visualReference: true, rasterScale: 1,
+      sourceUserUnit: 1,
+    },
+  }),
+  makeLayer({
+    kind: 'shape',
+    name: 'PDF P1 · Note',
+    visible: false,
+    shape: makeShape({ shape: 'rect', x: 20, y: 20, w: 20, h: 20 }),
+    pdfSource: {
+      sourceFormat: 'pdf', pageNumber: 1, editableObject: 'annotationNote',
+      sourceObjectKey: 'pdf:p1:note:0', sourcePdfRect: [20, 60, 40, 80],
+      sourceContents: 'A note on the page', sourceTitle: 'Reviewer',
+      defaultHidden: true,
+    },
+  }),
+], {
+  pdfSource: {
+    bytes: new Uint8Array(popupBytes),
+    fileName: 'popup.pdf',
+    pageCount: 1,
+    importedPages: [0],
+  },
+}), options())
+assert.equal(popupResult.sourcePages, 1,
+  'a page with a note keeps the original content')
+assert.equal(popupResult.noteAnnotations, 1,
+  'the note is written back as a real annotation')
+
 // A rotated source page is written the way the source showed it.
 const rotatedSource = await PDFDocument.create()
 const rotatedPage = rotatedSource.addPage([200, 100])

@@ -11,9 +11,11 @@
  *
  * An imported PDF that the user did not touch is written from the original
  * content of the source, so the text, the vectors and the images of its pages
- * stay real PDF objects that can be selected, searched, copied and edited. A
- * page the user changed, a page with a form field and a document with its own
- * PDF layers keep their rendered page image instead.
+ * stay real PDF objects that can be selected, searched, copied and edited. The
+ * form controls of an imported form are written back as real fields, so the
+ * export stays a fillable form; a control that cannot become a field keeps the
+ * appearance of the imported widget. A page the user changed and a document
+ * with its own PDF layers keep their rendered page image instead.
  *
  * PDF has no notion of the editor's live layer objects, so this is a visual
  * export: the paths are editable in vector tools and the text is copyable,
@@ -36,6 +38,7 @@ import {
   BlendMode as PdfBlendMode,
   LineCapStyle,
   LineJoinStyle,
+  PDFArray,
   PDFDict,
   PDFDocument,
   PDFHexString,
@@ -43,6 +46,7 @@ import {
   PDFNumber,
   PDFOperator,
   PDFOperatorNames,
+  PDFStream,
   PDFString,
   TextAlignment,
   TextRenderingMode,
@@ -51,6 +55,7 @@ import {
   clip,
   closePath,
   colorToComponents,
+  concatTransformationMatrix,
   degrees,
   drawObject,
   drawRectangle,
@@ -114,6 +119,8 @@ const MAX_LAYER_PIXELS = 100_000_000
 
 /** Resource names used for the invisible text layer fonts. */
 let pdfInvisibleFontCounter = 0
+/** Resource names used for the appearances of imported widgets. */
+let pdfSourceWidgetCounter = 0
 /** Standard cubic approximation of a quarter circle. */
 const KAPPA = 0.5522847498307936
 
@@ -550,6 +557,19 @@ function isRecoveredPdfAnnotation(layer: Layer): boolean {
 }
 
 /**
+ * True when the layer is a form control recovered from an imported PDF.
+ *
+ * The appearance of a form control lives in its widget annotation and not in
+ * the content of the page, so a page with a control needs real fields in the
+ * export before its content can be written.
+ */
+function isRecoveredPdfForm(layer: Layer): boolean {
+  const kind = layer.pdfSource?.editableObject
+  return kind === 'formText' || kind === 'formChoice' || kind === 'formSignature' ||
+    kind === 'formCheckbox' || kind === 'formRadio' || kind === 'formPushButton'
+}
+
+/**
  * True when the page may be written from the original content of the source.
  *
  * The original content is only used when the import left the page alone: the
@@ -563,14 +583,12 @@ function canWriteSourcePage(
   source: PdfSourceIndex | null,
 ): boolean {
   if (!source || group.pageNumber < 1) return false
-  // The appearance of a form field lives in its widget annotation, so a page
-  // with a field keeps its image.
-  if (source.hasWidget(group.pageNumber)) return false
   // A document with optional content draws its layers into the pages, so its
   // pages keep their images.
   if (source.hasOptionalContent()) return false
   let image: Layer | null = null
   let recovered = 0
+  let controls = 0
   for (const layer of group.layers) {
     const info = layer.pdfSource
     if (!info || info.sourceFormat !== 'pdf') continue
@@ -586,6 +604,12 @@ function canWriteSourcePage(
           (layer.visible || info.defaultHidden !== true)) return false
       continue
     }
+    if (isRecoveredPdfForm(layer)) {
+      recovered++
+      controls++
+      if (layer.visible || info.defaultHidden !== true) return false
+      continue
+    }
     // A revealed layer means the user changed the page, and a layer the user
     // hid must not come back with the original content.
     if (layer.visible || info.defaultHidden !== true) return false
@@ -598,8 +622,13 @@ function canWriteSourcePage(
   if ((image.opacity ?? 100) !== 100 || image.blendMode !== 'normal') return false
   if (image.transform || image.offsetX || image.offsetY || image.clipped ||
       image.fx || (image.maskEnabled && image.mask) || image.vectorMask) return false
+  // The appearance of a form field lives in its widget annotation, so every
+  // widget of the page needs a recovered control: a widget without one would
+  // lose its appearance with the page image.
+  const widgets = source.widgetsOf(group.pageNumber).length
+  if (controls < widgets) return false
   // An annotation that was not recovered would be lost with the page image.
-  return recovered === source.annotationsOf(group.pageNumber).length
+  return recovered === source.visibleAnnotationsOf(group.pageNumber).length
 }
 
 /**
@@ -963,6 +992,8 @@ interface PdfTextFieldSource {
   quadding?: number
   /** Recovered border and appearance characteristics of the widget. */
   appearance: PdfWidgetAppearance | null
+  /** Text of the imported widget, used to detect an edited value. */
+  originalText?: string
   /** True when this layer is a recovered widget rather than ordinary text. */
   recovered: boolean
 }
@@ -1204,6 +1235,7 @@ function pdfTextFieldSource(layer: Layer): PdfTextFieldSource {
     actionScripts: pdfFieldActionScriptsFromSource(source),
     quadding: pdfFieldQuaddingFromSource(source),
     appearance: pdfWidgetAppearance(source),
+    originalText: typeof source.sourceText === 'string' ? source.sourceText : undefined,
     recovered: true,
   }
 }
@@ -2823,6 +2855,7 @@ function addButtonWidget(
   pageHeight: number,
   pointsPerPixel: number,
   unitFactor: number,
+  sourceAnnotations: PdfSourceIndex | null,
 ): void {
   const source = pdfButtonSource(layer)
   const field = plan.field
@@ -2863,7 +2896,12 @@ function addButtonWidget(
   if (source.tooltip) {
     widget.dict.set(PDFName.of('TU'), PDFHexString.fromText(source.tooltip))
   }
-  if (source.appearance) {
+  // The imported widget keeps its own appearance, so the exported form looks
+  // like the imported one, including the mark of a checked box.
+  const original = sourceWidgetAppearance(sourceAnnotations, page.doc, layer)
+  if (original) {
+    widget.setNormalAppearance(original)
+  } else if (source.appearance) {
     writeWidgetAppearance(page.doc, widget, source.appearance, unitFactor)
   }
   if (source.checked && !plan.addedCheckedLayer) plan.addedCheckedLayer = layer
@@ -3029,6 +3067,7 @@ function drawTextFormField(
   registry: PdfFormFieldRegistry,
   formActions: boolean,
   unitFactor: number,
+  sourceAnnotations: PdfSourceIndex | null,
 ): 'created' | 'widget' | false {
   const pdf = page.doc
   const form = pdf.getForm()
@@ -3132,7 +3171,13 @@ function drawTextFormField(
       Resources: { Font: { [layout.font.name]: layout.font.ref } },
     },
   )
-  widget.setNormalAppearance(pdf.context.register(appearance))
+  // An unchanged field keeps the appearance of the imported widget, so the
+  // exported form looks like the imported one.
+  const original = source.originalText === undefined ||
+      source.originalText === layout.content
+    ? sourceWidgetAppearance(sourceAnnotations, pdf, layer)
+    : null
+  widget.setNormalAppearance(original ?? pdf.context.register(appearance))
   widget.setDefaultAppearance(
     `${setFillingColor(layout.fill.color)} ${PDFName.of(layout.font.name).toString()} ${num(layout.sizePdf)} Tf`)
   // Annotation visibility follows the same optional-content group as the layer.
@@ -3211,6 +3256,7 @@ function drawChoiceFormField(
   registry: PdfFormFieldRegistry,
   formActions: boolean,
   unitFactor: number,
+  sourceAnnotations: PdfSourceIndex | null,
 ): 'created' | 'widget' | false {
   const pdf = page.doc
   const form = pdf.getForm()
@@ -3351,7 +3397,12 @@ function drawChoiceFormField(
       Resources: { Font: { [layout.font.name]: layout.font.ref } },
     },
   )
-  widget.setNormalAppearance(pdf.context.register(appearance))
+  // An unchanged field keeps the appearance of the imported widget, so the
+  // exported form looks like the imported one.
+  const original = layout.content === source.displayText
+    ? sourceWidgetAppearance(sourceAnnotations, pdf, layer)
+    : null
+  widget.setNormalAppearance(original ?? pdf.context.register(appearance))
   widget.setDefaultAppearance(
     `${setFillingColor(layout.fill.color)} ${PDFName.of(layout.font.name).toString()} ${num(layout.sizePdf)} Tf`)
   // Annotation visibility follows the same optional-content group as the layer.
@@ -3461,6 +3512,7 @@ async function drawStructuredText(
   registry: PdfFormFieldRegistry,
   formActions: boolean,
   unitFactor: number,
+  sourceAnnotations: PdfSourceIndex | null,
 ): Promise<'text' | 'field' | 'fieldWidget' | 'choice' | 'choiceWidget' | false> {
   const layout = await layoutStructuredText(layer, provider, pointsPerPixel, asField)
   if (!layout) return false
@@ -3470,14 +3522,14 @@ async function drawStructuredText(
   if (choice) {
     const written = drawChoiceFormField(
       page, layer, layout, choice, pageHeight, pointsPerPixel, groupRef, registry,
-      formActions, unitFactor)
+      formActions, unitFactor, sourceAnnotations)
     if (written === 'created') return 'choice'
     if (written === 'widget') return 'choiceWidget'
   }
   if (!choice && asField) {
     const written = drawTextFormField(
       page, layer, layout, pageHeight, pointsPerPixel, groupRef, registry, formActions,
-      unitFactor)
+      unitFactor, sourceAnnotations)
     if (written === 'created') return 'field'
     if (written === 'widget') return 'fieldWidget'
   }
@@ -3984,6 +4036,99 @@ function sourceAnnotationAppearance(
   return source.appearance(pdf, pageNumber, subtype, rect)
 }
 
+/**
+ * The original appearance of an imported form control.
+ *
+ * A recovered field keeps the look of the imported control: the original
+ * appearance stream is copied from the retained source bytes, so the border,
+ * the background and the text of the widget stay exactly as they were. The
+ * copy is only used while the value of the field is the imported one; an
+ * edited field gets a generated appearance that shows its new value.
+ */
+function sourceWidgetAppearance(
+  source: PdfSourceIndex | null,
+  pdf: PDFDocument,
+  layer: Layer,
+): PDFRef | null {
+  if (!source) return null
+  const info = layer.pdfSource
+  if (!info || info.sourceFormat !== 'pdf') return null
+  const pageNumber = typeof info.pageNumber === 'number' ? info.pageNumber : 0
+  const rect = info.sourcePdfRect
+  if (!Array.isArray(rect) || rect.length !== 4 ||
+      !rect.every(value => typeof value === 'number' && Number.isFinite(value))) return null
+  return source.appearance(pdf, pageNumber, 'Widget', rect as number[])
+}
+
+/** The rectangle of a recovered widget, in the pixels of the rendered page. */
+function pdfWidgetBounds(layer: Layer): TextFieldBounds | null {
+  const raw = layer.pdfSource?.sourceWidgetRect
+  if (!Array.isArray(raw) || raw.length !== 4 ||
+      !raw.every(value => typeof value === 'number' && Number.isFinite(value))) return null
+  const [x, top, width, height] = raw as number[]
+  if (!(width > 0 && height > 0)) return null
+  return { x, top, width, height }
+}
+
+/**
+ * Draw the appearance of an imported widget as a static picture.
+ *
+ * A recovered control whose text cannot be laid out with the bundled fonts
+ * would disappear from a page that is written from the original content. The
+ * original appearance of the widget is drawn instead, so the page keeps the
+ * control, even though it can no longer be filled.
+ */
+function drawSourceWidgetAppearance(
+  pdf: PDFDocument,
+  page: PDFPage,
+  layer: Layer,
+  pageHeight: number,
+  pointsPerPixel: number,
+  sourceAnnotations: PdfSourceIndex | null,
+): boolean {
+  const appearance = sourceWidgetAppearance(sourceAnnotations, pdf, layer)
+  if (!appearance) return false
+  const bounds = pdfWidgetBounds(layer)
+  if (!bounds) return false
+  const stream = pdf.context.lookup(appearance)
+  if (!(stream instanceof PDFStream)) return false
+  // An appearance with its own transform is painted in a space this writer
+  // cannot place, so the control keeps the recovered shape instead. The
+  // identity matrix is the common case and changes nothing.
+  const matrix = stream.dict.lookupMaybe(PDFName.of('Matrix'), PDFArray)
+  if (matrix) {
+    const values = [0, 1, 2, 3, 4, 5].map(index =>
+      matrix.lookupMaybe(index, PDFNumber)?.asNumber())
+    const identity = values[0] === 1 && values[1] === 0 && values[2] === 0 &&
+      values[3] === 1 && values[4] === 0 && values[5] === 0
+    if (!identity) return false
+  }
+  const box = stream.dict.lookupMaybe(PDFName.of('BBox'), PDFArray)
+  if (!box || box.size() < 4) return false
+  const left = box.lookupMaybe(0, PDFNumber)?.asNumber()
+  const bottom = box.lookupMaybe(1, PDFNumber)?.asNumber()
+  const right = box.lookupMaybe(2, PDFNumber)?.asNumber()
+  const top = box.lookupMaybe(3, PDFNumber)?.asNumber()
+  if (left === undefined || bottom === undefined || right === undefined || top === undefined) {
+    return false
+  }
+  const width = Math.abs(right - left)
+  const height = Math.abs(top - bottom)
+  if (!(width > 0 && height > 0)) return false
+  const x = bounds.x * pointsPerPixel
+  const y = pageHeight - (bounds.top + bounds.height) * pointsPerPixel
+  const scaleX = bounds.width * pointsPerPixel / width
+  const scaleY = bounds.height * pointsPerPixel / height
+  const key = page.node.newXObject(`SourceWidget${pdfSourceWidgetCounter++}`, appearance)
+  page.pushOperators(
+    pushGraphicsState(),
+    concatTransformationMatrix(scaleX, 0, 0, scaleY, x, y),
+    drawObject(key),
+    popGraphicsState(),
+  )
+  return true
+}
+
 /** One flattened PDF page: the layers it renders and its size in document pixels. */interface FlattenedPage {
   layers: Layer[]
   /** Page width in document pixels. */
@@ -4261,10 +4406,11 @@ async function writeStructuredPage(
   let rasterLayers = 0
   for (const [layerIndex, layer] of pageLayers.entries()) {
     // A page written from the original content has no page image, and the
-    // annotations the import hid behind it are written as real annotations.
-    const hiddenAnnotation = sourceContent !== null && !layer.visible &&
-      isRecoveredPdfAnnotation(layer)
-    if (!layer.visible && !hiddenAnnotation) continue
+    // annotations and form controls the import hid behind it are written as
+    // real annotations and fields again.
+    const hiddenObject = sourceContent !== null && !layer.visible &&
+      (isRecoveredPdfAnnotation(layer) || isRecoveredPdfForm(layer))
+    if (!layer.visible && !hiddenObject) continue
     if (sourceContent && layer.pdfSource?.visualReference === true) continue
     const opacity = clamp01((layer.opacity ?? 100) / 100)
     if (opacity <= 0) continue
@@ -4367,7 +4513,8 @@ async function writeStructuredPage(
         buttonPlan.field = createButtonField(pdf, buttonPlan, layer)
         buttonFields++
       }
-      addButtonWidget(page, buttonPlan, layer, group.ref, height, pointsPerPixel, unitFactor)
+      addButtonWidget(page, buttonPlan, layer, group.ref, height, pointsPerPixel,
+        unitFactor, sourceAnnotations)
       endLayerGroup(page)
       continue
     }
@@ -4423,6 +4570,14 @@ async function writeStructuredPage(
       const group = createLayerGroup(pdf, layerGroupName(layer, layerIndex), layerGroups.length)
       layerGroups.push(group)
       beginLayerGroup(page, group)
+      // A recovered control that did not become a field keeps the appearance
+      // of the imported widget, so the page does not lose the control.
+      if (sourceContent && isRecoveredPdfForm(layer) &&
+          drawSourceWidgetAppearance(pdf, page, layer, height, pointsPerPixel,
+            sourceAnnotations)) {
+        endLayerGroup(page)
+        continue
+      }
       drawVectorShape(page, layer.shape, opacity, drawBlend, height, pointsPerPixel)
       endLayerGroup(page)
       vectorLayers++
@@ -4434,9 +4589,18 @@ async function writeStructuredPage(
       layerGroups.push(group)
       beginLayerGroup(page, group)
       const asField = !!options.textFields && canBecomeFormField(layer)
+      // A recovered control that is not written as a field keeps the
+      // appearance of the imported widget, so the page does not lose it.
+      if (!asField && sourceContent && isRecoveredPdfForm(layer) &&
+          drawSourceWidgetAppearance(pdf, page, layer, height, pointsPerPixel,
+            sourceAnnotations)) {
+        endLayerGroup(page)
+        continue
+      }
       const written = await drawStructuredText(
         page, layer, fonts, height, pointsPerPixel, opacity, drawBlend, asField,
-        group.ref, formFieldRegistry, !!options.formActions, unitFactor)
+        group.ref, formFieldRegistry, !!options.formActions, unitFactor,
+        sourceAnnotations)
       if (written) {
         endLayerGroup(page)
         textLayers++
@@ -4444,6 +4608,15 @@ async function writeStructuredPage(
         // the first widget so the result reports fields rather than rectangles.
         if (written === 'field') textFields++
         else if (written === 'choice') choiceFields++
+        continue
+      }
+      // A recovered control whose text cannot be laid out with the bundled
+      // fonts keeps the appearance of the imported widget, so the page does
+      // not lose the control.
+      if (sourceContent && isRecoveredPdfForm(layer) &&
+          drawSourceWidgetAppearance(pdf, page, layer, height, pointsPerPixel,
+            sourceAnnotations)) {
+        endLayerGroup(page)
         continue
       }
       // A font without the needed glyphs rasterizes inside the same group.

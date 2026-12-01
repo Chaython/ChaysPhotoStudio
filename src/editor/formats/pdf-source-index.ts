@@ -274,17 +274,33 @@ export class PdfSourceIndex {
   }
 
   /**
-   * True when the page carries a form field.
+   * The annotations of an imported page that appear on the page.
    *
-   * The appearance of a form field lives in its widget annotation and not in
-   * the content of the page, so a page with a widget keeps its image: the
-   * field would disappear from an export that writes the original content.
+   * A hidden annotation is not drawn, and a popup is the window of a note
+   * instead of a mark on the page, so neither of them can be lost when the
+   * page is written from the original content.
    */
-  hasWidget(pageNumber: number): boolean {
-    return this.annotationsOf(pageNumber).some(annotation => {
-      const subtype = annotation.lookupMaybe(PDFName.of('Subtype'), PDFName)
-      return subtype?.decodeText() === 'Widget'
+  visibleAnnotationsOf(pageNumber: number): readonly PDFDict[] {
+    return this.annotationsOf(pageNumber).filter(annotation => {
+      const subtype = annotation.lookupMaybe(PDFName.of('Subtype'), PDFName)?.decodeText()
+      if (subtype === 'Popup') return false
+      const flags = annotation.lookupMaybe(PDFName.of('F'), PDFNumber)?.asNumber() ?? 0
+      // /F 2 hides the annotation, /F 32 hides it from the viewer.
+      return (flags & 2) === 0 && (flags & 32) === 0
     })
+  }
+
+  /**
+   * The visible widgets of an imported page.
+   *
+   * A hidden widget is not part of the picture of the page, so it needs no
+   * field in the export. Every other widget carries the appearance of its
+   * control, so the page needs a real field for it before its content can be
+   * written.
+   */
+  widgetsOf(pageNumber: number): readonly PDFDict[] {
+    return this.visibleAnnotationsOf(pageNumber).filter(annotation =>
+      annotation.lookupMaybe(PDFName.of('Subtype'), PDFName)?.decodeText() === 'Widget')
   }
 
   /** The area a source page shows, in the points of the source document. */
