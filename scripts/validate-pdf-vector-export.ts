@@ -2213,6 +2213,78 @@ const scriptDoc = await loadPdf(scriptResult.blob)
 assert.equal(scriptDoc.catalog.get(PDFName.of('OpenAction')), undefined,
   'the export has no open action')
 
+// The actions of the document itself and the scripts of its name tree run
+// inside the reader, so they are only kept when the user asks for them.
+const docScriptSource = await PDFDocument.create()
+const docScriptPage = docScriptSource.addPage([100, 50])
+const docScriptFont = await docScriptSource.embedFont(StandardFonts.Helvetica)
+docScriptPage.drawText('Document with scripts', { x: 10, y: 30, size: 8, font: docScriptFont })
+docScriptSource.catalog.set(PDFName.of('AA'), docScriptSource.context.obj({
+  WC: { S: 'JavaScript', JS: 'app.alert("closing");' },
+}))
+docScriptSource.catalog.set(PDFName.of('Names'), docScriptSource.context.obj({
+  JavaScript: {
+    Names: [
+      PDFString.of('Hello'),
+      { S: 'JavaScript', JS: 'app.alert("hello");' },
+    ],
+  },
+}))
+const docScriptBytes = await docScriptSource.save()
+const docScriptDoc = {
+  pdfSource: {
+    bytes: new Uint8Array(docScriptBytes),
+    fileName: 'document-script.pdf',
+    pageCount: 1,
+    importedPages: [0],
+  },
+}
+const docScriptLayer = makeLayer({
+  kind: 'raster',
+  name: 'PDF Page 1 · Visual reference',
+  visible: true,
+  canvas: fakeCanvas(200, 100),
+  pdfSource: {
+    sourceFormat: 'pdf', pageNumber: 1, visualReference: true, rasterScale: 1,
+    sourceUserUnit: 1,
+  },
+})
+const quietResult = await documentToVectorPdf(makeDoc([docScriptLayer], docScriptDoc), options())
+assert.equal(quietResult.documentActions, false,
+  'the actions of the document are not kept without the script option')
+assert.equal(quietResult.documentScripts, 0,
+  'the scripts of the document are not kept without the script option')
+const quietDoc = await loadPdf(quietResult.blob)
+assert.equal(quietDoc.catalog.get(PDFName.of('AA')), undefined,
+  'the export has no document actions')
+assert.equal(quietDoc.catalog.lookupMaybe(PDFName.of('Names'), PDFDict)
+  ?.lookupMaybe(PDFName.of('JavaScript'), PDFDict), undefined,
+  'the export has no document scripts')
+const scriptedResult = await documentToVectorPdf(makeDoc([docScriptLayer], docScriptDoc),
+  { ...options(), formActions: true })
+assert.equal(scriptedResult.documentActions, true,
+  'the actions of the document are kept with the script option')
+assert.equal(scriptedResult.documentScripts, 1,
+  'the scripts of the document are kept with the script option')
+const scriptedDoc = await loadPdf(scriptedResult.blob)
+const documentActions = scriptedDoc.catalog.lookupMaybe(PDFName.of('AA'), PDFDict)
+assert.ok(documentActions, 'the export keeps the actions of the document')
+const scriptedClose = documentActions.lookupMaybe(PDFName.of('WC'), PDFDict)
+assert.equal(scriptedClose?.get(PDFName.of('S'))?.toString(), '/JavaScript',
+  'the action of the document keeps its kind')
+assert.match(scriptedClose?.get(PDFName.of('JS'))?.toString() ?? '',
+  /app\.alert/, 'the action of the document keeps its script')
+const scriptedTree = scriptedDoc.catalog.lookupMaybe(PDFName.of('Names'), PDFDict)
+  ?.lookupMaybe(PDFName.of('JavaScript'), PDFDict)
+assert.ok(scriptedTree, 'the export keeps the scripts of the document')
+const scriptedNames = scriptedTree.lookupMaybe(PDFName.of('Names'), PDFArray)
+assert.equal(scriptedNames?.size() ?? 0, 2, 'the name tree holds the script')
+assert.equal(scriptedNames?.get(0).toString(), '(Hello)',
+  'the script keeps its name')
+const scriptedEntry = scriptedDoc.context.lookup(scriptedNames!.get(1), PDFDict)
+assert.equal(scriptedEntry?.get(PDFName.of('S'))?.toString(), '/JavaScript',
+  'the script keeps its kind')
+
 // The document information of an imported PDF survives the export.
 const infoSource = await PDFDocument.create()
 infoSource.addPage([240, 120])

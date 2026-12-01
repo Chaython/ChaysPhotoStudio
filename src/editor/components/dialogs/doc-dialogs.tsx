@@ -345,7 +345,7 @@ export function ExportDialog({ onClose }: DialogProps) {
             layers, size: { width, height },
           }),
           textFields: fillableText,
-          formActions: fillableText && formScripts,
+          formActions: formScripts,
           signatureField,
           preferPdfStructure: preferStructure,
         })
@@ -406,6 +406,12 @@ export function ExportDialog({ onClose }: DialogProps) {
         }
         if (result.openAction) {
           parts.push('open action')
+        }
+        if (result.documentActions) {
+          parts.push('document actions')
+        }
+        if (result.documentScripts) {
+          parts.push(`${result.documentScripts} document script${result.documentScripts === 1 ? '' : 's'}`)
         }
         if (result.pageTransitions) {
           parts.push(`${result.pageTransitions} page transition${result.pageTransitions === 1 ? '' : 's'}`)
@@ -725,13 +731,13 @@ export function ExportDialog({ onClose }: DialogProps) {
               back from the original document, so their content and page mapping survive. Decorated text, translucent
               layers and flattened pages stay static.
             </div>
-            <label className={`flex items-center gap-2 text-[11px] pt-1 ${fillableText
+            <label className={`flex items-center gap-2 text-[11px] pt-1 ${keepVectors
               ? 'cursor-pointer'
               : 'cursor-not-allowed opacity-50'}`}>
               <input
                 type="checkbox"
                 checked={formScripts}
-                disabled={!fillableText}
+                disabled={!keepVectors}
                 onChange={e => setFormScripts(e.target.checked)}
                 className="accent-primary"
               />
@@ -739,8 +745,9 @@ export function ExportDialog({ onClose }: DialogProps) {
             </label>
             <div className="text-[9px] text-muted-foreground pl-5">
               Re-writes the JavaScript actions of recovered fields - calculate, validate, format and keystroke
-              scripts - so automatic totals and field checks keep working. Exported scripts run inside the reader,
-              so only enable this for documents you trust.
+              scripts - so automatic totals and field checks keep working. The scripts of the document itself, the
+              actions that run when it is closed, saved or printed, are kept as well. Exported scripts run inside the
+              reader, so only enable this for documents you trust.
             </div>
             <label className="flex items-center gap-2 text-[11px] cursor-pointer pt-1">
               <input

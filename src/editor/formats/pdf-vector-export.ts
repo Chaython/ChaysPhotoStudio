@@ -225,6 +225,10 @@ export interface VectorPdfResult {
   namedDestinations: number
   /** True when the open action of the imported document was kept. */
   openAction: boolean
+  /** True when the additional actions of the imported document were kept. */
+  documentActions: boolean
+  /** Document-level scripts of the imported document that were kept. */
+  documentScripts: number
   /** Page transitions and display durations copied from the imported document. */
   pageTransitions: number
   /** Page thumbnails copied from the imported document. */
@@ -4463,6 +4467,8 @@ async function flattenedPdf(
     sourcePages: 0,
     carriedAnnotations: 0,
     bookmarks, attachments, namedDestinations, openAction, pageTransitions, pageThumbnails,
+    documentActions: false,
+    documentScripts: 0,
     documentInfo,
     structureElements: 0,
     structurePages: 0,
@@ -5003,6 +5009,14 @@ export async function documentToVectorPdf(
     pdf,
     new Map(writtenPages.map(entry => [entry.group.pageNumber, entry.page])),
   ) ?? false
+  // The scripts of the document run inside the reader, so they are only kept
+  // when the user asks for them.
+  const documentActions = options.formActions
+    ? sourceAnnotations?.documentActions(pdf) ?? false
+    : false
+  const documentScripts = options.formActions
+    ? sourceAnnotations?.documentScripts(pdf) ?? 0
+    : 0
   const layerGroups = allGroups.length
   registerOptionalContent(pdf, allGroups)
 
@@ -5064,6 +5078,8 @@ export async function documentToVectorPdf(
     attachments: attachmentCount,
     namedDestinations: namedDestinationCount,
     openAction,
+    documentActions,
+    documentScripts,
     pageTransitions,
     pageThumbnails,
     documentInfo: !!metadata && !!sourceAnnotations?.documentInfo() &&

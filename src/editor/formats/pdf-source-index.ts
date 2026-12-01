@@ -863,6 +863,74 @@ export class PdfSourceIndex {
   }
 
   /**
+   * Copy the additional actions of the source document into the export.
+   *
+   * The catalog of a document may carry actions that run when the document is
+   * closed, saved or printed. They are scripts that run inside the reader, so
+   * they are only copied when the caller asks for them.
+   */
+  documentActions(pdf: PDFDocument): boolean {
+    const actions = this.source.catalog.lookupMaybe(PDFName.of('AA'), PDFDict)
+    if (!actions) return false
+    const copier = this.copier(pdf)
+    const copied = copier.copy(actions)
+    if (!(copied instanceof PDFDict)) return false
+    pdf.catalog.set(PDFName.of('AA'), pdf.context.register(copied))
+    return true
+  }
+
+  /**
+   * Copy the document-level JavaScript of the source into the export.
+   *
+   * The scripts of a document live in the name tree of the catalog, where a
+   * reader finds them. They run inside the reader, so they are only copied
+   * when the caller asks for them.
+   */
+  documentScripts(pdf: PDFDocument): number {
+    const names = this.source.catalog.lookupMaybe(PDFName.of('Names'), PDFDict)
+    const tree = names?.lookupMaybe(PDFName.of('JavaScript'), PDFDict)
+    if (!tree) return 0
+    const entries: Array<[string, PDFObject]> = []
+    const collect = (node: PDFDict, depth: number): void => {
+      if (depth > 16 || entries.length >= 512) return
+      const list = node.lookupMaybe(PDFName.of('Names'), PDFArray)
+      if (list) {
+        for (let index = 0; index + 1 < list.size() && entries.length < 512; index += 2) {
+          const name = list.get(index)
+          const value = list.get(index + 1)
+          if (!(name instanceof PDFString) && !(name instanceof PDFHexString)) continue
+          const text = name.decodeText().replace(/[\u0000-\u001f\u007f]/g, '').trim()
+          if (!text || text.length > 512) continue
+          entries.push([text, value])
+        }
+      }
+      const kids = node.lookupMaybe(PDFName.of('Kids'), PDFArray)
+      if (!kids) return
+      for (let index = 0; index < Math.min(kids.size(), 64); index++) {
+        const kid = this.source.context.lookupMaybe(kids.get(index), PDFDict)
+        if (kid) collect(kid, depth + 1)
+      }
+    }
+    collect(tree, 0)
+    if (!entries.length) return 0
+    const copier = this.copier(pdf)
+    const list: PDFObject[] = []
+    for (const [name, value] of entries) {
+      list.push(PDFString.of(name), copier.copy(value))
+    }
+    const root = pdf.context.obj({ Names: pdf.context.obj(list) })
+    const catalogNames = pdf.catalog.lookupMaybe(PDFName.of('Names'), PDFDict)
+    if (catalogNames) {
+      catalogNames.set(PDFName.of('JavaScript'), pdf.context.register(root))
+    } else {
+      pdf.catalog.set(PDFName.of('Names'), pdf.context.obj({
+        JavaScript: pdf.context.register(root),
+      }))
+    }
+    return entries.length
+  }
+
+  /**
    * Copy the open action of the source document into the export.
    *
    * The open action tells a viewer where the document opens. Only a jump to a
