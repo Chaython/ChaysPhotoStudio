@@ -24,6 +24,7 @@ import {
   PDFDict,
   PDFHexString,
   PDFName,
+  PDFNull,
   PDFNumber,
   PDFObjectCopier,
   PDFRawStream,
@@ -69,6 +70,68 @@ export interface RecoveredPdfAnnotation {
   subtype: string
   /** The rectangle of the annotation in the points of the source document. */
   rect: readonly number[]
+}
+
+/** The largest number of a marked content that fits in a parent tree entry. */
+const STRUCTURE_MCID_LIMIT = 4096
+
+/** Read an entry of a dictionary without failing when it has another type. */
+function safeDictArray(dict: PDFDict, key: string): PDFArray | undefined {
+  try {
+    return dict.lookupMaybe(PDFName.of(key), PDFArray)
+  } catch {
+    return undefined
+  }
+}
+
+/** Read an entry of a dictionary without failing when it has another type. */
+function safeDictDict(dict: PDFDict, key: string): PDFDict | undefined {
+  try {
+    return dict.lookupMaybe(PDFName.of(key), PDFDict)
+  } catch {
+    return undefined
+  }
+}
+
+/** Read an entry of a dictionary without failing when it has another type. */
+function safeDictName(dict: PDFDict, key: string): PDFName | undefined {
+  try {
+    return dict.lookupMaybe(PDFName.of(key), PDFName)
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * The state of a copy of the logical structure tree of the source document.
+ *
+ * A tagged PDF holds the meaning of its content: the headings, the paragraphs,
+ * the tables and the figures. The tree is copied with the elements of the
+ * pages that are written from the original content of the source, so a reader
+ * that shows the structure of a document still finds the same outline in the
+ * export.
+ */
+interface StructureCopyState {
+  /** The pages of the export, by the number of the page of the source. */
+  pages: ReadonlyMap<number, PDFPage>
+  /** The copied content of the pages, by the number of the page of the source. */
+  content: ReadonlyMap<number, PDFRef>
+  /** The number of the page of the source, by the reference of the page. */
+  pageNumbers: Map<string, number>
+  /** The page of the source, by the dictionary of the page. */
+  pageObjects: Map<PDFDict, number>
+  /** The page of the source, by the reference of its content stream. */
+  contentStreams: Map<string, number>
+  /** The copied structure elements, by the reference of the source. */
+  elements: Map<string, PDFRef>
+  /** The structure element of every marked content of every page. */
+  parentTree: Map<number, Map<number, PDFRef>>
+  /** The pages that carry a copied structure element. */
+  structuredPages: Set<number>
+  /** The number of copied structure elements. */
+  count: number
+  /** True when a marked content number is too large for the parent tree. */
+  overflow: boolean
 }
 
 /** True when a matrix leaves everything where it is. */
@@ -1030,5 +1093,377 @@ export class PdfSourceIndex {
       Nums: pdf.context.obj(nums),
     }))
     return 1
+  }
+
+  /**
+   * Copy the logical structure tree of the source document into the export.
+   *
+   * A tagged PDF holds the meaning of its content: the headings, the
+   * paragraphs, the tables and the figures. The tree is copied with the
+   * elements of the pages that are written from the original content of the
+   * source, so a reader that shows the structure of a document still finds the
+   * same outline in the export.
+   *
+   * The page of an element is remapped to the page of the export, and the
+   * marked content of the source keeps its number: the content of the page is
+   * copied byte for byte, so the marked content operators are still there.
+   */
+  structureTree(
+    pdf: PDFDocument,
+    pages: ReadonlyMap<number, PDFPage>,
+    content: ReadonlyMap<number, PDFRef>,
+  ): { elements: number; pages: number } {
+    const root = safeDictDict(this.source.catalog, 'StructTreeRoot')
+    if (!root) return { elements: 0, pages: 0 }
+    const kids = safeDictArray(root, 'K')
+    if (!kids || kids.size() === 0) return { elements: 0, pages: 0 }
+    const state: StructureCopyState = {
+      pages,
+      content,
+      pageNumbers: new Map(),
+      pageObjects: new Map(),
+      contentStreams: new Map(),
+      elements: new Map(),
+      parentTree: new Map(),
+      structuredPages: new Set(),
+      count: 0,
+      overflow: false,
+    }
+    for (const [index, page] of this.source.getPages().entries()) {
+      state.pageNumbers.set(page.ref.toString(), index + 1)
+      state.pageObjects.set(page.node, index + 1)
+      const contents = page.node.get(PDFName.of('Contents'))
+      if (contents instanceof PDFRef) {
+        state.contentStreams.set(contents.toString(), index + 1)
+      } else if (contents instanceof PDFArray) {
+        for (const entry of contents.asArray()) {
+          if (entry instanceof PDFRef) state.contentStreams.set(entry.toString(), index + 1)
+        }
+      }
+    }
+    const copied: PDFObject[] = []
+    for (let index = 0; index < kids.size(); index++) {
+      const element = this.copyStructureElement(pdf, kids.get(index), null, null, state)
+      if (element) copied.push(element)
+    }
+    if (!copied.length) return { elements: 0, pages: 0 }
+    const destRoot = pdf.context.obj({
+      Type: 'StructTreeRoot',
+      K: pdf.context.obj(copied),
+    })
+    // The role map names the roles that the source uses for its own.
+    const roleMap = safeDictDict(root, 'RoleMap')
+    if (roleMap) destRoot.set(PDFName.of('RoleMap'), this.copier(pdf).copy(roleMap))
+    // The tree of the identifiers of the elements is copied as well.
+    const idTree = safeDictDict(root, 'IDTree')
+    if (idTree) {
+      const entries: Array<[string, PDFObject]> = []
+      this.collectStructureIds(pdf, idTree, state, entries, 0)
+      if (entries.length) {
+        const list: PDFObject[] = []
+        let first = ''
+        let last = ''
+        for (const [key, value] of entries) {
+          if (!first) first = key
+          last = key
+          list.push(PDFString.of(key), value)
+        }
+        destRoot.set(PDFName.of('IDTree'), pdf.context.obj({
+          Limits: pdf.context.obj([PDFString.of(first), PDFString.of(last)]),
+          Names: pdf.context.obj(list),
+        }))
+      }
+    }
+    const parentTree = this.writeStructureParentTree(pdf, state)
+    if (parentTree) destRoot.set(PDFName.of('ParentTree'), parentTree)
+    pdf.catalog.set(PDFName.of('StructTreeRoot'), pdf.context.register(destRoot))
+    pdf.catalog.set(PDFName.of('MarkInfo'), pdf.context.obj({ Marked: true }))
+    return { elements: state.count, pages: state.structuredPages.size }
+  }
+
+  /**
+   * Copy one element of the structure tree.
+   *
+   * The page of an element is its own entry or the one of its parent, and an
+   * element of a page that is not written from the original content of the
+   * source is left out: the export shows a picture of that page, and a picture
+   * has no marked content to tag.
+   */
+  private copyStructureElement(
+    pdf: PDFDocument,
+    source: PDFObject,
+    inheritedPage: number | null,
+    parent: PDFRef | null,
+    state: StructureCopyState,
+  ): PDFRef | null {
+    let element: PDFDict | null = null
+    let key: string | null = null
+    if (source instanceof PDFRef) {
+      key = source.toString()
+      const known = state.elements.get(key)
+      if (known) return known
+      const resolved = this.source.context.lookup(source)
+      if (resolved instanceof PDFDict) element = resolved
+    } else if (source instanceof PDFDict) {
+      element = source
+    }
+    if (!element) return null
+    return this.copyStructureDict(pdf, element, inheritedPage, parent, state, key)
+  }
+
+  /** Copy the dictionary of one element of the structure tree. */
+  private copyStructureDict(
+    pdf: PDFDocument,
+    element: PDFDict,
+    inheritedPage: number | null,
+    parent: PDFRef | null,
+    state: StructureCopyState,
+    key: string | null,
+  ): PDFRef | null {
+    let page = inheritedPage
+    const rawPage = element.get(PDFName.of('Pg'))
+    if (rawPage) {
+      const number = this.structurePageNumber(rawPage, state)
+      if (number === null) return null
+      page = number
+    }
+    if (page !== null && !state.content.has(page)) return null
+    const dest = pdf.context.obj({})
+    const ref = pdf.context.register(dest)
+    if (key) state.elements.set(key, ref)
+    state.count++
+    if (page !== null) state.structuredPages.add(page)
+    const subtype = element.get(PDFName.of('S'))
+    if (subtype instanceof PDFName) {
+      dest.set(PDFName.of('S'), PDFName.of(subtype.decodeText()))
+    }
+    // The text of an element is copied as it is.
+    for (const name of ['T', 'Lang', 'Alt', 'ActualText', 'E', 'ID', 'Name', 'C', 'R']) {
+      const value = element.get(PDFName.of(name))
+      if (value) dest.set(PDFName.of(name), this.copier(pdf).copy(value))
+    }
+    // The attributes and the reference of an element are dictionaries of the
+    // source, so they are copied with everything they point at.
+    for (const name of ['A', 'Ref']) {
+      const value = element.get(PDFName.of(name))
+      if (value) dest.set(PDFName.of(name), this.copier(pdf).copy(value))
+    }
+    if (parent) dest.set(PDFName.of('P'), parent)
+    const target = page === null ? undefined : state.pages.get(page)
+    if (target) dest.set(PDFName.of('Pg'), target.ref)
+    const kids = this.copyStructureKids(pdf, element, page, ref, state)
+    if (kids) dest.set(PDFName.of('K'), kids)
+    return ref
+  }
+
+  /**
+   * Copy the content of an element: its children and its marked content.
+   *
+   * The shape of the entry is kept: a list stays a list and a single entry
+   * stays a single entry.
+   */
+  private copyStructureKids(
+    pdf: PDFDocument,
+    element: PDFDict,
+    page: number | null,
+    parent: PDFRef,
+    state: StructureCopyState,
+  ): PDFObject | null {
+    const raw = element.get(PDFName.of('K'))
+    if (!raw) return null
+    if (raw instanceof PDFArray) {
+      const list: PDFObject[] = []
+      for (const kid of raw.asArray()) {
+        const copied = this.copyStructureKid(pdf, kid, page, parent, state)
+        if (copied) list.push(copied)
+      }
+      return list.length ? pdf.context.obj(list) : null
+    }
+    return this.copyStructureKid(pdf, raw, page, parent, state)
+  }
+
+  /** Copy one entry of the content of an element. */
+  private copyStructureKid(
+    pdf: PDFDocument,
+    kid: PDFObject,
+    page: number | null,
+    parent: PDFRef,
+    state: StructureCopyState,
+  ): PDFObject | null {
+    // A number is the number of a marked content of the page.
+    if (kid instanceof PDFNumber) {
+      if (page === null) return null
+      const mcid = kid.asNumber()
+      if (!Number.isSafeInteger(mcid) || mcid < 0) return null
+      if (mcid > STRUCTURE_MCID_LIMIT) {
+        state.overflow = true
+        return null
+      }
+      let map = state.parentTree.get(page)
+      if (!map) {
+        map = new Map()
+        state.parentTree.set(page, map)
+      }
+      map.set(mcid, parent)
+      return kid
+    }
+    if (kid instanceof PDFRef) {
+      const resolved = this.source.context.lookup(kid)
+      if (resolved instanceof PDFDict) {
+        // A child of the tree.
+        if (this.isStructureElement(resolved)) {
+          return this.copyStructureElement(pdf, kid, page, parent, state)
+        }
+        // A reference to an object of the page, such as a figure.
+        return this.copyStructureObject(pdf, kid, resolved, page, state)
+      }
+      if (resolved instanceof PDFStream) {
+        // The content stream of the page: the copy of the content keeps the
+        // marked content of the source, so the stream points at the copy.
+        const owner = state.contentStreams.get(kid.toString())
+        if (owner === undefined || owner !== page) return null
+        return state.content.get(page) ?? null
+      }
+      return this.copier(pdf).copy(kid)
+    }
+    if (kid instanceof PDFDict) {
+      if (this.isStructureElement(kid)) {
+        return this.copyStructureElement(pdf, kid, page, parent, state)
+      }
+      return this.copyStructureObject(pdf, kid, kid, page, state)
+    }
+    if (kid instanceof PDFArray) {
+      const list: PDFObject[] = []
+      for (const entry of kid.asArray()) {
+        const copied = this.copyStructureKid(pdf, entry, page, parent, state)
+        if (copied) list.push(copied)
+      }
+      return list.length ? pdf.context.obj(list) : null
+    }
+    return null
+  }
+
+  /**
+   * Copy a reference to an object of the page, such as the figure of an
+   * element.
+   *
+   * The reference holds the page and the object itself. The page is remapped
+   * to the page of the export, and the object is copied from the source: the
+   * resources of the page travel with the content, so the copy is the same
+   * object that the page shows.
+   */
+  private copyStructureObject(
+    pdf: PDFDocument,
+    key: PDFObject,
+    dict: PDFDict,
+    page: number | null,
+    state: StructureCopyState,
+  ): PDFObject | null {
+    const type = safeDictName(dict, 'Type')?.decodeText()
+    if (type !== 'OBJR') return this.copier(pdf).copy(key)
+    const dest = pdf.context.obj({ Type: 'OBJR' })
+    const rawPage = dict.get(PDFName.of('Pg'))
+    const number = rawPage ? this.structurePageNumber(rawPage, state) : page
+    const target = number === null ? undefined : state.pages.get(number)
+    if (target) dest.set(PDFName.of('Pg'), target.ref)
+    const object = dict.get(PDFName.of('Obj'))
+    if (object) dest.set(PDFName.of('Obj'), this.copier(pdf).copy(object))
+    return dest
+  }
+
+  /** True when a dictionary of the source is an element of the structure tree. */
+  private isStructureElement(dict: PDFDict): boolean {
+    if (dict.get(PDFName.of('S'))) return true
+    return safeDictName(dict, 'Type')?.decodeText() === 'StructElem'
+  }
+
+  /** The number of the page of the source that a page reference names. */
+  private structurePageNumber(raw: PDFObject, state: StructureCopyState): number | null {
+    if (raw instanceof PDFRef) return state.pageNumbers.get(raw.toString()) ?? null
+    if (raw instanceof PDFDict) return state.pageObjects.get(raw) ?? null
+    return null
+  }
+
+  /**
+   * Collect the identifiers of the elements of the structure tree.
+   *
+   * The identifiers live in a tree of names, which points at the elements of
+   * the structure. Every entry is collected into one list, so the copy is a
+   * single node of names.
+   */
+  private collectStructureIds(
+    pdf: PDFDocument,
+    node: PDFDict,
+    state: StructureCopyState,
+    entries: Array<[string, PDFObject]>,
+    depth: number,
+  ): void {
+    if (depth > 16 || entries.length >= 512) return
+    const names = safeDictArray(node, 'Names')
+    if (names) {
+      for (let index = 0; index + 1 < names.size() && entries.length < 512; index += 2) {
+        const key = names.get(index)
+        if (!(key instanceof PDFString) && !(key instanceof PDFHexString)) continue
+        const copied = this.copyStructureTreeValue(pdf, names.get(index + 1), state)
+        if (copied) entries.push([key.decodeText(), copied])
+      }
+    }
+    const kids = safeDictArray(node, 'Kids')
+    if (!kids) return
+    for (let index = 0; index < Math.min(kids.size(), 64); index++) {
+      const kid = this.source.context.lookupMaybe(kids.get(index), PDFDict)
+      if (kid) this.collectStructureIds(pdf, kid, state, entries, depth + 1)
+    }
+  }
+
+  /** Copy the value of an identifier of the structure tree. */
+  private copyStructureTreeValue(
+    pdf: PDFDocument,
+    value: PDFObject,
+    state: StructureCopyState,
+  ): PDFObject | null {
+    if (value instanceof PDFRef) {
+      const known = state.elements.get(value.toString())
+      if (known) return known
+      const resolved = this.source.context.lookup(value)
+      if (resolved instanceof PDFDict && this.isStructureElement(resolved)) {
+        return this.copyStructureElement(pdf, value, null, null, state)
+      }
+    }
+    return this.copier(pdf).copy(value)
+  }
+
+  /**
+   * Write the parent tree of the structure.
+   *
+   * The parent tree tells a viewer which element of the structure holds a
+   * marked content of a page. The number of the marked content is the place of
+   * its element in the list of the page, and the page carries the number of
+   * its own list.
+   */
+  private writeStructureParentTree(
+    pdf: PDFDocument,
+    state: StructureCopyState,
+  ): PDFRef | null {
+    if (state.overflow || !state.parentTree.size) return null
+    const nums: PDFObject[] = []
+    const pages = [...state.parentTree.keys()].sort((a, b) => a - b)
+    for (const [index, pageNumber] of pages.entries()) {
+      const map = state.parentTree.get(pageNumber)
+      const target = state.pages.get(pageNumber)
+      if (!map || !target) continue
+      // The number tells a viewer which entry of the parent tree belongs to
+      // the page.
+      target.node.set(PDFName.of('StructParents'), pdf.context.obj(index))
+      let last = 0
+      for (const mcid of map.keys()) last = Math.max(last, mcid)
+      const array = pdf.context.obj([])
+      for (let mcid = 0; mcid <= last; mcid++) {
+        array.push(map.get(mcid) ?? PDFNull)
+      }
+      nums.push(pdf.context.obj(index), pdf.context.register(array))
+    }
+    if (!nums.length) return null
+    return pdf.context.register(pdf.context.obj({ Nums: pdf.context.obj(nums) }))
   }
 }

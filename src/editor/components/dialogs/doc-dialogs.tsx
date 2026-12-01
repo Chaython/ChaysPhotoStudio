@@ -413,6 +413,9 @@ export function ExportDialog({ onClose }: DialogProps) {
         if (result.documentInfo) {
           parts.push('document information')
         }
+        if (result.structureElements) {
+          parts.push(`${result.structureElements} structure element${result.structureElements === 1 ? '' : 's'}`)
+        }
         if (result.signatureFields) {
           parts.push(`${result.signatureFields} signature field${result.signatureFields === 1 ? '' : 's'}`)
         }

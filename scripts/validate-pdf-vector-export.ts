@@ -3867,6 +3867,125 @@ const artboardResult = await documentToVectorPdf(makeDoc([
 assert.equal(artboardResult.flattened, true)
 assert.match(artboardResult.reason ?? '', /no visible layer/)
 
+// ---------- the structure tree of an imported PDF is copied into the export ----------
+const taggedSource = await PDFDocument.create()
+const taggedPage = taggedSource.addPage([200, 100])
+const taggedFont = await taggedSource.embedFont(StandardFonts.Helvetica)
+// The name of the font resource is fixed, so the marked content can use it.
+taggedPage.node.setFontDictionary(PDFName.of('F1'), taggedFont.ref)
+// The content of a tagged page holds marked content with a number.
+const markedContent = [
+  '/P <</MCID 0>> BDC',
+  'BT /F1 12 Tf 20 60 Td (Tagged heading) Tj ET',
+  'EMC',
+  '/P <</MCID 1>> BDC',
+  'BT /F1 12 Tf 20 30 Td (Tagged paragraph) Tj ET',
+  'EMC',
+].join('\n')
+const markedStream = taggedSource.context.flateStream(
+  new TextEncoder().encode(markedContent), {})
+taggedPage.node.set(PDFName.of('Contents'),
+  taggedSource.context.obj([taggedSource.context.register(markedStream)]))
+const taggedHeading = taggedSource.context.obj({
+  Type: 'StructElem', S: 'H1', T: PDFString.of('Heading'), Pg: taggedPage.ref,
+  K: taggedSource.context.obj([0]),
+})
+const taggedHeadingRef = taggedSource.context.register(taggedHeading)
+const taggedParagraph = taggedSource.context.obj({
+  Type: 'StructElem', S: 'P', T: PDFString.of('Paragraph'), Pg: taggedPage.ref,
+  K: taggedSource.context.obj([1]),
+})
+const taggedParagraphRef = taggedSource.context.register(taggedParagraph)
+const taggedDocument = taggedSource.context.obj({
+  Type: 'StructElem', S: 'Document',
+  K: taggedSource.context.obj([taggedHeadingRef, taggedParagraphRef]),
+})
+const taggedDocumentRef = taggedSource.context.register(taggedDocument)
+taggedSource.catalog.set(PDFName.of('StructTreeRoot'), taggedSource.context.register(
+  taggedSource.context.obj({
+    Type: 'StructTreeRoot',
+    K: taggedSource.context.obj([taggedDocumentRef]),
+    ParentTree: taggedSource.context.register(taggedSource.context.obj({
+      Nums: taggedSource.context.obj([
+        0, taggedSource.context.obj([taggedHeadingRef, taggedParagraphRef]),
+      ]),
+    })),
+  })))
+taggedSource.catalog.set(PDFName.of('MarkInfo'), taggedSource.context.obj({ Marked: true }))
+taggedPage.node.set(PDFName.of('StructParents'), taggedSource.context.obj(0))
+const taggedBytes = await taggedSource.save()
+
+const taggedResult = await documentToVectorPdf(makeDoc([
+  makeLayer({
+    kind: 'raster',
+    name: 'PDF Page 1 · Visual reference',
+    visible: true,
+    canvas: fakeCanvas(200, 100),
+    pdfSource: {
+      sourceFormat: 'pdf', pageNumber: 1, visualReference: true, rasterScale: 1,
+      sourceUserUnit: 1,
+    },
+  }),
+], {
+  pdfSource: {
+    bytes: new Uint8Array(taggedBytes),
+    fileName: 'tagged.pdf',
+    pageCount: 1,
+    importedPages: [0],
+  },
+}), options())
+assert.equal(taggedResult.flattened, false, 'a tagged page is written from the original content')
+assert.equal(taggedResult.sourcePages, 1, 'the tagged page keeps its original content')
+assert.equal(taggedResult.structureElements, 3,
+  'the elements of the structure tree are copied')
+assert.equal(taggedResult.structurePages, 1, 'the page keeps its structure')
+assert.match(await extractedText(taggedResult.blob), /Tagged heading/,
+  'the text of the tagged page is still selectable')
+
+const taggedDoc = await loadPdf(taggedResult.blob)
+const taggedRoot = taggedDoc.catalog.lookupMaybe(PDFName.of('StructTreeRoot'), PDFDict)
+assert.ok(taggedRoot, 'the export carries the structure tree')
+assert.equal(taggedDoc.catalog.lookupMaybe(PDFName.of('MarkInfo'), PDFDict)
+  ?.lookup(PDFName.of('Marked'))?.toString(), 'true', 'the export is a marked document')
+const taggedRootKids = taggedRoot.lookupMaybe(PDFName.of('K'), PDFArray)
+assert.equal(taggedRootKids?.size(), 1, 'the tree keeps its document element')
+const taggedDocumentElement = taggedDoc.context.lookup(taggedRootKids!.get(0))
+assert.ok(taggedDocumentElement instanceof PDFDict, 'the document element is a dictionary')
+assert.equal(taggedDocumentElement.lookup(PDFName.of('S'))?.toString(), '/Document',
+  'the document element keeps its role')
+const taggedElementKids = taggedDocumentElement.lookupMaybe(PDFName.of('K'), PDFArray)
+assert.equal(taggedElementKids?.size(), 2, 'the document element keeps its children')
+const taggedHeadingElement = taggedDoc.context.lookup(taggedElementKids!.get(0))
+assert.ok(taggedHeadingElement instanceof PDFDict, 'the heading is a dictionary')
+assert.equal(taggedHeadingElement.lookup(PDFName.of('S'))?.toString(), '/H1',
+  'the heading keeps its role')
+assert.equal(taggedHeadingElement.lookup(PDFName.of('T'))?.toString(), '(Heading)',
+  'the heading keeps its title')
+assert.equal(taggedHeadingElement.get(PDFName.of('Pg'))?.toString(),
+  taggedDoc.getPages()[0].ref.toString(), 'the heading points at the page of the export')
+const taggedMarkedKids = taggedHeadingElement.lookupMaybe(PDFName.of('K'), PDFArray)
+assert.equal(taggedMarkedKids?.size(), 1, 'the heading keeps its marked content')
+assert.equal(taggedMarkedKids!.get(0).toString(), '0',
+  'the marked content keeps its number')
+assert.equal(taggedHeadingElement.get(PDFName.of('P'))?.toString(),
+  taggedRootKids!.get(0).toString(), 'the heading points at its parent')
+const taggedParentTree = taggedRoot.lookupMaybe(PDFName.of('ParentTree'), PDFDict)
+assert.ok(taggedParentTree, 'the export carries the parent tree')
+const taggedNums = taggedParentTree.lookupMaybe(PDFName.of('Nums'), PDFArray)
+assert.equal(taggedNums?.size(), 2, 'the parent tree holds the page')
+const taggedTreeArray = taggedDoc.context.lookup(taggedNums!.get(1))
+assert.ok(taggedTreeArray instanceof PDFArray, 'the parent tree entry is a list')
+assert.equal(taggedTreeArray.size(), 2, 'the parent tree holds every marked content')
+assert.equal(taggedDoc.context.lookup(taggedTreeArray.get(0)), taggedHeadingElement,
+  'the parent tree points at the element of the marked content')
+assert.equal(taggedDoc.getPages()[0].node.get(PDFName.of('StructParents'))?.toString(), '0',
+  'the page points at its entry of the parent tree')
+const taggedForms = formXObjects(taggedDoc.getPages()[0])
+assert.equal(taggedForms.length, 1, 'the tagged page keeps its content')
+const taggedFormText = new TextDecoder('latin1').decode(
+  decodePDFRawStream(taggedForms[0]).decode())
+assert.match(taggedFormText, /\/MCID 0/, 'the marked content of the source is kept')
+
 // ---------- validation ----------
 await assert.rejects(
   documentToVectorPdf(makeDoc([shapeLayer]), { ...options(), scale: 0 }),

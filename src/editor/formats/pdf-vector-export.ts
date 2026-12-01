@@ -229,6 +229,10 @@ export interface VectorPdfResult {
   pageThumbnails: number
   /** True when the document information of the imported document was kept. */
   documentInfo: boolean
+  /** Structure elements of the imported document copied into the export. */
+  structureElements: number
+  /** Pages of the imported document that kept their structure. */
+  structurePages: number
   /** AcroForm signature widgets added to the page. */
   signatureFields: number
   /** True when the whole page had to be flattened. */
@@ -4407,6 +4411,8 @@ async function flattenedPdf(
     sourcePages: 0,
     bookmarks, attachments, namedDestinations, openAction, pageTransitions, pageThumbnails,
     documentInfo,
+    structureElements: 0,
+    structurePages: 0,
     signatureFields,
     flattened: true, reason,
   }
@@ -4842,6 +4848,8 @@ export async function documentToVectorPdf(
   const pendingLinks: PendingPdfLink[] = []
   const targetPages = new Set(pages.map(page => page.group.pageNumber))
   const writtenPages: Array<{ page: PDFPage; group: PdfPageGroup }> = []
+  /** The copied content of the pages, by the number of the page of the source. */
+  const sourceContentRefs = new Map<number, PDFRef>()
   let sourcePages = 0
   let pageTransitions = 0
   let pageThumbnails = 0
@@ -4855,7 +4863,10 @@ export async function documentToVectorPdf(
     const sourceContent = sourceContentPages[pageIndex]
       ? sourceAnnotations?.pageContent(pdf, page.group.pageNumber, pageWidth, pageHeight) ?? null
       : null
-    if (sourceContent) sourcePages++
+    if (sourceContent) {
+      sourcePages++
+      sourceContentRefs.set(page.group.pageNumber, sourceContent)
+    }
     // An annotation that the import did not recover keeps its look through
     // its own appearance, which is copied from the source and drawn on the
     // page that is written from the original content.
@@ -4896,6 +4907,13 @@ export async function documentToVectorPdf(
   // The named destinations of an imported PDF are written back as well.
   const namedDestinationCount = writePdfNamedDestinations(
     pdf, doc.pdfSource?.namedDestinations, pageTargets)
+  // The logical structure of an imported PDF is copied, so a reader that shows
+  // the structure of a document still finds its headings and its paragraphs.
+  const structure = sourceAnnotations?.structureTree(
+    pdf,
+    new Map(writtenPages.map(entry => [entry.group.pageNumber, entry.page])),
+    sourceContentRefs,
+  ) ?? { elements: 0, pages: 0 }
   // The embedded files of an imported PDF are copied into the export, so the
   // attachments of the document survive.
   const attachmentCount = sourceAnnotations?.embeddedFiles(pdf) ?? 0
@@ -4979,6 +4997,8 @@ export async function documentToVectorPdf(
     pageThumbnails,
     documentInfo: !!metadata && !!sourceAnnotations?.documentInfo() &&
       Object.keys(sourceAnnotations.documentInfo()).length > 0,
+    structureElements: structure.elements,
+    structurePages: structure.pages,
     signatureFields: counters.signatureFields,
     flattened: false,
   }
