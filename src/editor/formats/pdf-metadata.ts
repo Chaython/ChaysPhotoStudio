@@ -8,6 +8,8 @@
  * the exported document.
  */
 import type { EditableImageMetadata, ImageMetadata, ImageMetadataField } from '../types'
+import { buildWritableXmp } from './metadata-write'
+import type { PdfMetadata } from './pdf-pages'
 
 /** The information dictionary of a PDF. */
 export interface PdfDocumentInfo {
@@ -115,4 +117,31 @@ export function mergePdfDocumentInfo(
   if (!editable.credit && info.creator) editable.credit = info.creator
   merged.editable = editable
   return merged
+}
+
+/**
+ * The XMP packet of an exported PDF.
+ *
+ * The information dictionary of a PDF is the classic place for the properties
+ * of a document. Modern tools read the XMP packet of the catalog instead, so
+ * an export carries both: the packet is built from the File Info of the
+ * document, with the values of the export on top, so the two never disagree.
+ */
+export function pdfXmpPacket(
+  fileInfo: ImageMetadata | undefined,
+  metadata?: PdfMetadata,
+): string | undefined {
+  const editable: EditableImageMetadata = { ...(fileInfo?.editable ?? {}) }
+  if (metadata?.title !== undefined) editable.title = metadata.title
+  if (metadata?.subject !== undefined) editable.description = metadata.subject
+  if (metadata?.author !== undefined) editable.author = metadata.author
+  if (metadata?.keywords !== undefined) editable.keywords = [...metadata.keywords]
+  return buildWritableXmp({
+    fileName: fileInfo?.fileName ?? '',
+    mimeType: fileInfo?.mimeType ?? 'application/pdf',
+    fileSize: fileInfo?.fileSize ?? 0,
+    format: fileInfo?.format ?? 'PDF',
+    fields: fileInfo?.fields ?? [],
+    editable,
+  })
 }

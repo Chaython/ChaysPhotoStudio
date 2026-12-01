@@ -87,10 +87,12 @@ import {
   applyPdfMetadata,
   MAX_PDF_PAGE_POINTS,
   mergePdfMetadata,
+  writePdfXmpMetadata,
   type PdfMetadata,
 } from './pdf-pages'
 import { safePdfLinkUrl, pdfStandardStampName } from './pdf-native'
 import { pdfSourceFieldInfo, type PdfSourceFieldInfo } from './pdf-form-source'
+import { pdfXmpPacket } from './pdf-metadata'
 import { PdfSourceIndex } from './pdf-source-index'
 import { canvasPageSourcesToPdf, defaultPdfMetadata, type PdfPageSource } from './pdf-multipage-export'
 import {
@@ -3991,8 +3993,10 @@ async function flattenedPdf(
   // The document information of the source document is kept as well, so the
   // title, the author and the keywords of an imported PDF survive the
   // fallback. The values the export carries win.
+  const metadata = exportMetadata(sourceIndex?.documentInfo(), options.metadata)
   const blob = await canvasPageSourcesToPdf(sources, ppi, quality, {
-    metadata: exportMetadata(sourceIndex?.documentInfo(), options.metadata),
+    metadata,
+    xmp: metadata ? pdfXmpPacket(doc.metadata, metadata) : undefined,
   })
   let signedBlob = blob
   let signatureFields = 0
@@ -4539,8 +4543,12 @@ export async function documentToVectorPdf(
   // The document information of the source document is merged into the metadata
   // of the export, so an imported PDF keeps its title, its author and its
   // keywords. The values the export carries win.
-  applyPdfMetadata(pdf, defaultPdfMetadata(
-    exportMetadata(sourceAnnotations?.documentInfo(), options.metadata)))
+  const metadata = exportMetadata(sourceAnnotations?.documentInfo(), options.metadata)
+  applyPdfMetadata(pdf, defaultPdfMetadata(metadata))
+  // Modern tools read the XMP packet of the catalog, so the properties of the
+  // document are written there as well.
+  const xmp = metadata ? pdfXmpPacket(doc.metadata, metadata) : undefined
+  if (xmp) writePdfXmpMetadata(pdf, xmp)
   // Text fields carry hand-built appearance streams that mirror the canvas.
   // Saving with pdf-lib's default appearance update would replace them with a
   // WinAnsi standard-font rendering and lose the embedded face.

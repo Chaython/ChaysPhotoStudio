@@ -811,6 +811,20 @@ export function mergePdfMetadata(
   return merged
 }
 
+/**
+ * Write the XMP packet of a document into the catalog of a PDF.
+ *
+ * The packet is the modern place for the properties of a document; the
+ * information dictionary keeps the classic ones.
+ */
+export function writePdfXmpMetadata(pdf: PDFDocument, packet: string): void {
+  const stream = pdf.context.stream(new TextEncoder().encode(packet), {
+    Type: 'Metadata',
+    Subtype: 'XML',
+  })
+  pdf.catalog.set(PDFName.of('Metadata'), pdf.context.register(stream))
+}
+
 export async function savePdfDocument(doc: PDFDocument): Promise<Uint8Array> {
   if (doc.getPageCount() < 1) invalid('PDF must contain at least one page')
   return doc.save({ useObjectStreams: true, addDefaultPage: false })

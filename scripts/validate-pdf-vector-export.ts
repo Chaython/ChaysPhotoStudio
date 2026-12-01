@@ -2144,6 +2144,31 @@ const noInfoPdf = await loadPdf(noInfo.blob)
 assert.notEqual(noInfoPdf.getTitle(), 'Quarterly Report',
   'the document information is left out when the export asks for no metadata')
 
+// The properties of the document are written as an XMP packet as well.
+const xmpResult = await documentToVectorPdf(makeDoc([shapeLayer], {
+  metadata: {
+    fileName: 'report.pdf', mimeType: 'application/pdf', fileSize: 100, format: 'PDF',
+    fields: [],
+    editable: {
+      title: 'File Info Title', author: 'File Info Author',
+      keywords: ['alpha', 'beta'], copyright: 'Copyright the studio',
+    },
+  },
+}), options())
+const xmpDoc = await loadPdf(xmpResult.blob)
+const xmpStream = xmpDoc.catalog.lookupMaybe(PDFName.of('Metadata'), PDFRawStream)
+assert.ok(xmpStream, 'the export carries an XMP packet')
+const xmpPacket = new TextDecoder().decode(decodePDFRawStream(xmpStream).decode())
+assert.match(xmpPacket, /<x:xmpmeta/, 'the packet is an XMP document')
+assert.match(xmpPacket, /Vector Page/,
+  'the packet carries the title of the export')
+assert.match(xmpPacket, /Studio/,
+  'the packet carries the author of the export')
+assert.match(xmpPacket, /Copyright the studio/,
+  'the packet carries the properties of the File Info')
+assert.equal(xmpDoc.getTitle(), 'Vector Page',
+  'the information dictionary and the packet agree on the title')
+
 // Recovered notes are written back as Text annotations with a generated icon.
 const importedNoteLayer = makeLayer({
   kind: 'shape',

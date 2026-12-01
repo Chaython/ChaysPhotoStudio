@@ -1,7 +1,7 @@
 import { pdfRenderSize, selectedPdfPages, checkPdfPixelBudget,
   MAX_PDF_EDGE, MAX_PDF_PAGE_PIXELS, MAX_PDF_PAGES, MAX_PDF_TOTAL_PIXELS } from '../src/editor/formats/pdf-import-plan'
 import {
-  mergePdfDocumentInfo, pdfDocumentInfo, pdfDocumentInfoFields,
+  mergePdfDocumentInfo, pdfDocumentInfo, pdfDocumentInfoFields, pdfXmpPacket,
 } from '../src/editor/formats/pdf-metadata'
 import { editableMetadataFromFields } from '../src/editor/formats/metadata'
 
@@ -87,5 +87,11 @@ check(rebuilt.author === 'Ada Lovelace', 'the author stays editable after a rese
 check(rebuilt.description === 'Financial summary', 'the subject stays editable after a reset')
 check(rebuilt.keywords?.join('|') === 'report|finance|2026', 'the keywords stay editable after a reset')
 check(rebuilt.credit === 'Acme Writer', 'the creator stays editable after a reset')
+const packet = pdfXmpPacket(merged, { title: 'Export Title', author: 'Export Author' })
+check(!!packet?.includes('Export Title'), 'the XMP packet carries the title of the export')
+check(!!packet?.includes('Export Author'), 'the XMP packet carries the author of the export')
+check(!!packet?.includes('Copyright') === false, 'the packet carries no value that is not set')
+check(pdfXmpPacket(undefined, undefined) === undefined,
+  'a document without properties has no XMP packet')
 console.log('PDF page selection, dimensions and raster memory budget: OK')
 console.log('PDF document information: OK')

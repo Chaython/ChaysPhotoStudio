@@ -5,7 +5,9 @@
  * document metadata and a proper cross-reference table are written by pdf-lib.
  */
 import { degrees, PDFDocument, type PDFImage } from 'pdf-lib'
-import { applyPdfMetadata, MAX_PDF_PAGE_POINTS, type PdfMetadata } from './pdf-pages'
+import {
+  applyPdfMetadata, MAX_PDF_PAGE_POINTS, writePdfXmpMetadata, type PdfMetadata,
+} from './pdf-pages'
 
 const MAX_EXPORT_PAGES = 256
 
@@ -22,6 +24,8 @@ export interface PdfExportOptions {
   metadata?: PdfMetadata
   /** Per-page clockwise rotation; index matches the supplied page list. */
   rotations?: readonly number[]
+  /** XMP packet written into the catalog of the document. */
+  xmp?: string
 }
 
 function assertPageSize(width: number, height: number): void {
@@ -123,6 +127,7 @@ export async function canvasPageSourcesToPdf(
     if (normalized) page.setRotation(degrees(normalized))
   }
   applyPdfMetadata(doc, defaultPdfMetadata(options?.metadata))
+  if (options?.xmp) writePdfXmpMetadata(doc, options.xmp)
   const bytes = await doc.save({ useObjectStreams: true, addDefaultPage: false })
   const buffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer
   return new Blob([buffer], { type: 'application/pdf' })
