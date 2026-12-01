@@ -18,10 +18,11 @@ import {
   PDFName,
   PDFNumber,
   PDFObjectCopier,
+  PDFPage,
   PDFRef,
   PDFString,
 } from 'pdf-lib'
-import type { PDFObject, PDFPage } from 'pdf-lib'
+import type { PDFObject } from 'pdf-lib'
 import { MAX_PDF_BYTES } from './pdf-import-plan'
 import {
   copyPdfStructureTree,
@@ -239,6 +240,14 @@ interface PdfCopiedPageMap {
   source: PDFDocument
   /** source page index -> copied page in the output document */
   pages: Map<number, PDFPage>
+  /**
+   * The copier that copied the pages of the source.
+   *
+   * The copier remembers the objects it has copied, so an object of the source
+   * that the pages name - a layer group, for example - is the same object in
+   * the output as the one the pages use.
+   */
+  copier: PDFObjectCopier
 }
 
 interface DetachedPdfLink {
@@ -978,6 +987,90 @@ function copyPdfXmp(out: PDFDocument, maps: readonly PdfCopiedPageMap[]): number
 }
 
 /**
+ * Copy pages with a shared copier.
+ *
+ * pdf-lib copies the pages of a document with a copier of its own. A page
+ * operation needs to know which objects of the source ended up in the output,
+ * so the pages are copied with a copier that the caller keeps: the layers of
+ * the source are then the same objects in the output as the ones the pages
+ * name.
+ */
+async function copyPdfPages(
+  out: PDFDocument,
+  source: PDFDocument,
+  indices: readonly number[],
+  copier: PDFObjectCopier,
+): Promise<PDFPage[]> {
+  await source.flush()
+  const pages = source.getPages()
+  const copied: PDFPage[] = []
+  for (const index of indices) {
+    const node = copier.copy(pages[index].node)
+    const ref = out.context.register(node)
+    copied.push(PDFPage.of(node, ref, out))
+  }
+  return copied
+}
+
+/**
+ * Copy the layers of the sources into the output document.
+ *
+ * A document with layers draws its layers into its pages and remembers which
+ * of them are shown. The groups and their state live in the catalog, so a page
+ * operation has to write them again: without them every layer of the source
+ * would show, even the ones the source had hidden.
+ */
+function copyPdfOptionalContent(out: PDFDocument, maps: readonly PdfCopiedPageMap[]): number {
+  const groups: PDFObject[] = []
+  const order: PDFObject[] = []
+  const on: PDFObject[] = []
+  const off: PDFObject[] = []
+  let count = 0
+  for (const map of maps) {
+    const properties = map.source.catalog.lookupMaybe(PDFName.of('OCProperties'), PDFDict)
+    if (!properties) continue
+    const list = properties.lookupMaybe(PDFName.of('OCGs'), PDFArray)
+    if (!list || list.size() === 0) continue
+    // The copier already copied the groups that the pages name, so the groups
+    // of the output are the same objects as the ones in the pages.
+    const copied = map.copier.copy(properties)
+    if (!(copied instanceof PDFDict)) continue
+    const copiedGroups = copied.lookupMaybe(PDFName.of('OCGs'), PDFArray)
+    if (!copiedGroups || copiedGroups.size() === 0) continue
+    for (let index = 0; index < copiedGroups.size(); index++) {
+      groups.push(copiedGroups.get(index))
+    }
+    count += copiedGroups.size()
+    const config = copied.lookupMaybe(PDFName.of('D'), PDFDict)
+    if (!config) continue
+    const copiedOrder = config.lookupMaybe(PDFName.of('Order'), PDFArray)
+    if (copiedOrder) {
+      for (let index = 0; index < copiedOrder.size(); index++) order.push(copiedOrder.get(index))
+    }
+    const copiedOn = config.lookupMaybe(PDFName.of('ON'), PDFArray)
+    if (copiedOn) {
+      for (let index = 0; index < copiedOn.size(); index++) on.push(copiedOn.get(index))
+    }
+    const copiedOff = config.lookupMaybe(PDFName.of('OFF'), PDFArray)
+    if (copiedOff) {
+      for (let index = 0; index < copiedOff.size(); index++) off.push(copiedOff.get(index))
+    }
+  }
+  if (!count) return 0
+  out.catalog.set(PDFName.of('OCProperties'), out.context.obj({
+    OCGs: out.context.obj(groups),
+    D: out.context.obj({
+      // The order of the layers is the order of the sources; a source without
+      // an order keeps the order of its groups.
+      Order: out.context.obj(order.length ? order : groups),
+      ON: out.context.obj(on),
+      OFF: out.context.obj(off),
+    }),
+  }))
+  return count
+}
+
+/**
  * Copy the document structures of the sources into the output document.
  *
  * The attachments, the named destinations, the viewer settings, the page
@@ -996,6 +1089,7 @@ function copyPdfDocumentStructures(
     attachments: attachments > 0,
   })
   copyPdfStructureTrees(out, maps)
+  copyPdfOptionalContent(out, maps)
   copyPdfXmp(out, maps)
   return { attachments, destinations, settings }
 }
@@ -1250,7 +1344,8 @@ async function copyPagesToNewDocument(
   copyMetadata(source, out)
   applyPdfMetadata(out, metadata)
   const detachedLinks = detachPdfPageLinks(source, new Set(indices))
-  const copied = await out.copyPages(source, [...indices])
+  const copier = PDFObjectCopier.for(source.context, out.context)
+  const copied = await copyPdfPages(out, source, indices, copier)
   for (const [position, page] of copied.entries()) {
     const originalIndex = indices[position]
     const rotation = rotations?.[originalIndex]
@@ -1259,7 +1354,7 @@ async function copyPagesToNewDocument(
   }
   const pages = new Map<number, PDFPage>()
   indices.forEach((originalIndex, position) => pages.set(originalIndex, out.getPage(position)))
-  const pageMap: PdfCopiedPageMap = { source, pages }
+  const pageMap: PdfCopiedPageMap = { source, pages, copier }
   restorePdfPageLinks(out, [pageMap], detachedLinks)
   restoreCopiedAcroForm(out, [source], [pageMap])
   const outline = copyPdfOutlines(out, [pageMap])
@@ -1350,18 +1445,22 @@ export async function insertPdfPages(
   const detachedInserted = detachPdfPageLinks(inserted, new Set(insertedIndices))
   // Copy every base page in one pass so a field whose widgets span the insert
   // position keeps a single shared field dictionary instead of being split.
-  const basePages = await out.copyPages(base, baseIndices)
-  const added = await out.copyPages(inserted, insertedIndices)
+  const baseCopier = PDFObjectCopier.for(base.context, out.context)
+  const insertedCopier = PDFObjectCopier.for(inserted.context, out.context)
+  const basePages = await copyPdfPages(out, base, baseIndices, baseCopier)
+  const added = await copyPdfPages(out, inserted, insertedIndices, insertedCopier)
   basePages.slice(0, atIndex).forEach(page => out.addPage(page))
   added.forEach(page => out.addPage(page))
   basePages.slice(atIndex).forEach(page => out.addPage(page))
   const baseMap: PdfCopiedPageMap = {
     source: base,
     pages: new Map(basePages.map((page, index) => [index, page])),
+    copier: baseCopier,
   }
   const insertedMap: PdfCopiedPageMap = {
     source: inserted,
     pages: new Map(added.map((page, index) => [index, page])),
+    copier: insertedCopier,
   }
   restorePdfPageLinks(out, [baseMap, insertedMap], [...detachedBase, ...detachedInserted])
   restoreCopiedAcroForm(out, [base, inserted], [baseMap, insertedMap])
@@ -1387,9 +1486,14 @@ export async function mergePdfDocuments(
   for (const doc of docs) {
     const indices = Array.from({ length: doc.getPageCount() }, (_, index) => index)
     detachedLinks.push(...detachPdfPageLinks(doc, new Set(indices)))
-    const copied = await out.copyPages(doc, indices)
+    const copier = PDFObjectCopier.for(doc.context, out.context)
+    const copied = await copyPdfPages(out, doc, indices, copier)
     copied.forEach(page => out.addPage(page))
-    maps.push({ source: doc, pages: new Map(copied.map((page, index) => [index, page])) })
+    maps.push({
+      source: doc,
+      pages: new Map(copied.map((page, index) => [index, page])),
+      copier,
+    })
   }
   restorePdfPageLinks(out, maps, detachedLinks)
   restoreCopiedAcroForm(out, docs, maps)

@@ -204,6 +204,81 @@ async function makeCatalogStructuresPdf(): Promise<Uint8Array> {
   return doc.save()
 }
 
+/** The layers of a document, as a reader sees them. */
+async function pdfjsLayers(bytes: Uint8Array): Promise<Array<[string, boolean]>> {
+  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs')
+  const task = pdfjs.getDocument({
+    data: bytes,
+    useWorkerFetch: false,
+    isEvalSupported: false,
+    disableFontFace: true,
+  } as never)
+  const pdf = await task.promise
+  try {
+    const config = await pdf.getOptionalContentConfig()
+    return [...config].map(([, group]) => [group.name, group.visible])
+  } finally {
+    await task.destroy()
+  }
+}
+
+/** The text of the first page, the way a viewer's copy feature reads it. */
+async function pdfjsText(bytes: Uint8Array): Promise<string> {
+  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs')
+  const task = pdfjs.getDocument({
+    data: bytes,
+    useWorkerFetch: false,
+    isEvalSupported: false,
+    disableFontFace: true,
+  } as never)
+  const pdf = await task.promise
+  try {
+    const page = await pdf.getPage(1)
+    const content = await page.getTextContent()
+    return content.items.map(item => ('str' in item ? item.str : '')).join(' ')
+  } finally {
+    await task.destroy()
+  }
+}
+
+/** A PDF with layers: a group that is shown and a group that is hidden. */
+async function makeLayeredPdf(pages = 2): Promise<Uint8Array> {
+  const doc = await PDFDocument.create()
+  const context = doc.context
+  const font = await doc.embedFont(StandardFonts.Helvetica)
+  const shownGroup = context.register(context.obj({ Type: 'OCG', Name: PDFString.of('Shown') }))
+  const hiddenGroup = context.register(context.obj({ Type: 'OCG', Name: PDFString.of('Hidden') }))
+  doc.catalog.set(PDFName.of('OCProperties'), context.obj({
+    OCGs: context.obj([shownGroup, hiddenGroup]),
+    D: context.obj({
+      Order: context.obj([shownGroup, hiddenGroup]),
+      ON: context.obj([shownGroup]),
+      OFF: context.obj([hiddenGroup]),
+    }),
+  }))
+  for (let index = 0; index < pages; index++) {
+    const page = doc.addPage([200, 200])
+    page.node.setFontDictionary(PDFName.of('F1'), font.ref)
+    const content = [
+      '/OC /Shown BDC',
+      `BT /F1 12 Tf 20 150 Td (Shown ${index + 1}) Tj ET`,
+      'EMC',
+      '/OC /Hidden BDC',
+      `BT /F1 12 Tf 20 120 Td (Hidden ${index + 1}) Tj ET`,
+      'EMC',
+    ].join('\n')
+    const stream = context.flateStream(new TextEncoder().encode(content), {})
+    page.node.set(PDFName.of('Contents'), context.obj([context.register(stream)]))
+    const resources = page.node.Resources()
+    assert.ok(resources, 'the page has resources')
+    resources.set(PDFName.of('Properties'), context.obj({
+      Shown: context.obj({ Type: 'OCMD', OC: shownGroup }),
+      Hidden: context.obj({ Type: 'OCMD', OC: hiddenGroup }),
+    }))
+  }
+  return doc.save()
+}
+
 /** A tagged PDF: marked content with a structure tree. */
 async function makeTaggedPdf(pages = 2): Promise<Uint8Array> {
   const doc = await PDFDocument.create()
@@ -625,5 +700,50 @@ const mergedSecondHeading = mergedTagged.context.lookup(mergedSecondHeadings!.ge
 assert.ok(mergedSecondHeading instanceof PDFDict, 'the heading is a dictionary')
 assert.equal(mergedSecondHeading.get(PDFName.of('Pg'))?.toString(),
   mergedTagged.getPage(2).ref.toString(), 'the second document keeps its page')
+
+// ---------- The layers of a PDF survive page operations ----------
+const layered = await makeLayeredPdf(2)
+
+const extractedLayered = await loadPdfDocument(await extractPdfPages(layered, [1]))
+const layeredProperties = extractedLayered.catalog.lookupMaybe(PDFName.of('OCProperties'), PDFDict)
+assert.ok(layeredProperties, 'the layers survive extraction')
+const layeredGroups = layeredProperties.lookupMaybe(PDFName.of('OCGs'), PDFArray)
+assert.equal(layeredGroups?.size(), 2, 'the groups of the source are listed')
+const layeredConfig = layeredProperties.lookupMaybe(PDFName.of('D'), PDFDict)
+assert.ok(layeredConfig, 'the layers keep their state')
+const layeredOn = layeredConfig.lookupMaybe(PDFName.of('ON'), PDFArray)
+const layeredOff = layeredConfig.lookupMaybe(PDFName.of('OFF'), PDFArray)
+assert.equal(layeredOn?.size(), 1, 'the shown layer stays shown')
+assert.equal(layeredOff?.size(), 1, 'the hidden layer stays hidden')
+// The group of the page is the group that the state hides, so the page keeps
+// the layers it had.
+const layeredPageProperties = extractedLayered.getPage(0).node.Resources()
+  ?.lookupMaybe(PDFName.of('Properties'), PDFDict)
+assert.ok(layeredPageProperties, 'the page keeps the properties of its groups')
+const layeredHiddenProperty = layeredPageProperties.lookupMaybe(PDFName.of('Hidden'), PDFDict)
+assert.ok(layeredHiddenProperty, 'the page names the hidden group')
+assert.equal(layeredHiddenProperty.get(PDFName.of('OC'))?.toString(),
+  layeredOff!.get(0).toString(), 'the hidden group of the page is the group that stays hidden')
+const layeredShownProperty = layeredPageProperties.lookupMaybe(PDFName.of('Shown'), PDFDict)
+assert.ok(layeredShownProperty, 'the page names the shown group')
+assert.equal(layeredShownProperty.get(PDFName.of('OC'))?.toString(),
+  layeredOn!.get(0).toString(), 'the shown group of the page is the group that stays shown')
+// A reader sees the same layers as the source.
+const extractedLayers = await pdfjsLayers(await extractPdfPages(layered, [1]))
+assert.deepEqual(extractedLayers.sort((a, b) => a[0].localeCompare(b[0])),
+  [['Hidden', false], ['Shown', true]], 'a reader sees the layers of the source')
+const extractedText = await pdfjsText(await extractPdfPages(layered, [1]))
+assert.match(extractedText, /Shown 2/, 'the text of the page stays in the page')
+
+const mergedLayered = await loadPdfDocument(await mergePdfDocuments([layered, layered]))
+const mergedLayeredProperties = mergedLayered.catalog.lookupMaybe(PDFName.of('OCProperties'), PDFDict)
+assert.ok(mergedLayeredProperties, 'the merged document carries the layers')
+const mergedLayeredGroups = mergedLayeredProperties.lookupMaybe(PDFName.of('OCGs'), PDFArray)
+assert.equal(mergedLayeredGroups?.size(), 4, 'the layers of both documents are listed')
+const mergedLayeredConfig = mergedLayeredProperties.lookupMaybe(PDFName.of('D'), PDFDict)
+assert.equal(mergedLayeredConfig?.lookupMaybe(PDFName.of('ON'), PDFArray)?.size(), 2,
+  'both shown layers stay shown')
+assert.equal(mergedLayeredConfig?.lookupMaybe(PDFName.of('OFF'), PDFArray)?.size(), 2,
+  'both hidden layers stay hidden')
 
 console.log('PDF page operations validation passed')
