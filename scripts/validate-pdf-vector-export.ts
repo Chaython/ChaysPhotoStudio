@@ -1942,6 +1942,8 @@ const attachmentResult = await documentToVectorPdf(makeDoc([
 }), options())
 assert.equal(attachmentResult.attachmentAnnotations, 1,
   'the paperclip is written back as a FileAttachment annotation')
+assert.equal(attachmentResult.attachments, 1,
+  'the export reports the embedded files it copied')
 const attachmentDoc = await loadPdf(attachmentResult.blob)
 const attachmentAnnots = attachmentDoc.getPage(0).node.Annots()
 assert.ok(attachmentAnnots, 'the exported page carries the annotation')
@@ -2003,6 +2005,7 @@ const viewerResult = await documentToVectorPdf(makeDoc([
     outline: [{ title: 'Start', items: [] }],
   },
 }), options())
+assert.equal(viewerResult.bookmarks, 1, 'the export reports the bookmarks it wrote')
 const viewerDoc = await loadPdf(viewerResult.blob)
 assert.equal(viewerDoc.getPageCount(), 2, 'only the imported pages are exported')
 assert.equal(viewerDoc.catalog.lookupMaybe(PDFName.of('ViewerPreferences'), PDFDict)
@@ -2064,6 +2067,8 @@ const namedList = namedTree?.lookupMaybe(PDFName.of('Names'), PDFArray)
 assert.equal(namedList?.size(), 2, 'a destination without a page in the export is dropped')
 assert.equal(namedList?.get(0).toString(), '(chapter)',
   'the named destination keeps its name')
+assert.equal(namedResult.namedDestinations, 1,
+  'the export reports the named destinations it wrote')
 const namedDest = namedList?.get(1)
 assert.ok(namedDest instanceof PDFArray, 'the named destination points at a destination')
 assert.equal(namedDest.get(0).toString(), namedDoc.getPage(0).ref.toString(),
@@ -2102,6 +2107,8 @@ const infoResult = await documentToVectorPdf(makeDoc(infoLayers, infoDoc), {
   ...options(), metadata: {},
 })
 const infoPdf = await loadPdf(infoResult.blob)
+assert.equal(infoResult.documentInfo, true,
+  'the export reports that it kept the document information')
 assert.equal(infoPdf.getTitle(), 'Quarterly Report', 'the title of the source is kept')
 assert.equal(infoPdf.getAuthor(), 'Ada Lovelace', 'the author of the source is kept')
 assert.equal(infoPdf.getSubject(), 'Financial summary', 'the subject of the source is kept')

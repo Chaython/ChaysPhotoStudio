@@ -195,6 +195,14 @@ export interface VectorPdfResult {
   rasterLayers: number
   /** Toggleable optional-content groups written for the exported layers. */
   layerGroups: number
+  /** Bookmarks of the imported document written back into the export. */
+  bookmarks: number
+  /** Embedded files of the imported document copied into the export. */
+  attachments: number
+  /** Named destinations of the imported document written back into the export. */
+  namedDestinations: number
+  /** True when the document information of the imported document was kept. */
+  documentInfo: boolean
   /** AcroForm signature widgets added to the page. */
   signatureFields: number
   /** True when the whole page had to be flattened. */
@@ -3994,6 +4002,8 @@ async function flattenedPdf(
   // title, the author and the keywords of an imported PDF survive the
   // fallback. The values the export carries win.
   const metadata = exportMetadata(sourceIndex?.documentInfo(), options.metadata)
+  const documentInfo = !!metadata && !!sourceIndex?.documentInfo() &&
+    Object.keys(sourceIndex.documentInfo()).length > 0
   const blob = await canvasPageSourcesToPdf(sources, ppi, quality, {
     metadata,
     xmp: metadata ? pdfXmpPacket(doc.metadata, metadata) : undefined,
@@ -4001,6 +4011,9 @@ async function flattenedPdf(
   let signedBlob = blob
   let signatureFields = 0
   let linkAnnotations = 0
+  let bookmarks = 0
+  let attachments = 0
+  let namedDestinations = 0
   const pageWork = pages.map(page => {
     const visible = page.layers.filter(layer =>
       layer.visible && (layer.opacity ?? 100) > 0)
@@ -4072,7 +4085,8 @@ async function flattenedPdf(
     resolvePendingLinks(pdf, pendingLinks, linkTargets)
     // The bookmarks of an imported PDF survive the flattened fallback as well.
     const outlineCount = writePdfOutline(pdf, outline, linkTargets)
-    writePdfNamedDestinations(pdf, doc.pdfSource?.namedDestinations, linkTargets)
+    const namedDestinationCount = writePdfNamedDestinations(
+      pdf, doc.pdfSource?.namedDestinations, linkTargets)
     const attachmentCount = sourceIndex?.embeddedFiles(pdf) ?? 0
     sourceIndex?.viewerSettings(
       pdf,
@@ -4086,12 +4100,16 @@ async function flattenedPdf(
     const buffer = bytes.buffer.slice(
       bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer
     signedBlob = new Blob([buffer], { type: 'application/pdf' })
+    bookmarks = outlineCount
+    attachments = attachmentCount
+    namedDestinations = namedDestinationCount
   }
   return {
     blob: signedBlob, pages: sources.length, vectorLayers: 0, textLayers: 0, textFields: 0,
     buttonFields: 0, choiceFields: 0, linkAnnotations, stampAnnotations: 0,
     noteAnnotations: 0, markupAnnotations: 0, freeTextAnnotations: 0,
     drawingAnnotations: 0, attachmentAnnotations: 0, rasterLayers: 0, layerGroups: 0,
+    bookmarks, attachments, namedDestinations, documentInfo,
     signatureFields,
     flattened: true, reason,
   }
@@ -4506,7 +4524,8 @@ export async function documentToVectorPdf(
   // pointing at the pages of this export.
   const outlineCount = writePdfOutline(pdf, doc.pdfSource?.outline, pageTargets)
   // The named destinations of an imported PDF are written back as well.
-  writePdfNamedDestinations(pdf, doc.pdfSource?.namedDestinations, pageTargets)
+  const namedDestinationCount = writePdfNamedDestinations(
+    pdf, doc.pdfSource?.namedDestinations, pageTargets)
   // The embedded files of an imported PDF are copied into the export, so the
   // attachments of the document survive.
   const attachmentCount = sourceAnnotations?.embeddedFiles(pdf) ?? 0
@@ -4575,6 +4594,11 @@ export async function documentToVectorPdf(
     attachmentAnnotations: counters.attachmentAnnotations,
     rasterLayers: counters.rasterLayers,
     layerGroups,
+    bookmarks: outlineCount,
+    attachments: attachmentCount,
+    namedDestinations: namedDestinationCount,
+    documentInfo: !!metadata && !!sourceAnnotations?.documentInfo() &&
+      Object.keys(sourceAnnotations.documentInfo()).length > 0,
     signatureFields: counters.signatureFields,
     flattened: false,
   }

@@ -389,6 +389,18 @@ export function ExportDialog({ onClose }: DialogProps) {
         if (result.attachmentAnnotations) {
           parts.push(`${result.attachmentAnnotations} PDF attachment${result.attachmentAnnotations === 1 ? '' : 's'}`)
         }
+        if (result.bookmarks) {
+          parts.push(`${result.bookmarks} bookmark${result.bookmarks === 1 ? '' : 's'}`)
+        }
+        if (result.attachments) {
+          parts.push(`${result.attachments} embedded file${result.attachments === 1 ? '' : 's'}`)
+        }
+        if (result.namedDestinations) {
+          parts.push(`${result.namedDestinations} named destination${result.namedDestinations === 1 ? '' : 's'}`)
+        }
+        if (result.documentInfo) {
+          parts.push('document information')
+        }
         if (result.signatureFields) {
           parts.push(`${result.signatureFields} signature field${result.signatureFields === 1 ? '' : 's'}`)
         }
