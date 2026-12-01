@@ -4013,6 +4013,66 @@ assert.match(await extractedText(multiPageFallbackResult.blob, 1), /First page w
 assert.match(await extractedText(multiPageFallbackResult.blob, 2), /Second page words/,
   'the second flattened page keeps its recovered text searchable')
 
+// A page that carries something PDF cannot write is rasterized on its own: the
+// other pages of the document keep their structure.
+const twoPageSource = await PDFDocument.create()
+const twoPageFirst = twoPageSource.addPage([200, 100])
+const twoPageSecond = twoPageSource.addPage([200, 100])
+const twoPageFont = await twoPageSource.embedFont(StandardFonts.Helvetica)
+twoPageFirst.drawText('First page text', { x: 10, y: 40, size: 12, font: twoPageFont })
+twoPageSecond.drawText('Second page text', { x: 10, y: 40, size: 12, font: twoPageFont })
+const twoPageBytes = await twoPageSource.save()
+const perPageResult = await documentToVectorPdf(makeDoc([
+  makeLayer({
+    kind: 'raster',
+    name: 'PDF Page 1 · Visual reference',
+    visible: true,
+    canvas: fakeCanvas(200, 100),
+    pdfSource: {
+      sourceFormat: 'pdf', pageNumber: 1, visualReference: true,
+      rasterScale: 1, sourceUserUnit: 1,
+    },
+  }),
+  makeLayer({
+    kind: 'adjustment',
+    name: 'Curves 1',
+    visible: true,
+    pdfSource: { sourceFormat: 'pdf', pageNumber: 1 },
+  }),
+  makeLayer({
+    kind: 'raster',
+    name: 'PDF Page 2 · Visual reference',
+    visible: false,
+    canvas: fakeCanvas(200, 100),
+    pdfSource: {
+      sourceFormat: 'pdf', pageNumber: 2, visualReference: true, defaultHidden: true,
+      rasterScale: 1, sourceUserUnit: 1,
+    },
+  }),
+], {
+  pdfSource: {
+    bytes: new Uint8Array(twoPageBytes),
+    fileName: 'two-pages.pdf',
+    pageCount: 2,
+    importedPages: [0, 1],
+  },
+}), {
+  ...options(),
+  flattenPage: (layers, width, height) => fakeCanvas(width, height),
+})
+assert.equal(perPageResult.flattened, false,
+  'one page that cannot be written does not flatten the document')
+assert.equal(perPageResult.pages, 2, 'every imported page is written')
+assert.equal(perPageResult.rasterLayers, 1, 'only the changed page is rasterized')
+const perPageDoc = await loadPdf(perPageResult.blob)
+assert.equal(perPageDoc.getPageCount(), 2)
+assert.equal(imageXObjectCount(perPageDoc.getPage(0)), 1,
+  'the page with the adjustment is a picture')
+assert.equal(imageXObjectCount(perPageDoc.getPage(1)), 0,
+  'the other page keeps the original content of the source')
+assert.match(await extractedText(perPageResult.blob, 2), /Second page text/,
+  'the page that kept its structure keeps its real text')
+
 // The non-separable PDF blend modes stay structured instead of flattening.
 for (const mode of ['hue', 'saturation', 'color', 'luminosity'] as const) {
   const blendResult = await documentToVectorPdf(makeDoc([

@@ -3996,13 +3996,33 @@ function surfaceFor(
   return prepared ? { canvas: prepared, x: 0, y: 0 } : null
 }
 
-function fallbackReason(doc: PsDocument, layers: readonly Layer[]): string | null {
+/**
+ * The reason why a whole document cannot be written as PDF objects.
+ *
+ * A channel target, a live preview, a stroke in progress or a layer being
+ * dragged change the picture of the document itself, so every page of the
+ * export has to be a picture.
+ */
+function documentFallbackReason(doc: PsDocument): string | null {
   if (doc.channelTarget && doc.channelTarget !== 'composite') return 'a channel target is active'
   if (doc.channelView && doc.channelView !== 'rgb') return 'the channel view is not RGB'
   if (doc.previewAdjustment) return 'a live adjustment preview is active'
   if (doc.previewFilter) return 'a live filter preview is active'
   if (doc._stroke) return 'a brush stroke is in progress'
   if (doc._liveDrag) return 'a layer drag is in progress'
+  return null
+}
+
+/**
+ * The reason why a page cannot be written as PDF objects.
+ *
+ * An adjustment layer changes the layers below it, a clipped layer needs the
+ * picture of the layers it is clipped to, a Blend If range depends on the
+ * backdrop and a blend mode that PDF does not know cannot be written. Such a
+ * page is rasterized on its own, so the other pages of the document keep their
+ * text, their vectors and their images.
+ */
+function pageFallbackReason(layers: readonly Layer[]): string | null {
   const visible = layers.filter(layer => layer.visible && (layer.opacity ?? 100) > 0)
   if (visible.some(layer => layer.clipped)) return 'clipped layers require group compositing'
   if (visible.some(layer => layer.kind === 'adjustment')) return 'adjustment layers affect the composite below them'
@@ -4541,21 +4561,12 @@ async function writeStructuredPage(
   sourceAnnotations: PdfSourceIndex | null,
   sourceContent: PDFRef | null = null,
   staticAppearances: readonly StaticPdfAppearance[] = [],
+  rasterize = false,
 ): Promise<{ page: PDFPage; groups: PdfLayerGroup[]; failed: boolean }> {
   const page = pdf.addPage([pageWidth, height])
   // Closed shapes are stroked with round joins in the canvas renderer.
   page.pushOperators(setLineJoin(LineJoinStyle.Round))
   page.drawRectangle({ x: 0, y: 0, width: pageWidth, height, color: rgb(1, 1, 1) })
-  if (sourceContent) {
-    // The original content of the imported page is drawn instead of its
-    // image, so the text, the vectors and the images of the page stay real
-    // PDF objects.
-    const key = page.node.newXObject('SourcePage', sourceContent)
-    page.pushOperators(pushGraphicsState(), drawObject(key), popGraphicsState())
-    // An annotation that the import did not recover keeps its look through
-    // its own appearance, which is drawn on the page.
-    drawSourceAnnotationAppearances(page, staticAppearances)
-  }
   const buttonPlans = options.textFields ? planButtonFields(pageLayers) : null
   const layerGroups: PdfLayerGroup[] = []
   let vectorLayers = 0
@@ -4572,6 +4583,40 @@ async function writeStructuredPage(
   let drawingAnnotations = 0
   let attachmentAnnotations = 0
   let rasterLayers = 0
+  if (rasterize) {
+    // The page carries something PDF cannot write, so its picture is embedded.
+    // The words of the page are added back as invisible text, so it stays
+    // selectable, searchable and copyable, and its links stay clickable.
+    const canvas = options.flattenPage
+      ? options.flattenPage(pageLayers, pageWidth / pointsPerPixel, height / pointsPerPixel)
+      : null
+    if (canvas) {
+      await drawLayerSurface(pdf, page, { canvas, x: 0, y: 0 }, height, pointsPerPixel, 1, undefined)
+      rasterLayers++
+    }
+    for (const layer of pageLayers) {
+      if (!layer.visible || (layer.opacity ?? 100) <= 0) continue
+      const link = pdfLinkSource(layer)
+      if (!link) continue
+      if (addLinkAnnotation(page, link, height, pointsPerPixel, pendingLinks, targetPages)) {
+        linkAnnotations++
+      }
+    }
+    await drawInvisibleTextLayers(pdf, page, pageLayers, fonts, height, pointsPerPixel, true)
+    counters.rasterLayers += rasterLayers
+    counters.linkAnnotations += linkAnnotations
+    return { page, groups: layerGroups, failed: false }
+  }
+  if (sourceContent) {
+    // The original content of the imported page is drawn instead of its
+    // image, so the text, the vectors and the images of the page stay real
+    // PDF objects.
+    const key = page.node.newXObject('SourcePage', sourceContent)
+    page.pushOperators(pushGraphicsState(), drawObject(key), popGraphicsState())
+    // An annotation that the import did not recover keeps its look through
+    // its own appearance, which is drawn on the page.
+    drawSourceAnnotationAppearances(page, staticAppearances)
+  }
   for (const [layerIndex, layer] of pageLayers.entries()) {
     // A page written from the original content has no page image, and the
     // annotations and form controls the import hid behind it are written as
@@ -4890,10 +4935,24 @@ export async function documentToVectorPdf(
   // A flattened fallback writes a single page from the document composite, so
   // its invisible text overlay comes from the first page.
   const referenceLayers = pages[0]?.group.layers ?? sourceLayers
-  const reason = fallbackReason(doc, layers)
-  if (reason) {
+  // A channel target or a live preview changes the picture of the whole
+  // document, so every page becomes a picture. A page that only carries an
+  // adjustment, a clipping or a blend mode PDF does not know is rasterized on
+  // its own, so the other pages keep their structure.
+  const documentReason = documentFallbackReason(doc)
+  const pageReasons = documentReason ? [] : pages.map(page => pageFallbackReason(page.layers))
+  const rasterizedPages = pageReasons.filter(Boolean).length
+  if (documentReason || (pages.length > 0 && rasterizedPages === pages.length)) {
+    const reason = documentReason ?? pageReasons.find(Boolean) ??
+      'the page cannot be written as PDF objects'
     return flattenedPdf(doc, referenceLayers, reason, width, height, ppi, quality, options,
       pages)
+  }
+  // A page that is rasterized on its own needs the picture of its layers.
+  if (rasterizedPages && !options.flattenPage) {
+    return flattenedPdf(doc, referenceLayers,
+      pageReasons.find(Boolean) ?? 'the page cannot be written as PDF objects',
+      width, height, ppi, quality, options, pages)
   }
   const structural = layers.some(layer => layer.visible && (layer.opacity ?? 100) > 0 &&
     (isVectorShapeLayer(layer) || isStructuredTextLayer(layer) || !!pdfLinkSource(layer) ||
@@ -4904,6 +4963,7 @@ export async function documentToVectorPdf(
   // An untouched imported page is written from the original content of the
   // source, so its text, vectors and images stay real PDF objects.
   const sourceContentPages = pages.map((page, index) => !options.preferPdfStructure &&
+    !pageReasons[index] &&
     canWriteSourcePage(page.group, sourceAnnotations, recoveredByPage[index]))
   // A multi-page import writes every page as its own PDF page. Its page images
   // are embedded as images, so the pages are kept even when no page has
@@ -4961,7 +5021,8 @@ export async function documentToVectorPdf(
     const written = await writeStructuredPage(
       pdf, page.layers, pageWidth, pageHeight, page.group.pointsPerPixel,
       page.group.unitFactor, fonts, formFieldRegistry, markupComments, counters, options,
-      pendingLinks, targetPages, sourceAnnotations, sourceContent, staticAppearances)
+      pendingLinks, targetPages, sourceAnnotations, sourceContent, staticAppearances,
+      !!pageReasons[pageIndex])
     if (written.failed) {
       return flattenedPdf(doc, referenceLayers,
         `the "${page.group.pageNumber}" page could not be written as PDF`,
