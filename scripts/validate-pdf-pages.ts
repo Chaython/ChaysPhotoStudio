@@ -3,7 +3,8 @@ import {
   PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFNumber, PDFRawStream,
   PDFSignature, PDFStream, PDFString, PDFTextField, StandardFonts,
 } from 'pdf-lib'
-import type { PDFObject, PDFRef } from 'pdf-lib'
+import type { PDFObject } from 'pdf-lib'
+import { PDFRef } from 'pdf-lib'
 import {
   assertPdfBytes, deletePdfPages, extractPdfPages, insertPdfPages, loadPdfDocument,
   mergePdfDocuments, applyPdfMetadata, readPdfInfo, reorderPdfPages, rotatePdfPages,
@@ -152,6 +153,28 @@ async function makeNestedFormPdf(value: string): Promise<Uint8Array> {
   }))
   page.node.addAnnot(widgetRef)
   doc.getForm().acroForm.addField(rootRef)
+  return doc.save()
+}
+
+/** A presentation-like PDF with an open action and the effects of its pages. */
+async function makePresentationPdf(): Promise<Uint8Array> {
+  const doc = await PDFDocument.create()
+  doc.addPage([200, 200])
+  const second = doc.addPage([200, 200])
+  // The transition of the page and how long it stays on the screen.
+  second.node.set(PDFName.of('Trans'), doc.context.obj(['Wipe', PDFName.of('D')]))
+  second.node.set(PDFName.of('Dur'), PDFNumber.of(3))
+  // The picture a viewer shows while the page loads.
+  const thumb = doc.context.stream(new Uint8Array([1, 2, 3, 4]), {
+    Type: 'XObject', Subtype: 'Image', Width: 1, Height: 1,
+    ColorSpace: 'DeviceGray', BitsPerComponent: 8,
+  })
+  second.node.set(PDFName.of('Thumb'), doc.context.register(thumb))
+  // The document opens at the second page.
+  doc.catalog.set(PDFName.of('OpenAction'), doc.context.obj({
+    S: 'GoTo',
+    D: [second.ref, PDFName.of('Fit')],
+  }))
   return doc.save()
 }
 
@@ -662,6 +685,28 @@ const insertedOutline = outlineTopLevel(insertedLinked)
 assert.deepEqual(insertedOutline.map(outlineTitle), ['Start', 'End'])
 assert.deepEqual(insertedOutline.map(item => destinationPage(insertedLinked, item)),
   [0, 3], 'outline destinations follow inserted pages')
+
+// ---------- The open action and the page effects survive page operations ----------
+const presentation = await makePresentationPdf()
+const presented = await loadPdfDocument(await reorderPdfPages(presentation, [1, 0]))
+const openAction = presented.catalog.lookupMaybe(PDFName.of('OpenAction'), PDFDict)
+assert.ok(openAction, 'the document keeps its open action')
+assert.equal(openAction?.lookup(PDFName.of('S'))?.toString(), '/GoTo')
+const openDestination = openAction?.lookupMaybe(PDFName.of('D'), PDFArray)
+const openPage = openDestination?.get(0)
+assert.ok(openPage instanceof PDFRef, 'the open action points at a page')
+assert.equal(openPage.toString(), presented.getPage(0).ref.toString(),
+  'the open action points at the copied page')
+const presentedPage = presented.getPage(0)
+assert.ok(presentedPage.node.get(PDFName.of('Trans')), 'the copied page keeps its transition')
+assert.equal(presentedPage.node.get(PDFName.of('Dur'))?.toString(), '3',
+  'the copied page keeps its display duration')
+assert.ok(presentedPage.node.get(PDFName.of('Thumb')), 'the copied page keeps its thumbnail')
+assert.equal(await pdfjsText(await reorderPdfPages(presentation, [1, 0])), '',
+  'the copied presentation is a readable PDF')
+const cutPresentation = await loadPdfDocument(await extractPdfPages(presentation, [0]))
+assert.equal(cutPresentation.catalog.get(PDFName.of('OpenAction')), undefined,
+  'an open action that points at a removed page is dropped')
 
 // ---------- The structures of the catalog survive page operations ----------
 const structured = await loadPdfDocument(

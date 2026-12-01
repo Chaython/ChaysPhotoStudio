@@ -640,6 +640,132 @@ function writePdfOutlineItems(
   return { first: written[0].ref, last: written[written.length - 1].ref, count }
 }
 
+/**
+ * Copy the open action of a source document into the output document.
+ *
+ * The open action tells a viewer where the document opens. Only a jump to a
+ * page is carried over: a script or a file would run or open something the
+ * output must not bring along. The page of the destination is remapped to the
+ * copied page, so a document still opens where it opened before.
+ */
+function copyPdfOpenAction(out: PDFDocument, maps: readonly PdfCopiedPageMap[]): boolean {
+  for (const map of maps) {
+    const raw = map.source.catalog.get(PDFName.of('OpenAction'))
+    if (!raw) continue
+    const action = raw instanceof PDFRef ? map.source.context.lookup(raw) : raw
+    // A named destination: the named destinations of the source are copied, so
+    // the name still finds its page.
+    if (action instanceof PDFName || action instanceof PDFString) {
+      const resolved = resolvePdfNamedDestination(map.source, action.decodeText())
+      const array = resolved ? pdfDestinationArray(map.source, resolved) : null
+      if (!array || !pdfCopiedDestinationPage(map, array)) continue
+      out.catalog.set(PDFName.of('OpenAction'), map.copier.copy(action))
+      return true
+    }
+    if (action instanceof PDFArray) {
+      const target = pdfCopiedDestinationPage(map, action)
+      if (!target) continue
+      out.catalog.set(PDFName.of('OpenAction'),
+        remapPdfDestination(out, action, target, map.source))
+      return true
+    }
+    if (action instanceof PDFDict) {
+      // Only a jump to a page is safe to carry over.
+      if (action.get(PDFName.of('S'))?.toString() !== '/GoTo') continue
+      const rawDestination = action.get(PDFName.of('D'))
+      const array = rawDestination instanceof PDFRef
+        ? map.source.context.lookupMaybe(rawDestination, PDFArray)
+        : rawDestination
+      if (!(array instanceof PDFArray)) continue
+      const target = pdfCopiedDestinationPage(map, array)
+      if (!target) continue
+      const copied = map.copier.copy(action)
+      if (!(copied instanceof PDFDict)) continue
+      copied.set(PDFName.of('D'), remapPdfDestination(out, array, target, map.source))
+      out.catalog.set(PDFName.of('OpenAction'), copied)
+      return true
+    }
+  }
+  return false
+}
+
+/** The copied page a destination of a source points at. */
+function pdfCopiedDestinationPage(
+  map: PdfCopiedPageMap, array: PDFArray,
+): PDFPage | null {
+  const index = pdfDestinationPageIndex(map.source, array, pdfPageRefIndex(map.source))
+  if (index === null) return null
+  return map.pages.get(index) ?? null
+}
+
+/**
+ * Copy the transition, the display duration and the thumbnail of every copied
+ * page.
+ *
+ * These entries describe how a page is shown: the transition that comes before
+ * it, how long it stays on the screen and the picture a viewer shows while it
+ * loads. A page operation writes new pages, so the entries are copied into
+ * them and a presentation keeps its effects.
+ */
+function copyPdfPageExtras(out: PDFDocument, maps: readonly PdfCopiedPageMap[]): number {
+  let copied = 0
+  for (const map of maps) {
+    const sourcePages = map.source.getPages()
+    for (const [sourceIndex, page] of map.pages) {
+      const source = sourcePages[sourceIndex]
+      if (!source) continue
+      const transition = source.node.get(PDFName.of('Trans'))
+      if (transition) {
+        const value = transition instanceof PDFRef
+          ? map.source.context.lookup(transition)
+          : transition
+        if (value instanceof PDFArray || value instanceof PDFDict) {
+          page.node.set(PDFName.of('Trans'), copyPdfPageValue(out, map, transition))
+          copied++
+        }
+      }
+      const duration = source.node.get(PDFName.of('Dur'))
+      if (duration) {
+        const value = duration instanceof PDFRef
+          ? map.source.context.lookup(duration)
+          : duration
+        if (value instanceof PDFNumber) {
+          page.node.set(PDFName.of('Dur'), copyPdfPageValue(out, map, duration))
+          copied++
+        }
+      }
+      const thumbnail = source.node.get(PDFName.of('Thumb'))
+      if (thumbnail) {
+        const value = thumbnail instanceof PDFRef
+          ? map.source.context.lookup(thumbnail)
+          : thumbnail
+        if (value instanceof PDFStream) {
+          page.node.set(PDFName.of('Thumb'), copyPdfPageValue(out, map, thumbnail))
+          copied++
+        }
+      }
+    }
+  }
+  return copied
+}
+
+/**
+ * Copy a value of a source page into the output document.
+ *
+ * An indirect object stays indirect, so the copied page and the source share
+ * one object in the output instead of writing it twice. A stream that the
+ * source kept directly in the page is registered, because a stream cannot be
+ * written as a direct object of a dictionary.
+ */
+function copyPdfPageValue(
+  out: PDFDocument, map: PdfCopiedPageMap, value: PDFObject,
+): PDFObject {
+  if (value instanceof PDFRef) return map.copier.copy(value)
+  const copied = map.copier.copy(value)
+  if (copied instanceof PDFStream) return out.context.register(copied)
+  return copied
+}
+
 /** Rebuild the source catalogs' outline trees in the output document. */
 function copyPdfOutlines(out: PDFDocument, maps: readonly PdfCopiedPageMap[]): number {
   const topLevel: PdfOutlineSourceItem[] = []
@@ -1141,6 +1267,8 @@ function copyPdfDocumentStructures(
   copyPdfStructureTrees(out, maps)
   copyPdfOptionalContent(out, maps)
   copyPdfXmp(out, maps)
+  copyPdfOpenAction(out, maps)
+  copyPdfPageExtras(out, maps)
   return { attachments, destinations, settings }
 }
 
