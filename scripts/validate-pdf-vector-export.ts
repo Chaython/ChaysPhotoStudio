@@ -3358,8 +3358,8 @@ assert.equal(popupResult.sourcePages, 1,
 assert.equal(popupResult.noteAnnotations, 1,
   'the note is written back as a real annotation')
 
-// An annotation that the import did not recover keeps its look through its
-// own appearance, so the page keeps its original content instead of its image.
+// An annotation that the import did not recover is written back as an
+// annotation of the export, so it keeps its own appearance and its own place.
 const markSource = await PDFDocument.create()
 const markPage = markSource.addPage([200, 100])
 const markFont = await markSource.embedFont(StandardFonts.Helvetica)
@@ -3369,7 +3369,7 @@ const markAppearance = markSource.context.stream(
   { Type: 'XObject', Subtype: 'Form', BBox: [0, 0, 60, 20], Resources: {} },
 )
 // A printer mark stays in the page image of the import, but it carries an
-// appearance that can be drawn on the exported page.
+// appearance that can be written back into the export.
 markPage.node.addAnnot(markSource.context.register(markSource.context.obj({
   Type: 'Annot', Subtype: 'PrinterMark', Rect: [20, 40, 80, 60], F: 4,
   AP: { N: markSource.context.register(markAppearance) },
@@ -3397,16 +3397,19 @@ const markResult = await documentToVectorPdf(makeDoc([
 assert.equal(markResult.sourcePages, 1,
   'a page with an unrecovered mark keeps its original content')
 assert.equal(markResult.flattened, false, 'the page with the mark is not flattened')
+assert.equal(markResult.carriedAnnotations, 1, 'the unrecovered mark is written back')
 const markDoc = await loadPdf(markResult.blob)
 assert.equal(imageXObjectCount(markDoc.getPages()[0]), 0,
   'the page image is not embedded')
-assert.equal(formXObjects(markDoc.getPages()[0]).length, 2,
-  'the page keeps its content and the appearance of the mark')
-const markContent = contentStream(markDoc.getPages()[0])
-assert.match(markContent, /\/SourceAnnotation[\w-]* Do/,
-  'the page draws the appearance of the unrecovered mark')
-assert.match(markContent, /1 0 0 1 20 40 cm/,
-  'the appearance of the mark is placed on the page')
+assert.equal(formXObjects(markDoc.getPages()[0]).length, 1,
+  'the page keeps its own content')
+const markAnnots = markDoc.getPages()[0].node.Annots()
+assert.equal(markAnnots?.size() ?? 0, 1, 'the mark is an annotation of the page')
+const markAnnot = markDoc.context.lookup(markAnnots!.get(0), PDFDict)
+assert.equal(markAnnot?.get(PDFName.of('Subtype'))?.toString(), '/PrinterMark',
+  'the mark keeps its kind')
+assert.ok(markAnnot?.lookupMaybe(PDFName.of('AP'), PDFDict),
+  'the mark keeps its appearance')
 assert.match(await extractedText(markResult.blob), /Page with a printer mark/,
   'the text of the page stays selectable')
 
@@ -3445,9 +3448,12 @@ const caretResult = await documentToVectorPdf(makeDoc([
     importedPages: [0],
   },
 }), options())
-assert.equal(caretResult.sourcePages, 0,
-  'a page with an unrecovered mark without an appearance keeps its image')
-assert.equal(caretResult.rasterLayers, 1, 'the page image stays the page')
+assert.equal(caretResult.sourcePages, 1,
+  'a page with an unrecovered mark without an appearance keeps its content')
+assert.equal(caretResult.carriedAnnotations, 1,
+  'the unrecovered mark is written back as an annotation')
+assert.equal(caretResult.rasterLayers, 0,
+  'the page image is not needed when the mark is carried over')
 assert.equal(caretResult.flattened, false, 'the page with the caret is not flattened')
 
 // A rotated source page is written the way the source showed it.
@@ -4244,6 +4250,76 @@ assert.equal(formXObjects(signedMarkDoc.getPage(0)).length, 2,
   'the page keeps the original content and the mark of the signature')
 assert.match(contentStream(signedMarkDoc.getPage(0)), /SourceAnnotation/,
   'the mark of the signature is drawn on the page')
+
+// ---------- an annotation the editor cannot edit is carried over ----------
+// A multimedia annotation has no editable form in the editor, but the
+// annotation itself can be kept: it keeps its action, its dates and the media
+// it points at.
+const multimediaSource = await PDFDocument.create()
+const multimediaPage = multimediaSource.addPage([200, 100])
+const multimediaFont = await multimediaSource.embedFont(StandardFonts.Helvetica)
+multimediaPage.drawText('Page with a movie', { x: 20, y: 60, size: 10, font: multimediaFont })
+const multimediaAppearance = multimediaSource.context.stream(
+  '0 0 1 rg 0 0 60 20 re f',
+  { Type: 'XObject', Subtype: 'Form', BBox: [0, 0, 60, 20], Resources: {} },
+)
+multimediaPage.node.addAnnot(multimediaSource.context.register(multimediaSource.context.obj({
+  Type: 'Annot', Subtype: 'Screen', Rect: [20, 30, 80, 50], F: 4,
+  T: PDFString.of('The movie'),
+  CreationDate: PDFString.fromDate(new Date(Date.UTC(2026, 0, 2, 3, 4, 5))),
+  A: {
+    S: 'Rendition',
+    OP: 0,
+    JS: multimediaSource.context.obj('app.playMovie("clip.mov");'),
+  },
+  AP: { N: multimediaSource.context.register(multimediaAppearance) },
+})))
+const multimediaBytes = await multimediaSource.save()
+const multimediaResult = await documentToVectorPdf(makeDoc([
+  makeLayer({
+    kind: 'raster',
+    name: 'PDF Page 1 · Visual reference',
+    visible: true,
+    canvas: fakeCanvas(200, 100),
+    pdfSource: {
+      sourceFormat: 'pdf', pageNumber: 1, visualReference: true, rasterScale: 1,
+      sourceUserUnit: 1,
+    },
+  }),
+], {
+  pdfSource: {
+    bytes: new Uint8Array(multimediaBytes),
+    fileName: 'multimedia.pdf',
+    pageCount: 1,
+    importedPages: [0],
+  },
+}), options())
+assert.equal(multimediaResult.flattened, false, 'a multimedia annotation does not flatten the page')
+assert.equal(multimediaResult.sourcePages, 1,
+  'a page with a multimedia annotation keeps the original content of the source')
+assert.equal(multimediaResult.rasterLayers, 0,
+  'the page image is not embedded when an annotation is carried over')
+assert.equal(multimediaResult.carriedAnnotations, 1,
+  'the multimedia annotation is written back as an annotation')
+const multimediaDoc = await loadPdf(multimediaResult.blob)
+const multimediaAnnots = multimediaDoc.getPage(0).node.Annots()
+assert.equal(multimediaAnnots?.size() ?? 0, 1, 'the page carries the annotation')
+const multimediaAnnot = multimediaDoc.context.lookup(multimediaAnnots!.get(0), PDFDict)
+assert.ok(multimediaAnnot, 'the carried annotation is a dictionary')
+assert.equal(multimediaAnnot.get(PDFName.of('Subtype'))?.toString(), '/Screen',
+  'the annotation keeps its kind')
+assert.equal(multimediaAnnot.lookupMaybe(PDFName.of('T'), PDFString)?.decodeText(), 'The movie',
+  'the annotation keeps its title')
+assert.equal(multimediaAnnot.get(PDFName.of('P'))?.toString(),
+  multimediaDoc.getPage(0).ref.toString(), 'the annotation belongs to the page of the export')
+const multimediaAction = multimediaAnnot.lookupMaybe(PDFName.of('A'), PDFDict)
+assert.equal(multimediaAction?.get(PDFName.of('S'))?.toString(), '/Rendition',
+  'the annotation keeps its action')
+assert.deepEqual(multimediaAnnot.lookupMaybe(PDFName.of('Rect'), PDFArray)?.asArray()
+  .map(value => Number(value.toString())), [20, 30, 80, 50],
+  'the rectangle of the annotation follows the page of the export')
+assert.ok(multimediaAnnot.lookupMaybe(PDFName.of('AP'), PDFDict),
+  'the annotation keeps its appearance')
 
 // ---------- validation ----------
 await assert.rejects(

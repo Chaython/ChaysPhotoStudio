@@ -362,6 +362,9 @@ export function ExportDialog({ onClose }: DialogProps) {
         if (result.sourcePages) {
           parts.push(`${result.sourcePages} page${result.sourcePages === 1 ? '' : 's'} kept as original PDF content`)
         }
+        if (result.carriedAnnotations) {
+          parts.push(`${result.carriedAnnotations} carried-over annotation${result.carriedAnnotations === 1 ? '' : 's'}`)
+        }
         if (result.textFields) {
           parts.push(`${result.textFields} PDF text field${result.textFields === 1 ? '' : 's'}`)
         }

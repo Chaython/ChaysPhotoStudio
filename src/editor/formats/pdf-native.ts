@@ -11,6 +11,10 @@ import type {
 /**
  * Annotation types the editor keeps inside the imported page image because
  * they cannot be recovered as editable objects.
+ *
+ * They stay annotations of the exported page: the editor cannot edit them, but
+ * a PDF export writes them back with their own appearance and their own
+ * action.
  */
 export const pdfUnsupportedAnnotationTypes = new Map<string, string>([
   ['Caret', 'caret marks'],
@@ -39,7 +43,7 @@ export function pdfUnsupportedAnnotationWarning(
     .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
     .map(([subtype, count]) => `${pdfUnsupportedAnnotationTypes.get(subtype)} (${count})`)
   if (!parts.length) return null
-  return `Annotations the editor cannot recover stay inside the imported page image: ${parts.join(', ')}.`
+  return `Annotations the editor cannot edit stay inside the imported page image and are written back as annotations of the export: ${parts.join(', ')}.`
 }
 
 // PDF.js 6.4.299 OPS (public pdfjsLib.OPS) and DrawOPS from its evaluator.

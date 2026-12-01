@@ -111,6 +111,34 @@ export interface StaticPdfAppearance {
   matrix: number[]
 }
 
+/**
+ * An annotation of the source that is written back into the export.
+ *
+ * A multimedia annotation, a redaction or a printer mark has no editable form
+ * in the editor, but the annotation itself can be kept: its dictionary, its
+ * appearance, its dates and the media it points at travel into the export.
+ */
+export interface PdfCarriedAnnotation {
+  /** The copied dictionary of the annotation. */
+  dict: PDFDict
+  /** The rectangle of the annotation in the points of the exported page. */
+  rect: number[]
+}
+
+/**
+ * True when an annotation is written back into the export as an annotation.
+ *
+ * A link paints nothing and a pop-up belongs to a note, so neither is carried
+ * over. A widget belongs to a form field, so it keeps the way the editor
+ * writes fields. Every other annotation that the import could not recover
+ * stays an annotation of the exported page.
+ */
+function isCarriedAnnotation(annotation: PDFDict): boolean {
+  const subtype = annotation.lookupMaybe(PDFName.of('Subtype'), PDFName)?.decodeText()
+  if (!subtype) return false
+  return subtype !== 'Link' && subtype !== 'Popup' && subtype !== 'Widget'
+}
+
 /** The area a source page shows, in the points of the source document. */
 interface SourcePageBox {
   x0: number
@@ -499,7 +527,8 @@ export class PdfSourceIndex {
    *
    * An annotation without an appearance stream has nothing that could be
    * drawn, so the page has to keep its image. A link paints nothing, so a link
-   * that was not recovered costs a click and not a mark.
+   * that was not recovered costs a click and not a mark. An annotation that is
+   * written back as an annotation of its own keeps its own appearance.
    */
   canPlaceAnnotations(
     pageNumber: number,
@@ -507,6 +536,7 @@ export class PdfSourceIndex {
   ): boolean {
     return this.unplacedAnnotations(pageNumber, recovered)
       .every(annotation => this.paintsNothing(annotation) ||
+        isCarriedAnnotation(annotation) ||
         this.appearanceBox(annotation) !== null)
   }
 
@@ -695,7 +725,8 @@ export class PdfSourceIndex {
    * the original content. The appearance of every such annotation is copied
    * instead, and a matrix that puts the box of the appearance onto the place
    * of the annotation is returned, so the mark stays where the source showed
-   * it.
+   * it. An annotation that is written back as an annotation of its own keeps
+   * its appearance, so it is not drawn a second time here.
    */
   staticAppearances(
     pdf: PDFDocument,
@@ -709,6 +740,7 @@ export class PdfSourceIndex {
     const matrix = transform.matrix
     const result: StaticPdfAppearance[] = []
     for (const annotation of this.unplacedAnnotations(pageNumber, recovered)) {
+      if (isCarriedAnnotation(annotation)) continue
       const rect = pdfRectNumbers(annotation.lookupMaybe(PDFName.of('Rect'), PDFArray))
       if (!rect) continue
       const appearanceBox = this.appearanceBox(annotation)
@@ -734,6 +766,48 @@ export class PdfSourceIndex {
       })
     }
     return result
+  }
+
+  /**
+   * The annotations of a page that the editor cannot edit but can carry over.
+   *
+   * A multimedia annotation, a redaction or a printer mark has no editable
+   * form in the editor, but the annotation itself can be written into the
+   * export: the dictionary of the source is copied and its rectangle is moved
+   * onto the page of the export. The annotation keeps its own appearance, its
+   * action, its dates and the media it points at.
+   */
+  carriedAnnotations(
+    pdf: PDFDocument,
+    pageNumber: number,
+    recovered: readonly RecoveredPdfAnnotation[],
+    width: number,
+    height: number,
+  ): PdfCarriedAnnotation[] {
+    const transform = this.pageTransform(pageNumber, width, height)
+    if (!transform) return []
+    const copier = this.copier(pdf)
+    const carried: PdfCarriedAnnotation[] = []
+    for (const annotation of this.unplacedAnnotations(pageNumber, recovered)) {
+      if (!isCarriedAnnotation(annotation)) continue
+      const rect = pdfRectNumbers(annotation.lookupMaybe(PDFName.of('Rect'), PDFArray))
+      if (!rect) continue
+      const target = mappedRect(transform.matrix, rect)
+      if (!target) continue
+      const copied = pdf.context.obj({})
+      for (const [key, value] of annotation.entries()) {
+        const name = key.toString()
+        // The page of the source is not copied: the annotation belongs to the
+        // page of the export now. The number of the marked content of the
+        // source is not copied either, because the structure tree of the
+        // export does not know it.
+        if (name === '/P' || name === '/StructParent' || name === '/IRT') continue
+        copied.set(key, copier.copy(value))
+      }
+      copied.set(PDFName.of('Rect'), pdf.context.obj(target))
+      carried.push({ dict: copied, rect: target })
+    }
+    return carried
   }
 
   /**

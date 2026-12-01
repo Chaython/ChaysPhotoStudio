@@ -215,6 +215,8 @@ export interface VectorPdfResult {
   layerGroups: number
   /** Imported pages written from the original content of the source PDF. */
   sourcePages: number
+  /** Annotations the editor cannot edit that were written back as annotations. */
+  carriedAnnotations: number
   /** Bookmarks of the imported document written back into the export. */
   bookmarks: number
   /** Embedded files of the imported document copied into the export. */
@@ -4459,6 +4461,7 @@ async function flattenedPdf(
     noteAnnotations: 0, markupAnnotations: 0, freeTextAnnotations: 0,
     drawingAnnotations: 0, attachmentAnnotations: 0, rasterLayers: 0, layerGroups: 0,
     sourcePages: 0,
+    carriedAnnotations: 0,
     bookmarks, attachments, namedDestinations, openAction, pageTransitions, pageThumbnails,
     documentInfo,
     structureElements: 0,
@@ -4901,6 +4904,7 @@ export async function documentToVectorPdf(
   /** The copied content of the pages, by the number of the page of the source. */
   const sourceContentRefs = new Map<number, PDFRef>()
   let sourcePages = 0
+  let carriedAnnotations = 0
   let pageTransitions = 0
   let pageThumbnails = 0
   let firstPage: PDFPage | null = null
@@ -4932,6 +4936,18 @@ export async function documentToVectorPdf(
       return flattenedPdf(doc, referenceLayers,
         `the "${page.group.pageNumber}" page could not be written as PDF`,
         width, height, ppi, quality, options, pages)
+    }
+    // An annotation that the editor cannot edit is written back as an
+    // annotation of the export, so a multimedia annotation or a redaction
+    // keeps its action, its dates and the media it points at.
+    if (sourceContent) {
+      const carried = sourceAnnotations?.carriedAnnotations(pdf, page.group.pageNumber,
+        recoveredByPage[pageIndex], pageWidth, pageHeight) ?? []
+      for (const annotation of carried) {
+        annotation.dict.set(PDFName.of('P'), written.page.ref)
+        written.page.node.addAnnot(pdf.context.register(annotation.dict))
+        carriedAnnotations++
+      }
     }
     registerLayerGroups(pdf, written.page, written.groups)
     allGroups.push(...written.groups)
@@ -5043,6 +5059,7 @@ export async function documentToVectorPdf(
     rasterLayers: counters.rasterLayers,
     layerGroups,
     sourcePages,
+    carriedAnnotations,
     bookmarks: outlineCount,
     attachments: attachmentCount,
     namedDestinations: namedDestinationCount,
