@@ -1,7 +1,7 @@
 import { strict as assert } from 'node:assert'
 import {
-  PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFNumber, PDFSignature,
-  PDFString, PDFTextField, StandardFonts,
+  PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFNumber, PDFRawStream,
+  PDFSignature, PDFString, PDFTextField, StandardFonts,
 } from 'pdf-lib'
 import {
   assertPdfBytes, deletePdfPages, extractPdfPages, insertPdfPages, loadPdfDocument,
@@ -160,6 +160,46 @@ async function makeLinkAndOutlinePdf(): Promise<Uint8Array> {
   root.set(PDFName.of('Last'), endRef)
   root.set(PDFName.of('Count'), PDFNumber.of(3))
   doc.catalog.set(PDFName.of('Outlines'), rootRef)
+  return doc.save()
+}
+
+/** A document with the structures that live in the catalog of a PDF. */
+async function makeCatalogStructuresPdf(): Promise<Uint8Array> {
+  const doc = await PDFDocument.create()
+  doc.addPage([200, 200])
+  const second = doc.addPage([200, 200])
+  // The file of an attachment, as a viewer shows it in the attachment panel.
+  const file = doc.context.stream(new TextEncoder().encode('attachment content'), {
+    Type: 'EmbeddedFile',
+  })
+  const fileRef = doc.context.register(file)
+  const spec = doc.context.obj({
+    Type: 'Filespec',
+    F: PDFString.of('notes.txt'),
+    UF: PDFString.of('notes.txt'),
+    EF: doc.context.obj({ F: fileRef }),
+  })
+  const specRef = doc.context.register(spec)
+  doc.catalog.set(PDFName.of('Names'), doc.context.obj({
+    EmbeddedFiles: doc.context.obj({
+      Names: [PDFString.of('notes.txt'), specRef],
+    }),
+    Dests: doc.context.obj({
+      Names: [PDFString.of('chapter'), [second.ref, 'Fit']],
+    }),
+  }))
+  doc.catalog.set(PDFName.of('ViewerPreferences'), doc.context.obj({ FitWindow: true }))
+  doc.catalog.set(PDFName.of('Lang'), PDFString.of('en-US'))
+  doc.catalog.set(PDFName.of('PageLayout'), PDFName.of('TwoColumnLeft'))
+  doc.catalog.set(PDFName.of('PageMode'), PDFName.of('UseAttachments'))
+  doc.catalog.set(PDFName.of('PageLabels'), doc.context.obj({
+    Nums: [PDFNumber.of(0), doc.context.obj({ S: PDFName.of('r'), St: 1 })],
+  }))
+  const packet = doc.context.stream(new TextEncoder().encode('<x:xmpmeta/>'), {
+    Type: 'Metadata',
+    Subtype: 'XML',
+  })
+  doc.catalog.set(PDFName.of('Metadata'), doc.context.register(packet))
   return doc.save()
 }
 
@@ -430,5 +470,49 @@ const insertedOutline = outlineTopLevel(insertedLinked)
 assert.deepEqual(insertedOutline.map(outlineTitle), ['Start', 'End'])
 assert.deepEqual(insertedOutline.map(item => destinationPage(insertedLinked, item)),
   [0, 3], 'outline destinations follow inserted pages')
+
+// ---------- The structures of the catalog survive page operations ----------
+const structured = await loadPdfDocument(
+  await reorderPdfPages(await makeCatalogStructuresPdf(), [1, 0]))
+const structuredNames = structured.catalog.lookupMaybe(PDFName.of('Names'), PDFDict)
+const structuredFiles = structuredNames
+  ?.lookupMaybe(PDFName.of('EmbeddedFiles'), PDFDict)
+  ?.lookupMaybe(PDFName.of('Names'), PDFArray)
+assert.equal(structuredFiles?.size(), 2, 'the attachment of the document is kept')
+assert.equal(structuredFiles?.get(0).toString(), '(notes.txt)',
+  'the attachment keeps its name')
+const structuredFile = structured.context.lookup(structuredFiles?.get(1))
+assert.ok(structuredFile instanceof PDFDict, 'the attachment keeps its file specification')
+const structuredEmbedded = structured.context.lookup(
+  structuredFile.lookupMaybe(PDFName.of('EF'), PDFDict)?.get(PDFName.of('F')))
+assert.ok(structuredEmbedded instanceof PDFRawStream, 'the file of the attachment is copied')
+assert.match(new TextDecoder().decode(structuredEmbedded.getContents()), /attachment content/,
+  'the file keeps its content')
+const structuredDests = structuredNames
+  ?.lookupMaybe(PDFName.of('Dests'), PDFDict)
+  ?.lookupMaybe(PDFName.of('Names'), PDFArray)
+assert.equal(structuredDests?.size(), 2, 'the named destination is kept')
+const structuredDest = structuredDests?.get(1)
+assert.ok(structuredDest instanceof PDFArray, 'the named destination points at a destination')
+assert.equal(structuredDest.get(0).toString(), structured.getPage(0).ref.toString(),
+  'the named destination points at the copied page')
+assert.equal(structured.catalog.lookupMaybe(PDFName.of('ViewerPreferences'), PDFDict)
+  ?.get(PDFName.of('FitWindow'))?.toString(), 'true',
+  'the viewer preferences of the source are copied')
+assert.equal(structured.catalog.lookup(PDFName.of('Lang'), PDFString).decodeText(), 'en-US',
+  'the language of the source is copied')
+assert.equal(structured.catalog.lookup(PDFName.of('PageLayout'), PDFName).decodeText(),
+  'TwoColumnLeft', 'the page layout of the source is copied')
+assert.equal(structured.catalog.lookup(PDFName.of('PageMode'), PDFName).decodeText(),
+  'UseAttachments', 'the page mode of the source is copied when the export has the files')
+const structuredLabels = structured.catalog.lookupMaybe(PDFName.of('PageLabels'), PDFDict)
+  ?.lookupMaybe(PDFName.of('Nums'), PDFArray)
+assert.equal(structuredLabels?.size(), 4, 'the page labels are written for the pages')
+assert.equal(structuredLabels?.get(0).toString(), '0', 'the first page keeps its label')
+assert.equal(structuredLabels?.get(2).toString(), '1', 'the second page keeps its label')
+const structuredPacket = structured.context.lookup(structured.catalog.lookup(PDFName.of('Metadata')))
+assert.ok(structuredPacket instanceof PDFRawStream, 'the XMP packet of the source is copied')
+assert.match(new TextDecoder().decode(structuredPacket.getContents()), /<x:xmpmeta/,
+  'the XMP packet keeps its content')
 
 console.log('PDF page operations validation passed')

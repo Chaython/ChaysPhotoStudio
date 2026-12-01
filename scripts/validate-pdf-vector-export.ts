@@ -2156,8 +2156,8 @@ const xmpResult = await documentToVectorPdf(makeDoc([shapeLayer], {
   },
 }), options())
 const xmpDoc = await loadPdf(xmpResult.blob)
-const xmpStream = xmpDoc.catalog.lookupMaybe(PDFName.of('Metadata'), PDFRawStream)
-assert.ok(xmpStream, 'the export carries an XMP packet')
+const xmpStream = xmpDoc.context.lookup(xmpDoc.catalog.lookup(PDFName.of('Metadata')))
+assert.ok(xmpStream instanceof PDFRawStream, 'the export carries an XMP packet')
 const xmpPacket = new TextDecoder().decode(decodePDFRawStream(xmpStream).decode())
 assert.match(xmpPacket, /<x:xmpmeta/, 'the packet is an XMP document')
 assert.match(xmpPacket, /Vector Page/,

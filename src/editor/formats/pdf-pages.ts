@@ -333,9 +333,16 @@ function pdfDestinationPageIndex(
 }
 
 function remapPdfDestination(
-  out: PDFDocument, array: PDFArray, page: PDFPage,
+  out: PDFDocument, array: PDFArray, page: PDFPage, source?: PDFDocument,
 ): PDFArray {
-  return out.context.obj([page.ref, ...array.asArray().slice(1)])
+  const rest = array.asArray().slice(1)
+  // A coordinate may be an indirect object of the source document, so it is
+  // copied into the output instead of being carried over as a foreign ref.
+  const copier = source ? PDFObjectCopier.for(source.context, out.context) : null
+  return out.context.obj([
+    page.ref,
+    ...rest.map(value => (copier ? copier.copy(value) : value)),
+  ])
 }
 
 /**
@@ -588,6 +595,256 @@ function copyPdfOutlines(out: PDFDocument, maps: readonly PdfCopiedPageMap[]): n
   root.set(PDFName.of('Count'), PDFNumber.of(written.count))
   out.catalog.set(PDFName.of('Outlines'), rootRef)
   return written.count
+}
+
+// ---------- Document structures of a page operation ----------
+// A page operation writes a new document, so the structures that live in the
+// catalog are not copied by pdf-lib: the attachments of the document, the
+// named destinations, the viewer settings, the page labels and the XMP packet
+// are rebuilt here, so a reordered or extracted document still reads the same.
+
+/** The entries of a name tree of a source document. */
+function collectPdfNameTree(
+  doc: PDFDocument, tree: PDFDict, limit = 512,
+): Array<[string, PDFObject]> {
+  const entries: Array<[string, PDFObject]> = []
+  const collect = (node: PDFDict, depth: number): void => {
+    if (depth > 16 || entries.length >= limit) return
+    const list = node.lookupMaybe(PDFName.of('Names'), PDFArray)
+    if (list) {
+      for (let index = 0; index + 1 < list.size() && entries.length < limit; index += 2) {
+        const name = list.get(index)
+        const value = list.get(index + 1)
+        if (!(name instanceof PDFString) && !(name instanceof PDFHexString)) continue
+        const text = name.decodeText().replace(/[\u0000-\u001f\u007f]/g, '').trim()
+        if (!text || text.length > 512) continue
+        entries.push([text, value])
+      }
+    }
+    const kids = node.lookupMaybe(PDFName.of('Kids'), PDFArray)
+    if (!kids) return
+    for (let index = 0; index < Math.min(kids.size(), 64); index++) {
+      const kid = doc.context.lookupMaybe(kids.get(index), PDFDict)
+      if (kid) collect(kid, depth + 1)
+    }
+  }
+  collect(tree, 0)
+  return entries
+}
+
+/** Write a name tree into the catalog of the output document. */
+function writePdfNameTree(
+  out: PDFDocument, key: string, entries: readonly (readonly [string, PDFObject])[],
+): void {
+  if (!entries.length) return
+  const list: PDFObject[] = []
+  for (const [name, value] of entries) list.push(PDFString.of(name), value)
+  const root = out.context.obj({ Names: out.context.obj(list) })
+  const catalogNames = out.catalog.lookupMaybe(PDFName.of('Names'), PDFDict)
+  if (catalogNames) {
+    catalogNames.set(PDFName.of(key), out.context.register(root))
+  } else {
+    out.catalog.set(PDFName.of('Names'), out.context.obj({
+      [key]: out.context.register(root),
+    }))
+  }
+}
+
+/**
+ * Copy the embedded files of the sources into the output document.
+ *
+ * The files are listed in the catalog under `/Names /EmbeddedFiles`, which is
+ * where a viewer shows the attachments of a PDF. The names of the tree are
+ * kept, and every file specification is copied with its file.
+ */
+function copyPdfEmbeddedFiles(out: PDFDocument, maps: readonly PdfCopiedPageMap[]): number {
+  const entries: Array<[string, PDFObject]> = []
+  const names = new Set<string>()
+  for (const map of maps) {
+    const tree = map.source.catalog.lookupMaybe(PDFName.of('Names'), PDFDict)
+      ?.lookupMaybe(PDFName.of('EmbeddedFiles'), PDFDict)
+    if (!tree) continue
+    const copier = PDFObjectCopier.for(map.source.context, out.context)
+    for (const [name, value] of collectPdfNameTree(map.source, tree)) {
+      if (names.has(name)) continue
+      names.add(name)
+      entries.push([name, copier.copy(value)])
+    }
+  }
+  writePdfNameTree(out, 'EmbeddedFiles', entries)
+  return entries.length
+}
+
+/**
+ * Copy the named destinations of the sources into the output document.
+ *
+ * A named destination points at a page of the document, so its page is
+ * replaced by the copied page. A destination whose page is not part of the
+ * output is left out, because it would point nowhere.
+ */
+function copyPdfNamedDestinations(out: PDFDocument, maps: readonly PdfCopiedPageMap[]): number {
+  const entries: Array<[string, PDFObject]> = []
+  const names = new Set<string>()
+  for (const map of maps) {
+    const tree = map.source.catalog.lookupMaybe(PDFName.of('Names'), PDFDict)
+      ?.lookupMaybe(PDFName.of('Dests'), PDFDict)
+    if (!tree) continue
+    const pageRefs = pdfPageRefIndex(map.source)
+    for (const [name, value] of collectPdfNameTree(map.source, tree)) {
+      if (names.has(name)) continue
+      const resolved = map.source.context.lookup(value) ?? value
+      if (!(resolved instanceof PDFArray)) continue
+      const pageIndex = pdfDestinationPageIndex(map.source, resolved, pageRefs)
+      if (pageIndex === null) continue
+      const target = map.pages.get(pageIndex)
+      if (!target) continue
+      names.add(name)
+      entries.push([name, remapPdfDestination(out, resolved, target, map.source)])
+    }
+  }
+  writePdfNameTree(out, 'Dests', entries)
+  return entries.length
+}
+
+/**
+ * Copy the viewer settings of the source document into the output document.
+ *
+ * The page layout, the page mode, the viewer preferences, the language and
+ * the page labels describe how a document is read. The page labels are
+ * remapped to the pages of the output, and a page mode is only kept when the
+ * output carries what it shows.
+ */
+function copyPdfViewerSettings(
+  out: PDFDocument,
+  maps: readonly PdfCopiedPageMap[],
+  content: { outline: boolean; attachments: boolean },
+): number {
+  let copied = 0
+  const first = maps[0]
+  if (!first) return 0
+  const copier = PDFObjectCopier.for(first.source.context, out.context)
+  const preferences = first.source.catalog.lookupMaybe(PDFName.of('ViewerPreferences'), PDFDict)
+  if (preferences) {
+    out.catalog.set(PDFName.of('ViewerPreferences'), copier.copy(preferences))
+    copied++
+  }
+  const language = first.source.catalog.lookupMaybe(PDFName.of('Lang'), PDFString, PDFHexString)
+  if (language) {
+    out.catalog.set(PDFName.of('Lang'), copier.copy(language))
+    copied++
+  }
+  const layout = first.source.catalog.lookupMaybe(PDFName.of('PageLayout'), PDFName)
+  if (layout) {
+    out.catalog.set(PDFName.of('PageLayout'), copier.copy(layout))
+    copied++
+  }
+  const mode = first.source.catalog.lookupMaybe(PDFName.of('PageMode'), PDFName)
+  if (mode) {
+    const name = mode.decodeText()
+    const keeps = name === 'UseNone' || name === 'UseThumbs' || name === 'FullScreen' ||
+      (name === 'UseOutlines' && content.outline) ||
+      (name === 'UseAttachments' && content.attachments)
+    if (keeps) {
+      out.catalog.set(PDFName.of('PageMode'), copier.copy(mode))
+      copied++
+    }
+  }
+  copied += copyPdfPageLabels(out, maps)
+  return copied
+}
+
+/**
+ * Copy the page labels of the source document into the output document.
+ *
+ * A label tells a viewer how to number a page: "i", "ii", "A-1" and so on.
+ * The labels are read from the number tree of the source and written for the
+ * pages of the output, so the numbering of the document survives.
+ */
+function copyPdfPageLabels(out: PDFDocument, maps: readonly PdfCopiedPageMap[]): number {
+  const outputIndices = new Map<string, number>()
+  out.getPages().forEach((page, index) => outputIndices.set(page.ref.toString(), index))
+  const nums: PDFObject[] = []
+  for (const map of maps) {
+    const tree = map.source.catalog.lookupMaybe(PDFName.of('PageLabels'), PDFDict)
+    if (!tree) continue
+    const entries: Array<[number, PDFDict]> = []
+    const collect = (node: PDFDict, depth: number): void => {
+      if (depth > 16 || entries.length >= 512) return
+      const nums = node.lookupMaybe(PDFName.of('Nums'), PDFArray)
+      if (nums) {
+        for (let index = 0; index + 1 < nums.size() && entries.length < 512; index += 2) {
+          const key = nums.get(index)
+          const value = nums.get(index + 1)
+          if (key instanceof PDFNumber && value instanceof PDFDict) {
+            entries.push([key.asNumber(), value])
+          }
+        }
+      }
+      const kids = node.lookupMaybe(PDFName.of('Kids'), PDFArray)
+      if (!kids) return
+      for (let index = 0; index < Math.min(kids.size(), 64); index++) {
+        const kid = map.source.context.lookupMaybe(kids.get(index), PDFDict)
+        if (kid) collect(kid, depth + 1)
+      }
+    }
+    collect(tree, 0)
+    if (!entries.length) continue
+    entries.sort((a, b) => a[0] - b[0])
+    const copier = PDFObjectCopier.for(map.source.context, out.context)
+    for (const [sourcePage, copiedPage] of map.pages) {
+      const outputPage = outputIndices.get(copiedPage.ref.toString())
+      if (outputPage === undefined) continue
+      // A label applies from its page until the next label starts.
+      let label: PDFDict | null = null
+      for (const [start, value] of entries) {
+        if (start > sourcePage) break
+        label = value
+      }
+      if (!label) continue
+      nums.push(PDFNumber.of(outputPage), copier.copy(label))
+    }
+  }
+  if (!nums.length) return 0
+  out.catalog.set(PDFName.of('PageLabels'), out.context.obj({
+    Nums: out.context.obj(nums),
+  }))
+  return 1
+}
+
+/** Copy the XMP packet of the source document into the output document. */
+function copyPdfXmp(out: PDFDocument, maps: readonly PdfCopiedPageMap[]): number {
+  let copied = 0
+  for (const map of maps) {
+    if (copied) break
+    const packet = map.source.catalog.get(PDFName.of('Metadata'))
+    if (!packet) continue
+    const copier = PDFObjectCopier.for(map.source.context, out.context)
+    out.catalog.set(PDFName.of('Metadata'), copier.copy(packet))
+    copied++
+  }
+  return copied
+}
+
+/**
+ * Copy the document structures of the sources into the output document.
+ *
+ * The attachments, the named destinations, the viewer settings, the page
+ * labels and the XMP packet of a document live in its catalog, so a page
+ * operation has to write them again for the new document.
+ */
+function copyPdfDocumentStructures(
+  out: PDFDocument,
+  maps: readonly PdfCopiedPageMap[],
+  outline: number,
+): { attachments: number; destinations: number; settings: number } {
+  const attachments = copyPdfEmbeddedFiles(out, maps)
+  const destinations = copyPdfNamedDestinations(out, maps)
+  const settings = copyPdfViewerSettings(out, maps, {
+    outline: outline > 0,
+    attachments: attachments > 0,
+  })
+  copyPdfXmp(out, maps)
+  return { attachments, destinations, settings }
 }
 
 /**
@@ -852,7 +1109,8 @@ async function copyPagesToNewDocument(
   const pageMap: PdfCopiedPageMap = { source, pages }
   restorePdfPageLinks(out, [pageMap], detachedLinks)
   restoreCopiedAcroForm(out, [source], [pageMap])
-  copyPdfOutlines(out, [pageMap])
+  const outline = copyPdfOutlines(out, [pageMap])
+  copyPdfDocumentStructures(out, [pageMap], outline)
   return out
 }
 
@@ -954,7 +1212,8 @@ export async function insertPdfPages(
   }
   restorePdfPageLinks(out, [baseMap, insertedMap], [...detachedBase, ...detachedInserted])
   restoreCopiedAcroForm(out, [base, inserted], [baseMap, insertedMap])
-  copyPdfOutlines(out, [baseMap, insertedMap])
+  const outline = copyPdfOutlines(out, [baseMap, insertedMap])
+  copyPdfDocumentStructures(out, [baseMap, insertedMap], outline)
   return savePdfDocument(out)
 }
 
@@ -981,7 +1240,8 @@ export async function mergePdfDocuments(
   }
   restorePdfPageLinks(out, maps, detachedLinks)
   restoreCopiedAcroForm(out, docs, maps)
-  copyPdfOutlines(out, maps)
+  const outline = copyPdfOutlines(out, maps)
+  copyPdfDocumentStructures(out, maps, outline)
   return savePdfDocument(out)
 }
 
