@@ -359,6 +359,9 @@ export function ExportDialog({ onClose }: DialogProps) {
         if (result.layerGroups) {
           parts.push(`${result.layerGroups} toggleable PDF layer${result.layerGroups === 1 ? '' : 's'}`)
         }
+        if (result.sourcePages) {
+          parts.push(`${result.sourcePages} page${result.sourcePages === 1 ? '' : 's'} kept as original PDF content`)
+        }
         if (result.textFields) {
           parts.push(`${result.textFields} PDF text field${result.textFields === 1 ? '' : 's'}`)
         }
@@ -755,6 +758,10 @@ export function ExportDialog({ onClose }: DialogProps) {
                   imported page image, so the pages stay editable and re-fillable. Recovered content uses substitute
                   fonts and simplified shapes, so the result can differ slightly from the original page rendering.
                   Pages without recovered content keep their image.
+                </div>
+                <div className="text-[9px] text-muted-foreground pl-5">
+                  Without this option an untouched imported page is written from the original PDF content, so its
+                  text, vectors and images stay real PDF objects that can be selected, searched and edited.
                 </div>
               </>
             )}

@@ -1,5 +1,5 @@
 /**
- * Original appearances and attachments of an imported PDF.
+ * Original content, appearances and attachments of an imported PDF.
  *
  * A stamp, a note or a markup annotation often carries a custom appearance: a
  * company logo, a scanned signature or a hand-drawn mark. The editor keeps the
@@ -11,6 +11,11 @@
  * attachment panel and the file of a paperclip annotation. Both are copied
  * into the export, so an imported document keeps its attachments.
  *
+ * The bytes also hold the content of the pages. An untouched imported page is
+ * written from that content instead of from its rendered image, so the text,
+ * the vectors and the images of the page stay real PDF objects that can be
+ * selected, searched, copied and edited.
+ *
  * The annotation is found again by its page, its subtype and its rectangle,
  * all of which the import keeps in the layer metadata.
  */
@@ -21,11 +26,14 @@ import {
   PDFName,
   PDFNumber,
   PDFObjectCopier,
+  PDFRawStream,
   PDFRef,
   PDFStream,
   PDFString,
+  decodePDFRawStream,
   type PDFDocument,
   type PDFObject,
+  type PDFPage,
 } from 'pdf-lib'
 import { keywordsOf, loadPdfDocument, type PdfMetadata } from './pdf-pages'
 
@@ -54,20 +62,74 @@ interface SourceAnnotation {
   pageResources: PDFDict | null
 }
 
+/** The area a source page shows, in the points of the source document. */
+interface SourcePageBox {
+  x0: number
+  y0: number
+  x1: number
+  y1: number
+  /** Rotation of the page in degrees: 0, 90, 180 or 270. */
+  rotation: number
+}
+
+/** Read the four numbers of a rectangle. */
+function pdfRectNumbers(array: PDFArray | undefined): number[] | null {
+  if (!array || array.size() < 4) return null
+  const values: number[] = []
+  for (let index = 0; index < 4; index++) {
+    const value = array.lookupMaybe(index, PDFNumber)
+    if (!value) return null
+    const number = value.asNumber()
+    if (!Number.isFinite(number)) return null
+    values.push(number)
+  }
+  return values
+}
+
 /**
- * The annotations and the embedded files of an imported PDF.
+ * The matrix that maps the user space of a source page to the page of the
+ * export.
+ *
+ * The source page may be rotated: the rotation is part of the matrix, so the
+ * exported page shows the page the way the source did. The horizontal and the
+ * vertical scale are separate, because the raster of the import is rounded to
+ * whole pixels and the exported page is therefore a little smaller than the
+ * source page.
+ */
+function pageContentMatrix(
+  box: SourcePageBox,
+  scaleX: number,
+  scaleY: number,
+): number[] {
+  switch (box.rotation) {
+    case 90:
+      return [0, -scaleX, scaleY, 0, -box.y0 * scaleY, box.x1 * scaleX]
+    case 180:
+      return [-scaleX, 0, 0, -scaleY, box.x1 * scaleX, box.y1 * scaleY]
+    case 270:
+      return [0, scaleX, -scaleY, 0, box.y1 * scaleY, -box.x0 * scaleX]
+    default:
+      return [scaleX, 0, 0, scaleY, -box.x0 * scaleX, -box.y0 * scaleY]
+  }
+}
+
+/**
+ * The content, the annotations and the embedded files of an imported PDF.
  */
 export class PdfSourceIndex {
   private readonly copiers = new WeakMap<PDFDocument, PDFObjectCopier>()
   private readonly source: PDFDocument
   private readonly annotations: Map<string, SourceAnnotation>
+  private readonly annotationsByPage: Map<number, PDFDict[]>
 
   private constructor(
     source: PDFDocument,
     annotations: Map<string, SourceAnnotation>,
+    annotationsByPage: Map<number, PDFDict[]>,
   ) {
     this.source = source
     this.annotations = annotations
+    this.annotationsByPage = annotationsByPage
   }
 
   /** Read the annotations of the retained source bytes. */
@@ -81,30 +143,35 @@ export class PdfSourceIndex {
       return null
     }
     const annotations = new Map<string, SourceAnnotation>()
+    const annotationsByPage = new Map<number, PDFDict[]>()
     try {
       const pages = source.getPages()
       for (const [index, page] of pages.entries()) {
         const pageResources = page.node.normalizedEntries().Resources ?? null
         const annots = page.node.Annots()
-        if (!annots) continue
-        for (let entry = 0; entry < annots.size(); entry++) {
-          const raw = annots.get(entry)
-          const dict = raw instanceof PDFDict ? raw : source.context.lookup(raw)
-          if (!(dict instanceof PDFDict)) continue
-          const subtype = dict.lookupMaybe(PDFName.of('Subtype'), PDFName)
-          const rect = dict.lookupMaybe(PDFName.of('Rect'), PDFArray)
-          if (!subtype || !rect) continue
-          const values = rect.asArray().map(value => Number(value.toString()))
-          if (values.length !== 4) continue
-          const key = annotationKey(index + 1, subtype.decodeText(), values)
-          if (!key || annotations.has(key)) continue
-          annotations.set(key, { annotation: dict, pageResources })
+        const list: PDFDict[] = []
+        if (annots) {
+          for (let entry = 0; entry < annots.size(); entry++) {
+            const raw = annots.get(entry)
+            const dict = raw instanceof PDFDict ? raw : source.context.lookup(raw)
+            if (!(dict instanceof PDFDict)) continue
+            list.push(dict)
+            const subtype = dict.lookupMaybe(PDFName.of('Subtype'), PDFName)
+            const rect = dict.lookupMaybe(PDFName.of('Rect'), PDFArray)
+            if (!subtype || !rect) continue
+            const values = rect.asArray().map(value => Number(value.toString()))
+            if (values.length !== 4) continue
+            const key = annotationKey(index + 1, subtype.decodeText(), values)
+            if (!key || annotations.has(key)) continue
+            annotations.set(key, { annotation: dict, pageResources })
+          }
         }
+        annotationsByPage.set(index + 1, list)
       }
     } catch {
       // A malformed annotation list must not break the export.
     }
-    return new PdfSourceIndex(source, annotations)
+    return new PdfSourceIndex(source, annotations, annotationsByPage)
   }
 
   private copier(pdf: PDFDocument): PDFObjectCopier {
@@ -177,6 +244,161 @@ export class PdfSourceIndex {
     if (copied instanceof PDFRef) return copied
     const dict = copied instanceof PDFDict ? copied : null
     return dict ? pdf.context.register(dict) : null
+  }
+
+  /**
+   * The annotations of an imported page.
+   *
+   * The list tells the export whether a page can be written from the original
+   * content of the source: a page whose annotations were not all recovered
+   * keeps its image, because the image is the only complete picture of the
+   * source page.
+   */
+  annotationsOf(pageNumber: number): readonly PDFDict[] {
+    return this.annotationsByPage.get(pageNumber) ?? []
+  }
+
+  /**
+   * True when the source document has optional content groups.
+   *
+   * The layers of the source are drawn by the content of its pages, and the
+   * export writes its own layers. A document with optional content therefore
+   * keeps its page images, so the state of the source layers is not mixed with
+   * the layers of the export.
+   */
+  hasOptionalContent(): boolean {
+    const properties = this.source.catalog.lookupMaybe(PDFName.of('OCProperties'), PDFDict)
+    if (!properties) return false
+    const groups = properties.lookupMaybe(PDFName.of('OCGs'), PDFArray)
+    return !!groups && groups.size() > 0
+  }
+
+  /**
+   * True when the page carries a form field.
+   *
+   * The appearance of a form field lives in its widget annotation and not in
+   * the content of the page, so a page with a widget keeps its image: the
+   * field would disappear from an export that writes the original content.
+   */
+  hasWidget(pageNumber: number): boolean {
+    return this.annotationsOf(pageNumber).some(annotation => {
+      const subtype = annotation.lookupMaybe(PDFName.of('Subtype'), PDFName)
+      return subtype?.decodeText() === 'Widget'
+    })
+  }
+
+  /** The area a source page shows, in the points of the source document. */
+  private pageBox(page: PDFPage): SourcePageBox | null {
+    const media = pdfRectNumbers(page.node.MediaBox())
+    if (!media) return null
+    const crop = pdfRectNumbers(page.node.CropBox())
+    const box = crop ?? media
+    const x0 = Math.max(media[0], box[0])
+    const y0 = Math.max(media[1], box[1])
+    const x1 = Math.min(media[2], box[2])
+    const y1 = Math.min(media[3], box[3])
+    if (!(x1 > x0 && y1 > y0)) return null
+    const rotate = page.node.Rotate()?.asNumber() ?? 0
+    const rotation = ((Math.round(rotate / 90) * 90) % 360 + 360) % 360
+    return { x0, y0, x1, y1, rotation }
+  }
+
+  /** The decoded content streams of a source page, joined into one stream. */
+  private decodeContents(page: PDFPage): Uint8Array | null {
+    const raw = page.node.get(PDFName.of('Contents'))
+    if (!raw) return null
+    const contents = this.source.context.lookup(raw)
+    const streams: PDFStream[] = []
+    if (contents instanceof PDFArray) {
+      for (let index = 0; index < contents.size(); index++) {
+        const stream = this.source.context.lookupMaybe(contents.get(index), PDFStream)
+        if (stream) streams.push(stream)
+      }
+    } else if (contents instanceof PDFStream) {
+      streams.push(contents)
+    }
+    if (!streams.length) return null
+    const parts: Uint8Array[] = []
+    for (const stream of streams) {
+      let bytes: Uint8Array
+      try {
+        bytes = stream instanceof PDFRawStream
+          ? decodePDFRawStream(stream).decode()
+          : stream.getContents()
+      } catch {
+        // A stream with an unsupported filter cannot be copied.
+        return null
+      }
+      parts.push(bytes, Uint8Array.of(10))
+    }
+    let length = 0
+    for (const part of parts) length += part.length
+    const joined = new Uint8Array(length)
+    let offset = 0
+    for (const part of parts) {
+      joined.set(part, offset)
+      offset += part.length
+    }
+    return joined
+  }
+
+  /**
+   * Copy the content of an imported page into the exported document.
+   *
+   * The content of the page becomes a form XObject, so the text, the vectors
+   * and the images of the page stay real PDF objects: they can be selected,
+   * searched, copied and edited instead of being a picture of the page. The
+   * resources of the page travel with it, so the embedded fonts and images
+   * are part of the export.
+   *
+   * The width and the height are the size of the exported page in points.
+   * The rotation of the source page is baked into the matrix of the form, so
+   * the exported page shows the page the way the source did.
+   */
+  pageContent(
+    pdf: PDFDocument,
+    pageNumber: number,
+    width: number,
+    height: number,
+  ): PDFRef | null {
+    if (!Number.isFinite(width) || !Number.isFinite(height) ||
+        width <= 0 || height <= 0) return null
+    const page = this.source.getPages()[pageNumber - 1]
+    if (!page) return null
+    let box: SourcePageBox | null = null
+    try {
+      box = this.pageBox(page)
+    } catch {
+      return null
+    }
+    if (!box) return null
+    const contents = this.decodeContents(page)
+    if (!contents || !contents.length) return null
+    const viewWidth = box.x1 - box.x0
+    const viewHeight = box.y1 - box.y0
+    const rotated = box.rotation === 90 || box.rotation === 270
+    const scaleX = (rotated ? height : width) / viewWidth
+    const scaleY = (rotated ? width : height) / viewHeight
+    if (!Number.isFinite(scaleX) || !Number.isFinite(scaleY) ||
+        scaleX <= 0 || scaleY <= 0) return null
+    const dict = {
+      Type: 'XObject',
+      Subtype: 'Form',
+      FormType: 1,
+      BBox: [box.x0, box.y0, box.x1, box.y1],
+      Matrix: pageContentMatrix(box, scaleX, scaleY),
+    }
+    let resources: PDFDict | null = null
+    try {
+      resources = page.node.Resources() ?? null
+    } catch {
+      resources = null
+    }
+    const stream = pdf.context.flateStream(contents, dict)
+    if (resources) {
+      stream.dict.set(PDFName.of('Resources'), this.copier(pdf).copy(resources))
+    }
+    return pdf.context.register(stream)
   }
 
   /**

@@ -9,6 +9,12 @@
  * layers, clipping groups, Blend If, a channel target or a blend mode PDF
  * cannot express falls back to the flattened page writer.
  *
+ * An imported PDF that the user did not touch is written from the original
+ * content of the source, so the text, the vectors and the images of its pages
+ * stay real PDF objects that can be selected, searched, copied and edited. A
+ * page the user changed, a page with a form field and a document with its own
+ * PDF layers keep their rendered page image instead.
+ *
  * PDF has no notion of the editor's live layer objects, so this is a visual
  * export: the paths are editable in vector tools and the text is copyable,
  * searchable and writable by PDF tools, but neither is linked back to the
@@ -46,6 +52,7 @@ import {
   closePath,
   colorToComponents,
   degrees,
+  drawObject,
   drawRectangle,
   drawText,
   endPath,
@@ -195,6 +202,8 @@ export interface VectorPdfResult {
   rasterLayers: number
   /** Toggleable optional-content groups written for the exported layers. */
   layerGroups: number
+  /** Imported pages written from the original content of the source PDF. */
+  sourcePages: number
   /** Bookmarks of the imported document written back into the export. */
   bookmarks: number
   /** Embedded files of the imported document copied into the export. */
@@ -524,6 +533,73 @@ function textLinePosition(
 function pdfKeepsPageImage(layers: readonly Layer[]): boolean {
   return layers.some(layer => layer.visible && (layer.opacity ?? 100) > 0 &&
     layer.pdfSource?.sourceFormat === 'pdf' && layer.pdfSource?.visualReference === true)
+}
+
+/**
+ * True when the layer is an annotation recovered from an imported PDF.
+ *
+ * The recovered annotations are hidden behind the page image of the import.
+ * A page that is written from the original content of the source has no page
+ * image, so its annotations are written as real annotations again.
+ */
+function isRecoveredPdfAnnotation(layer: Layer): boolean {
+  const kind = layer.pdfSource?.editableObject
+  return kind === 'link' || kind === 'annotationMarkup' || kind === 'annotationNote' ||
+    kind === 'annotationStamp' || kind === 'annotationFileAttachment' ||
+    kind === 'annotationFreeText' || kind === 'annotationInk' || kind === 'annotationShape'
+}
+
+/**
+ * True when the page may be written from the original content of the source.
+ *
+ * The original content is only used when the import left the page alone: the
+ * page image is visible and unchanged, every recovered layer is still hidden
+ * by the import, and every annotation of the page was recovered. Otherwise
+ * the page image stays the page, because it is the only complete picture of
+ * the source.
+ */
+function canWriteSourcePage(
+  group: PdfPageGroup,
+  source: PdfSourceIndex | null,
+): boolean {
+  if (!source || group.pageNumber < 1) return false
+  // The appearance of a form field lives in its widget annotation, so a page
+  // with a field keeps its image.
+  if (source.hasWidget(group.pageNumber)) return false
+  // A document with optional content draws its layers into the pages, so its
+  // pages keep their images.
+  if (source.hasOptionalContent()) return false
+  let image: Layer | null = null
+  let recovered = 0
+  for (const layer of group.layers) {
+    const info = layer.pdfSource
+    if (!info || info.sourceFormat !== 'pdf') continue
+    if (info.visualReference === true) {
+      image = layer
+      continue
+    }
+    if (isRecoveredPdfAnnotation(layer)) {
+      recovered++
+      // A link is a transparent overlay, so it never changes the picture of
+      // the page. The other annotations are hidden behind the page image.
+      if (info.editableObject !== 'link' &&
+          (layer.visible || info.defaultHidden !== true)) return false
+      continue
+    }
+    // A revealed layer means the user changed the page, and a layer the user
+    // hid must not come back with the original content.
+    if (layer.visible || info.defaultHidden !== true) return false
+  }
+  if (!image) return false
+  // The import hides the page image of every page but the first one; the
+  // export writes it anyway, so the page keeps its picture.
+  const imageWritten = image.visible || image.pdfSource?.defaultHidden === true
+  if (!imageWritten) return false
+  if ((image.opacity ?? 100) !== 100 || image.blendMode !== 'normal') return false
+  if (image.transform || image.offsetX || image.offsetY || image.clipped ||
+      image.fx || (image.maskEnabled && image.mask) || image.vectorMask) return false
+  // An annotation that was not recovered would be lost with the page image.
+  return recovered === source.annotationsOf(group.pageNumber).length
 }
 
 /**
@@ -4109,6 +4185,7 @@ async function flattenedPdf(
     buttonFields: 0, choiceFields: 0, linkAnnotations, stampAnnotations: 0,
     noteAnnotations: 0, markupAnnotations: 0, freeTextAnnotations: 0,
     drawingAnnotations: 0, attachmentAnnotations: 0, rasterLayers: 0, layerGroups: 0,
+    sourcePages: 0,
     bookmarks, attachments, namedDestinations, documentInfo,
     signatureFields,
     flattened: true, reason,
@@ -4153,11 +4230,19 @@ async function writeStructuredPage(
   pendingLinks: PendingPdfLink[],
   targetPages: ReadonlySet<number>,
   sourceAnnotations: PdfSourceIndex | null,
+  sourceContent: PDFRef | null = null,
 ): Promise<{ page: PDFPage; groups: PdfLayerGroup[]; failed: boolean }> {
   const page = pdf.addPage([pageWidth, height])
   // Closed shapes are stroked with round joins in the canvas renderer.
   page.pushOperators(setLineJoin(LineJoinStyle.Round))
   page.drawRectangle({ x: 0, y: 0, width: pageWidth, height, color: rgb(1, 1, 1) })
+  if (sourceContent) {
+    // The original content of the imported page is drawn instead of its
+    // image, so the text, the vectors and the images of the page stay real
+    // PDF objects.
+    const key = page.node.newXObject('SourcePage', sourceContent)
+    page.pushOperators(pushGraphicsState(), drawObject(key), popGraphicsState())
+  }
   const buttonPlans = options.textFields ? planButtonFields(pageLayers) : null
   const layerGroups: PdfLayerGroup[] = []
   let vectorLayers = 0
@@ -4175,7 +4260,12 @@ async function writeStructuredPage(
   let attachmentAnnotations = 0
   let rasterLayers = 0
   for (const [layerIndex, layer] of pageLayers.entries()) {
-    if (!layer.visible) continue
+    // A page written from the original content has no page image, and the
+    // annotations the import hid behind it are written as real annotations.
+    const hiddenAnnotation = sourceContent !== null && !layer.visible &&
+      isRecoveredPdfAnnotation(layer)
+    if (!layer.visible && !hiddenAnnotation) continue
+    if (sourceContent && layer.pdfSource?.visualReference === true) continue
     const opacity = clamp01((layer.opacity ?? 100) / 100)
     if (opacity <= 0) continue
     const blend = pdfBlendModeFor(layer.blendMode)
@@ -4382,8 +4472,9 @@ async function writeStructuredPage(
   }
 
   // Text that only exists in the imported page image is added as an invisible
-  // text layer, so the page stays selectable and searchable.
-  if (pdfKeepsPageImage(pageLayers)) {
+  // text layer, so the page stays selectable and searchable. A page written
+  // from the original content already carries its text.
+  if (!sourceContent && pdfKeepsPageImage(pageLayers)) {
     await drawInvisibleTextLayers(pdf, page, pageLayers, fonts, height, pointsPerPixel)
   }
 
@@ -4467,13 +4558,17 @@ export async function documentToVectorPdf(
     (isVectorShapeLayer(layer) || isStructuredTextLayer(layer) || !!pdfLinkSource(layer) ||
       !!pdfStampSource(layer) || !!pdfNoteSource(layer) || !!pdfMarkupSource(layer) ||
       !!pdfFreeTextSource(layer) || !!pdfDrawingSource(layer)))
+  // An untouched imported page is written from the original content of the
+  // source, so its text, vectors and images stay real PDF objects.
+  const sourceContentPages = pages.map(page => !options.preferPdfStructure &&
+    canWriteSourcePage(page.group, sourceAnnotations))
   // A multi-page import writes every page as its own PDF page. Its page images
   // are embedded as images, so the pages are kept even when no page has
   // native vector or text geometry to write.
   const keepsImportedPages = pages.length > 1 && layers.some(layer =>
     layer.visible && (layer.opacity ?? 100) > 0 &&
     layer.pdfSource?.sourceFormat === 'pdf' && layer.pdfSource.visualReference === true)
-  if (!structural && !keepsImportedPages) {
+  if (!structural && !keepsImportedPages && !sourceContentPages.some(Boolean)) {
     return flattenedPdf(doc, referenceLayers,
       'no visible layer has native vector or text geometry',
       width, height, ppi, quality, options, pages)
@@ -4493,15 +4588,22 @@ export async function documentToVectorPdf(
   const pendingLinks: PendingPdfLink[] = []
   const targetPages = new Set(pages.map(page => page.group.pageNumber))
   const writtenPages: Array<{ page: PDFPage; group: PdfPageGroup }> = []
+  let sourcePages = 0
   let firstPage: PDFPage | null = null
-  for (const page of pages) {
+  for (const [pageIndex, page] of pages.entries()) {
     const pageWidth = page.group.width * page.group.pointsPerPixel
     const pageHeight = page.group.height * page.group.pointsPerPixel
     assertPageSize(pageWidth, pageHeight)
+    // An untouched imported page is written from the original content of the
+    // source, so its text, vectors and images stay real PDF objects.
+    const sourceContent = sourceContentPages[pageIndex]
+      ? sourceAnnotations?.pageContent(pdf, page.group.pageNumber, pageWidth, pageHeight) ?? null
+      : null
+    if (sourceContent) sourcePages++
     const written = await writeStructuredPage(
       pdf, page.layers, pageWidth, pageHeight, page.group.pointsPerPixel,
       page.group.unitFactor, fonts, formFieldRegistry, markupComments, counters, options,
-      pendingLinks, targetPages, sourceAnnotations)
+      pendingLinks, targetPages, sourceAnnotations, sourceContent)
     if (written.failed) {
       return flattenedPdf(doc, referenceLayers,
         `the "${page.group.pageNumber}" page could not be written as PDF`,
@@ -4547,7 +4649,7 @@ export async function documentToVectorPdf(
       counters.stampAnnotations === 0 && counters.noteAnnotations === 0 &&
       counters.markupAnnotations === 0 && counters.freeTextAnnotations === 0 &&
       counters.drawingAnnotations === 0 && counters.attachmentAnnotations === 0 &&
-      counters.rasterLayers === 0) {
+      counters.rasterLayers === 0 && sourcePages === 0) {
     return flattenedPdf(doc, referenceLayers,
       'no visible layer could be written as vector, text or form field',
       width, height, ppi, quality, options, pages)
@@ -4594,6 +4696,7 @@ export async function documentToVectorPdf(
     attachmentAnnotations: counters.attachmentAnnotations,
     rasterLayers: counters.rasterLayers,
     layerGroups,
+    sourcePages,
     bookmarks: outlineCount,
     attachments: attachmentCount,
     namedDestinations: namedDestinationCount,

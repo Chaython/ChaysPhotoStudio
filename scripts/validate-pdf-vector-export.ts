@@ -3,7 +3,8 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFNumber, PDFRawStream,
-  PDFRef, PDFStream, PDFString, TextAlignment, decodePDFRawStream, type PDFPage,
+  PDFRef, PDFStream, PDFString, StandardFonts, TextAlignment, decodePDFRawStream,
+  degrees, rgb, type PDFPage,
 } from 'pdf-lib'
 import {
   documentToVectorPdf, isStructuredTextLayer, pdfBlendModeFor, shapePathData,
@@ -220,6 +221,33 @@ async function extractedText(blob: Blob, pageNumber = 1): Promise<string> {
   }
 }
 
+/** The text of a page with the position of every run, in PDF points. */
+async function extractedTextItems(
+  blob: Blob, pageNumber = 1,
+): Promise<Array<{ text: string; x: number; y: number }>> {
+  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs')
+  const task = pdfjs.getDocument({
+    data: new Uint8Array(await blob.arrayBuffer()),
+    useWorkerFetch: false,
+    isEvalSupported: false,
+    disableFontFace: true,
+  } as never)
+  const pdf = await task.promise
+  try {
+    const page = await pdf.getPage(pageNumber)
+    const content = await page.getTextContent()
+    return content.items
+      .filter(item => 'str' in item)
+      .map(item => ({
+        text: item.str,
+        x: item.transform[4] as number,
+        y: item.transform[5] as number,
+      }))
+  } finally {
+    await task.destroy()
+  }
+}
+
 function imageXObjectCount(page: PDFPage): number {
   const resources = page.node.Resources()
   if (!resources) return 0
@@ -232,6 +260,21 @@ function imageXObjectCount(page: PDFPage): number {
         object.dict.lookup(PDFName.of('Subtype'))?.toString() === '/Image') count++
   }
   return count
+}
+
+/** The form XObjects of a page: the original content of an imported page. */
+function formXObjects(page: PDFPage): PDFRawStream[] {
+  const resources = page.node.Resources()
+  if (!resources) return []
+  const xobjects = resources.lookupMaybe(PDFName.of('XObject'), PDFDict)
+  if (!xobjects) return []
+  const forms: PDFRawStream[] = []
+  for (const [, ref] of xobjects.entries()) {
+    const object = page.doc.context.lookup(ref)
+    if (object instanceof PDFRawStream &&
+        object.dict.lookup(PDFName.of('Subtype'))?.toString() === '/Form') forms.push(object)
+  }
+  return forms
 }
 
 function fontDictionaries(page: PDFPage): PDFDict[] {
@@ -2131,10 +2174,12 @@ assert.equal(infoOverridePdf.getAuthor(), 'Studio Author', 'the author of the ex
 assert.equal(infoOverridePdf.getSubject(), 'Financial summary',
   'a value the export does not set is kept from the source')
 
-// A flattened export keeps the document information as well.
+// A flattened export keeps the document information as well. The page image
+// has a different opacity, so the export cannot use the original content of
+// the page and falls back to the flattened writer.
 const flatInfo = await documentToVectorPdf(makeDoc([
   makeLayer({
-    kind: 'raster', name: 'Page 1 image', canvas: fakeCanvas(200, 100),
+    kind: 'raster', name: 'Page 1 image', canvas: fakeCanvas(200, 100), opacity: 60,
     pdfSource: { sourceFormat: 'pdf', pageNumber: 1, visualReference: true },
   }),
 ], infoDoc), { ...options(), metadata: {} })
@@ -2861,6 +2906,239 @@ const visiblePageResult = await documentToVectorPdf(
 const visiblePageText = await extractedText(visiblePageResult.blob)
 assert.equal((visiblePageText.match(/Searchable PDF text/g) ?? []).length, 1,
   'visible recovered text is not duplicated by the invisible layer')
+
+// ---------- An untouched imported page keeps the original PDF content ----------
+const contentSource = await PDFDocument.create()
+const contentPage = contentSource.addPage([200, 100])
+const contentFont = await contentSource.embedFont(StandardFonts.Helvetica)
+contentPage.drawText('Original page content', {
+  x: 20, y: 60, size: 12, font: contentFont,
+})
+contentPage.drawRectangle({ x: 10, y: 10, width: 40, height: 20, color: rgb(0.2, 0.4, 0.8) })
+const contentBytes = await contentSource.save()
+const contentPageImage = makeLayer({
+  kind: 'raster',
+  name: 'PDF Page 1 · Visual reference',
+  visible: true,
+  canvas: fakeCanvas(200, 100),
+  pdfSource: {
+    sourceFormat: 'pdf', pageNumber: 1, visualReference: true, rasterScale: 1,
+    sourceUserUnit: 1,
+  },
+})
+const contentRecoveredText = makeLayer({
+  kind: 'text',
+  name: 'PDF P1 · Text: Recovered',
+  visible: false,
+  text: makeText({ content: 'Recovered structure text', x: 10, y: 20, fontSize: 12 }),
+  pdfSource: {
+    sourceFormat: 'pdf', pageNumber: 1, editableObject: 'text',
+    sourceObjectKey: 'pdf:p1:text:0', defaultHidden: true,
+  },
+})
+const contentResult = await documentToVectorPdf(makeDoc(
+  [contentPageImage, contentRecoveredText], {
+    pdfSource: {
+      bytes: new Uint8Array(contentBytes),
+      fileName: 'content.pdf',
+      pageCount: 1,
+      importedPages: [0],
+    },
+  }), options())
+assert.equal(contentResult.flattened, false,
+  'an untouched imported page is written from the original content')
+assert.equal(contentResult.sourcePages, 1,
+  'the export reports the pages it wrote from the original content')
+const contentDoc = await loadPdf(contentResult.blob)
+assert.equal(imageXObjectCount(contentDoc.getPages()[0]), 0,
+  'the page image is not embedded when the original content is written')
+const contentForms = formXObjects(contentDoc.getPages()[0])
+assert.equal(contentForms.length, 1, 'the original page content is a form of the export')
+assert.equal(contentForms[0].dict.lookup(PDFName.of('Subtype'))?.toString(), '/Form',
+  'the original content keeps its form type')
+const contentMatrix = contentForms[0].dict.lookup(PDFName.of('Matrix'))
+assert.ok(contentMatrix instanceof PDFArray, 'the form carries the matrix of the page')
+assert.match(await extractedText(contentResult.blob), /Original page content/,
+  'the text of the original page is selectable in the export')
+assert.ok(!(await extractedText(contentResult.blob)).includes('Recovered structure text'),
+  'the hidden recovered text is not written twice')
+const contentPageSize = contentDoc.getPages()[0]
+assert.ok(Math.abs(contentPageSize.getWidth() - 200) < 0.01,
+  'the exported page keeps the size of the imported page')
+assert.ok(Math.abs(contentPageSize.getHeight() - 100) < 0.01,
+  'the exported page keeps the height of the imported page')
+const contentTextItems = await extractedTextItems(contentResult.blob)
+const contentRun = contentTextItems.find(item => item.text.includes('Original page content'))
+assert.ok(contentRun, 'the original text is found in the export')
+// The text sits at (20, 60) of the source page, which is scaled into the
+// exported page.
+assert.ok(Math.abs(contentRun!.x - 20) < 0.5,
+  `the original text keeps its place on the page (${contentRun!.x})`)
+assert.ok(Math.abs(contentRun!.y - 60) < 0.5,
+  `the original text keeps its height on the page (${contentRun!.y})`)
+
+// A page the user changed keeps its image, because the image is the only
+// complete picture of the source.
+const changedPageResult = await documentToVectorPdf(makeDoc([
+  contentPageImage,
+  makeLayer({
+    kind: 'text',
+    name: 'PDF P1 · Text: Revealed',
+    visible: true,
+    text: makeText({ content: 'Revealed structure text', x: 10, y: 20, fontSize: 12 }),
+    pdfSource: {
+      sourceFormat: 'pdf', pageNumber: 1, editableObject: 'text',
+      sourceObjectKey: 'pdf:p1:text:0', defaultHidden: true,
+    },
+  }),
+], {
+  pdfSource: {
+    bytes: new Uint8Array(contentBytes),
+    fileName: 'content.pdf',
+    pageCount: 1,
+    importedPages: [0],
+  },
+}), options())
+assert.equal(changedPageResult.sourcePages, 0,
+  'a page the user changed is not written from the original content')
+assert.equal(changedPageResult.rasterLayers, 1, 'the page image stays the page')
+
+// A page with a form field keeps its image: the appearance of the field lives
+// in its widget, not in the content of the page.
+const formSource = await PDFDocument.create()
+const formPage = formSource.addPage([200, 100])
+const formWidget = formSource.getForm().createTextField('name')
+formWidget.addToPage(formPage, { x: 20, y: 60, width: 80, height: 20 })
+formWidget.setText('Ada')
+const formBytes = await formSource.save()
+const formPageResult = await documentToVectorPdf(makeDoc([
+  makeLayer({
+    kind: 'raster',
+    name: 'PDF Page 1 · Visual reference',
+    visible: true,
+    canvas: fakeCanvas(200, 100),
+    pdfSource: {
+      sourceFormat: 'pdf', pageNumber: 1, visualReference: true, rasterScale: 1,
+      sourceUserUnit: 1,
+    },
+  }),
+], {
+  pdfSource: {
+    bytes: new Uint8Array(formBytes),
+    fileName: 'form.pdf',
+    pageCount: 1,
+    importedPages: [0],
+  },
+}), options())
+assert.equal(formPageResult.sourcePages, 0,
+  'a page with a form field keeps its image')
+
+// A rotated source page is written the way the source showed it.
+const rotatedSource = await PDFDocument.create()
+const rotatedPage = rotatedSource.addPage([200, 100])
+rotatedPage.setRotation(degrees(90))
+const rotatedFont = await rotatedSource.embedFont(StandardFonts.Helvetica)
+rotatedPage.drawText('Rotated page content', {
+  x: 20, y: 60, size: 12, font: rotatedFont,
+})
+const rotatedBytes = await rotatedSource.save()
+const rotatedResult = await documentToVectorPdf(makeDoc([
+  makeLayer({
+    kind: 'raster',
+    name: 'PDF Page 1 · Visual reference',
+    visible: true,
+    canvas: fakeCanvas(100, 200),
+    pdfSource: {
+      sourceFormat: 'pdf', pageNumber: 1, visualReference: true, rasterScale: 1,
+      sourceUserUnit: 1,
+    },
+  }),
+], {
+  pdfSource: {
+    bytes: new Uint8Array(rotatedBytes),
+    fileName: 'rotated.pdf',
+    pageCount: 1,
+    importedPages: [0],
+  },
+}), options())
+assert.equal(rotatedResult.sourcePages, 1, 'a rotated page keeps the original content')
+const rotatedDoc = await loadPdf(rotatedResult.blob)
+assert.ok(Math.abs(rotatedDoc.getPages()[0].getWidth() - 100) < 0.01,
+  'the rotated page keeps the width of the import')
+assert.ok(Math.abs(rotatedDoc.getPages()[0].getHeight() - 200) < 0.01,
+  'the rotated page keeps the height of the import')
+const rotatedRun = (await extractedTextItems(rotatedResult.blob))
+  .find(item => item.text.includes('Rotated page content'))
+assert.ok(rotatedRun, 'the text of the rotated page is found in the export')
+assert.ok(Math.abs(rotatedRun!.x - 60) < 0.5,
+  `the text of the rotated page keeps its place (${rotatedRun!.x})`)
+assert.ok(Math.abs(rotatedRun!.y - 180) < 0.5,
+  `the text of the rotated page keeps its height (${rotatedRun!.y})`)
+
+// A page with a link keeps the original content, and the link is written as a
+// clickable annotation.
+const linkContentSource = await PDFDocument.create()
+const linkContentPage = linkContentSource.addPage([200, 100])
+const linkContentFont = await linkContentSource.embedFont(StandardFonts.Helvetica)
+linkContentPage.drawText('Page with a link', {
+  x: 20, y: 60, size: 12, font: linkContentFont,
+})
+linkContentPage.node.addAnnot(linkContentSource.context.register(linkContentSource.context.obj({
+  Type: 'Annot', Subtype: 'Link', Rect: [20, 60, 120, 80], F: 4,
+  A: { S: 'URI', URI: PDFString.of('https://example.com/docs') },
+})))
+const linkContentBytes = await linkContentSource.save()
+const linkContentResult = await documentToVectorPdf(makeDoc([
+  makeLayer({
+    kind: 'raster',
+    name: 'PDF Page 1 · Visual reference',
+    visible: true,
+    canvas: fakeCanvas(200, 100),
+    pdfSource: {
+      sourceFormat: 'pdf', pageNumber: 1, visualReference: true, rasterScale: 1,
+      sourceUserUnit: 1,
+    },
+  }),
+  makeLayer({
+    kind: 'shape',
+    name: 'PDF P1 · Link: example.com',
+    visible: true,
+    shape: makeShape({ shape: 'rect', x: 20, y: 20, w: 100, h: 20 }),
+    pdfSource: {
+      sourceFormat: 'pdf', pageNumber: 1, editableObject: 'link',
+      sourceObjectKey: 'pdf:p1:link:0',
+      sourceUrl: 'https://example.com/docs',
+      sourceWidgetRect: [20, 20, 100, 20],
+    },
+  }),
+], {
+  pdfSource: {
+    bytes: new Uint8Array(linkContentBytes),
+    fileName: 'link.pdf',
+    pageCount: 1,
+    importedPages: [0],
+  },
+}), options())
+assert.equal(linkContentResult.sourcePages, 1,
+  'a page with a link keeps the original content')
+assert.equal(linkContentResult.linkAnnotations, 1,
+  'the link of the page is written as an annotation')
+assert.match(await extractedText(linkContentResult.blob), /Page with a link/,
+  'the text of a page with a link is selectable')
+
+// The structure export writes the recovered structure, so it never uses the
+// original content of the page.
+const structureContentResult = await documentToVectorPdf(makeDoc(
+  [contentPageImage, contentRecoveredText], {
+    pdfSource: {
+      bytes: new Uint8Array(contentBytes),
+      fileName: 'content.pdf',
+      pageCount: 1,
+      importedPages: [0],
+    },
+  }), { ...options(), preferPdfStructure: true })
+assert.equal(structureContentResult.sourcePages, 0,
+  'the structure export does not write the original content')
 
 // ---------- structure export replaces the imported page image ----------
 const structurePageImage = makeLayer({
