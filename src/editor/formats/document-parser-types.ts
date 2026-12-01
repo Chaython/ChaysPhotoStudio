@@ -1,4 +1,5 @@
 import type { BlendMode, PdfSourceFile, ShapeSpec, TextSpec, TransformSpec } from '../types'
+import type { PdfDocumentInfo } from './pdf-metadata'
 
 export type ParsedLayerKind = 'raster' | 'smart' | 'text' | 'shape'
 
@@ -32,4 +33,6 @@ export interface ParsedDocument {
   warnings?: string[]
   /** Set by PDF-family parsers so page operations can copy original pages. */
   pdfSource?: PdfSourceFile
+  /** The information dictionary of a PDF, shown in the File Info panel. */
+  documentInfo?: PdfDocumentInfo
 }

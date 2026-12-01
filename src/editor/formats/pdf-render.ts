@@ -14,6 +14,7 @@ import {
   type PdfLinkPage,
 } from './pdf-native'
 import { pdfImageCanvas, pdfImageCropCanvas, pdfImagePixelSize } from './pdf-image-data'
+import { pdfDocumentInfo } from './pdf-metadata'
 
 const MAX_RECOVERED_IMAGES = 48
 const MAX_RECOVERED_IMAGE_PIXELS = 32_000_000
@@ -145,6 +146,11 @@ export async function renderPdfPages(bytes: Uint8Array, fileName: string): Promi
     // tools can still reach the places of the document by their name.
     const recoveredDestinations = pdfEditableNamedDestinations(
       namedDestinations, { pages: linkPages })
+    // The information dictionary of the document is read as well, so the File
+    // Info panel shows the title, the author and the keywords of the source.
+    const sourceInfo = await pdf.getMetadata()
+      .then(result => pdfDocumentInfo(result.info))
+      .catch(() => undefined)
     for (const index of indices) {
       const page = await pdf.getPage(index + 1)
       try {
@@ -381,6 +387,7 @@ export async function renderPdfPages(bytes: Uint8Array, fileName: string): Promi
     return {
       name: fileName, width, height, composite, layers,
       sourceBitDepth: 8, resolutionPpi: Math.round(firstScale * 72),
+      documentInfo: sourceInfo,
       pdfSource: {
         // PDF.js received a copy above, so this original buffer stays intact
         // for page operations without retaining a third full-size copy.

@@ -2071,6 +2071,79 @@ assert.equal(namedDest.get(0).toString(), namedDoc.getPage(0).ref.toString(),
 assert.ok(Math.abs(Number(namedDest.get(2).toString()) - 14.4) < 0.01,
   'the named destination is scaled into the exported page')
 
+// The document information of an imported PDF survives the export.
+const infoSource = await PDFDocument.create()
+infoSource.addPage([240, 120])
+infoSource.setTitle('Quarterly Report')
+infoSource.setAuthor('Ada Lovelace')
+infoSource.setSubject('Financial summary')
+infoSource.setCreator('Acme Writer')
+infoSource.setProducer('Acme Publisher')
+infoSource.setCreationDate(new Date('2020-05-04T03:02:01Z'))
+// pdf-lib joins the keywords with spaces, so the value is written directly.
+;(infoSource as unknown as { getInfoDict(): PDFDict }).getInfoDict()
+  .set(PDFName.of('Keywords'), PDFHexString.fromText('report, finance, 2026'))
+const infoBytes = await infoSource.save()
+const infoDoc = {
+  pdfSource: {
+    bytes: new Uint8Array(infoBytes),
+    fileName: 'report.pdf',
+    pageCount: 1,
+    importedPages: [0],
+  },
+}
+const infoLayers = [
+  makeLayer({
+    kind: 'shape', name: 'Page 1 shape', shape: makeShape(),
+    pdfSource: { sourceFormat: 'pdf', pageNumber: 1 },
+  }),
+]
+const infoResult = await documentToVectorPdf(makeDoc(infoLayers, infoDoc), {
+  ...options(), metadata: {},
+})
+const infoPdf = await loadPdf(infoResult.blob)
+assert.equal(infoPdf.getTitle(), 'Quarterly Report', 'the title of the source is kept')
+assert.equal(infoPdf.getAuthor(), 'Ada Lovelace', 'the author of the source is kept')
+assert.equal(infoPdf.getSubject(), 'Financial summary', 'the subject of the source is kept')
+assert.equal(infoPdf.getKeywords(), 'report, finance, 2026', 'the keywords of the source are kept')
+assert.equal(infoPdf.getCreator(), 'Acme Writer', 'the creator of the source is kept')
+assert.notEqual(infoPdf.getProducer(), 'Acme Publisher',
+  'the producer of the source is not copied into the export')
+assert.equal(infoPdf.getProducer(), "Chay's Photo Studio",
+  'the program that writes the export is its producer')
+assert.equal(infoPdf.getCreationDate()?.toISOString(), '2020-05-04T03:02:01.000Z',
+  'the creation date of the source is kept')
+
+// The values of the export win over the document information of the source.
+const infoOverride = await documentToVectorPdf(makeDoc(infoLayers, infoDoc), {
+  ...options(), metadata: { title: 'Studio Title', author: 'Studio Author' },
+})
+const infoOverridePdf = await loadPdf(infoOverride.blob)
+assert.equal(infoOverridePdf.getTitle(), 'Studio Title', 'the title of the export wins')
+assert.equal(infoOverridePdf.getAuthor(), 'Studio Author', 'the author of the export wins')
+assert.equal(infoOverridePdf.getSubject(), 'Financial summary',
+  'a value the export does not set is kept from the source')
+
+// A flattened export keeps the document information as well.
+const flatInfo = await documentToVectorPdf(makeDoc([
+  makeLayer({
+    kind: 'raster', name: 'Page 1 image', canvas: fakeCanvas(200, 100),
+    pdfSource: { sourceFormat: 'pdf', pageNumber: 1, visualReference: true },
+  }),
+], infoDoc), { ...options(), metadata: {} })
+const flatInfoPdf = await loadPdf(flatInfo.blob)
+assert.equal(flatInfo.flattened, true, 'the fallback export is flattened')
+assert.equal(flatInfoPdf.getTitle(), 'Quarterly Report',
+  'the title of the source survives the fallback')
+
+// An export without metadata does not carry the document information.
+const noInfo = await documentToVectorPdf(makeDoc(infoLayers, infoDoc), {
+  ...options(), metadata: undefined,
+})
+const noInfoPdf = await loadPdf(noInfo.blob)
+assert.notEqual(noInfoPdf.getTitle(), 'Quarterly Report',
+  'the document information is left out when the export asks for no metadata')
+
 // Recovered notes are written back as Text annotations with a generated icon.
 const importedNoteLayer = makeLayer({
   kind: 'shape',

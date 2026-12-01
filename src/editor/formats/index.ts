@@ -26,6 +26,7 @@ import { decodeFits } from './scientific-fits'
 import { decodeDicom } from './scientific-dicom'
 import type { RawDevelopSettings } from './raw-develop'
 import type { ParsedDocumentLayer } from './document-parser-types'
+import type { PdfDocumentInfo } from './pdf-metadata'
 import type { BlendIfSettings, ImageMetadata, LayerFX, PdfSourceFile } from '../types'
 import { buildWritableXmp, embedRasterMetadata } from './metadata-write'
 
@@ -69,6 +70,8 @@ export interface DecodedImage {
   documentLayers?: ParsedDocumentLayer[]
   /** Original PDF bytes for lossless page operations. */
   pdfSource?: PdfSourceFile
+  /** The information dictionary of an imported PDF. */
+  documentInfo?: PdfDocumentInfo
   warnings?: string[]
   psdImageResources?: Uint8Array[]
   /** Native editable guides imported from Photoshop resource 1032. */
@@ -263,6 +266,7 @@ export async function decodeFile(file: File | Blob, options?: { rawSettings?: Ra
         resolutionPpi: parsed.resolutionPpi,
         documentLayers: parsed.layers,
         pdfSource: parsed.pdfSource,
+        documentInfo: parsed.documentInfo,
         warnings: parsed.warnings,
       }
     }

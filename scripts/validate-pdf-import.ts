@@ -1,5 +1,9 @@
 import { pdfRenderSize, selectedPdfPages, checkPdfPixelBudget,
   MAX_PDF_EDGE, MAX_PDF_PAGE_PIXELS, MAX_PDF_PAGES, MAX_PDF_TOTAL_PIXELS } from '../src/editor/formats/pdf-import-plan'
+import {
+  mergePdfDocumentInfo, pdfDocumentInfo, pdfDocumentInfoFields,
+} from '../src/editor/formats/pdf-metadata'
+import { editableMetadataFromFields } from '../src/editor/formats/metadata'
 
 function check(ok: boolean, message: string): void {
   if (!ok) throw new Error('PDF import regression: ' + message)
@@ -31,4 +35,57 @@ check(checkPdfPixelBudget(0, 123) === 123, 'increment budget')
 check(checkPdfPixelBudget(MAX_PDF_TOTAL_PIXELS - 1, 1) === MAX_PDF_TOTAL_PIXELS, 'budget boundary')
 rejects(() => checkPdfPixelBudget(MAX_PDF_TOTAL_PIXELS, 1), 'over budget rejected')
 rejects(() => checkPdfPixelBudget(0, -1), 'negative pixels rejected')
+
+// ---------- document information of an imported PDF ----------
+const info = pdfDocumentInfo({
+  Title: 'Quarterly Report',
+  Author: 'Ada Lovelace',
+  Subject: 'Financial summary',
+  Keywords: 'report, finance; 2026',
+  Creator: 'Acme Writer',
+  Producer: 'Acme Publisher',
+  CreationDate: "D:20200504030201Z",
+  ModDate: "D:20210604030201Z",
+  PDFFormatVersion: '1.7',
+})
+check(info.title === 'Quarterly Report', 'the title of the document is read')
+check(info.author === 'Ada Lovelace', 'the author of the document is read')
+check(info.subject === 'Financial summary', 'the subject of the document is read')
+check(info.keywords?.join('|') === 'report|finance|2026', 'the keywords are split')
+check(info.creator === 'Acme Writer', 'the creator of the document is read')
+check(info.producer === 'Acme Publisher', 'the producer of the document is read')
+check(info.creationDate === "D:20200504030201Z", 'the creation date is read')
+check(info.modificationDate === "D:20210604030201Z", 'the modification date is read')
+const emptyInfo = pdfDocumentInfo({ Title: '   ', Keywords: '' })
+check(emptyInfo.title === undefined && emptyInfo.keywords === undefined,
+  'an empty value is left out')
+check(pdfDocumentInfo(null).title === undefined, 'a missing information dictionary is handled')
+const fields = pdfDocumentInfoFields(info)
+check(fields.length === 8, 'every value of the information dictionary is listed')
+check(fields.every(field => field.group === 'PDF'), 'the values are listed as PDF fields')
+check(fields.every(field => field.label.startsWith('PDF ')),
+  'the labels do not collide with the fields of an image')
+const merged = mergePdfDocumentInfo(undefined, info)
+check(merged?.editable?.title === 'Quarterly Report', 'the title is editable')
+check(merged?.editable?.author === 'Ada Lovelace', 'the author is editable')
+check(merged?.editable?.description === 'Financial summary', 'the subject is editable')
+check(merged?.editable?.keywords?.join('|') === 'report|finance|2026', 'the keywords are editable')
+check(merged?.editable?.credit === 'Acme Writer', 'the creator is editable')
+check(merged?.fields.length === 8, 'the values are listed in the File Info')
+const withMetadata = mergePdfDocumentInfo({
+  fileName: 'report.pdf', mimeType: 'application/pdf', fileSize: 10, format: 'PDF',
+  fields: [{ group: 'File', tag: 'Name', label: 'File Name', value: 'report.pdf' }],
+  editable: { title: 'Chosen Title' },
+}, info)
+check(withMetadata?.fields.length === 9, 'the values of the file are kept')
+check(withMetadata?.editable?.title === 'Chosen Title', 'a value the document carries wins')
+check(mergePdfDocumentInfo(undefined, undefined) === undefined,
+  'a document without information keeps its metadata')
+const rebuilt = editableMetadataFromFields(fields)
+check(rebuilt.title === 'Quarterly Report', 'the title stays editable after a reset')
+check(rebuilt.author === 'Ada Lovelace', 'the author stays editable after a reset')
+check(rebuilt.description === 'Financial summary', 'the subject stays editable after a reset')
+check(rebuilt.keywords?.join('|') === 'report|finance|2026', 'the keywords stay editable after a reset')
+check(rebuilt.credit === 'Acme Writer', 'the creator stays editable after a reset')
 console.log('PDF page selection, dimensions and raster memory budget: OK')
+console.log('PDF document information: OK')

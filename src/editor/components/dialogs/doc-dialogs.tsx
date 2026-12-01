@@ -334,7 +334,11 @@ export function ExportDialog({ onClose }: DialogProps) {
           ppi: doc.resolutionPpi ?? 72,
           scale,
           quality: quality / 100,
-          metadata: includeMetadata ? pdfMetadataForDocument(outName, doc.metadata) : undefined,
+          metadata: includeMetadata
+            ? pdfMetadataForDocument(outName, doc.metadata, {
+              keepSourceCreationDate: !!doc.pdfSource,
+            })
+            : undefined,
           prepareLayer: layer => engine.preparedLayerCanvas(layer.id),
           flatten: () => compositeDocument(doc),
           flattenPage: (layers, width, height) => compositeDocument(doc, undefined, {

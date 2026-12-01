@@ -138,7 +138,8 @@ export function assertPageOrder(order: readonly number[], pageCount: number): nu
   return [...order]
 }
 
-function keywordsOf(doc: PDFDocument): string[] {
+/** The keywords of a document, split on the separators a writer may use. */
+export function keywordsOf(doc: PDFDocument): string[] {
   const raw = doc.getKeywords()
   if (!raw) return []
   // pdf-lib's setKeywords() joins with spaces, which is lossy for multi-word
@@ -782,6 +783,32 @@ export function applyPdfMetadata(doc: PDFDocument, metadata?: PdfMetadata): void
   if (metadata.producer !== undefined) doc.setProducer(metadata.producer)
   if (metadata.creationDate !== undefined) doc.setCreationDate(metadata.creationDate)
   if (metadata.modificationDate !== undefined) doc.setModificationDate(metadata.modificationDate)
+}
+
+/**
+ * Merge the document information of an imported PDF into the metadata of an
+ * export.
+ *
+ * The metadata of the export wins, so a title, an author or a set of keywords
+ * the user chose is never overwritten by the source. A value the export leaves
+ * empty keeps the value of the source, so an imported document does not lose
+ * its identity on the way out.
+ */
+export function mergePdfMetadata(
+  source?: PdfMetadata,
+  exportInfo?: PdfMetadata,
+): PdfMetadata {
+  const merged: PdfMetadata = { ...source }
+  if (!exportInfo) return merged
+  if (exportInfo.title !== undefined) merged.title = exportInfo.title
+  if (exportInfo.author !== undefined) merged.author = exportInfo.author
+  if (exportInfo.subject !== undefined) merged.subject = exportInfo.subject
+  if (exportInfo.keywords !== undefined) merged.keywords = exportInfo.keywords
+  if (exportInfo.creator !== undefined) merged.creator = exportInfo.creator
+  if (exportInfo.producer !== undefined) merged.producer = exportInfo.producer
+  if (exportInfo.creationDate !== undefined) merged.creationDate = exportInfo.creationDate
+  if (exportInfo.modificationDate !== undefined) merged.modificationDate = exportInfo.modificationDate
+  return merged
 }
 
 export async function savePdfDocument(doc: PDFDocument): Promise<Uint8Array> {

@@ -10,6 +10,7 @@ import { decodeFile, detectFormat, psdNativeObjectKind, psdPixelFingerprint } fr
 import type { DecodedImage, ImportFormatId, ParsedDocumentLayer } from '../formats'
 import { hasDedicatedDocumentParser, isPhotopeaPublishedExtension, isVideoImport, publishedFormatKind } from '../formats'
 import { metadataResolutionPpi, readImageMetadata } from '../formats/metadata'
+import { mergePdfDocumentInfo } from '../formats/pdf-metadata'
 import { chooseImagePages } from '../formats/page-select'
 import { chooseRawDevelopSettings, makeBatchSafeRawSettings, type RawDevelopSettings } from '../formats/raw-develop'
 import { cloneVectorMask, normalizeVectorMask } from './vector-mask'
@@ -202,7 +203,10 @@ export async function openFiles(files: File[], asLayer = false) {
       if (!asLayer && hasDedicatedDocumentParser(file.name)) {
         const decoded = await decodeFile(file)
         if (decoded.documentLayers?.length) {
-          addStructuredDocument(file.name, decoded, metadata)
+          // A PDF keeps its title, its author and its keywords in the file, so
+          // they are shown in the File Info panel and written back on export.
+          addStructuredDocument(file.name, decoded,
+            mergePdfDocumentInfo(metadata, decoded.documentInfo))
           for (const warning of (decoded.warnings ?? []).slice(0, 3)) store.pushToast(warning, 'info')
           if ((decoded.warnings?.length ?? 0) > 3) store.pushToast(`${decoded.warnings!.length - 3} additional import warnings`, 'info')
           continue

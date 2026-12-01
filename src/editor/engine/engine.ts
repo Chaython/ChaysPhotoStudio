@@ -6959,7 +6959,9 @@ export class Engine {
         quality: opts.quality / 100,
         metadata: opts.includeMetadata === false
           ? undefined
-          : pdfMetadataForDocument(opts.fileName || doc.name, doc.metadata),
+          : pdfMetadataForDocument(opts.fileName || doc.name, doc.metadata, {
+            keepSourceCreationDate: !!doc.pdfSource,
+          }),
         prepareLayer: layer => prepareLayer(doc, layer),
         flatten: () => compositeDocument(doc),
         flattenPage: (layers, width, height) => compositeDocument(doc, undefined, {
@@ -6983,7 +6985,9 @@ export class Engine {
       const blob = await canvasToPdf(out, doc.resolutionPpi ?? 72, opts.quality / 100, {
         metadata: opts.includeMetadata === false
           ? undefined
-          : pdfMetadataForDocument(opts.fileName || doc.name, doc.metadata),
+          : pdfMetadataForDocument(opts.fileName || doc.name, doc.metadata, {
+            keepSourceCreationDate: !!doc.pdfSource,
+          }),
       })
       downloadBlob(blob, `${opts.fileName || doc.name}.pdf`)
       return

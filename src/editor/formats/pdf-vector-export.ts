@@ -83,7 +83,12 @@ import type {
   BlendMode, Layer, PdfSourceNamedDestination, PdfSourceOutline, PsDocument,
   ShapeSpec, TextSpec,
 } from '../types'
-import { applyPdfMetadata, MAX_PDF_PAGE_POINTS, type PdfMetadata } from './pdf-pages'
+import {
+  applyPdfMetadata,
+  MAX_PDF_PAGE_POINTS,
+  mergePdfMetadata,
+  type PdfMetadata,
+} from './pdf-pages'
 import { safePdfLinkUrl, pdfStandardStampName } from './pdf-native'
 import { pdfSourceFieldInfo, type PdfSourceFieldInfo } from './pdf-form-source'
 import { PdfSourceIndex } from './pdf-source-index'
@@ -3903,6 +3908,22 @@ function sourceAnnotationAppearance(
   pageNumber: number
 }
 
+/**
+ * The metadata of an export.
+ *
+ * The document information of an imported PDF is the base of the metadata, so
+ * the title, the author and the keywords of the source survive the export.
+ * The values the export carries win. A caller that does not ask for metadata
+ * does not get the metadata of the source either.
+ */
+function exportMetadata(
+  source: PdfMetadata | undefined,
+  exportInfo: PdfMetadata | undefined,
+): PdfMetadata | undefined {
+  if (!exportInfo) return undefined
+  return mergePdfMetadata(source, exportInfo)
+}
+
 async function flattenedPdf(
   doc: PsDocument,
   referenceLayers: readonly Layer[],
@@ -3963,8 +3984,15 @@ async function flattenedPdf(
       pageNumber: exportPages.length === 1 ? exportPages[0].group.pageNumber : 0,
     })
   }
+  const outline = doc.pdfSource?.outline
+  // The files and the viewer settings of the source document are copied into
+  // the flattened export as well.
+  const sourceIndex = await PdfSourceIndex.load(doc.pdfSource?.bytes)
+  // The document information of the source document is kept as well, so the
+  // title, the author and the keywords of an imported PDF survive the
+  // fallback. The values the export carries win.
   const blob = await canvasPageSourcesToPdf(sources, ppi, quality, {
-    metadata: options.metadata,
+    metadata: exportMetadata(sourceIndex?.documentInfo(), options.metadata),
   })
   let signedBlob = blob
   let signatureFields = 0
@@ -3988,10 +4016,6 @@ async function flattenedPdf(
   })
   const hasWork = pageWork.some(work =>
     work.links.length || work.signatures.length || work.invisibleText.length)
-  const outline = doc.pdfSource?.outline
-  // The files and the viewer settings of the source document are copied into
-  // the flattened export as well.
-  const sourceIndex = await PdfSourceIndex.load(doc.pdfSource?.bytes)
   if (options.signatureField || hasWork || outline?.length || sourceIndex) {
     const pdf = await PDFDocument.load(
       new Uint8Array(await blob.arrayBuffer()), { updateMetadata: false })
@@ -4512,7 +4536,11 @@ export async function documentToVectorPdf(
     counters.signatureFields++
   }
 
-  applyPdfMetadata(pdf, defaultPdfMetadata(options.metadata))
+  // The document information of the source document is merged into the metadata
+  // of the export, so an imported PDF keeps its title, its author and its
+  // keywords. The values the export carries win.
+  applyPdfMetadata(pdf, defaultPdfMetadata(
+    exportMetadata(sourceAnnotations?.documentInfo(), options.metadata)))
   // Text fields carry hand-built appearance streams that mirror the canvas.
   // Saving with pdf-lib's default appearance update would replace them with a
   // WinAnsi standard-font rendering and lose the embedded face.

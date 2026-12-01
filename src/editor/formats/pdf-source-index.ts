@@ -27,7 +27,7 @@ import {
   type PDFDocument,
   type PDFObject,
 } from 'pdf-lib'
-import { loadPdfDocument } from './pdf-pages'
+import { keywordsOf, loadPdfDocument, type PdfMetadata } from './pdf-pages'
 
 /** Normalize a rectangle so the same annotation is found again. */
 function annotationRectKey(rect: readonly number[]): string {
@@ -229,6 +229,40 @@ export class PdfSourceIndex {
       }))
     }
     return entries.length
+  }
+
+  /**
+   * The document information of the source document.
+   *
+   * A PDF carries a title, an author, a subject, keywords and the name of the
+   * program that created it. The export keeps them, so an imported document
+   * does not lose its identity on the way out. The producer is not copied: the
+   * export is a new file, so the program that wrote it stays the producer.
+   */
+  documentInfo(): PdfMetadata {
+    const info: PdfMetadata = {}
+    // A malformed information dictionary must not break the export, so every
+    // value is read on its own.
+    const read = <T>(read: () => T): T | undefined => {
+      try {
+        return read()
+      } catch {
+        return undefined
+      }
+    }
+    const title = read(() => this.source.getTitle())
+    if (title) info.title = title
+    const author = read(() => this.source.getAuthor())
+    if (author) info.author = author
+    const subject = read(() => this.source.getSubject())
+    if (subject) info.subject = subject
+    const keywords = read(() => keywordsOf(this.source))
+    if (keywords?.length) info.keywords = keywords
+    const creator = read(() => this.source.getCreator())
+    if (creator) info.creator = creator
+    const created = read(() => this.source.getCreationDate())
+    if (created) info.creationDate = created
+    return info
   }
 
   /**
