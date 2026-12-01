@@ -1,5 +1,5 @@
 /**
- * Original annotation appearances of an imported PDF.
+ * Original appearances and attachments of an imported PDF.
  *
  * A stamp, a note or a markup annotation often carries a custom appearance: a
  * company logo, a scanned signature or a hand-drawn mark. The editor keeps the
@@ -7,17 +7,24 @@
  * annotation can be copied into the exported PDF instead of replacing it with
  * a generated placeholder.
  *
+ * The same bytes hold the files of the document: the embedded files of the
+ * attachment panel and the file of a paperclip annotation. Both are copied
+ * into the export, so an imported document keeps its attachments.
+ *
  * The annotation is found again by its page, its subtype and its rectangle,
  * all of which the import keeps in the layer metadata.
  */
 import {
   PDFArray,
   PDFDict,
+  PDFHexString,
   PDFName,
   PDFObjectCopier,
   PDFRef,
   PDFStream,
+  PDFString,
   type PDFDocument,
+  type PDFObject,
 } from 'pdf-lib'
 import { loadPdfDocument } from './pdf-pages'
 
@@ -47,9 +54,9 @@ interface SourceAnnotation {
 }
 
 /**
- * The annotations of an imported PDF, indexed by page, subtype and rectangle.
+ * The annotations and the embedded files of an imported PDF.
  */
-export class PdfSourceAnnotationIndex {
+export class PdfSourceIndex {
   private readonly copiers = new WeakMap<PDFDocument, PDFObjectCopier>()
   private readonly source: PDFDocument
   private readonly annotations: Map<string, SourceAnnotation>
@@ -63,7 +70,7 @@ export class PdfSourceAnnotationIndex {
   }
 
   /** Read the annotations of the retained source bytes. */
-  static async load(bytes?: Uint8Array): Promise<PdfSourceAnnotationIndex | null> {
+  static async load(bytes?: Uint8Array): Promise<PdfSourceIndex | null> {
     if (!bytes || bytes.byteLength < 8) return null
     let source: PDFDocument
     try {
@@ -96,7 +103,7 @@ export class PdfSourceAnnotationIndex {
     } catch {
       // A malformed annotation list must not break the export.
     }
-    return new PdfSourceAnnotationIndex(source, annotations)
+    return new PdfSourceIndex(source, annotations)
   }
 
   private copier(pdf: PDFDocument): PDFObjectCopier {
@@ -145,5 +152,81 @@ export class PdfSourceAnnotationIndex {
       }
     }
     return ref
+  }
+
+  /**
+   * Copy the file of an attachment annotation into the exported document.
+   *
+   * The file specification points at the embedded file, so the file itself is
+   * copied as well. The same file specification is used when the embedded
+   * files of the document are copied, so a file is never stored twice.
+   */
+  fileSpec(
+    pdf: PDFDocument,
+    pageNumber: number,
+    subtype: string,
+    rect: readonly number[] | null,
+  ): PDFRef | null {
+    if (!rect || !Number.isFinite(pageNumber) || pageNumber < 1) return null
+    const entry = this.annotations.get(annotationKey(pageNumber, subtype, rect))
+    if (!entry) return null
+    const spec = entry.annotation.get(PDFName.of('FS'))
+    if (!spec) return null
+    const copied = this.copier(pdf).copy(spec)
+    if (copied instanceof PDFRef) return copied
+    const dict = copied instanceof PDFDict ? copied : null
+    return dict ? pdf.context.register(dict) : null
+  }
+
+  /**
+   * Copy the embedded files of the document into the exported document.
+   *
+   * The files are listed in the catalog under `/Names /EmbeddedFiles`, which is
+   * where a viewer shows the attachments of a PDF. The names of the tree are
+   * kept, and every file specification is copied with its file.
+   */
+  embeddedFiles(pdf: PDFDocument): number {
+    const names = this.source.catalog.lookupMaybe(PDFName.of('Names'), PDFDict)
+    const tree = names?.lookupMaybe(PDFName.of('EmbeddedFiles'), PDFDict)
+    if (!tree) return 0
+    const entries: Array<[string, PDFObject]> = []
+    const collect = (node: PDFDict, depth: number): void => {
+      if (depth > 16 || entries.length >= 512) return
+      const list = node.lookupMaybe(PDFName.of('Names'), PDFArray)
+      if (list) {
+        for (let index = 0; index + 1 < list.size() && entries.length < 512; index += 2) {
+          const name = list.get(index)
+          const value = list.get(index + 1)
+          if (!(name instanceof PDFString) && !(name instanceof PDFHexString)) continue
+          const text = name.decodeText().replace(/[\u0000-\u001f\u007f]/g, '').trim()
+          if (!text || text.length > 512) continue
+          entries.push([text, value])
+        }
+      }
+      const kids = node.lookupMaybe(PDFName.of('Kids'), PDFArray)
+      if (!kids) return
+      for (let index = 0; index < Math.min(kids.size(), 64); index++) {
+        const kid = this.source.context.lookupMaybe(kids.get(index), PDFDict)
+        if (kid) collect(kid, depth + 1)
+      }
+    }
+    collect(tree, 0)
+    if (!entries.length) return 0
+    const copier = this.copier(pdf)
+    const list: PDFObject[] = []
+    for (const [name, value] of entries) {
+      const copied = copier.copy(value)
+      list.push(PDFString.of(name), copied)
+    }
+    const root = pdf.context.obj({ Names: pdf.context.obj(list) })
+    const catalogNames = pdf.catalog.lookupMaybe(PDFName.of('Names'), PDFDict)
+    if (catalogNames) {
+      catalogNames.set(PDFName.of('EmbeddedFiles'), pdf.context.register(root))
+    } else {
+      pdf.catalog.set(PDFName.of('Names'), pdf.context.obj({
+        EmbeddedFiles: pdf.context.register(root),
+      }))
+    }
+    return entries.length
   }
 }

@@ -9,6 +9,7 @@ import {
   pdfEditableFreeTextAnnotations, pdfEditableDrawingAnnotations,
   pdfEditablePushButtonWidgets, pdfEditableSignatureWidgets,
   pdfEditableStampAnnotations, pdfEditableImages, pdfEditableOutline,
+  pdfEditableFileAttachmentAnnotations,
   pdfUnsupportedAnnotationTypes, pdfUnsupportedAnnotationWarning,
   type PdfLinkPage,
 } from './pdf-native'
@@ -217,6 +218,8 @@ export async function renderPdfPages(bytes: Uint8Array, fileName: string): Promi
             ...pdfEditableFreeTextAnnotations(widgets, matrix, canvas.width, canvas.height, index + 1),
             ...pdfEditableDrawingAnnotations(widgets, matrix, canvas.width, canvas.height, index + 1),
             ...pdfEditableStampAnnotations(widgets, matrix, canvas.width, canvas.height, index + 1),
+            ...pdfEditableFileAttachmentAnnotations(
+              widgets, matrix, canvas.width, canvas.height, index + 1),
           ]
           const budget = Math.max(0, 512 - (recoveredText + recoveredVectors + recoveredImages))
           const included = markRecoveredStructure(recovered).slice(0, budget)
@@ -386,7 +389,7 @@ export async function renderPdfPages(bytes: Uint8Array, fileName: string): Promi
       warnings: [
         `Recovered ${recoveredText} editable text runs/fields/links/annotations, ${recoveredVectors} editable vector paths and ${recoveredImages} embedded images. Hidden native layers can be revealed in Layers; hide the PDF visual reference to replace its contents, or export with "Rebuild imported pages from recovered structure" to write the recovered structure instead of the page image.`,
         'Original PDF page renderings remain the authoritative visible reference. Native text uses substitute fonts where necessary; complex PDF effects, clipping, stencil-masked images and unsupported shapes may remain raster-only. Exported page images keep their recovered text as an invisible text layer, so they stay selectable, searchable and copyable. A PDF export writes one page per imported PDF page, each with its own size, page image and recovered structure.',
-        'The original PDF bytes are retained in memory for PDF Page Manager; page reorder, rotation, deletion, extraction and merging preserve untouched PDF text, vectors, images and annotation appearances, and re-register copied AcroForm fields. External links and same-page internal links are recovered as transparent Link layers and written back as clickable annotations on structured export; cross-page destinations remain in the original PDF for Page Manager. Highlights, underlines, strikeouts, notes, free text, ink, geometric annotations, stamps, push-button placeholders and unsigned signature widgets are recovered as native layers; signed signature fields, file attachments, redactions and multimedia annotations stay in the visual reference because they cannot be re-emitted safely.',
+        'The original PDF bytes are retained in memory for PDF Page Manager; page reorder, rotation, deletion, extraction and merging preserve untouched PDF text, vectors, images and annotation appearances, and re-register copied AcroForm fields. External links and same-page internal links are recovered as transparent Link layers and written back as clickable annotations on structured export; cross-page destinations remain in the original PDF for Page Manager. Highlights, underlines, strikeouts, notes, free text, ink, geometric annotations, stamps, push-button placeholders, paperclips and unsigned signature widgets are recovered as native layers; signed signature fields, redactions and multimedia annotations stay in the visual reference because they cannot be re-emitted safely.',
         ...(recoveredOutline.length
           ? [`Recovered ${recoveredOutline.length} PDF bookmarks with their titles, nesting and destinations; a PDF export writes them back into the exported document.`]
           : []),

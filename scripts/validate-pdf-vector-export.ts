@@ -1862,6 +1862,79 @@ assert.equal(websiteAction?.get(PDFName.of('S'))?.toString(), '/URI',
 assert.equal(websiteAction?.get(PDFName.of('URI'))?.toString(), '(https://example.com/)',
   'the web address of a bookmark is kept')
 
+// The files of an imported PDF are copied into the export, and a paperclip
+// annotation is written back with its file.
+const attachmentSource = await PDFDocument.create()
+const attachmentPage = attachmentSource.addPage([240, 120])
+const attachmentBytes = Uint8Array.from(Buffer.from('hello attachment', 'utf8'))
+const attachmentStream = attachmentSource.context.stream(attachmentBytes, {
+  Type: 'EmbeddedFile', Subtype: 'text#2Fplain', Params: { Size: attachmentBytes.length },
+})
+const attachmentFileRef = attachmentSource.context.register(attachmentStream)
+const attachmentSpecRef = attachmentSource.context.register(attachmentSource.context.obj({
+  Type: 'Filespec', F: PDFString.of('notes.txt'), UF: PDFString.of('notes.txt'),
+  Desc: PDFString.of('Some notes'),
+  EF: { F: attachmentFileRef },
+}))
+attachmentSource.catalog.set(PDFName.of('Names'), attachmentSource.context.obj({
+  EmbeddedFiles: attachmentSource.context.obj({
+    Names: [PDFString.of('notes.txt'), attachmentSpecRef],
+  }),
+}))
+attachmentPage.node.addAnnot(attachmentSource.context.register(attachmentSource.context.obj({
+  Type: 'Annot', Subtype: 'FileAttachment', Rect: [20, 60, 60, 100], F: 4,
+  Name: 'PushPin', FS: attachmentSpecRef,
+})))
+const attachmentSourceBytes = await attachmentSource.save()
+const attachmentResult = await documentToVectorPdf(makeDoc([
+  makeLayer({
+    kind: 'shape',
+    name: 'PDF P1 · Attachment: notes.txt',
+    shape: makeShape({ shape: 'rect', x: 20, y: 20, w: 40, h: 40 }),
+    pdfSource: {
+      sourceFormat: 'pdf', pageNumber: 1,
+      editableObject: 'annotationFileAttachment',
+      sourceAnnotationSubtype: 'FileAttachment',
+      sourceWidgetRect: [20, 20, 40, 40],
+      sourcePdfRect: [20, 60, 60, 100],
+      sourceFileName: 'notes.txt',
+      sourceFileDescription: 'Some notes',
+      sourceIcon: 'PushPin',
+    },
+  }),
+], {
+  pdfSource: {
+    bytes: new Uint8Array(attachmentSourceBytes),
+    fileName: 'attachment.pdf',
+    pageCount: 1,
+    importedPages: [0],
+  },
+}), options())
+assert.equal(attachmentResult.attachmentAnnotations, 1,
+  'the paperclip is written back as a FileAttachment annotation')
+const attachmentDoc = await loadPdf(attachmentResult.blob)
+const attachmentAnnots = attachmentDoc.getPage(0).node.Annots()
+assert.ok(attachmentAnnots, 'the exported page carries the annotation')
+const attachmentAnnot = attachmentDoc.context.lookup(
+  attachmentAnnots.get(0), PDFDict)
+assert.equal(attachmentAnnot.get(PDFName.of('Subtype'))?.toString(), '/FileAttachment')
+const exportedSpec = attachmentDoc.context.lookup(
+  attachmentAnnot.get(PDFName.of('FS')), PDFDict)
+assert.equal(exportedSpec.get(PDFName.of('F'))?.toString(), '(notes.txt)',
+  'the file keeps its name')
+const exportedFile = attachmentDoc.context.lookup(
+  exportedSpec.lookup(PDFName.of('EF'), PDFDict).get(PDFName.of('F')))
+assert.ok(exportedFile instanceof PDFRawStream, 'the file is copied as a stream')
+assert.equal(new TextDecoder('latin1').decode(
+  decodePDFRawStream(exportedFile).decode()), 'hello attachment',
+  'the content of the file is copied into the export')
+const exportedNames = attachmentDoc.catalog.lookupMaybe(PDFName.of('Names'), PDFDict)
+const exportedTree = exportedNames?.lookupMaybe(PDFName.of('EmbeddedFiles'), PDFDict)
+const exportedList = exportedTree?.lookupMaybe(PDFName.of('Names'), PDFArray)
+assert.equal(exportedList?.size(), 2, 'the embedded files are listed in the catalog')
+assert.equal(exportedList?.get(0).toString(), '(notes.txt)',
+  'the embedded file keeps its name in the attachment panel')
+
 // Recovered notes are written back as Text annotations with a generated icon.
 const importedNoteLayer = makeLayer({
   kind: 'shape',

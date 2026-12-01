@@ -20,7 +20,6 @@ export const pdfUnsupportedAnnotationTypes = new Map<string, string>([
   ['3D', '3D annotations'],
   ['PrinterMark', 'printer marks'],
   ['TrapNet', 'trap nets'],
-  ['FileAttachment', 'file attachments'],
   ['Redact', 'redactions'],
   ['RichMedia', 'rich media'],
   ['Projection', 'projections'],
@@ -662,6 +661,8 @@ export interface PdfTextWidget {
   dest?: unknown
   /** PDF.js exposes `/AA` field actions as event name to JavaScript sources. */
   actions?: unknown
+  /** The file of a paperclip annotation. */
+  file?: { filename?: string; rawFilename?: string; description?: string } | null
 }
 
 /** One AcroForm additional action (`/AA` entry) recovered from a widget. */
@@ -1528,6 +1529,54 @@ export function pdfEditableStampAnnotations(
         sourceStampName: pdfStandardStampName(contents) ?? pdfStandardStampName(title),
         sourceModificationDate: modificationDate,
         sourceCreationDate: creationDate,
+        approximateAppearance: true,
+      },
+    })
+  }
+  return layers
+}
+
+/**
+ * Recover paperclip annotations as hidden native layers.
+ *
+ * The paperclip of an attachment is part of the imported page image, so the
+ * layer stays hidden until the reference is hidden. The rectangle in the user
+ * space of the source PDF identifies the annotation in the retained bytes, so
+ * the embedded file can be copied into the export.
+ */
+export function pdfEditableFileAttachmentAnnotations(
+  annotations: readonly PdfTextWidget[], viewport: PdfMatrix,
+  width: number, height: number, pageNumber: number,
+): ParsedDocumentLayer[] {
+  const layers: ParsedDocumentLayer[] = []
+  for (const [index, annotation] of annotations.slice(0, 2000).entries()) {
+    if (layers.length >= 100) break
+    if (annotation.subtype !== 'FileAttachment' || annotation.hidden || annotation.noView) continue
+    const rect = widgetRect(annotation, viewport)
+    if (!rect || !bounded(rect.x, rect.y, width, height) ||
+        !bounded(rect.x + rect.w, rect.y + rect.h, width, height) ||
+        rect.w < 3 || rect.h < 3 || rect.w > 4096 || rect.h > 4096) continue
+    const fileName = (annotation.file?.filename ?? '').replace(/[\\/]/g, '/').slice(0, 200)
+    const description = (annotation.file?.description ?? '').replace(/\s+/g, ' ').trim().slice(0, 500)
+    layers.push({
+      kind: 'shape',
+      name: `PDF P${pageNumber} · Attachment: ${fileName || 'File'}`,
+      visible: false,
+      shape: {
+        shape: 'rect', x: rect.x, y: rect.y, w: rect.w, h: rect.h,
+        radius: 2, sides: 5, starInset: 50,
+        fill: '#b45309', fillOpacity: 12,
+        stroke: '#b45309', strokeWidth: 1, strokeOpacity: 100,
+      },
+      metadata: {
+        sourceFormat: 'pdf', pageNumber, editableObject: 'annotationFileAttachment',
+        sourceObjectKey: `pdf:p${pageNumber}:attachment:${index}`,
+        sourceAnnotationSubtype: 'FileAttachment',
+        sourceWidgetRect: [rect.x, rect.y, rect.w, rect.h],
+        sourcePdfRect: pdfAnnotationPdfRect(annotation),
+        sourceFileName: fileName,
+        sourceFileDescription: description,
+        sourceIcon: typeof annotation.name === 'string' ? annotation.name.slice(0, 64) : 'PushPin',
         approximateAppearance: true,
       },
     })

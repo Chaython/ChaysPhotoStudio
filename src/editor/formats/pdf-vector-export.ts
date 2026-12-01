@@ -84,7 +84,7 @@ import type {
 import { applyPdfMetadata, MAX_PDF_PAGE_POINTS, type PdfMetadata } from './pdf-pages'
 import { safePdfLinkUrl, pdfStandardStampName } from './pdf-native'
 import { pdfSourceFieldInfo, type PdfSourceFieldInfo } from './pdf-form-source'
-import { PdfSourceAnnotationIndex } from './pdf-annotation-source'
+import { PdfSourceIndex } from './pdf-source-index'
 import { canvasPageSourcesToPdf, defaultPdfMetadata, type PdfPageSource } from './pdf-multipage-export'
 import {
   PdfFontProvider,
@@ -180,6 +180,8 @@ export interface VectorPdfResult {
   freeTextAnnotations: number
   /** Recovered ink and geometric annotations written back as PDF annotations. */
   drawingAnnotations: number
+  /** Recovered paperclips written back as FileAttachment annotations. */
+  attachmentAnnotations: number
   /** Layers embedded as transparent raster images. */
   rasterLayers: number
   /** Toggleable optional-content groups written for the exported layers. */
@@ -1671,7 +1673,7 @@ async function addStampAnnotation(
   pointsPerPixel: number,
   groupRef: PDFRef | undefined,
   fonts: PdfFontProvider,
-  sourceAnnotations: PdfSourceAnnotationIndex | null,
+  sourceAnnotations: PdfSourceIndex | null,
 ): Promise<boolean> {
   const { bounds } = stamp
   const x1 = bounds.x * pointsPerPixel
@@ -1922,7 +1924,7 @@ function addDrawingAnnotation(
   pointsPerPixel: number,
   groupRef: PDFRef | undefined,
   opacity: number,
-  sourceAnnotations: PdfSourceAnnotationIndex | null,
+  sourceAnnotations: PdfSourceIndex | null,
 ): boolean {
   const { points, controls } = drawing
   if (points.length < 2) return false
@@ -2167,7 +2169,7 @@ function addNoteAnnotation(
   pointsPerPixel: number,
   groupRef: PDFRef | undefined,
   opacity: number,
-  sourceAnnotations: PdfSourceAnnotationIndex | null,
+  sourceAnnotations: PdfSourceIndex | null,
 ): boolean {
   const { bounds } = note
   const x1 = bounds.x * pointsPerPixel
@@ -2205,6 +2207,110 @@ function addNoteAnnotation(
     annotation.set(PDFName.of('CreationDate'), PDFString.of(note.creationDate))
   }
   if (opacity < 1) annotation.set(PDFName.of('CA'), pdf.context.obj(opacity))
+  if (groupRef) annotation.set(PDFName.of('OC'), groupRef)
+  page.node.addAnnot(pdf.context.register(annotation))
+  return true
+}
+
+/** The paperclip of an imported attachment. */
+interface PdfAttachmentSource {
+  bounds: TextFieldBounds
+  fileName: string
+  description?: string
+  icon: string
+  /** Source page number (1-based), used to find the original file. */
+  pageNumber: number
+  /** Rectangle of the annotation in the user space of the source PDF. */
+  pdfRect: number[] | null
+}
+
+/**
+ * Recovered paperclips are hidden shape placeholders. They are written as real
+ * FileAttachment annotations whose file is copied from the source document, so
+ * the attachment of the imported page survives the export.
+ */
+function pdfAttachmentSource(layer: Layer): PdfAttachmentSource | null {
+  const source = layer.pdfSource
+  if (!source || source.sourceFormat !== 'pdf' ||
+      source.editableObject !== 'annotationFileAttachment') return null
+  let bounds: TextFieldBounds | undefined
+  if (layer.shape) {
+    const shape = layer.shape
+    const width = Math.abs(shape.w), height = Math.abs(shape.h)
+    if (width >= 3 && height >= 3 && width <= 2048 && height <= 2048) {
+      bounds = { x: Math.min(shape.x, shape.x + shape.w),
+        top: Math.min(shape.y, shape.y + shape.h), width, height }
+    }
+  }
+  const rawRect = source.sourceWidgetRect
+  if (!bounds && Array.isArray(rawRect) && rawRect.length === 4 &&
+      rawRect.every(value => typeof value === 'number' && Number.isFinite(value))) {
+    const [x, y, width, height] = rawRect as number[]
+    if (width >= 3 && height >= 3 && width <= 2048 && height <= 2048) {
+      bounds = { x, top: y, width, height }
+    }
+  }
+  if (!bounds) return null
+  const fileName = typeof source.sourceFileName === 'string'
+    ? source.sourceFileName.replace(/[\\/]/g, '/').slice(0, 200)
+    : ''
+  const description = typeof source.sourceFileDescription === 'string'
+    ? source.sourceFileDescription.replace(/\s+/g, ' ').trim().slice(0, 500)
+    : ''
+  const icon = typeof source.sourceIcon === 'string' && source.sourceIcon.trim()
+    ? source.sourceIcon.trim().slice(0, 64) : 'PushPin'
+  return {
+    bounds, fileName, description: description || undefined, icon,
+    pageNumber: Number(source.pageNumber) || 0,
+    pdfRect: Array.isArray(source.sourcePdfRect) &&
+      source.sourcePdfRect.length === 4 &&
+      source.sourcePdfRect.every(value => typeof value === 'number' && Number.isFinite(value))
+      ? (source.sourcePdfRect as number[]).slice()
+      : null,
+  }
+}
+
+/**
+ * Write a paperclip annotation with the file of the source document.
+ *
+ * The file specification points at the embedded file, so the file itself is
+ * copied into the export as well.
+ */
+function addFileAttachmentAnnotation(
+  pdf: PDFDocument,
+  page: PDFPage,
+  attachment: PdfAttachmentSource,
+  pageHeight: number,
+  pointsPerPixel: number,
+  groupRef: PDFRef | undefined,
+  sourceIndex: PdfSourceIndex | null,
+): boolean {
+  const { bounds } = attachment
+  const x1 = bounds.x * pointsPerPixel
+  const y1 = pageHeight - (bounds.top + bounds.height) * pointsPerPixel
+  const width = bounds.width * pointsPerPixel
+  const height = bounds.height * pointsPerPixel
+  if (!(width > 0 && height > 0)) return false
+  const file = sourceIndex?.fileSpec(
+    pdf, attachment.pageNumber, 'FileAttachment', attachment.pdfRect) ?? null
+  if (!file) return false
+  const annotation = pdf.context.obj({
+    Type: 'Annot',
+    Subtype: 'FileAttachment',
+    Name: attachment.icon,
+    Rect: [x1, y1, x1 + width, y1 + height],
+    Border: [0, 0, 0],
+    F: 4,
+    FS: file,
+  })
+  if (attachment.description) {
+    annotation.set(PDFName.of('Contents'), PDFHexString.fromText(attachment.description))
+  }
+  const appearance = sourceIndex?.appearance(
+    pdf, attachment.pageNumber, 'FileAttachment', attachment.pdfRect)
+  if (appearance) {
+    annotation.set(PDFName.of('AP'), pdf.context.obj({ N: appearance }))
+  }
   if (groupRef) annotation.set(PDFName.of('OC'), groupRef)
   page.node.addAnnot(pdf.context.register(annotation))
   return true
@@ -2308,7 +2414,7 @@ function addMarkupAnnotation(
   opacity: number,
   blend: PdfBlendModeName | undefined,
   includeComment: boolean,
-  sourceAnnotations: PdfSourceAnnotationIndex | null,
+  sourceAnnotations: PdfSourceIndex | null,
 ): boolean {
   const { bounds } = markup
   const x1 = bounds.x * pointsPerPixel
@@ -3718,7 +3824,7 @@ async function drawLayerSurface(
  * looks exactly like the imported one instead of a generated placeholder.
  */
 function sourceAnnotationAppearance(
-  source: PdfSourceAnnotationIndex | null,
+  source: PdfSourceIndex | null,
   pdf: PDFDocument,
   pageNumber: number,
   subtype: string,
@@ -3889,7 +3995,7 @@ async function flattenedPdf(
     blob: signedBlob, pages: sources.length, vectorLayers: 0, textLayers: 0, textFields: 0,
     buttonFields: 0, choiceFields: 0, linkAnnotations, stampAnnotations: 0,
     noteAnnotations: 0, markupAnnotations: 0, freeTextAnnotations: 0,
-    drawingAnnotations: 0, rasterLayers: 0, layerGroups: 0,
+    drawingAnnotations: 0, attachmentAnnotations: 0, rasterLayers: 0, layerGroups: 0,
     signatureFields,
     flattened: true, reason,
   }
@@ -3909,6 +4015,7 @@ interface PdfExportCounters {
   markupAnnotations: number
   freeTextAnnotations: number
   drawingAnnotations: number
+  attachmentAnnotations: number
   rasterLayers: number
 }
 
@@ -3931,7 +4038,7 @@ async function writeStructuredPage(
   options: VectorPdfOptions,
   pendingLinks: PendingPdfLink[],
   targetPages: ReadonlySet<number>,
-  sourceAnnotations: PdfSourceAnnotationIndex | null,
+  sourceAnnotations: PdfSourceIndex | null,
 ): Promise<{ page: PDFPage; groups: PdfLayerGroup[]; failed: boolean }> {
   const page = pdf.addPage([pageWidth, height])
   // Closed shapes are stroked with round joins in the canvas renderer.
@@ -3951,6 +4058,7 @@ async function writeStructuredPage(
   let markupAnnotations = 0
   let freeTextAnnotations = 0
   let drawingAnnotations = 0
+  let attachmentAnnotations = 0
   let rasterLayers = 0
   for (const [layerIndex, layer] of pageLayers.entries()) {
     if (!layer.visible) continue
@@ -4024,6 +4132,23 @@ async function writeStructuredPage(
         vectorLayers++
       } else if (added) {
         stampAnnotations++
+      }
+      endLayerGroup(page)
+      continue
+    }
+
+    const attachment = pdfAttachmentSource(layer)
+    if (attachment && drawBlend === undefined) {
+      const group = createLayerGroup(pdf, layerGroupName(layer, layerIndex), layerGroups.length)
+      layerGroups.push(group)
+      beginLayerGroup(page, group)
+      const added = addFileAttachmentAnnotation(
+        pdf, page, attachment, height, pointsPerPixel, group.ref, sourceAnnotations)
+      if (!added && layer.shape) {
+        drawVectorShape(page, layer.shape, opacity, drawBlend, height, pointsPerPixel)
+        vectorLayers++
+      } else if (added) {
+        attachmentAnnotations++
       }
       endLayerGroup(page)
       continue
@@ -4160,6 +4285,7 @@ async function writeStructuredPage(
   counters.markupAnnotations += markupAnnotations
   counters.freeTextAnnotations += freeTextAnnotations
   counters.drawingAnnotations += drawingAnnotations
+  counters.attachmentAnnotations += attachmentAnnotations
   counters.rasterLayers += rasterLayers
   return { page, groups: layerGroups, failed: false }
 }
@@ -4205,7 +4331,7 @@ export async function documentToVectorPdf(
   const sourceLayers = applySourceFieldInfo(importedLayers, sourceFields)
   // The original appearance of an annotation is copied from the retained
   // source bytes, so a custom stamp, note or markup survives the export.
-  const sourceAnnotations = await PdfSourceAnnotationIndex.load(doc.pdfSource?.bytes)
+  const sourceAnnotations = await PdfSourceIndex.load(doc.pdfSource?.bytes)
   // Every imported PDF page becomes a PDF page. A structure export writes the
   // content recovered from the source instead of the imported page image.
   const groups = groupPdfPages(
@@ -4246,7 +4372,8 @@ export async function documentToVectorPdf(
   const counters: PdfExportCounters = {
     vectorLayers: 0, textLayers: 0, textFields: 0, buttonFields: 0, choiceFields: 0,
     signatureFields: 0, linkAnnotations: 0, stampAnnotations: 0, noteAnnotations: 0,
-    markupAnnotations: 0, freeTextAnnotations: 0, drawingAnnotations: 0, rasterLayers: 0,
+    markupAnnotations: 0, freeTextAnnotations: 0, drawingAnnotations: 0,
+    attachmentAnnotations: 0, rasterLayers: 0,
   }
   const allGroups: PdfLayerGroup[] = []
   const pendingLinks: PendingPdfLink[] = []
@@ -4282,6 +4409,9 @@ export async function documentToVectorPdf(
   // The bookmarks of an imported PDF are written back with their destinations
   // pointing at the pages of this export.
   writePdfOutline(pdf, doc.pdfSource?.outline, pageTargets)
+  // The embedded files of an imported PDF are copied into the export, so the
+  // attachments of the document survive.
+  sourceAnnotations?.embeddedFiles(pdf)
   const layerGroups = allGroups.length
   registerOptionalContent(pdf, allGroups)
 
@@ -4289,7 +4419,8 @@ export async function documentToVectorPdf(
       counters.signatureFields === 0 && counters.linkAnnotations === 0 &&
       counters.stampAnnotations === 0 && counters.noteAnnotations === 0 &&
       counters.markupAnnotations === 0 && counters.freeTextAnnotations === 0 &&
-      counters.drawingAnnotations === 0 && counters.rasterLayers === 0) {
+      counters.drawingAnnotations === 0 && counters.attachmentAnnotations === 0 &&
+      counters.rasterLayers === 0) {
     return flattenedPdf(doc, referenceLayers,
       'no visible layer could be written as vector, text or form field',
       width, height, ppi, quality, options, pages)
@@ -4325,6 +4456,7 @@ export async function documentToVectorPdf(
     markupAnnotations: counters.markupAnnotations,
     freeTextAnnotations: counters.freeTextAnnotations,
     drawingAnnotations: counters.drawingAnnotations,
+    attachmentAnnotations: counters.attachmentAnnotations,
     rasterLayers: counters.rasterLayers,
     layerGroups,
     signatureFields: counters.signatureFields,

@@ -6,6 +6,7 @@ import {
   pdfEditableDrawingAnnotations, pdfEditablePushButtonWidgets,
   pdfEditableSignatureWidgets, pdfEditableStampAnnotations,
   pdfEditableImages, pdfEditableOutline, pdfFieldActions, safePdfLinkUrl,
+  pdfEditableFileAttachmentAnnotations,
   pdfUnsupportedAnnotationTypes, pdfUnsupportedAnnotationWarning, type PdfOps,
 } from '../src/editor/formats/pdf-native'
 import { pdfImagePixels, pdfImagePixelSize } from '../src/editor/formats/pdf-image-data'
@@ -869,3 +870,26 @@ check(outline[0].items[4].dest === undefined,
   'a destination on a rotated page is not re-emitted')
 check(pdfEditableOutline(null, { pages: [] }).length === 0,
   'a document without bookmarks recovers none')
+
+// Paperclips are recovered so their files can be copied into the export.
+check(!pdfUnsupportedAnnotationTypes.has('FileAttachment'),
+  'paperclips are recovered instead of staying in the page image')
+const attachmentLayers = pdfEditableFileAttachmentAnnotations([
+  {
+    subtype: 'FileAttachment',
+    rect: [20, 60, 60, 100],
+    file: { filename: 'notes.txt', description: 'Some notes' },
+    name: 'PushPin',
+  },
+  { subtype: 'FileAttachment', rect: [20, 60, 60, 100], hidden: true },
+], viewport, 400, 240, 1)
+check(attachmentLayers.length === 1, 'a visible paperclip is recovered')
+check(attachmentLayers[0].metadata?.editableObject === 'annotationFileAttachment',
+  'the paperclip keeps its own editable object')
+check(attachmentLayers[0].metadata?.sourcePdfRect?.[0] === 20 &&
+  attachmentLayers[0].metadata?.sourcePdfRect?.[3] === 100,
+  'the paperclip keeps the rectangle of the source page')
+check(attachmentLayers[0].metadata?.sourceFileName === 'notes.txt',
+  'the paperclip keeps the name of its file')
+check(attachmentLayers[0].metadata?.sourceFileDescription === 'Some notes',
+  'the paperclip keeps the description of its file')

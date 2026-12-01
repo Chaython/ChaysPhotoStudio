@@ -382,6 +382,9 @@ export function ExportDialog({ onClose }: DialogProps) {
         if (result.drawingAnnotations) {
           parts.push(`${result.drawingAnnotations} PDF ink/shape annotation${result.drawingAnnotations === 1 ? '' : 's'}`)
         }
+        if (result.attachmentAnnotations) {
+          parts.push(`${result.attachmentAnnotations} PDF attachment${result.attachmentAnnotations === 1 ? '' : 's'}`)
+        }
         if (result.signatureFields) {
           parts.push(`${result.signatureFields} signature field${result.signatureFields === 1 ? '' : 's'}`)
         }
