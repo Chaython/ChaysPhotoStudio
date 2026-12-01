@@ -4602,9 +4602,27 @@ async function writeStructuredPage(
         linkAnnotations++
       }
     }
+    // A signature field of the page stays signable, even though the page
+    // itself is a picture.
+    if (options.textFields) {
+      for (const layer of pageLayers) {
+        if (!layer.visible || (layer.opacity ?? 100) <= 0) continue
+        if ((layer.blendMode ?? 'normal') !== 'normal') continue
+        const signature = pdfSignatureFieldSource(layer)
+        if (!signature) continue
+        const bounds = signature.bounds
+        addSignatureWidget(pdf, page,
+          uniqueFieldName(pdf, signature.fieldName ?? 'Signature', 'Signature'),
+          bounds.x * pointsPerPixel,
+          height - (bounds.top + bounds.height) * pointsPerPixel,
+          bounds.width * pointsPerPixel, bounds.height * pointsPerPixel, signature)
+        signatureFields++
+      }
+    }
     await drawInvisibleTextLayers(pdf, page, pageLayers, fonts, height, pointsPerPixel, true)
     counters.rasterLayers += rasterLayers
     counters.linkAnnotations += linkAnnotations
+    counters.signatureFields += signatureFields
     return { page, groups: layerGroups, failed: false }
   }
   if (sourceContent) {
