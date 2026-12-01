@@ -3951,7 +3951,10 @@ async function flattenedPdf(
   const hasWork = pageWork.some(work =>
     work.links.length || work.signatures.length || work.invisibleText.length)
   const outline = doc.pdfSource?.outline
-  if (options.signatureField || hasWork || outline?.length) {
+  // The files and the viewer settings of the source document are copied into
+  // the flattened export as well.
+  const sourceIndex = await PdfSourceIndex.load(doc.pdfSource?.bytes)
+  if (options.signatureField || hasWork || outline?.length || sourceIndex) {
     const pdf = await PDFDocument.load(
       new Uint8Array(await blob.arrayBuffer()), { updateMetadata: false })
     const pdfPages = pdf.getPages()
@@ -4002,7 +4005,12 @@ async function flattenedPdf(
     }
     resolvePendingLinks(pdf, pendingLinks, linkTargets)
     // The bookmarks of an imported PDF survive the flattened fallback as well.
-    writePdfOutline(pdf, outline, linkTargets)
+    const outlineCount = writePdfOutline(pdf, outline, linkTargets)
+    const attachmentCount = sourceIndex?.embeddedFiles(pdf) ?? 0
+    sourceIndex?.viewerSettings(
+      pdf,
+      new Map(pages.map((descriptor, index) => [descriptor.pageNumber, index])),
+      { outline: outlineCount > 0, attachments: attachmentCount > 0, layers: false })
     const bytes = await pdf.save({
       useObjectStreams: true,
       addDefaultPage: false,
@@ -4429,10 +4437,20 @@ export async function documentToVectorPdf(
   resolvePendingLinks(pdf, pendingLinks, pageTargets)
   // The bookmarks of an imported PDF are written back with their destinations
   // pointing at the pages of this export.
-  writePdfOutline(pdf, doc.pdfSource?.outline, pageTargets)
+  const outlineCount = writePdfOutline(pdf, doc.pdfSource?.outline, pageTargets)
   // The embedded files of an imported PDF are copied into the export, so the
   // attachments of the document survive.
-  sourceAnnotations?.embeddedFiles(pdf)
+  const attachmentCount = sourceAnnotations?.embeddedFiles(pdf) ?? 0
+  // The viewer settings of the source document are copied as well, so the
+  // exported document is read the same way.
+  sourceAnnotations?.viewerSettings(
+    pdf,
+    new Map(writtenPages.map((entry, index) => [entry.group.pageNumber, index])),
+    {
+      outline: outlineCount > 0,
+      attachments: attachmentCount > 0,
+      layers: allGroups.length > 0,
+    })
   const layerGroups = allGroups.length
   registerOptionalContent(pdf, allGroups)
 

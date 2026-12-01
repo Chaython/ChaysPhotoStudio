@@ -19,6 +19,7 @@ import {
   PDFDict,
   PDFHexString,
   PDFName,
+  PDFNumber,
   PDFObjectCopier,
   PDFRef,
   PDFStream,
@@ -228,5 +229,103 @@ export class PdfSourceIndex {
       }))
     }
     return entries.length
+  }
+
+  /**
+   * Copy the viewer settings of the source document into the export.
+   *
+   * The page layout, the page mode, the viewer preferences, the language and
+   * the page labels describe how a document is read. They are copied into the
+   * exported document; the page labels are remapped to the exported pages, and
+   * a page mode is only kept when the export carries what it shows.
+   */
+  viewerSettings(
+    pdf: PDFDocument,
+    pages: ReadonlyMap<number, number>,
+    content: { outline: boolean; attachments: boolean; layers: boolean },
+  ): number {
+    let copied = 0
+    const copier = this.copier(pdf)
+    const preferences = this.source.catalog.lookupMaybe(PDFName.of('ViewerPreferences'), PDFDict)
+    if (preferences) {
+      pdf.catalog.set(PDFName.of('ViewerPreferences'), copier.copy(preferences))
+      copied++
+    }
+    const language = this.source.catalog.lookupMaybe(PDFName.of('Lang'), PDFString, PDFHexString)
+    if (language) {
+      pdf.catalog.set(PDFName.of('Lang'), copier.copy(language))
+      copied++
+    }
+    const layout = this.source.catalog.lookupMaybe(PDFName.of('PageLayout'), PDFName)
+    if (layout) {
+      pdf.catalog.set(PDFName.of('PageLayout'), copier.copy(layout))
+      copied++
+    }
+    const mode = this.source.catalog.lookupMaybe(PDFName.of('PageMode'), PDFName)
+    if (mode) {
+      const name = mode.decodeText()
+      const keeps = name === 'UseNone' || name === 'UseThumbs' || name === 'FullScreen' ||
+        (name === 'UseOutlines' && content.outline) ||
+        (name === 'UseAttachments' && content.attachments) ||
+        (name === 'UseOC' && content.layers)
+      if (keeps) {
+        pdf.catalog.set(PDFName.of('PageMode'), copier.copy(mode))
+        copied++
+      }
+    }
+    copied += this.copyPageLabels(pdf, pages)
+    return copied
+  }
+
+  /**
+   * Copy the page labels of the source document into the export.
+   *
+   * A label tells a viewer how to number a page: "i", "ii", "A-1" and so on.
+   * The labels are read from the number tree of the source and written for
+   * the pages of the export, so the numbering of the document survives.
+   */
+  private copyPageLabels(pdf: PDFDocument, pages: ReadonlyMap<number, number>): number {
+    const tree = this.source.catalog.lookupMaybe(PDFName.of('PageLabels'), PDFDict)
+    if (!tree || !pages.size) return 0
+    const entries: Array<[number, PDFDict]> = []
+    const collect = (node: PDFDict, depth: number): void => {
+      if (depth > 16 || entries.length >= 512) return
+      const nums = node.lookupMaybe(PDFName.of('Nums'), PDFArray)
+      if (nums) {
+        for (let index = 0; index + 1 < nums.size() && entries.length < 512; index += 2) {
+          const key = nums.get(index)
+          const value = nums.get(index + 1)
+          if (key instanceof PDFNumber && value instanceof PDFDict) {
+            entries.push([key.asNumber(), value])
+          }
+        }
+      }
+      const kids = node.lookupMaybe(PDFName.of('Kids'), PDFArray)
+      if (!kids) return
+      for (let index = 0; index < Math.min(kids.size(), 64); index++) {
+        const kid = this.source.context.lookupMaybe(kids.get(index), PDFDict)
+        if (kid) collect(kid, depth + 1)
+      }
+    }
+    collect(tree, 0)
+    if (!entries.length) return 0
+    entries.sort((a, b) => a[0] - b[0])
+    const copier = this.copier(pdf)
+    const nums: PDFObject[] = []
+    for (const [sourcePage, outputPage] of pages) {
+      // A label applies from its page until the next label starts.
+      let label: PDFDict | null = null
+      for (const [start, value] of entries) {
+        if (start > sourcePage - 1) break
+        label = value
+      }
+      if (!label) continue
+      nums.push(PDFNumber.of(outputPage), copier.copy(label))
+    }
+    if (!nums.length) return 0
+    pdf.catalog.set(PDFName.of('PageLabels'), pdf.context.obj({
+      Nums: pdf.context.obj(nums),
+    }))
+    return 1
   }
 }

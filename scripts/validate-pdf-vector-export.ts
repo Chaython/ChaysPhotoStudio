@@ -1965,6 +1965,69 @@ assert.equal(exportedList?.size(), 2, 'the embedded files are listed in the cata
 assert.equal(exportedList?.get(0).toString(), '(notes.txt)',
   'the embedded file keeps its name in the attachment panel')
 
+// The viewer settings and the page labels of the source document are copied.
+const viewerSource = await PDFDocument.create()
+viewerSource.addPage([240, 120])
+viewerSource.addPage([240, 120])
+viewerSource.addPage([240, 120])
+viewerSource.catalog.set(PDFName.of('ViewerPreferences'), viewerSource.context.obj({
+  HideToolbar: true, FitWindow: true,
+}))
+viewerSource.catalog.set(PDFName.of('Lang'), PDFString.of('en-US'))
+viewerSource.catalog.set(PDFName.of('PageLayout'), PDFName.of('TwoColumnLeft'))
+viewerSource.catalog.set(PDFName.of('PageMode'), PDFName.of('UseOutlines'))
+viewerSource.catalog.set(PDFName.of('PageLabels'), viewerSource.context.obj({
+  Nums: [
+    PDFNumber.of(0), viewerSource.context.obj({ S: PDFName.of('r'), St: 1 }),
+    PDFNumber.of(2), viewerSource.context.obj({
+      S: PDFName.of('D'), St: 1, P: PDFString.of('A-'),
+    }),
+  ],
+}))
+const viewerBytes = await viewerSource.save()
+const viewerResult = await documentToVectorPdf(makeDoc([
+  makeLayer({
+    kind: 'shape', name: 'Page 1 shape', shape: makeShape(),
+    pdfSource: { sourceFormat: 'pdf', pageNumber: 1 },
+  }),
+  makeLayer({
+    kind: 'shape', name: 'Page 3 shape', shape: makeShape(),
+    pdfSource: { sourceFormat: 'pdf', pageNumber: 3 },
+  }),
+], {
+  pdfSource: {
+    bytes: new Uint8Array(viewerBytes),
+    fileName: 'viewer.pdf',
+    pageCount: 3,
+    importedPages: [0, 2],
+    outline: [{ title: 'Start', items: [] }],
+  },
+}), options())
+const viewerDoc = await loadPdf(viewerResult.blob)
+assert.equal(viewerDoc.getPageCount(), 2, 'only the imported pages are exported')
+assert.equal(viewerDoc.catalog.lookupMaybe(PDFName.of('ViewerPreferences'), PDFDict)
+  ?.get(PDFName.of('HideToolbar'))?.toString(), 'true',
+  'the viewer preferences of the source are copied')
+assert.equal(viewerDoc.catalog.lookup(PDFName.of('Lang'), PDFString).decodeText(), 'en-US',
+  'the language of the source is copied')
+assert.equal(viewerDoc.catalog.lookup(PDFName.of('PageLayout'), PDFName).decodeText(),
+  'TwoColumnLeft', 'the page layout of the source is copied')
+assert.equal(viewerDoc.catalog.lookup(PDFName.of('PageMode'), PDFName).decodeText(),
+  'UseOutlines', 'the page mode of the source is copied when the export has bookmarks')
+const viewerLabels = viewerDoc.catalog.lookupMaybe(PDFName.of('PageLabels'), PDFDict)
+  ?.lookupMaybe(PDFName.of('Nums'), PDFArray)
+assert.equal(viewerLabels?.size(), 4, 'the page labels are written for the exported pages')
+assert.equal(viewerLabels?.get(0).toString(), '0', 'the first exported page keeps its label')
+assert.equal(viewerLabels?.get(2).toString(), '1', 'the second exported page keeps its label')
+const firstLabel = viewerDoc.context.lookupMaybe(viewerLabels!.get(1), PDFDict)
+assert.equal(firstLabel?.lookup(PDFName.of('S'), PDFName).decodeText(), 'r',
+  'the first exported page keeps the roman label of the source')
+const secondLabel = viewerDoc.context.lookupMaybe(viewerLabels!.get(3), PDFDict)
+assert.equal(secondLabel?.lookup(PDFName.of('S'), PDFName).decodeText(), 'D',
+  'the second exported page keeps the label of its source page')
+assert.equal(secondLabel?.lookup(PDFName.of('P'), PDFString).decodeText(), 'A-',
+  'the label keeps its prefix')
+
 // Recovered notes are written back as Text annotations with a generated icon.
 const importedNoteLayer = makeLayer({
   kind: 'shape',
