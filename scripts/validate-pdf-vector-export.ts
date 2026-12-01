@@ -1724,6 +1724,57 @@ const translucentStampAnnot = translucentStampDoc.context.lookup(
 assert.equal(Number(translucentStampAnnot?.lookup(PDFName.of('CA'))?.toString()), 0.5,
   'stamp opacity follows the layer opacity')
 
+// The original appearance of an annotation is copied from the source PDF, so
+// a custom stamp keeps its own artwork instead of a generated badge.
+const appearanceSource = await PDFDocument.create()
+const appearancePage = appearanceSource.addPage([240, 120])
+const sourceAppearance = appearanceSource.context.stream(
+  '0 1 0 rg 0 0 100 40 re f',
+  { Type: 'XObject', Subtype: 'Form', BBox: [0, 0, 100, 40], Resources: {} },
+)
+appearancePage.node.addAnnot(appearanceSource.context.register(appearanceSource.context.obj({
+  Type: 'Annot', Subtype: 'Stamp', Rect: [20, 60, 120, 100], F: 4,
+  Contents: PDFHexString.fromText('APPROVED'),
+  AP: { N: appearanceSource.context.register(sourceAppearance) },
+})))
+const appearanceBytes = await appearanceSource.save()
+const appearanceResult = await documentToVectorPdf(makeDoc([
+  makeLayer({
+    kind: 'shape',
+    name: 'PDF P1 · Stamp: APPROVED',
+    shape: makeShape({ shape: 'rect', x: 20, y: 20, w: 100, h: 40 }),
+    visible: true,
+    pdfSource: {
+      sourceFormat: 'pdf', pageNumber: 1,
+      editableObject: 'annotationStamp',
+      sourceAnnotationSubtype: 'Stamp',
+      sourceWidgetRect: [20, 20, 100, 40],
+      sourcePdfRect: [20, 60, 120, 100],
+      sourceColor: '#00ff00',
+      sourceContents: 'APPROVED',
+    },
+  }),
+], {
+  pdfSource: {
+    bytes: new Uint8Array(appearanceBytes),
+    fileName: 'appearance.pdf',
+    pageCount: 1,
+    importedPages: [0],
+  },
+}), options())
+assert.equal(appearanceResult.stampAnnotations, 1)
+const appearanceDoc = await loadPdf(appearanceResult.blob)
+const appearanceAnnot = appearanceDoc.context.lookup(
+  appearanceDoc.getPage(0).node.Annots()!.get(0), PDFDict)
+const appearanceNormal = appearanceAnnot?.lookup(PDFName.of('AP'), PDFDict)
+  ?.lookup(PDFName.of('N'))
+assert.ok(appearanceNormal, 'the copied stamp has a normal appearance')
+const appearanceStream = appearanceDoc.context.lookup(appearanceNormal)
+assert.ok(appearanceStream instanceof PDFRawStream, 'the appearance is a stream')
+assert.ok(new TextDecoder('latin1').decode(
+  decodePDFRawStream(appearanceStream).decode()).includes('0 1 0 rg'),
+  'the original stamp appearance is copied into the export')
+
 // Recovered notes are written back as Text annotations with a generated icon.
 const importedNoteLayer = makeLayer({
   kind: 'shape',

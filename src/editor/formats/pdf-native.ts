@@ -747,6 +747,19 @@ function widgetRect(
   if (!Number.isFinite(x) || !Number.isFinite(y) || w < 1 || h < 1) return null
   return { x, y, w, h }
 }
+
+/**
+ * The rectangle of an annotation in the user space of the source PDF.
+ *
+ * The rectangle identifies the annotation in the retained source document, so
+ * its original appearance stream can be copied into the export.
+ */
+function pdfAnnotationPdfRect(annotation: PdfTextWidget): number[] | null {
+  const rect = annotation.rect
+  if (!Array.isArray(rect) || rect.length !== 4 ||
+      !rect.every(value => typeof value === 'number' && Number.isFinite(value))) return null
+  return (rect as number[]).slice()
+}
 /** PDF.js decodes `/DV` to strings or arrays of strings; ignore anything else. */
 function pdfDefaultStrings(value: unknown, limit = 100): string[] {
   const raw = Array.isArray(value) ? value : typeof value === 'string' ? [value] : []
@@ -1286,6 +1299,7 @@ export function pdfEditableMarkupAnnotations(
           sourceAnnotationSubtype: annotation.subtype,
           sourceWidgetRect: [x, y, w, h],
           sourceAnnotationRect: [left, top, boxWidth, boxHeight],
+          sourcePdfRect: pdfAnnotationPdfRect(annotation),
           sourceColor: color, sourceOpacity: opacity,
           sourceContents: contents, sourceTitle: title,
           sourceModificationDate: modificationDate,
@@ -1354,6 +1368,7 @@ export function pdfEditableNoteAnnotations(
         sourceAnnotationSubtype: 'Text',
         sourceWidgetRect: [rect.x, rect.y, size, size],
         sourceAnnotationRect: [rect.x, rect.y, rect.w, rect.h],
+        sourcePdfRect: pdfAnnotationPdfRect(annotation),
         sourceColor: color, sourceContents: contents, sourceTitle: title,
         sourceIcon: icon, sourceOpacity: opacity, approximateAppearance: true,
         sourceModificationDate: modificationDate,
@@ -1420,6 +1435,7 @@ export function pdfEditableStampAnnotations(
         sourceAnnotationSubtype: 'Stamp',
         sourceWidgetRect: [rect.x, rect.y, rect.w, rect.h],
         sourceAnnotationRect: [rect.x, rect.y, rect.w, rect.h],
+        sourcePdfRect: pdfAnnotationPdfRect(annotation),
         sourceColor: color, sourceOpacity: opacity,
         sourceContents: contents, sourceTitle: title,
         sourceStampName: pdfStandardStampName(contents) ?? pdfStandardStampName(title),
@@ -1465,6 +1481,7 @@ export function pdfEditableFreeTextAnnotations(
         sourceObjectKey: `pdf:p${pageNumber}:freetext:${index}`,
         sourceAnnotationSubtype: 'FreeText',
         sourceWidgetRect: [rect.x, rect.y, rect.w, rect.h],
+        sourcePdfRect: pdfAnnotationPdfRect(annotation),
         sourceColor: color, sourceFontSize: fontSize,
         sourceContents: contents, approximateAppearance: true,
       },
@@ -1504,6 +1521,7 @@ function annotationPathLayer(
   subtype: string, anchors: PathAnchor[], closed: boolean,
   fill: string | null, stroke: string | null, strokeWidth: number,
   opacity: number, contents: string, title: string,
+  pdfRect: number[] | null,
 ): ParsedDocumentLayer | null {
   const bounds = drawingBounds(anchors)
   if (!bounds) return null
@@ -1527,6 +1545,7 @@ function annotationPathLayer(
       sourceObjectKey: `pdf:p${pageNumber}:${key}:${index}`,
       sourceAnnotationSubtype: subtype,
       sourceWidgetRect: [bounds.x, bounds.y, bounds.w, bounds.h],
+      sourcePdfRect: pdfRect,
       sourceColor: stroke ?? '', sourceInteriorColor: fill ?? '',
       sourceOpacity: opacity, sourceStrokeWidth: strokeWidth,
       sourceContents: contents, sourceTitle: title,
@@ -1556,6 +1575,7 @@ export function pdfEditableDrawingAnnotations(
     const strokeWidth = pdfAnnotationBorderWidth(annotation)
     const contents = pdfAnnotationString(annotation, 'contents')
     const title = pdfAnnotationString(annotation, 'title')
+    const pdfRect = pdfAnnotationPdfRect(annotation)
 
     if (subtype === 'Ink') {
       const inkLists = annotation.inkLists
@@ -1585,7 +1605,7 @@ export function pdfEditableDrawingAnnotations(
           pageNumber, index, `ink${strokeIndex}`,
           `Ink ${strokeIndex + 1}: ${(contents || 'Stroke').slice(0, 40)}`,
           subtype, anchors, false, null, stroke ?? '#000000', strokeWidth,
-          opacity, contents, title))
+          opacity, contents, title, pdfRect))
       }
       continue
     }
@@ -1604,7 +1624,7 @@ export function pdfEditableDrawingAnnotations(
       push(annotationPathLayer(
         pageNumber, index, 'line', `Line: ${(contents || 'Annotation').slice(0, 40)}`,
         subtype, anchors, false, null, stroke ?? '#000000', strokeWidth,
-        opacity, contents, title))
+        opacity, contents, title, pdfRect))
       continue
     }
 
@@ -1631,7 +1651,7 @@ export function pdfEditableDrawingAnnotations(
         pageNumber, index, 'poly',
         `${subtype}: ${(contents || 'Annotation').slice(0, 40)}`,
         subtype, anchors, closed, fill, stroke ?? '#000000', strokeWidth,
-        opacity, contents, title))
+        opacity, contents, title, pdfRect))
       continue
     }
 
@@ -1677,7 +1697,7 @@ export function pdfEditableDrawingAnnotations(
     push(annotationPathLayer(
       pageNumber, index, 'shape',
       `${subtype}: ${(contents || 'Annotation').slice(0, 40)}`,
-      subtype, anchors, true, fill, stroke, strokeWidth, opacity, contents, title))
+      subtype, anchors, true, fill, stroke, strokeWidth, opacity, contents, title, pdfRect))
   }
   return layers
 }

@@ -81,6 +81,7 @@ import type { BlendMode, Layer, PsDocument, ShapeSpec, TextSpec } from '../types
 import { applyPdfMetadata, MAX_PDF_PAGE_POINTS, type PdfMetadata } from './pdf-pages'
 import { safePdfLinkUrl, pdfStandardStampName } from './pdf-native'
 import { pdfSourceFieldInfo, type PdfSourceFieldInfo } from './pdf-form-source'
+import { PdfSourceAnnotationIndex } from './pdf-annotation-source'
 import { canvasPageSourcesToPdf, defaultPdfMetadata, type PdfPageSource } from './pdf-multipage-export'
 import {
   PdfFontProvider,
@@ -1357,6 +1358,10 @@ interface PdfStampSource {
   stampName?: string
   modificationDate?: string
   creationDate?: string
+  /** Source page number (1-based), used to find the original appearance. */
+  pageNumber: number
+  /** Rectangle of the annotation in the user space of the source PDF. */
+  pdfRect: number[] | null
 }
 
 /**
@@ -1412,6 +1417,12 @@ function pdfStampSource(layer: Layer): PdfStampSource | null {
     author: title || undefined,
     color: color.color, colorAlpha: color.alpha,
     opacity, stampName, modificationDate, creationDate,
+    pageNumber: Number(source.pageNumber) || 0,
+    pdfRect: Array.isArray(source.sourcePdfRect) &&
+      source.sourcePdfRect.length === 4 &&
+      source.sourcePdfRect.every(value => typeof value === 'number' && Number.isFinite(value))
+      ? (source.sourcePdfRect as number[]).slice()
+      : null,
   }
 }
 
@@ -1561,6 +1572,7 @@ async function addStampAnnotation(
   pointsPerPixel: number,
   groupRef: PDFRef | undefined,
   fonts: PdfFontProvider,
+  sourceAnnotations: PdfSourceAnnotationIndex | null,
 ): Promise<boolean> {
   const { bounds } = stamp
   const x1 = bounds.x * pointsPerPixel
@@ -1603,6 +1615,9 @@ async function addStampAnnotation(
     Matrix: [1, 0, 0, 1, 0, 0],
     Resources: { Font: { [font.name]: font.ref } },
   })
+  // The original stamp appearance is preferred, so a custom stamp survives.
+  const original = sourceAnnotationAppearance(
+    sourceAnnotations, pdf, stamp.pageNumber, 'Stamp', stamp.pdfRect)
   const annotation = pdf.context.obj({
     Type: 'Annot',
     Subtype: 'Stamp',
@@ -1611,7 +1626,7 @@ async function addStampAnnotation(
     F: 4,
     C: [stamp.color.red, stamp.color.green, stamp.color.blue],
     Contents: PDFHexString.fromText(stamp.contents),
-    AP: { N: pdf.context.register(appearance) },
+    AP: { N: original ?? pdf.context.register(appearance) },
   })
   if (stamp.author) {
     annotation.set(PDFName.of('T'), PDFHexString.fromText(stamp.author))
@@ -1725,6 +1740,10 @@ interface PdfDrawingSource {
   strokeWidth: number
   contents: string
   author?: string
+  /** Source page number (1-based), used to find the original appearance. */
+  pageNumber: number
+  /** Rectangle of the annotation in the user space of the source PDF. */
+  pdfRect: number[] | null
 }
 
 /**
@@ -1781,6 +1800,12 @@ function pdfDrawingSource(layer: Layer): PdfDrawingSource | null {
     points, controls,
     closed: spec.pathClosed === true,
     stroke, fill, strokeWidth, contents, author,
+    pageNumber: Number(source.pageNumber) || 0,
+    pdfRect: Array.isArray(source.sourcePdfRect) &&
+      source.sourcePdfRect.length === 4 &&
+      source.sourcePdfRect.every(value => typeof value === 'number' && Number.isFinite(value))
+      ? (source.sourcePdfRect as number[]).slice()
+      : null,
   }
 }
 
@@ -1798,6 +1823,7 @@ function addDrawingAnnotation(
   pointsPerPixel: number,
   groupRef: PDFRef | undefined,
   opacity: number,
+  sourceAnnotations: PdfSourceAnnotationIndex | null,
 ): boolean {
   const { points, controls } = drawing
   if (points.length < 2) return false
@@ -1865,6 +1891,10 @@ function addDrawingAnnotation(
     Matrix: [1, 0, 0, 1, 0, 0],
   })
   const strokeColor = drawing.stroke?.color ?? rgb(0, 0, 0)
+  // The original mark is preferred, so the exact strokes of the imported
+  // document survive the export.
+  const original = sourceAnnotationAppearance(
+    sourceAnnotations, pdf, drawing.pageNumber, drawing.subtype, drawing.pdfRect)
   const annotation = pdf.context.obj({
     Type: 'Annot',
     Subtype: drawing.subtype,
@@ -1872,7 +1902,7 @@ function addDrawingAnnotation(
     Border: [0, 0, 0],
     F: 4,
     C: [strokeColor.red, strokeColor.green, strokeColor.blue],
-    AP: { N: pdf.context.register(appearance) },
+    AP: { N: original ?? pdf.context.register(appearance) },
   })
   if (drawing.fill) {
     annotation.set(PDFName.of('IC'), pdf.context.obj([
@@ -1922,6 +1952,10 @@ interface PdfNoteSource {
   icon: string
   modificationDate?: string
   creationDate?: string
+  /** Source page number (1-based), used to find the original appearance. */
+  pageNumber: number
+  /** Rectangle of the annotation in the user space of the source PDF. */
+  pdfRect: number[] | null
 }
 
 const PDF_NOTE_ICONS = [
@@ -1980,6 +2014,12 @@ function pdfNoteSource(layer: Layer): PdfNoteSource | null {
     bounds, contents, author: title || undefined,
     color: color.color, colorAlpha: color.alpha, icon: pdfNoteIcon(source.sourceIcon),
     modificationDate, creationDate,
+    pageNumber: Number(source.pageNumber) || 0,
+    pdfRect: Array.isArray(source.sourcePdfRect) &&
+      source.sourcePdfRect.length === 4 &&
+      source.sourcePdfRect.every(value => typeof value === 'number' && Number.isFinite(value))
+      ? (source.sourcePdfRect as number[]).slice()
+      : null,
   }
 }
 
@@ -2028,6 +2068,7 @@ function addNoteAnnotation(
   pointsPerPixel: number,
   groupRef: PDFRef | undefined,
   opacity: number,
+  sourceAnnotations: PdfSourceAnnotationIndex | null,
 ): boolean {
   const { bounds } = note
   const x1 = bounds.x * pointsPerPixel
@@ -2039,6 +2080,9 @@ function addNoteAnnotation(
     noteAppearanceOperators(width, height, note.color),
     { BBox: [0, 0, width, height], Matrix: [1, 0, 0, 1, 0, 0] },
   )
+  // The original note icon is preferred, so a custom icon survives.
+  const original = sourceAnnotationAppearance(
+    sourceAnnotations, pdf, note.pageNumber, 'Text', note.pdfRect)
   const annotation = pdf.context.obj({
     Type: 'Annot',
     Subtype: 'Text',
@@ -2047,7 +2091,7 @@ function addNoteAnnotation(
     Border: [0, 0, 0],
     F: 4,
     C: [note.color.red, note.color.green, note.color.blue],
-    AP: { N: pdf.context.register(appearance) },
+    AP: { N: original ?? pdf.context.register(appearance) },
   })
   if (note.contents) {
     annotation.set(PDFName.of('Contents'), PDFHexString.fromText(note.contents))
@@ -2077,6 +2121,10 @@ interface PdfMarkupSource {
   commentKey: string
   modificationDate?: string
   creationDate?: string
+  /** Source page number (1-based), used to find the original appearance. */
+  pageNumber: number
+  /** Rectangle of the annotation in the user space of the source PDF. */
+  pdfRect: number[] | null
 }
 
 const PDF_MARKUP_SUBTYPES = new Set(['Highlight', 'Underline', 'StrikeOut', 'Squiggly'])
@@ -2142,6 +2190,12 @@ function pdfMarkupSource(layer: Layer): PdfMarkupSource | null {
     color: color.color, colorAlpha: color.alpha,
     contents, author: title || undefined, commentKey,
     modificationDate, creationDate,
+    pageNumber: Number(source.pageNumber) || 0,
+    pdfRect: Array.isArray(source.sourcePdfRect) &&
+      source.sourcePdfRect.length === 4 &&
+      source.sourcePdfRect.every(value => typeof value === 'number' && Number.isFinite(value))
+      ? (source.sourcePdfRect as number[]).slice()
+      : null,
   }
 }
 
@@ -2155,6 +2209,7 @@ function addMarkupAnnotation(
   opacity: number,
   blend: PdfBlendModeName | undefined,
   includeComment: boolean,
+  sourceAnnotations: PdfSourceAnnotationIndex | null,
 ): boolean {
   const { bounds } = markup
   const x1 = bounds.x * pointsPerPixel
@@ -2180,6 +2235,10 @@ function addMarkupAnnotation(
     Matrix: [1, 0, 0, 1, 0, 0],
     ...(graphicsState ? { Resources: { ExtGState: { GS0: graphicsState } } } : {}),
   })
+  // The original markup appearance is preferred, so the exact highlight of
+  // the imported document survives the export.
+  const original = sourceAnnotationAppearance(
+    sourceAnnotations, pdf, markup.pageNumber, markup.subtype, markup.pdfRect)
   const annotation = pdf.context.obj({
     Type: 'Annot',
     Subtype: markup.subtype,
@@ -2192,7 +2251,7 @@ function addMarkupAnnotation(
     Border: [0, 0, 0],
     F: 4,
     C: [markup.color.red, markup.color.green, markup.color.blue],
-    AP: { N: pdf.context.register(appearance) },
+    AP: { N: original ?? pdf.context.register(appearance) },
   })
   if (includeComment && markup.contents) {
     annotation.set(PDFName.of('Contents'), PDFHexString.fromText(markup.contents))
@@ -3552,8 +3611,25 @@ async function drawLayerSurface(
   })
 }
 
-/** One flattened PDF page: the layers it renders and its size in document pixels. */
-interface FlattenedPage {
+/**
+ * The original appearance of an annotation in the imported PDF.
+ *
+ * A stamp, a note or a markup often carries a custom appearance. The original
+ * stream is copied from the retained source bytes, so the exported annotation
+ * looks exactly like the imported one instead of a generated placeholder.
+ */
+function sourceAnnotationAppearance(
+  source: PdfSourceAnnotationIndex | null,
+  pdf: PDFDocument,
+  pageNumber: number,
+  subtype: string,
+  rect: number[] | null,
+): PDFRef | null {
+  if (!source || !rect) return null
+  return source.appearance(pdf, pageNumber, subtype, rect)
+}
+
+/** One flattened PDF page: the layers it renders and its size in document pixels. */interface FlattenedPage {
   layers: Layer[]
   /** Page width in document pixels. */
   width: number
@@ -3746,6 +3822,7 @@ async function writeStructuredPage(
   options: VectorPdfOptions,
   pendingLinks: PendingPdfLink[],
   targetPages: ReadonlySet<number>,
+  sourceAnnotations: PdfSourceAnnotationIndex | null,
 ): Promise<{ page: PDFPage; groups: PdfLayerGroup[]; failed: boolean }> {
   const page = pdf.addPage([pageWidth, height])
   // Closed shapes are stroked with round joins in the canvas renderer.
@@ -3794,7 +3871,8 @@ async function writeStructuredPage(
       const fillOpacity = clamp01((layer.shape?.fillOpacity ?? 100) / 100)
       const added = addMarkupAnnotation(
         pdf, page, markup, height, pointsPerPixel, group.ref,
-        opacity * fillOpacity * markup.colorAlpha, drawBlend, includeComment)
+        opacity * fillOpacity * markup.colorAlpha, drawBlend, includeComment,
+        sourceAnnotations)
       if (!added && layer.shape) {
         drawVectorShape(page, layer.shape, opacity, drawBlend, height, pointsPerPixel)
         vectorLayers++
@@ -3812,7 +3890,8 @@ async function writeStructuredPage(
       layerGroups.push(group)
       beginLayerGroup(page, group)
       const added = addNoteAnnotation(
-        pdf, page, note, height, pointsPerPixel, group.ref, opacity * note.colorAlpha)
+        pdf, page, note, height, pointsPerPixel, group.ref, opacity * note.colorAlpha,
+        sourceAnnotations)
       if (!added && layer.shape) {
         drawVectorShape(page, layer.shape, opacity, drawBlend, height, pointsPerPixel)
         vectorLayers++
@@ -3830,7 +3909,7 @@ async function writeStructuredPage(
       beginLayerGroup(page, group)
       const added = await addStampAnnotation(
         pdf, page, { ...stamp, opacity: opacity * stamp.colorAlpha },
-        height, pointsPerPixel, group.ref, fonts)
+        height, pointsPerPixel, group.ref, fonts, sourceAnnotations)
       if (!added && layer.shape) {
         drawVectorShape(page, layer.shape, opacity, drawBlend, height, pointsPerPixel)
         vectorLayers++
@@ -3896,7 +3975,7 @@ async function writeStructuredPage(
       layerGroups.push(group)
       beginLayerGroup(page, group)
       const added = addDrawingAnnotation(
-        pdf, page, drawing, height, pointsPerPixel, group.ref, opacity)
+        pdf, page, drawing, height, pointsPerPixel, group.ref, opacity, sourceAnnotations)
       if (added) drawingAnnotations++
       endLayerGroup(page)
       if (added) continue
@@ -4015,6 +4094,9 @@ export async function documentToVectorPdf(
     ? await pdfSourceFieldInfo(doc.pdfSource?.bytes)
     : new Map<string, PdfSourceFieldInfo>()
   const sourceLayers = applySourceFieldInfo(importedLayers, sourceFields)
+  // The original appearance of an annotation is copied from the retained
+  // source bytes, so a custom stamp, note or markup survives the export.
+  const sourceAnnotations = await PdfSourceAnnotationIndex.load(doc.pdfSource?.bytes)
   // Every imported PDF page becomes a PDF page. A structure export writes the
   // content recovered from the source instead of the imported page image.
   const groups = groupPdfPages(
@@ -4069,7 +4151,7 @@ export async function documentToVectorPdf(
     const written = await writeStructuredPage(
       pdf, page.layers, pageWidth, pageHeight, page.group.pointsPerPixel,
       page.group.unitFactor, fonts, formFieldRegistry, markupComments, counters, options,
-      pendingLinks, targetPages)
+      pendingLinks, targetPages, sourceAnnotations)
     if (written.failed) {
       return flattenedPdf(doc, referenceLayers,
         `the "${page.group.pageNumber}" page could not be written as PDF`,
