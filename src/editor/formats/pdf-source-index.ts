@@ -81,6 +81,15 @@ function safeDictDict(dict: PDFDict, key: string): PDFDict | undefined {
   }
 }
 
+/** Read an entry of a dictionary without failing when it has another type. */
+function safeDictArray(dict: PDFDict, key: string): PDFArray | undefined {
+  try {
+    return dict.lookupMaybe(PDFName.of(key), PDFArray)
+  } catch {
+    return undefined
+  }
+}
+
 /** True when a matrix leaves everything where it is. */
 function isIdentityMatrix(matrix: PDFArray): boolean {
   const values = [0, 1, 2, 3, 4, 5].map(index =>
@@ -345,18 +354,22 @@ export class PdfSourceIndex {
   }
 
   /**
-   * True when the source document has optional content groups.
+   * Copy the optional content of the source document into the export.
    *
-   * The layers of the source are drawn by the content of its pages, and the
-   * export writes its own layers. A document with optional content therefore
-   * keeps its page images, so the state of the source layers is not mixed with
-   * the layers of the export.
+   * A document with layers draws its layers into the pages and remembers which
+   * of them are shown. The groups and their state are copied, so a page that is
+   * written from the original content shows the same layers as the source, and
+   * a viewer still finds the layers of the source in its layers panel.
    */
-  hasOptionalContent(): boolean {
-    const properties = this.source.catalog.lookupMaybe(PDFName.of('OCProperties'), PDFDict)
+  optionalContent(pdf: PDFDocument): boolean {
+    const properties = safeDictDict(this.source.catalog, 'OCProperties')
     if (!properties) return false
-    const groups = properties.lookupMaybe(PDFName.of('OCGs'), PDFArray)
-    return !!groups && groups.size() > 0
+    const groups = safeDictArray(properties, 'OCGs')
+    if (!groups || groups.size() === 0) return false
+    const copied = this.copier(pdf).copy(properties)
+    if (!(copied instanceof PDFDict)) return false
+    pdf.catalog.set(PDFName.of('OCProperties'), pdf.context.register(copied))
+    return true
   }
 
   /**

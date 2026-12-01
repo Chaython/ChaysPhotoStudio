@@ -3986,6 +3986,106 @@ const taggedFormText = new TextDecoder('latin1').decode(
   decodePDFRawStream(taggedForms[0]).decode())
 assert.match(taggedFormText, /\/MCID 0/, 'the marked content of the source is kept')
 
+// ---------- the layers of an imported PDF keep their visibility ----------
+const layeredSource = await PDFDocument.create()
+const layeredPage = layeredSource.addPage([200, 100])
+const layeredFont = await layeredSource.embedFont(StandardFonts.Helvetica)
+layeredPage.node.setFontDictionary(PDFName.of('F1'), layeredFont.ref)
+// A group that is shown and a group that is hidden.
+const shownGroup = layeredSource.context.obj({
+  Type: 'OCG', Name: PDFString.of('Shown'),
+})
+const shownGroupRef = layeredSource.context.register(shownGroup)
+const hiddenGroup = layeredSource.context.obj({
+  Type: 'OCG', Name: PDFString.of('Hidden'),
+})
+const hiddenGroupRef = layeredSource.context.register(hiddenGroup)
+layeredSource.catalog.set(PDFName.of('OCProperties'), layeredSource.context.obj({
+  OCGs: layeredSource.context.obj([shownGroupRef, hiddenGroupRef]),
+  D: layeredSource.context.obj({
+    Order: layeredSource.context.obj([shownGroupRef, hiddenGroupRef]),
+    ON: layeredSource.context.obj([shownGroupRef]),
+    OFF: layeredSource.context.obj([hiddenGroupRef]),
+  }),
+}))
+// The page names its groups in the properties of its resources.
+const layeredResources = layeredPage.node.Resources()
+assert.ok(layeredResources, 'the page has resources')
+layeredResources.set(PDFName.of('Properties'), layeredSource.context.obj({
+  Shown: layeredSource.context.obj({ Type: 'OCMD', OC: shownGroupRef }),
+  Hidden: layeredSource.context.obj({ Type: 'OCMD', OC: hiddenGroupRef }),
+}))
+const layeredContent = [
+  '/OC /Shown BDC',
+  'BT /F1 12 Tf 20 60 Td (Visible layer) Tj ET',
+  'EMC',
+  '/OC /Hidden BDC',
+  'BT /F1 12 Tf 20 30 Td (Hidden layer) Tj ET',
+  'EMC',
+].join('\n')
+const layeredStream = layeredSource.context.flateStream(
+  new TextEncoder().encode(layeredContent), {})
+layeredPage.node.set(PDFName.of('Contents'),
+  layeredSource.context.obj([layeredSource.context.register(layeredStream)]))
+const layeredBytes = await layeredSource.save()
+
+const layeredResult = await documentToVectorPdf(makeDoc([
+  makeLayer({
+    kind: 'raster',
+    name: 'PDF Page 1 · Visual reference',
+    visible: true,
+    canvas: fakeCanvas(200, 100),
+    pdfSource: {
+      sourceFormat: 'pdf', pageNumber: 1, visualReference: true, rasterScale: 1,
+      sourceUserUnit: 1,
+    },
+  }),
+  makeLayer({ kind: 'shape', shape: makeShape({ x: 150, y: 10, w: 40, h: 20 }) }),
+], {
+  pdfSource: {
+    bytes: new Uint8Array(layeredBytes),
+    fileName: 'layered.pdf',
+    pageCount: 1,
+    importedPages: [0],
+  },
+}), options())
+assert.equal(layeredResult.flattened, false, 'a page with layers is written as a PDF')
+assert.equal(layeredResult.sourcePages, 1,
+  'a page with layers keeps the original content of the source')
+assert.equal(layeredResult.rasterLayers, 0, 'the page image is not embedded')
+const layeredDoc = await loadPdf(layeredResult.blob)
+const layeredProperties = layeredDoc.catalog.lookupMaybe(PDFName.of('OCProperties'), PDFDict)
+assert.ok(layeredProperties, 'the export carries the layers of the source')
+const layeredGroups = layeredProperties.lookupMaybe(PDFName.of('OCGs'), PDFArray)
+assert.equal(layeredGroups?.size(), 3, 'the layers of the source and of the export are listed')
+const layeredConfig = layeredProperties.lookupMaybe(PDFName.of('D'), PDFDict)
+assert.ok(layeredConfig, 'the layers keep their state')
+const layeredOn = layeredConfig.lookupMaybe(PDFName.of('ON'), PDFArray)
+const layeredOff = layeredConfig.lookupMaybe(PDFName.of('OFF'), PDFArray)
+assert.equal(layeredOn?.size(), 2, 'the shown layer and the layer of the export are shown')
+assert.equal(layeredOff?.size(), 1, 'the hidden layer of the source stays hidden')
+const copiedHidden = layeredDoc.context.lookup(layeredOff!.get(0))
+assert.ok(copiedHidden instanceof PDFDict, 'the hidden layer is a group')
+assert.equal(copiedHidden.lookup(PDFName.of('Name'), PDFString).decodeText(), 'Hidden',
+  'the hidden layer keeps its name')
+const copiedShown = layeredDoc.context.lookup(layeredOn!.get(0))
+assert.ok(copiedShown instanceof PDFDict, 'the shown layer is a group')
+assert.equal(copiedShown.lookup(PDFName.of('Name'), PDFString).decodeText(), 'Shown',
+  'the shown layer keeps its name')
+const layeredText = await extractedText(layeredResult.blob)
+assert.match(layeredText, /Visible layer/, 'the text of the page stays selectable')
+// The group of the page that is hidden is the group that the state hides.
+const layeredForms = formXObjects(layeredDoc.getPages()[0])
+assert.equal(layeredForms.length, 1, 'the content of the page is a form')
+const formResources = layeredForms[0].dict.lookupMaybe(PDFName.of('Resources'), PDFDict)
+assert.ok(formResources, 'the form carries the resources of the page')
+const layeredPageProperties = formResources.lookupMaybe(PDFName.of('Properties'), PDFDict)
+assert.ok(layeredPageProperties, 'the page keeps the properties of its groups')
+const hiddenProperty = layeredPageProperties.lookupMaybe(PDFName.of('Hidden'), PDFDict)
+assert.ok(hiddenProperty, 'the page names the hidden group')
+assert.equal(hiddenProperty.get(PDFName.of('OC'))?.toString(), layeredOff!.get(0).toString(),
+  'the hidden group of the page is the group that stays hidden')
+
 // ---------- validation ----------
 await assert.rejects(
   documentToVectorPdf(makeDoc([shapeLayer]), { ...options(), scale: 0 }),

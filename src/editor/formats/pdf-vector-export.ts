@@ -623,9 +623,6 @@ function canWriteSourcePage(
   recovered: readonly RecoveredPdfAnnotation[],
 ): boolean {
   if (!source || group.pageNumber < 1) return false
-  // A document with optional content draws its layers into the pages, so its
-  // pages keep their images.
-  if (source.hasOptionalContent()) return false
   let image: Layer | null = null
   for (const layer of group.layers) {
     const info = layer.pdfSource
@@ -3882,6 +3879,9 @@ function registerLayerGroups(
  *
  * The catalog is document-wide, so all pages contribute their groups: a
  * multi-page export lists every layer of every page in one Layers panel.
+ *
+ * The layers of an imported PDF are already in the catalog, so the layers of
+ * the export join them instead of replacing them.
  */
 function registerOptionalContent(
   pdf: PDFDocument,
@@ -3889,15 +3889,63 @@ function registerOptionalContent(
 ): void {
   if (!groups.length) return
   const refs = groups.map(group => group.ref)
-  pdf.catalog.set(PDFName.of('OCProperties'), pdf.context.obj({
-    OCGs: refs,
-    D: pdf.context.obj({
-      // The Layers panel is conventionally topmost-first; content order is
-      // bottom-to-top, so reverse only the panel order.
-      Order: [...refs].reverse(),
-      ON: refs,
-    }),
-  }))
+  const existing = optionalContentProperties(pdf)
+  if (!existing) {
+    pdf.catalog.set(PDFName.of('OCProperties'), pdf.context.obj({
+      OCGs: refs,
+      D: pdf.context.obj({
+        // The Layers panel is conventionally topmost-first; content order is
+        // bottom-to-top, so reverse only the panel order.
+        Order: [...refs].reverse(),
+        ON: refs,
+      }),
+    }))
+    return
+  }
+  const list = optionalContentArray(existing, 'OCGs') ?? pdf.context.obj([])
+  for (const ref of refs) list.push(ref)
+  existing.set(PDFName.of('OCGs'), list)
+  const config = optionalContentDict(existing, 'D') ?? pdf.context.obj({})
+  const order = optionalContentArray(config, 'Order')
+  if (order) {
+    for (const ref of refs) order.push(ref)
+  } else {
+    config.set(PDFName.of('Order'), pdf.context.obj([...refs].reverse()))
+  }
+  const on = optionalContentArray(config, 'ON')
+  if (on) {
+    for (const ref of refs) on.push(ref)
+  } else {
+    config.set(PDFName.of('ON'), pdf.context.obj(refs))
+  }
+  existing.set(PDFName.of('D'), config)
+}
+
+/** The optional-content properties of the catalog, when it has them. */
+function optionalContentProperties(pdf: PDFDocument): PDFDict | null {
+  try {
+    return pdf.catalog.lookupMaybe(PDFName.of('OCProperties'), PDFDict) ?? null
+  } catch {
+    return null
+  }
+}
+
+/** An entry of the optional-content properties, when it has that type. */
+function optionalContentArray(dict: PDFDict, key: string): PDFArray | null {
+  try {
+    return dict.lookupMaybe(PDFName.of(key), PDFArray) ?? null
+  } catch {
+    return null
+  }
+}
+
+/** An entry of the optional-content properties, when it has that type. */
+function optionalContentDict(dict: PDFDict, key: string): PDFDict | null {
+  try {
+    return dict.lookupMaybe(PDFName.of(key), PDFDict) ?? null
+  } catch {
+    return null
+  }
 }
 
 function surfaceFor(
@@ -4917,6 +4965,10 @@ export async function documentToVectorPdf(
   // The embedded files of an imported PDF are copied into the export, so the
   // attachments of the document survive.
   const attachmentCount = sourceAnnotations?.embeddedFiles(pdf) ?? 0
+  // The layers of an imported PDF keep their visibility: the groups of the
+  // source and the state that says which of them are shown are copied, so a
+  // page that is written from the original content shows the same layers.
+  if (sourcePages) sourceAnnotations?.optionalContent(pdf)
   // The viewer settings of the source document are copied as well, so the
   // exported document is read the same way.
   sourceAnnotations?.viewerSettings(
