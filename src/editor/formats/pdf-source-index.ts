@@ -35,7 +35,9 @@ import {
   type PDFObject,
   type PDFPage,
 } from 'pdf-lib'
-import { keywordsOf, loadPdfDocument, type PdfMetadata } from './pdf-pages'
+import {
+  keywordsOf, loadPdfDocument, mergePdfFormResources, type PdfMetadata,
+} from './pdf-pages'
 import { copyPdfStructureTree, writePdfStructureTree } from './pdf-structure'
 
 /** Normalize a rectangle so the same annotation is found again. */
@@ -89,11 +91,6 @@ function safeDictArray(dict: PDFDict, key: string): PDFArray | undefined {
     return undefined
   }
 }
-
-/** The resource categories of the default resources of a form. */
-const PDF_FORM_RESOURCE_CATEGORIES = [
-  'Font', 'XObject', 'ExtGState', 'ColorSpace', 'Pattern', 'Shading', 'Properties',
-] as const
 
 /** True when a matrix leaves everything where it is. */
 function isIdentityMatrix(matrix: PDFArray): boolean {
@@ -389,24 +386,7 @@ export class PdfSourceIndex {
     target: PDFDict,
     source: PDFDict | null,
   ): number {
-    if (!source) return 0
-    const copier = this.copier(pdf)
-    let copied = 0
-    for (const category of PDF_FORM_RESOURCE_CATEGORIES) {
-      const entries = safeDictDict(source, category)
-      if (!entries) continue
-      let targetEntries = safeDictDict(target, category)
-      if (!targetEntries) {
-        targetEntries = pdf.context.obj({})
-        target.set(PDFName.of(category), targetEntries)
-      }
-      for (const [key, value] of entries.entries()) {
-        if (targetEntries.has(key)) continue
-        targetEntries.set(key, copier.copy(value))
-        copied++
-      }
-    }
-    return copied
+    return mergePdfFormResources(pdf.context, target, source, this.copier(pdf))
   }
 
   /**

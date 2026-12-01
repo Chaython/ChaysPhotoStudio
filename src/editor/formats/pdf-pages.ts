@@ -12,6 +12,7 @@ import {
   degrees,
   PDFArray,
   PDFBool,
+  PDFContext,
   PDFDict,
   PDFDocument,
   PDFHexString,
@@ -20,6 +21,7 @@ import {
   PDFObjectCopier,
   PDFPage,
   PDFRef,
+  PDFStream,
   PDFString,
 } from 'pdf-lib'
 import type { PDFObject } from 'pdf-lib'
@@ -32,6 +34,54 @@ import {
 
 export const MAX_PDF_OPERATION_PAGES = 512
 export const MAX_PDF_PAGE_POINTS = 14_400
+
+/** The resource categories of the default resources of a form. */
+export const PDF_FORM_RESOURCE_CATEGORIES = [
+  'Font', 'XObject', 'ExtGState', 'ColorSpace', 'Pattern', 'Shading', 'Properties',
+] as const
+
+/** Read a dictionary of an untrusted document without failing on a wrong type. */
+function safePdfDict(dict: PDFDict, key: string): PDFDict | null {
+  try {
+    return dict.lookupMaybe(PDFName.of(key), PDFDict) ?? null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Add the resources of a form that the target does not have.
+ *
+ * The resources of a form are looked up by name, so two merged documents can
+ * use the same name for different faces. The entries of the target win, because
+ * they belong to the document that is written, and the missing names are added
+ * one by one, so a face of a second document does not disappear behind the
+ * whole category of the first one.
+ */
+export function mergePdfFormResources(
+  context: PDFContext,
+  target: PDFDict,
+  source: PDFDict | null,
+  copier: PDFObjectCopier,
+): number {
+  if (!source) return 0
+  let copied = 0
+  for (const category of PDF_FORM_RESOURCE_CATEGORIES) {
+    const entries = safePdfDict(source, category)
+    if (!entries) continue
+    let targetEntries = safePdfDict(target, category)
+    if (!targetEntries) {
+      targetEntries = context.obj({})
+      target.set(PDFName.of(category), targetEntries)
+    }
+    for (const [key, value] of entries.entries()) {
+      if (targetEntries.has(key)) continue
+      targetEntries.set(key, copier.copy(value))
+      copied++
+    }
+  }
+  return copied
+}
 
 export interface PdfMetadata {
   title?: string
@@ -1095,6 +1145,66 @@ function copyPdfDocumentStructures(
 }
 
 /**
+ * Give a copied widget appearance the resources of its own document.
+ *
+ * Many writers leave the resources of a widget appearance out and let the
+ * viewer find the face in the default resources of the form. Merged documents
+ * use the same names for different faces, so the appearance of every widget
+ * receives the resources of the page it sits on and the default resources of
+ * the form it came from. An appearance that brings its own resources is used
+ * as it is.
+ */
+function attachWidgetAppearanceResources(
+  out: PDFDocument,
+  widget: PDFDict,
+  page: PDFPage,
+  source: PDFDocument | null,
+): void {
+  const appearance = safePdfDict(widget, 'AP')
+  const normal = appearance?.lookupMaybe(PDFName.of('N'), PDFStream)
+  if (!normal) return
+  if (normal.dict.get(PDFName.of('Resources'))) return
+  let pageResources: PDFDict | null = null
+  try {
+    pageResources = page.node.Resources() ?? null
+  } catch {
+    // A page without usable resources simply leaves the appearance as it is.
+  }
+  const sourceAcroForm = source ? safePdfDict(source.catalog, 'AcroForm') : null
+  const formResources = sourceAcroForm ? safePdfDict(sourceAcroForm, 'DR') : null
+  const copier = source ? PDFObjectCopier.for(source.context, out.context) : null
+  const merged = out.context.obj({})
+  let added = false
+  for (const category of PDF_FORM_RESOURCE_CATEGORIES) {
+    const entries = out.context.obj({})
+    let count = 0
+    // The resources of the page come first: they belong to the document the
+    // widget came from.
+    const pageEntries = pageResources ? safePdfDict(pageResources, category) : null
+    if (pageEntries) {
+      for (const [key, value] of pageEntries.entries()) {
+        entries.set(key, value)
+        count++
+      }
+    }
+    // The default resources of the form fill the gaps.
+    const formEntries = formResources ? safePdfDict(formResources, category) : null
+    if (formEntries && copier) {
+      for (const [key, value] of formEntries.entries()) {
+        if (entries.has(key)) continue
+        entries.set(key, copier.copy(value))
+        count++
+      }
+    }
+    if (!count) continue
+    merged.set(PDFName.of(category), entries)
+    added = true
+  }
+  if (!added) return
+  normal.dict.set(PDFName.of('Resources'), merged)
+}
+
+/**
  * Re-register copied widget annotations in a new AcroForm. `copyPages` carries
  * the widget and parent field dictionaries (including values, flags and
  * appearance streams), but not the source catalog's AcroForm entry. This also
@@ -1132,6 +1242,12 @@ function restoreCopiedAcroForm(
       if (!annot || annot.get(PDFName.of('Subtype'))?.toString() !== '/Widget') continue
       presentWidgets.add(annotRef.toString())
       annot.set(PDFName.of('P'), page.ref)
+      // A widget appearance often has no resources of its own and uses the
+      // default resources of the form instead. Merged documents share the names
+      // of those resources, so every appearance gets the resources of the
+      // document it came from.
+      attachWidgetAppearanceResources(
+        out, annot, page, pageSource === undefined ? null : sources[pageSource])
 
       // A widget can be a merged field/widget (FT on the widget) or a kid of a
       // terminal field. Walk up until the dictionary that owns FT.
@@ -1225,16 +1341,23 @@ function restoreCopiedAcroForm(
       needAppearances = true
     }
 
-    const resources = sourceAcroForm.lookupMaybe(PDFName.of('DR'), PDFDict)
+    const resources = safePdfDict(sourceAcroForm, 'DR')
     if (resources) {
-      let target = acroForm.dict.lookupMaybe(PDFName.of('DR'), PDFDict)
+      let target = safePdfDict(acroForm.dict, 'DR')
       if (!target) {
         target = out.context.obj({})
         acroForm.dict.set(PDFName.of('DR'), target)
       }
       const copier = PDFObjectCopier.for(source.context, out.context)
+      // The resources of a form are looked up by name, so two merged documents
+      // can use the same name for different faces. The names that are already
+      // there win and the missing ones are added one by one, so a face of the
+      // second document does not disappear behind the category of the first.
+      mergePdfFormResources(out.context, target, resources, copier)
+      // A category the code does not know is copied as a whole.
       for (const [key, value] of resources.entries()) {
-        if (!target.get(key)) target.set(key, copier.copy(value))
+        if (target.get(key)) continue
+        target.set(key, copier.copy(value))
       }
     }
 

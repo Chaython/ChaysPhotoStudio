@@ -1,7 +1,7 @@
 import { strict as assert } from 'node:assert'
 import {
   PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFNumber, PDFRawStream,
-  PDFSignature, PDFString, PDFTextField, StandardFonts,
+  PDFSignature, PDFStream, PDFString, PDFTextField, StandardFonts,
 } from 'pdf-lib'
 import type { PDFObject, PDFRef } from 'pdf-lib'
 import {
@@ -55,6 +55,51 @@ async function makeNamedFontFormPdf(
   acroForm.set(PDFName.of('DA'), PDFString.of('/Helv 0 Tf 0 g'))
   field.acroField.dict.set(PDFName.of('DA'), PDFString.of('/Helv 0 Tf 0 g'))
   return doc.save()
+}
+
+/**
+ * A form whose widget appearance brings no resources of its own.
+ *
+ * Many writers write the face of a widget into the default resources of the
+ * form and let the viewer find it there, so the appearance of the widget is
+ * written by hand here.
+ */
+async function makeBareAppearanceFormPdf(
+  name: string,
+  value: string,
+  standardFont: StandardFonts,
+  resourceName = 'Helv',
+): Promise<Uint8Array> {
+  const doc = await PDFDocument.create()
+  const page = doc.addPage([200, 200])
+  const font = await doc.embedFont(standardFont)
+  const field = doc.getForm().createTextField(name)
+  field.setText(value)
+  field.addToPage(page, { x: 20, y: 20, width: 120, height: 24 })
+  const acroForm = doc.getForm().acroForm.dict
+  let resources = acroForm.lookupMaybe(PDFName.of('DR'), PDFDict)
+  if (!resources) {
+    resources = doc.context.obj({})
+    acroForm.set(PDFName.of('DR'), resources)
+  }
+  let fonts = resources.lookupMaybe(PDFName.of('Font'), PDFDict)
+  if (!fonts) {
+    fonts = doc.context.obj({})
+    resources.set(PDFName.of('Font'), fonts)
+  }
+  fonts.set(PDFName.of(resourceName), font.ref)
+  const appearance = PDFString.of(`/${resourceName} 0 Tf 0 g`)
+  acroForm.set(PDFName.of('DA'), appearance)
+  field.acroField.dict.set(PDFName.of('DA'), appearance)
+  const stream = doc.context.stream(
+    `BT /${resourceName} 12 Tf 2 6 Td (${value}) Tj ET`,
+    { Type: 'XObject', Subtype: 'Form', FormType: 1, BBox: [0, 0, 120, 24] },
+  )
+  field.acroField.getWidgets()[0].dict.set(PDFName.of('AP'), doc.context.obj({
+    N: doc.context.register(stream),
+  }))
+  // The appearance is written by hand, so pdf-lib must not replace it.
+  return doc.save({ updateFieldAppearances: false })
 }
 
 async function makeMultiWidgetFormPdf(): Promise<Uint8Array> {  const doc = await PDFDocument.create()
@@ -488,6 +533,38 @@ const secondFont = mergedFonts.getForm().getField('Second').acroField.dict
 assert.equal(firstFont, '/Helvetica', 'the first field keeps its own default font')
 assert.equal(secondFont, '/Times-Roman',
   'the second field keeps its own default font instead of the first document\'s')
+
+// ---------- Merged forms keep the resources of their own document ----------
+// Two documents that name their default face differently keep both names in the
+// merged form, and every widget appearance finds the face of the document it
+// came from.
+const mergedResources = await loadPdfDocument(await mergePdfDocuments([
+  await makeBareAppearanceFormPdf('First', 'Alice', StandardFonts.Helvetica, 'Helv'),
+  await makeBareAppearanceFormPdf('Second', 'Bob', StandardFonts.TimesRoman, 'Zeus'),
+]))
+const mergedDefaults = mergedResources.catalog.lookupMaybe(PDFName.of('AcroForm'), PDFDict)
+  ?.lookupMaybe(PDFName.of('DR'), PDFDict)
+  ?.lookupMaybe(PDFName.of('Font'), PDFDict)
+assert.ok(mergedDefaults, 'the merged form keeps its default resources')
+assert.equal(mergedDefaults?.lookupMaybe(PDFName.of('Helv'), PDFDict)
+  ?.lookup(PDFName.of('BaseFont'))?.toString(), '/Helvetica',
+  'the default resources of the first document survive')
+assert.equal(mergedDefaults?.lookupMaybe(PDFName.of('Zeus'), PDFDict)
+  ?.lookup(PDFName.of('BaseFont'))?.toString(), '/Times-Roman',
+  'the default resources of the second document are added name by name')
+const appearanceFont = (name: string, resourceName: string): string | undefined => {
+  const widget = mergedResources.getForm().getField(name).acroField.getWidgets()[0]
+  const fonts = widget.dict.lookupMaybe(PDFName.of('AP'), PDFDict)
+    ?.lookupMaybe(PDFName.of('N'), PDFStream)
+    ?.dict.lookupMaybe(PDFName.of('Resources'), PDFDict)
+    ?.lookupMaybe(PDFName.of('Font'), PDFDict)
+  return fonts?.lookupMaybe(PDFName.of(resourceName), PDFDict)
+    ?.lookup(PDFName.of('BaseFont'))?.toString()
+}
+assert.equal(appearanceFont('First', 'Helv'), '/Helvetica',
+  'the appearance of the first widget finds the face of its own document')
+assert.equal(appearanceFont('Second', 'Zeus'), '/Times-Roman',
+  'the appearance of the second widget finds the face of its own document')
 
 // A field whose widgets span pages stays one field when pages are reordered or
 // when an inserted page splits the document.
