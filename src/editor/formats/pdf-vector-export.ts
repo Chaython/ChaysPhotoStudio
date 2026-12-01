@@ -105,7 +105,11 @@ import {
 import { safePdfLinkUrl, pdfStandardStampName } from './pdf-native'
 import { pdfSourceFieldInfo, type PdfSourceFieldInfo } from './pdf-form-source'
 import { pdfXmpPacket } from './pdf-metadata'
-import { PdfSourceIndex } from './pdf-source-index'
+import {
+  PdfSourceIndex,
+  type RecoveredPdfAnnotation,
+  type StaticPdfAppearance,
+} from './pdf-source-index'
 import { canvasPageSourcesToPdf, defaultPdfMetadata, type PdfPageSource } from './pdf-multipage-export'
 import {
   PdfFontProvider,
@@ -570,25 +574,49 @@ function isRecoveredPdfForm(layer: Layer): boolean {
 }
 
 /**
+ * The annotations of the source document that the import recovered.
+ *
+ * The subtype and the rectangle of the source document are kept in the layer
+ * metadata, so every recovered layer can be matched with the annotation of
+ * the retained bytes that it stands for.
+ */
+function recoveredSourceAnnotations(group: PdfPageGroup): RecoveredPdfAnnotation[] {
+  const recovered: RecoveredPdfAnnotation[] = []
+  for (const layer of group.layers) {
+    const info = layer.pdfSource
+    if (!info || info.sourceFormat !== 'pdf') continue
+    const form = isRecoveredPdfForm(layer)
+    if (!form && !isRecoveredPdfAnnotation(layer)) continue
+    const rect = info.sourcePdfRect
+    if (!Array.isArray(rect) || rect.length !== 4 ||
+        !rect.every(value => typeof value === 'number' && Number.isFinite(value))) continue
+    const subtype = typeof info.sourceAnnotationSubtype === 'string'
+      ? info.sourceAnnotationSubtype
+      : form ? 'Widget' : ''
+    recovered.push({ subtype, rect: (rect as number[]).slice() })
+  }
+  return recovered
+}
+
+/**
  * True when the page may be written from the original content of the source.
  *
  * The original content is only used when the import left the page alone: the
  * page image is visible and unchanged, every recovered layer is still hidden
- * by the import, and every annotation of the page was recovered. Otherwise
- * the page image stays the page, because it is the only complete picture of
- * the source.
+ * by the import, and every annotation of the page was recovered or can keep
+ * its look through its own appearance. Otherwise the page image stays the
+ * page, because it is the only complete picture of the source.
  */
 function canWriteSourcePage(
   group: PdfPageGroup,
   source: PdfSourceIndex | null,
+  recovered: readonly RecoveredPdfAnnotation[],
 ): boolean {
   if (!source || group.pageNumber < 1) return false
   // A document with optional content draws its layers into the pages, so its
   // pages keep their images.
   if (source.hasOptionalContent()) return false
   let image: Layer | null = null
-  let recovered = 0
-  let controls = 0
   for (const layer of group.layers) {
     const info = layer.pdfSource
     if (!info || info.sourceFormat !== 'pdf') continue
@@ -597,7 +625,6 @@ function canWriteSourcePage(
       continue
     }
     if (isRecoveredPdfAnnotation(layer)) {
-      recovered++
       // A link is a transparent overlay, so it never changes the picture of
       // the page. The other annotations are hidden behind the page image.
       if (info.editableObject !== 'link' &&
@@ -605,8 +632,6 @@ function canWriteSourcePage(
       continue
     }
     if (isRecoveredPdfForm(layer)) {
-      recovered++
-      controls++
       if (layer.visible || info.defaultHidden !== true) return false
       continue
     }
@@ -625,10 +650,11 @@ function canWriteSourcePage(
   // The appearance of a form field lives in its widget annotation, so every
   // widget of the page needs a recovered control: a widget without one would
   // lose its appearance with the page image.
-  const widgets = source.widgetsOf(group.pageNumber).length
-  if (controls < widgets) return false
-  // An annotation that was not recovered would be lost with the page image.
-  return recovered === source.visibleAnnotationsOf(group.pageNumber).length
+  if (!source.coveredWidgets(group.pageNumber, recovered)) return false
+  // An annotation that the import did not recover would be lost with the page
+  // image. Its own appearance is drawn on the page instead, but only when that
+  // appearance can be copied.
+  return source.canPlaceAnnotations(group.pageNumber, recovered)
 }
 
 /**
@@ -4129,6 +4155,32 @@ function drawSourceWidgetAppearance(
   return true
 }
 
+/**
+ * Draw the appearances of the annotations that the import did not recover.
+ *
+ * The content of a page does not hold its annotations, so an annotation that
+ * the editor cannot write back would vanish from a page that is written from
+ * the original content. The appearance of the source annotation is drawn
+ * instead, so the mark stays where the source showed it. The annotation
+ * itself is not written back, so the mark is a picture and not a comment.
+ */
+function drawSourceAnnotationAppearances(
+  page: PDFPage,
+  appearances: readonly StaticPdfAppearance[],
+): void {
+  appearances.forEach((entry, index) => {
+    const key = page.node.newXObject(`SourceAnnotation${index}`, entry.appearance)
+    page.pushOperators(
+      pushGraphicsState(),
+      concatTransformationMatrix(
+        entry.matrix[0], entry.matrix[1], entry.matrix[2],
+        entry.matrix[3], entry.matrix[4], entry.matrix[5]),
+      drawObject(key),
+      popGraphicsState(),
+    )
+  })
+}
+
 /** One flattened PDF page: the layers it renders and its size in document pixels. */interface FlattenedPage {
   layers: Layer[]
   /** Page width in document pixels. */
@@ -4376,6 +4428,7 @@ async function writeStructuredPage(
   targetPages: ReadonlySet<number>,
   sourceAnnotations: PdfSourceIndex | null,
   sourceContent: PDFRef | null = null,
+  staticAppearances: readonly StaticPdfAppearance[] = [],
 ): Promise<{ page: PDFPage; groups: PdfLayerGroup[]; failed: boolean }> {
   const page = pdf.addPage([pageWidth, height])
   // Closed shapes are stroked with round joins in the canvas renderer.
@@ -4387,6 +4440,9 @@ async function writeStructuredPage(
     // PDF objects.
     const key = page.node.newXObject('SourcePage', sourceContent)
     page.pushOperators(pushGraphicsState(), drawObject(key), popGraphicsState())
+    // An annotation that the import did not recover keeps its look through
+    // its own appearance, which is drawn on the page.
+    drawSourceAnnotationAppearances(page, staticAppearances)
   }
   const buttonPlans = options.textFields ? planButtonFields(pageLayers) : null
   const layerGroups: PdfLayerGroup[] = []
@@ -4731,10 +4787,12 @@ export async function documentToVectorPdf(
     (isVectorShapeLayer(layer) || isStructuredTextLayer(layer) || !!pdfLinkSource(layer) ||
       !!pdfStampSource(layer) || !!pdfNoteSource(layer) || !!pdfMarkupSource(layer) ||
       !!pdfFreeTextSource(layer) || !!pdfDrawingSource(layer)))
+  // The annotations of every source page that the import recovered.
+  const recoveredByPage = pages.map(page => recoveredSourceAnnotations(page.group))
   // An untouched imported page is written from the original content of the
   // source, so its text, vectors and images stay real PDF objects.
-  const sourceContentPages = pages.map(page => !options.preferPdfStructure &&
-    canWriteSourcePage(page.group, sourceAnnotations))
+  const sourceContentPages = pages.map((page, index) => !options.preferPdfStructure &&
+    canWriteSourcePage(page.group, sourceAnnotations, recoveredByPage[index]))
   // A multi-page import writes every page as its own PDF page. Its page images
   // are embedded as images, so the pages are kept even when no page has
   // native vector or text geometry to write.
@@ -4773,10 +4831,17 @@ export async function documentToVectorPdf(
       ? sourceAnnotations?.pageContent(pdf, page.group.pageNumber, pageWidth, pageHeight) ?? null
       : null
     if (sourceContent) sourcePages++
+    // An annotation that the import did not recover keeps its look through
+    // its own appearance, which is copied from the source and drawn on the
+    // page that is written from the original content.
+    const staticAppearances = sourceContent
+      ? sourceAnnotations?.staticAppearances(pdf, page.group.pageNumber,
+          recoveredByPage[pageIndex], pageWidth, pageHeight) ?? []
+      : []
     const written = await writeStructuredPage(
       pdf, page.layers, pageWidth, pageHeight, page.group.pointsPerPixel,
       page.group.unitFactor, fonts, formFieldRegistry, markupComments, counters, options,
-      pendingLinks, targetPages, sourceAnnotations, sourceContent)
+      pendingLinks, targetPages, sourceAnnotations, sourceContent, staticAppearances)
     if (written.failed) {
       return flattenedPdf(doc, referenceLayers,
         `the "${page.group.pageNumber}" page could not be written as PDF`,

@@ -1226,6 +1226,12 @@ export function pdfEditableLinkAnnotations(
         sourceObjectKey: `pdf:p${pageNumber}:link:${index}`,
         sourceWidgetIndex: index, sourceWidgetId: annotation.id ?? '',
         sourceWidgetRect: [rect.x, rect.y, rect.w, rect.h],
+        // The rectangle in the points of the source document finds the
+        // annotation in the retained bytes.
+        sourcePdfRect: pdfAnnotationPdfRect(annotation),
+        // The subtype of the source annotation tells the export which
+        // annotation of the retained bytes the layer stands for.
+        sourceAnnotationSubtype: annotation.subtype ?? 'Link',
         ...(url ? { sourceUrl: url } : {
           sourceDest: {
             type: dest!.type, args: dest!.args, targetPage: dest!.targetPage,

@@ -55,11 +55,39 @@ function annotationKey(pageNumber: number, subtype: string, rect: readonly numbe
   return `${pageNumber}|${subtype}|${rectKey}`
 }
 
-/** One annotation of the source document and the resources of its page. */
-interface SourceAnnotation {
-  annotation: PDFDict
-  /** Resources of the page, used when the appearance has none of its own. */
-  pageResources: PDFDict | null
+/** The annotations of the source document, found by page, subtype and rectangle. */
+/**
+ * An annotation of the source document that the import recovered.
+ *
+ * The subtype and the rectangle are the ones of the source document, so the
+ * annotation can be found again in the retained bytes.
+ */
+export interface RecoveredPdfAnnotation {
+  /** The subtype of the annotation, for example `Link` or `Text`. */
+  subtype: string
+  /** The rectangle of the annotation in the points of the source document. */
+  rect: readonly number[]
+}
+
+/** True when a matrix leaves everything where it is. */
+function isIdentityMatrix(matrix: PDFArray): boolean {
+  const values = [0, 1, 2, 3, 4, 5].map(index =>
+    matrix.lookupMaybe(index, PDFNumber)?.asNumber())
+  return values[0] === 1 && values[1] === 0 && values[2] === 0 &&
+    values[3] === 1 && values[4] === 0 && values[5] === 0
+}
+
+/**
+ * The appearance of an annotation that is painted on the page.
+ *
+ * The appearance stream is copied from the source document, and the matrix
+ * puts its box onto the place of the annotation.
+ */
+export interface StaticPdfAppearance {
+  /** The copied appearance stream of the source annotation. */
+  appearance: PDFRef
+  /** The matrix that puts the box of the appearance onto the page. */
+  matrix: number[]
 }
 
 /** The area a source page shows, in the points of the source document. */
@@ -114,22 +142,50 @@ function pageContentMatrix(
 }
 
 /**
+ * The rectangle of a source page in the points of the exported page.
+ *
+ * The four corners of the rectangle are mapped with the matrix of the page,
+ * so a rotated page keeps the place of its annotations.
+ */
+function mappedRect(matrix: readonly number[], rect: readonly number[]): number[] | null {
+  if (rect.length < 4 || matrix.length < 6) return null
+  const [a, b, c, d, e, f] = matrix
+  const xs: number[] = []
+  const ys: number[] = []
+  for (const [x, y] of [
+    [rect[0], rect[1]], [rect[2], rect[1]], [rect[0], rect[3]], [rect[2], rect[3]],
+  ] as Array<[number, number]>) {
+    xs.push(a * x + c * y + e)
+    ys.push(b * x + d * y + f)
+  }
+  if (xs.some(value => !Number.isFinite(value)) || ys.some(value => !Number.isFinite(value))) {
+    return null
+  }
+  return [
+    Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys),
+  ]
+}
+
+/**
  * The content, the annotations and the embedded files of an imported PDF.
  */
 export class PdfSourceIndex {
   private readonly copiers = new WeakMap<PDFDocument, PDFObjectCopier>()
   private readonly source: PDFDocument
-  private readonly annotations: Map<string, SourceAnnotation>
+  private readonly annotations: Map<string, PDFDict>
   private readonly annotationsByPage: Map<number, PDFDict[]>
+  private readonly pageResources: Map<number, PDFDict | null>
 
   private constructor(
     source: PDFDocument,
-    annotations: Map<string, SourceAnnotation>,
+    annotations: Map<string, PDFDict>,
     annotationsByPage: Map<number, PDFDict[]>,
+    pageResources: Map<number, PDFDict | null>,
   ) {
     this.source = source
     this.annotations = annotations
     this.annotationsByPage = annotationsByPage
+    this.pageResources = pageResources
   }
 
   /** Read the annotations of the retained source bytes. */
@@ -142,12 +198,15 @@ export class PdfSourceIndex {
       // A damaged or encrypted source simply has no original appearances.
       return null
     }
-    const annotations = new Map<string, SourceAnnotation>()
+    const annotations = new Map<string, PDFDict>()
     const annotationsByPage = new Map<number, PDFDict[]>()
+    const pageResources = new Map<number, PDFDict | null>()
     try {
       const pages = source.getPages()
       for (const [index, page] of pages.entries()) {
-        const pageResources = page.node.normalizedEntries().Resources ?? null
+        // The resources of the page may be inherited from its parent, so the
+        // inheritable entry is read instead of the one of the page itself.
+        const resources = page.node.Resources() ?? null
         const annots = page.node.Annots()
         const list: PDFDict[] = []
         if (annots) {
@@ -163,15 +222,16 @@ export class PdfSourceIndex {
             if (values.length !== 4) continue
             const key = annotationKey(index + 1, subtype.decodeText(), values)
             if (!key || annotations.has(key)) continue
-            annotations.set(key, { annotation: dict, pageResources })
+            annotations.set(key, dict)
           }
         }
         annotationsByPage.set(index + 1, list)
+        pageResources.set(index + 1, resources)
       }
     } catch {
       // A malformed annotation list must not break the export.
     }
-    return new PdfSourceIndex(source, annotations, annotationsByPage)
+    return new PdfSourceIndex(source, annotations, annotationsByPage, pageResources)
   }
 
   private copier(pdf: PDFDocument): PDFObjectCopier {
@@ -197,9 +257,23 @@ export class PdfSourceIndex {
     rect: readonly number[] | null,
   ): PDFRef | null {
     if (!rect || !Number.isFinite(pageNumber) || pageNumber < 1) return null
-    const entry = this.annotations.get(annotationKey(pageNumber, subtype, rect))
-    if (!entry) return null
-    const appearance = entry.annotation.lookupMaybe(PDFName.of('AP'), PDFDict)
+    const annotation = this.annotations.get(annotationKey(pageNumber, subtype, rect))
+    if (!annotation) return null
+    return this.copyAppearance(pdf, annotation, pageNumber)
+  }
+
+  /**
+   * Copy the normal appearance of an annotation into the exported document.
+   *
+   * The appearance keeps its own resources, so a custom stamp, note icon or
+   * markup survives the export.
+   */
+  private copyAppearance(
+    pdf: PDFDocument,
+    annotation: PDFDict,
+    pageNumber: number,
+  ): PDFRef | null {
+    const appearance = annotation.lookupMaybe(PDFName.of('AP'), PDFDict)
     const normal = appearance?.lookup(PDFName.of('N'))
     if (!normal) return null
     const copier = this.copier(pdf)
@@ -213,8 +287,8 @@ export class PdfSourceIndex {
     const copiedStream = pdf.context.lookup(ref)
     if (copiedStream instanceof PDFStream &&
         !copiedStream.dict.get(PDFName.of('Resources'))) {
-      const resources = entry.annotation.lookup(PDFName.of('Resources')) ??
-        entry.pageResources
+      const resources = annotation.lookup(PDFName.of('Resources')) ??
+        this.pageResources.get(pageNumber) ?? null
       if (resources) {
         copiedStream.dict.set(PDFName.of('Resources'), copier.copy(resources))
       }
@@ -236,9 +310,9 @@ export class PdfSourceIndex {
     rect: readonly number[] | null,
   ): PDFRef | null {
     if (!rect || !Number.isFinite(pageNumber) || pageNumber < 1) return null
-    const entry = this.annotations.get(annotationKey(pageNumber, subtype, rect))
-    if (!entry) return null
-    const spec = entry.annotation.get(PDFName.of('FS'))
+    const annotation = this.annotations.get(annotationKey(pageNumber, subtype, rect))
+    if (!annotation) return null
+    const spec = annotation.get(PDFName.of('FS'))
     if (!spec) return null
     const copied = this.copier(pdf).copy(spec)
     if (copied instanceof PDFRef) return copied
@@ -301,6 +375,125 @@ export class PdfSourceIndex {
   widgetsOf(pageNumber: number): readonly PDFDict[] {
     return this.visibleAnnotationsOf(pageNumber).filter(annotation =>
       annotation.lookupMaybe(PDFName.of('Subtype'), PDFName)?.decodeText() === 'Widget')
+  }
+
+  /**
+   * The annotations of a page that the import did not recover.
+   *
+   * The content of a page does not hold its annotations, so an annotation that
+   * the editor cannot write back would vanish from a page that is written from
+   * the original content. The list tells the export which annotations have to
+   * keep their appearance on the page.
+   *
+   * The recovered annotations are recognized by their subtype and by their
+   * rectangle in the points of the source document, which the import keeps in
+   * the layer metadata. Every recovered annotation covers one source
+   * annotation, so two annotations that share a rectangle do not hide each
+   * other.
+   */
+  unplacedAnnotations(
+    pageNumber: number,
+    recovered: readonly RecoveredPdfAnnotation[],
+  ): readonly PDFDict[] {
+    const pool = recovered
+      .filter(entry => entry.subtype !== 'Widget')
+      .map(entry => ({ subtype: entry.subtype, rect: annotationRectKey(entry.rect) }))
+    const unplaced: PDFDict[] = []
+    for (const annotation of this.visibleAnnotationsOf(pageNumber)) {
+      // A widget is a form control; the export writes it as a field.
+      const subtype = annotation.lookupMaybe(PDFName.of('Subtype'), PDFName)?.decodeText()
+      if (subtype === 'Widget') continue
+      const rect = pdfRectNumbers(annotation.lookupMaybe(PDFName.of('Rect'), PDFArray))
+      // An annotation without a rectangle cannot be placed on the page.
+      if (!rect) {
+        unplaced.push(annotation)
+        continue
+      }
+      const key = annotationRectKey(rect)
+      // The subtype of the source annotation is the exact mark of a recovered
+      // layer. A layer without a subtype only matches by its rectangle.
+      let index = pool.findIndex(entry => entry.subtype === subtype && entry.rect === key)
+      if (index < 0) {
+        index = pool.findIndex(entry => !entry.subtype && entry.rect === key)
+      }
+      if (index < 0) {
+        unplaced.push(annotation)
+        continue
+      }
+      pool.splice(index, 1)
+    }
+    return unplaced
+  }
+
+  /**
+   * True when every visible widget of the page has a recovered control.
+   *
+   * The appearance of a form control lives in its widget annotation, so a
+   * widget without a recovered control would lose its look with the page
+   * image.
+   */
+  coveredWidgets(
+    pageNumber: number,
+    recovered: readonly RecoveredPdfAnnotation[],
+  ): boolean {
+    const pool = recovered
+      .filter(entry => entry.subtype === 'Widget')
+      .map(entry => annotationRectKey(entry.rect))
+    for (const widget of this.widgetsOf(pageNumber)) {
+      const rect = pdfRectNumbers(widget.lookupMaybe(PDFName.of('Rect'), PDFArray))
+      if (!rect) return false
+      const key = annotationRectKey(rect)
+      const index = pool.indexOf(key)
+      if (index < 0) return false
+      pool.splice(index, 1)
+    }
+    return true
+  }
+
+  /**
+   * True when every annotation that the import did not recover can keep its
+   * look on the page.
+   *
+   * An annotation without an appearance stream has nothing that could be
+   * drawn, so the page has to keep its image.
+   */
+  canPlaceAnnotations(
+    pageNumber: number,
+    recovered: readonly RecoveredPdfAnnotation[],
+  ): boolean {
+    return this.unplacedAnnotations(pageNumber, recovered)
+      .every(annotation => this.appearanceBox(annotation) !== null)
+  }
+
+  /**
+   * The box of the normal appearance of an annotation.
+   *
+   * The box is only returned when the appearance can be drawn at the place of
+   * its annotation: an appearance with a transform of its own is painted in a
+   * space this writer cannot place.
+   */
+  private appearanceBox(annotation: PDFDict): number[] | null {
+    const stream = this.appearanceStream(annotation)
+    if (!stream) return null
+    const matrix = stream.dict.lookupMaybe(PDFName.of('Matrix'), PDFArray)
+    if (matrix && !isIdentityMatrix(matrix)) return null
+    const box = stream.dict.lookupMaybe(PDFName.of('BBox'), PDFArray)
+    if (!box || box.size() < 4) return null
+    const values = [0, 1, 2, 3].map(index => box.lookupMaybe(index, PDFNumber)?.asNumber())
+    if (values.some(value => value === undefined || !Number.isFinite(value))) return null
+    if (values[2] === values[0] || values[3] === values[1]) return null
+    return values as number[]
+  }
+
+  /** The stream of the normal appearance of an annotation. */
+  private appearanceStream(annotation: PDFDict): PDFStream | null {
+    const appearance = annotation.lookupMaybe(PDFName.of('AP'), PDFDict)
+    const normal = appearance?.lookup(PDFName.of('N'))
+    if (normal instanceof PDFStream) return normal
+    if (normal instanceof PDFRef) {
+      return this.source.context.lookupMaybe(normal, PDFStream) ?? null
+    }
+    return null
   }
 
   /** The area a source page shows, in the points of the source document. */
@@ -415,6 +608,70 @@ export class PdfSourceIndex {
       stream.dict.set(PDFName.of('Resources'), this.copier(pdf).copy(resources))
     }
     return pdf.context.register(stream)
+  }
+
+  /**
+   * The appearances of the annotations of a page that the import did not
+   * recover.
+   *
+   * The content of a page does not hold its annotations, so an annotation that
+   * the editor cannot write back would vanish from a page that is written from
+   * the original content. The appearance of every such annotation is copied
+   * instead, and a matrix that puts the box of the appearance onto the place
+   * of the annotation is returned, so the mark stays where the source showed
+   * it.
+   */
+  staticAppearances(
+    pdf: PDFDocument,
+    pageNumber: number,
+    recovered: readonly RecoveredPdfAnnotation[],
+    width: number,
+    height: number,
+  ): StaticPdfAppearance[] {
+    const page = this.source.getPages()[pageNumber - 1]
+    if (!page) return []
+    let box: SourcePageBox | null = null
+    try {
+      box = this.pageBox(page)
+    } catch {
+      return []
+    }
+    if (!box) return []
+    const viewWidth = box.x1 - box.x0
+    const viewHeight = box.y1 - box.y0
+    const rotated = box.rotation === 90 || box.rotation === 270
+    const scaleX = (rotated ? height : width) / viewWidth
+    const scaleY = (rotated ? width : height) / viewHeight
+    if (!Number.isFinite(scaleX) || !Number.isFinite(scaleY) ||
+        scaleX <= 0 || scaleY <= 0) return []
+    const matrix = pageContentMatrix(box, scaleX, scaleY)
+    const result: StaticPdfAppearance[] = []
+    for (const annotation of this.unplacedAnnotations(pageNumber, recovered)) {
+      const rect = pdfRectNumbers(annotation.lookupMaybe(PDFName.of('Rect'), PDFArray))
+      if (!rect) continue
+      const appearanceBox = this.appearanceBox(annotation)
+      if (!appearanceBox) continue
+      const appearance = this.copyAppearance(pdf, annotation, pageNumber)
+      if (!appearance) continue
+      const target = mappedRect(matrix, rect)
+      if (!target) continue
+      const targetWidth = target[2] - target[0]
+      const targetHeight = target[3] - target[1]
+      if (!(targetWidth > 0 && targetHeight > 0)) continue
+      // The box of the appearance is put onto the rectangle of the annotation,
+      // which is how a viewer draws an appearance.
+      const widthScale = targetWidth / (appearanceBox[2] - appearanceBox[0])
+      const heightScale = targetHeight / (appearanceBox[3] - appearanceBox[1])
+      const offsetX = target[0] - appearanceBox[0] * widthScale
+      const offsetY = target[1] - appearanceBox[1] * heightScale
+      if (!Number.isFinite(widthScale) || !Number.isFinite(heightScale) ||
+          !Number.isFinite(offsetX) || !Number.isFinite(offsetY)) continue
+      result.push({
+        appearance,
+        matrix: [widthScale, 0, 0, heightScale, offsetX, offsetY],
+      })
+    }
+    return result
   }
 
   /**

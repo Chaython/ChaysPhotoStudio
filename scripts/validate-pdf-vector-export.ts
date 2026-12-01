@@ -3246,6 +3246,7 @@ const popupResult = await documentToVectorPdf(makeDoc([
     pdfSource: {
       sourceFormat: 'pdf', pageNumber: 1, editableObject: 'annotationNote',
       sourceObjectKey: 'pdf:p1:note:0', sourcePdfRect: [20, 60, 40, 80],
+      sourceAnnotationSubtype: 'Text',
       sourceContents: 'A note on the page', sourceTitle: 'Reviewer',
       defaultHidden: true,
     },
@@ -3262,6 +3263,98 @@ assert.equal(popupResult.sourcePages, 1,
   'a page with a note keeps the original content')
 assert.equal(popupResult.noteAnnotations, 1,
   'the note is written back as a real annotation')
+
+// An annotation that the import did not recover keeps its look through its
+// own appearance, so the page keeps its original content instead of its image.
+const markSource = await PDFDocument.create()
+const markPage = markSource.addPage([200, 100])
+const markFont = await markSource.embedFont(StandardFonts.Helvetica)
+markPage.drawText('Page with a printer mark', { x: 20, y: 85, size: 10, font: markFont })
+const markAppearance = markSource.context.stream(
+  '0 0 1 rg 0 0 60 20 re f',
+  { Type: 'XObject', Subtype: 'Form', BBox: [0, 0, 60, 20], Resources: {} },
+)
+// A printer mark stays in the page image of the import, but it carries an
+// appearance that can be drawn on the exported page.
+markPage.node.addAnnot(markSource.context.register(markSource.context.obj({
+  Type: 'Annot', Subtype: 'PrinterMark', Rect: [20, 40, 80, 60], F: 4,
+  AP: { N: markSource.context.register(markAppearance) },
+})))
+const markBytes = await markSource.save()
+const markResult = await documentToVectorPdf(makeDoc([
+  makeLayer({
+    kind: 'raster',
+    name: 'PDF Page 1 · Visual reference',
+    visible: true,
+    canvas: fakeCanvas(200, 100),
+    pdfSource: {
+      sourceFormat: 'pdf', pageNumber: 1, visualReference: true, rasterScale: 1,
+      sourceUserUnit: 1,
+    },
+  }),
+], {
+  pdfSource: {
+    bytes: new Uint8Array(markBytes),
+    fileName: 'mark.pdf',
+    pageCount: 1,
+    importedPages: [0],
+  },
+}), options())
+assert.equal(markResult.sourcePages, 1,
+  'a page with an unrecovered mark keeps its original content')
+assert.equal(markResult.flattened, false, 'the page with the mark is not flattened')
+const markDoc = await loadPdf(markResult.blob)
+assert.equal(imageXObjectCount(markDoc.getPages()[0]), 0,
+  'the page image is not embedded')
+assert.equal(formXObjects(markDoc.getPages()[0]).length, 2,
+  'the page keeps its content and the appearance of the mark')
+const markContent = contentStream(markDoc.getPages()[0])
+assert.match(markContent, /\/SourceAnnotation[\w-]* Do/,
+  'the page draws the appearance of the unrecovered mark')
+assert.match(markContent, /1 0 0 1 20 40 cm/,
+  'the appearance of the mark is placed on the page')
+assert.match(await extractedText(markResult.blob), /Page with a printer mark/,
+  'the text of the page stays selectable')
+
+// An annotation that the import did not recover and that has no appearance
+// cannot be drawn, so the page keeps its image.
+const caretSource = await PDFDocument.create()
+const caretPage = caretSource.addPage([200, 100])
+const caretFont = await caretSource.embedFont(StandardFonts.Helvetica)
+caretPage.drawText('Page with a caret', { x: 20, y: 85, size: 10, font: caretFont })
+caretPage.node.addAnnot(caretSource.context.register(caretSource.context.obj({
+  Type: 'Annot', Subtype: 'Caret', Rect: [20, 40, 80, 60], F: 4,
+})))
+const caretBytes = await caretSource.save()
+const caretResult = await documentToVectorPdf(makeDoc([
+  makeLayer({
+    kind: 'raster',
+    name: 'PDF Page 1 · Visual reference',
+    visible: true,
+    canvas: fakeCanvas(200, 100),
+    pdfSource: {
+      sourceFormat: 'pdf', pageNumber: 1, visualReference: true, rasterScale: 1,
+      sourceUserUnit: 1,
+    },
+  }),
+  makeLayer({
+    kind: 'shape',
+    name: 'Editor shape',
+    visible: true,
+    shape: makeShape({ shape: 'rect', x: 10, y: 10, w: 20, h: 20 }),
+  }),
+], {
+  pdfSource: {
+    bytes: new Uint8Array(caretBytes),
+    fileName: 'caret.pdf',
+    pageCount: 1,
+    importedPages: [0],
+  },
+}), options())
+assert.equal(caretResult.sourcePages, 0,
+  'a page with an unrecovered mark without an appearance keeps its image')
+assert.equal(caretResult.rasterLayers, 1, 'the page image stays the page')
+assert.equal(caretResult.flattened, false, 'the page with the caret is not flattened')
 
 // A rotated source page is written the way the source showed it.
 const rotatedSource = await PDFDocument.create()
@@ -3339,6 +3432,8 @@ const linkContentResult = await documentToVectorPdf(makeDoc([
       sourceObjectKey: 'pdf:p1:link:0',
       sourceUrl: 'https://example.com/docs',
       sourceWidgetRect: [20, 20, 100, 20],
+      sourcePdfRect: [20, 60, 120, 80],
+      sourceAnnotationSubtype: 'Link',
     },
   }),
 ], {
