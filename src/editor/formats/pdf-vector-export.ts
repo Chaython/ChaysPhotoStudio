@@ -612,10 +612,12 @@ function recoveredSourceAnnotations(group: PdfPageGroup): RecoveredPdfAnnotation
  * True when the page may be written from the original content of the source.
  *
  * The original content is only used when the import left the page alone: the
- * page image is visible and unchanged, every recovered layer is still hidden
- * by the import, and every annotation of the page was recovered or can keep
- * its look through its own appearance. Otherwise the page image stays the
- * page, because it is the only complete picture of the source.
+ * page image is visible and unchanged, every recovered text and vector layer
+ * is still hidden by the import, and every annotation of the page was
+ * recovered or can keep its look through its own appearance. The recovered
+ * annotations and controls are written again as real objects, so they do not
+ * need the page image. Otherwise the page image stays the page, because it is
+ * the only complete picture of the source.
  */
 function canWriteSourcePage(
   group: PdfPageGroup,
@@ -632,14 +634,14 @@ function canWriteSourcePage(
       continue
     }
     if (isRecoveredPdfAnnotation(layer)) {
-      // A link is a transparent overlay, so it never changes the picture of
-      // the page. The other annotations are hidden behind the page image.
-      if (info.editableObject !== 'link' &&
-          (layer.visible || info.defaultHidden !== true)) return false
+      // A recovered annotation is written as a real annotation, so the page
+      // keeps its original content: the annotation is drawn once, as the
+      // annotation of the export, and not twice.
       continue
     }
     if (isRecoveredPdfForm(layer)) {
-      if (layer.visible || info.defaultHidden !== true) return false
+      // A recovered control is written as a field or as the appearance of the
+      // imported widget, so the page keeps its original content as well.
       continue
     }
     // A revealed layer means the user changed the page, and a layer the user

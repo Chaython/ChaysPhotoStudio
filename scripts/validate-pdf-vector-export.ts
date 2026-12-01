@@ -4086,6 +4086,71 @@ assert.ok(hiddenProperty, 'the page names the hidden group')
 assert.equal(hiddenProperty.get(PDFName.of('OC'))?.toString(), layeredOff!.get(0).toString(),
   'the hidden group of the page is the group that stays hidden')
 
+// A revealed annotation keeps the page written from the original content, so
+// the annotation is drawn once and not twice.
+const revealedSource = await PDFDocument.create()
+const revealedPage = revealedSource.addPage([200, 100])
+const revealedFont = await revealedSource.embedFont(StandardFonts.Helvetica)
+revealedPage.drawText('Page content', { x: 20, y: 60, size: 10, font: revealedFont })
+const revealedAppearance = revealedSource.context.stream(
+  '0 1 0 rg 0 0 100 40 re f',
+  { Type: 'XObject', Subtype: 'Form', BBox: [0, 0, 100, 40], Resources: {} },
+)
+revealedPage.node.addAnnot(revealedSource.context.register(revealedSource.context.obj({
+  Type: 'Annot', Subtype: 'Stamp', Rect: [20, 60, 120, 100], F: 4,
+  Contents: PDFHexString.fromText('APPROVED'),
+  AP: { N: revealedSource.context.register(revealedAppearance) },
+})))
+const revealedBytes = await revealedSource.save()
+const revealedStampResult = await documentToVectorPdf(makeDoc([
+  makeLayer({
+    kind: 'raster',
+    name: 'PDF Page 1 · Visual reference',
+    visible: true,
+    canvas: fakeCanvas(200, 100),
+    pdfSource: {
+      sourceFormat: 'pdf', pageNumber: 1, visualReference: true, rasterScale: 1,
+      sourceUserUnit: 1,
+    },
+  }),
+  makeLayer({
+    kind: 'shape',
+    name: 'PDF P1 · Stamp: APPROVED',
+    shape: makeShape({ shape: 'rect', x: 20, y: 20, w: 100, h: 40 }),
+    visible: true,
+    pdfSource: {
+      sourceFormat: 'pdf', pageNumber: 1,
+      editableObject: 'annotationStamp',
+      sourceAnnotationSubtype: 'Stamp',
+      sourceWidgetRect: [20, 20, 100, 40],
+      sourcePdfRect: [20, 60, 120, 100],
+      sourceColor: '#00ff00',
+      sourceContents: 'APPROVED',
+      defaultHidden: true,
+    },
+  }),
+], {
+  pdfSource: {
+    bytes: new Uint8Array(revealedBytes),
+    fileName: 'revealed.pdf',
+    pageCount: 1,
+    importedPages: [0],
+  },
+}), options())
+assert.equal(revealedStampResult.flattened, false, 'a revealed stamp is not flattened')
+assert.equal(revealedStampResult.sourcePages, 1,
+  'a revealed stamp keeps the original content of the page')
+assert.equal(revealedStampResult.rasterLayers, 0,
+  'the page image is not embedded when a stamp is revealed')
+assert.equal(revealedStampResult.stampAnnotations, 1, 'the stamp is written as an annotation')
+const revealedStampDoc = await loadPdf(revealedStampResult.blob)
+assert.equal(imageXObjectCount(revealedStampDoc.getPages()[0]), 0,
+  'the page has no picture of the source')
+assert.equal(formXObjects(revealedStampDoc.getPages()[0]).length, 1,
+  'the page keeps the original content of the source')
+assert.match(await extractedText(revealedStampResult.blob), /Page content/,
+  'the text of the page stays selectable')
+
 // ---------- validation ----------
 await assert.rejects(
   documentToVectorPdf(makeDoc([shapeLayer]), { ...options(), scale: 0 }),
