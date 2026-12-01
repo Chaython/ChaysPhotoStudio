@@ -90,6 +90,11 @@ function safeDictArray(dict: PDFDict, key: string): PDFArray | undefined {
   }
 }
 
+/** The resource categories of the default resources of a form. */
+const PDF_FORM_RESOURCE_CATEGORIES = [
+  'Font', 'XObject', 'ExtGState', 'ColorSpace', 'Pattern', 'Shading', 'Properties',
+] as const
+
 /** True when a matrix leaves everything where it is. */
 function isIdentityMatrix(matrix: PDFArray): boolean {
   const values = [0, 1, 2, 3, 4, 5].map(index =>
@@ -338,11 +343,91 @@ export class PdfSourceIndex {
         !copiedStream.dict.get(PDFName.of('Resources'))) {
       const resources = annotation.lookup(PDFName.of('Resources')) ??
         this.pageResources.get(pageNumber) ?? null
+      const formResources = this.formDefaultResources()
+      let merged: PDFDict | null = null
       if (resources) {
-        copiedStream.dict.set(PDFName.of('Resources'), copier.copy(resources))
+        const copied = copier.copy(resources)
+        if (copied instanceof PDFDict) {
+          merged = pdf.context.obj({})
+          for (const [key, value] of copied.entries()) merged.set(key, value)
+        }
       }
+      if (formResources) {
+        if (!merged) merged = pdf.context.obj({})
+        const added = this.mergeFormResources(pdf, merged, formResources)
+        // Without resources of its own an appearance inherits them from the
+        // page, so an empty dictionary is not written.
+        if (!resources && !added) merged = null
+      }
+      if (merged) copiedStream.dict.set(PDFName.of('Resources'), merged)
     }
     return ref
+  }
+
+  /**
+   * The default resources of the form of the source document.
+   *
+   * The default resources of a form hold the faces, the images and the graphics
+   * states its widgets use. A widget appearance often has no resources of its
+   * own and uses these instead.
+   */
+  private formDefaultResources(): PDFDict | null {
+    const acroForm = safeDictDict(this.source.catalog, 'AcroForm')
+    if (!acroForm) return null
+    return safeDictDict(acroForm, 'DR') ?? null
+  }
+
+  /**
+   * Add the resources of the form of the source that the target does not have.
+   *
+   * The entries of the target win, because they belong to the document that is
+   * written. Only the missing names are added, so a face of the page is never
+   * replaced by a face of the form.
+   */
+  private mergeFormResources(
+    pdf: PDFDocument,
+    target: PDFDict,
+    source: PDFDict | null,
+  ): number {
+    if (!source) return 0
+    const copier = this.copier(pdf)
+    let copied = 0
+    for (const category of PDF_FORM_RESOURCE_CATEGORIES) {
+      const entries = safeDictDict(source, category)
+      if (!entries) continue
+      let targetEntries = safeDictDict(target, category)
+      if (!targetEntries) {
+        targetEntries = pdf.context.obj({})
+        target.set(PDFName.of(category), targetEntries)
+      }
+      for (const [key, value] of entries.entries()) {
+        if (targetEntries.has(key)) continue
+        targetEntries.set(key, copier.copy(value))
+        copied++
+      }
+    }
+    return copied
+  }
+
+  /**
+   * Copy the default resources of the form of the source into the export.
+   *
+   * A viewer that regenerates the appearance of a field reads the faces and the
+   * images it needs from the default resources of the form, so they have to
+   * travel with the export. The entries of the export win, because the fields
+   * of the export use them.
+   */
+  formResources(pdf: PDFDocument): number {
+    const source = this.formDefaultResources()
+    if (!source) return 0
+    const acroForm = safeDictDict(pdf.catalog, 'AcroForm')
+    if (!acroForm) return 0
+    let target = safeDictDict(acroForm, 'DR')
+    if (!target) {
+      target = pdf.context.obj({})
+      acroForm.set(PDFName.of('DR'), target)
+    }
+    return this.mergeFormResources(pdf, target, source)
   }
 
   /**

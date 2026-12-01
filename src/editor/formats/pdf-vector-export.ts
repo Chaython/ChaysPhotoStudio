@@ -5037,6 +5037,12 @@ export async function documentToVectorPdf(
     counters.signatureFields++
   }
 
+  // The default resources of an imported form hold the faces and the images its
+  // widgets use. A viewer that regenerates the appearance of a field reads them
+  // from the form, so they have to travel with the export. They are added after
+  // the fields of the export, because the fields of the export own their names.
+  sourceAnnotations?.formResources(pdf)
+
   // The document information of the source document is merged into the metadata
   // of the export, so an imported PDF keeps its title, its author and its
   // keywords. The values the export carries win.

@@ -1113,6 +1113,73 @@ assert.equal((await loadPdf(plainActionResult.blob)).getForm().getTextField('Tot
   .acroField.dict.get(PDFName.of('A')), undefined,
   'the field action stays out of the export unless scripts are requested')
 
+// The default resources of an imported form hold the faces its widgets use. A
+// widget appearance often has no resources of its own and uses the resources of
+// the form instead, so they have to travel with the export.
+const formResourceSource = await PDFDocument.create()
+const formResourcePage = formResourceSource.addPage([240, 120])
+const formResourceFont = await formResourceSource.embedFont(StandardFonts.Helvetica)
+const formResourceField = formResourceSource.getForm().createTextField('Name')
+formResourceField.setText('Ada')
+formResourceField.addToPage(formResourcePage, { x: 20, y: 70, width: 100, height: 20 })
+const formResourceAppearance = formResourceSource.context.stream(
+  'BT /Helv 12 Tf 2 4 Td (Ada) Tj ET',
+  { Type: 'XObject', Subtype: 'Form', BBox: [0, 0, 100, 20] },
+)
+const formResourceWidget = formResourceField.acroField.getWidgets()[0]
+formResourceWidget.setNormalAppearance(formResourceSource.context.register(formResourceAppearance))
+formResourceSource.getForm().acroForm.dict.set(PDFName.of('DR'), formResourceSource.context.obj({
+  Font: { Helv: formResourceFont.ref },
+}))
+const formResourceRect = formResourceWidget.getRectangle()
+// The appearance of the widget is kept as it is, without the resources it
+// would get from a regenerated one.
+const formResourceBytes = await formResourceSource.save({ updateFieldAppearances: false })
+const formResourceResult = await documentToVectorPdf(makeDoc([
+  makeLayer({
+    kind: 'text',
+    name: 'PDF P1 · Field: Name',
+    text: makeText({ content: 'Ada', x: 22, y: 72, fontSize: 14 }),
+    pdfSource: {
+      sourceFormat: 'pdf',
+      editableObject: 'formText',
+      sourceFieldName: 'Name',
+      sourceWidgetRect: [20, 70, 100, 20],
+      sourcePdfRect: [
+        formResourceRect.x, formResourceRect.y,
+        formResourceRect.x + formResourceRect.width,
+        formResourceRect.y + formResourceRect.height,
+      ],
+      pageNumber: 1,
+    },
+  }),
+], {
+  pdfSource: {
+    bytes: new Uint8Array(formResourceBytes),
+    fileName: 'form-resources.pdf',
+    pageCount: 1,
+    importedPages: [0],
+  },
+}), { ...options(), textFields: true })
+const formResourceDoc = await loadPdf(formResourceResult.blob)
+const formResourceExport = formResourceDoc.getForm().getTextField('Name')
+const [formResourceExportWidget] = formResourceExport.acroField.getWidgets()
+const formResourceExportAppearance = formResourceExportWidget.dict
+  .lookup(PDFName.of('AP'), PDFDict)?.lookup(PDFName.of('N'))
+const formResourceExportStream = typeof formResourceExportAppearance === 'PDFRef'
+  ? formResourceDoc.context.lookup(formResourceExportAppearance as PDFRef)
+  : formResourceExportAppearance
+assert.ok(formResourceExportStream instanceof PDFStream,
+  'the appearance of the imported widget is kept')
+const formResourceExportFonts = formResourceExportStream.dict
+  .lookup(PDFName.of('Resources'), PDFDict)?.lookup(PDFName.of('Font'), PDFDict)
+assert.ok(formResourceExportFonts?.get(PDFName.of('Helv')),
+  'the appearance of the widget finds the face of the form')
+const formResourceExportDr = formResourceDoc.getForm().acroForm.dict
+  .lookup(PDFName.of('DR'), PDFDict)?.lookup(PDFName.of('Font'), PDFDict)
+assert.ok(formResourceExportDr?.get(PDFName.of('Helv')),
+  'the default resources of the form travel with the export')
+
 // Revealed imported unsigned signature widgets become empty signature fields.
 const importedSignatureLayer = makeLayer({
   kind: 'shape',
