@@ -462,11 +462,13 @@ export class PdfSourceIndex {
   }
 
   /**
-   * True when every visible widget of the page has a recovered control.
+   * True when every visible widget of the page keeps its look.
    *
-   * The appearance of a form control lives in its widget annotation, so a
-   * widget without a recovered control would lose its look with the page
-   * image.
+   * The appearance of a form control lives in its widget annotation. A widget
+   * that the import recovered becomes a real field or keeps the appearance of
+   * the imported control. A widget that the import could not recover, such as
+   * a signed signature, keeps its look when its own appearance can be copied
+   * onto the page, so the page does not have to fall back to its picture.
    */
   coveredWidgets(
     pageNumber: number,
@@ -477,10 +479,15 @@ export class PdfSourceIndex {
       .map(entry => annotationRectKey(entry.rect))
     for (const widget of this.widgetsOf(pageNumber)) {
       const rect = pdfRectNumbers(widget.lookupMaybe(PDFName.of('Rect'), PDFArray))
+      // A widget without a rectangle cannot be placed on the page.
       if (!rect) return false
       const key = annotationRectKey(rect)
       const index = pool.indexOf(key)
-      if (index < 0) return false
+      if (index < 0) {
+        // The control was not recovered, so its appearance has to be copied.
+        if (this.appearanceBox(widget) === null) return false
+        continue
+      }
       pool.splice(index, 1)
     }
     return true
@@ -491,14 +498,26 @@ export class PdfSourceIndex {
    * look on the page.
    *
    * An annotation without an appearance stream has nothing that could be
-   * drawn, so the page has to keep its image.
+   * drawn, so the page has to keep its image. A link paints nothing, so a link
+   * that was not recovered costs a click and not a mark.
    */
   canPlaceAnnotations(
     pageNumber: number,
     recovered: readonly RecoveredPdfAnnotation[],
   ): boolean {
     return this.unplacedAnnotations(pageNumber, recovered)
-      .every(annotation => this.appearanceBox(annotation) !== null)
+      .every(annotation => this.paintsNothing(annotation) ||
+        this.appearanceBox(annotation) !== null)
+  }
+
+  /**
+   * True when an annotation is not painted on the page.
+   *
+   * A link is a transparent overlay, so a link that the import did not
+   * recover does not change the picture of the page.
+   */
+  private paintsNothing(annotation: PDFDict): boolean {
+    return annotation.lookupMaybe(PDFName.of('Subtype'), PDFName)?.decodeText() === 'Link'
   }
 
   /**

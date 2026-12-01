@@ -4151,6 +4151,100 @@ assert.equal(formXObjects(revealedStampDoc.getPages()[0]).length, 1,
 assert.match(await extractedText(revealedStampResult.blob), /Page content/,
   'the text of the page stays selectable')
 
+// ---------- a lost link does not flatten the page ----------
+// A link with a script is not recovered, because the export only writes safe
+// links. The link paints nothing, so the page keeps its original content and
+// stays selectable.
+const scriptedLinkSource = await PDFDocument.create()
+const scriptedLinkPage = scriptedLinkSource.addPage([200, 100])
+const scriptedLinkFont = await scriptedLinkSource.embedFont(StandardFonts.Helvetica)
+scriptedLinkPage.drawText('Page with a link', { x: 20, y: 60, size: 10, font: scriptedLinkFont })
+scriptedLinkPage.node.addAnnot(scriptedLinkSource.context.register(scriptedLinkSource.context.obj({
+  Type: 'Annot', Subtype: 'Link', Rect: [20, 58, 120, 72], F: 4,
+  A: { S: 'JavaScript', JS: scriptedLinkSource.context.obj('app.alert("hello")') },
+})))
+const scriptedLinkBytes = await scriptedLinkSource.save()
+const scriptedLinkResult = await documentToVectorPdf(makeDoc([
+  makeLayer({
+    kind: 'raster',
+    name: 'PDF Page 1 · Visual reference',
+    visible: true,
+    canvas: fakeCanvas(200, 100),
+    pdfSource: {
+      sourceFormat: 'pdf', pageNumber: 1, visualReference: true, rasterScale: 1,
+      sourceUserUnit: 1,
+    },
+  }),
+], {
+  pdfSource: {
+    bytes: new Uint8Array(scriptedLinkBytes),
+    fileName: 'scripted-link.pdf',
+    pageCount: 1,
+    importedPages: [0],
+  },
+}), options())
+assert.equal(scriptedLinkResult.flattened, false, 'a lost link does not flatten the page')
+assert.equal(scriptedLinkResult.sourcePages, 1,
+  'a page with a lost link keeps the original content of the source')
+assert.equal(scriptedLinkResult.rasterLayers, 0,
+  'the page image is not embedded when a link is lost')
+assert.match(await extractedText(scriptedLinkResult.blob), /Page with a link/,
+  'the text of the page stays selectable')
+const scriptedLinkDoc = await loadPdf(scriptedLinkResult.blob)
+assert.equal(scriptedLinkDoc.getPage(0).node.Annots()?.size() ?? 0, 0,
+  'the script of the lost link is not written into the export')
+
+// ---------- a signed signature keeps the page out of the raster ----------
+// A signed field cannot be re-registered, because its signature covers the
+// bytes of the source document. The mark of the signature is copied instead,
+// so the page stays a PDF page and not a picture.
+const signedMarkSource = await PDFDocument.create()
+const signedMarkPage = signedMarkSource.addPage([200, 100])
+const signedMarkFont = await signedMarkSource.embedFont(StandardFonts.Helvetica)
+signedMarkPage.drawText('Signed page', { x: 20, y: 70, size: 10, font: signedMarkFont })
+const signedAppearance = signedMarkSource.context.stream(
+  '0 0 1 rg 0 0 60 20 re f',
+  { Type: 'XObject', Subtype: 'Form', BBox: [0, 0, 60, 20], Resources: {} },
+)
+signedMarkPage.node.addAnnot(signedMarkSource.context.register(signedMarkSource.context.obj({
+  Type: 'Annot', Subtype: 'Widget', Rect: [20, 30, 80, 50], F: 4,
+  FT: 'Sig',
+  T: PDFString.of('Approval'),
+  AP: { N: signedMarkSource.context.register(signedAppearance) },
+})))
+const signedBytes = await signedMarkSource.save()
+const signedMarkResult = await documentToVectorPdf(makeDoc([
+  makeLayer({
+    kind: 'raster',
+    name: 'PDF Page 1 · Visual reference',
+    visible: true,
+    canvas: fakeCanvas(200, 100),
+    pdfSource: {
+      sourceFormat: 'pdf', pageNumber: 1, visualReference: true, rasterScale: 1,
+      sourceUserUnit: 1,
+    },
+  }),
+], {
+  pdfSource: {
+    bytes: new Uint8Array(signedBytes),
+    fileName: 'signed.pdf',
+    pageCount: 1,
+    importedPages: [0],
+  },
+}), options())
+assert.equal(signedMarkResult.flattened, false, 'a signed signature does not flatten the page')
+assert.equal(signedMarkResult.sourcePages, 1,
+  'a page with a signed signature keeps the original content of the source')
+assert.equal(signedMarkResult.rasterLayers, 0,
+  'the page image is not embedded when a signature is signed')
+assert.match(await extractedText(signedMarkResult.blob), /Signed page/,
+  'the text of a signed page stays selectable')
+const signedMarkDoc = await loadPdf(signedMarkResult.blob)
+assert.equal(formXObjects(signedMarkDoc.getPage(0)).length, 2,
+  'the page keeps the original content and the mark of the signature')
+assert.match(contentStream(signedMarkDoc.getPage(0)), /SourceAnnotation/,
+  'the mark of the signature is drawn on the page')
+
 // ---------- validation ----------
 await assert.rejects(
   documentToVectorPdf(makeDoc([shapeLayer]), { ...options(), scale: 0 }),
