@@ -4732,6 +4732,10 @@ async function flattenedPdf(
     outputIntents = sourceIndex?.outputIntents(pdf) ?? 0
     // The legal notice and the private data of the source are copied as well.
     documentDetails = sourceIndex?.documentDetails(pdf) ?? 0
+    // The web-capture information of the source is copied as well.
+    sourceIndex?.webCapture(pdf)
+    // The portfolio of the source is copied as well.
+    sourceIndex?.portfolio(pdf)
     // The files that belong to the source are copied as well.
     associatedFiles = sourceIndex?.associatedFiles(pdf) ?? 0
     // The packet of the source is kept when the export has no properties of
@@ -5538,6 +5542,10 @@ export async function documentToVectorPdf(
   // The legal notice and the private data of an imported PDF are copied as
   // well, so the export says the same about itself as the source.
   const detailCount = sourceAnnotations?.documentDetails(pdf) ?? 0
+  // The web-capture information of an imported PDF is copied as well.
+  sourceAnnotations?.webCapture(pdf)
+  // The portfolio of an imported PDF is copied as well.
+  sourceAnnotations?.portfolio(pdf)
   // The files that belong to an imported PDF are copied as well, so the model
   // behind a three-dimensional annotation travels with the export.
   const associatedCount = sourceAnnotations?.associatedFiles(pdf) ?? 0

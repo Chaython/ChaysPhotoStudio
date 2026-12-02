@@ -39,6 +39,7 @@ import {
 import { copyPdfBeads, type PdfBeadPage } from './pdf-beads'
 import { copyPdfPlainValue, resolvePdfValue } from './pdf-plain-values'
 import { raisePdfVersion } from './pdf-version'
+import { copyPdfPortfolio } from './pdf-portfolio'
 
 export const MAX_PDF_OPERATION_PAGES = 512
 export const MAX_PDF_PAGE_POINTS = 14_400
@@ -1378,7 +1379,20 @@ function copyPdfDocumentDetails(out: PDFDocument, maps: readonly PdfCopiedPageMa
     const value = copyPdfPlainValue(out, first.source, piece)
     if (value) out.catalog.set(PDFName.of('PieceInfo'), value)
   }
-  return (legal ? 1 : 0) + (piece ? 1 : 0)
+  // A document that was made by capturing a web page keeps the faces and the
+  // colors of that page.
+  const spider = first.source.catalog.lookupMaybe(PDFName.of('SpiderInfo'), PDFDict)
+  if (spider) {
+    const value = copyPdfPlainValue(out, first.source, spider)
+    if (value) out.catalog.set(PDFName.of('SpiderInfo'), value)
+  }
+  // A portfolio is a collection of files that the document carries.
+  const collection = first.source.catalog.lookupMaybe(PDFName.of('Collection'), PDFDict)
+  if (collection) {
+    const value = copyPdfPortfolio(out, first.source, collection, first.copier)
+    if (value) out.catalog.set(PDFName.of('Collection'), value)
+  }
+  return (legal ? 1 : 0) + (piece ? 1 : 0) + (spider ? 1 : 0) + (collection ? 1 : 0)
 }
 
 /**

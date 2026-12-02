@@ -269,6 +269,32 @@ async function makeCatalogStructuresPdf(): Promise<Uint8Array> {
   }))
   doc.catalog.set(PDFName.of('Legal'), PDFString.of('Copyright the example studio'))
   doc.catalog.set(PDFName.of('Version'), PDFString.of('1.7'))
+  doc.catalog.set(PDFName.of('SpiderInfo'), doc.context.obj({
+    Type: 'SpiderInfo',
+    Fonts: doc.context.obj([doc.context.obj({ Type: 'Font', Name: 'Body' })]),
+  }))
+  // The portfolio of the document, with the files it holds.
+  const sheet = doc.context.stream(new TextEncoder().encode('the sheet of the source'), {
+    Type: 'EmbeddedFile',
+  })
+  doc.catalog.set(PDFName.of('Collection'), doc.context.register(doc.context.obj({
+    Type: 'Collection',
+    View: 'D',
+    D: doc.context.register(doc.context.obj({
+      Type: 'CollectionDetails', Name: PDFString.of('The collection'), Size: 1,
+    })),
+    Schema: doc.context.register(doc.context.obj({
+      Type: 'CollectionSchema',
+      Items: doc.context.obj([doc.context.register(doc.context.obj({
+        Type: 'Filespec',
+        N: PDFString.of('sheet.csv'),
+        FS: doc.context.register(doc.context.obj({
+          Type: 'Filespec', F: PDFString.of('sheet.csv'),
+        })),
+        EF: doc.context.obj({ F: doc.context.register(sheet) }),
+      }))]),
+    })),
+  })))
   doc.catalog.set(PDFName.of('PieceInfo'), doc.context.obj({
     Type: 'PieceInfo',
     Private: doc.context.obj({ Owner: PDFString.of('Example studio') }),
@@ -862,6 +888,22 @@ assert.equal(structured.catalog.lookup(PDFName.of('Legal'), PDFString).decodeTex
   'Copyright the example studio', 'the legal notice of the source is copied')
 assert.equal(structured.catalog.lookup(PDFName.of('Version'), PDFString).decodeText(), '1.7',
   'the version of the source is copied')
+assert.equal(structured.catalog.lookupMaybe(PDFName.of('SpiderInfo'), PDFDict)
+  ?.lookupMaybe(PDFName.of('Fonts'), PDFArray)?.size(), 1,
+  'the web-capture information of the source is copied')
+const structuredPortfolio = structured.catalog.lookupMaybe(PDFName.of('Collection'), PDFDict)
+assert.ok(structuredPortfolio, 'the portfolio of the source is copied')
+const structuredPortfolioItems = structuredPortfolio
+  ?.lookupMaybe(PDFName.of('Schema'), PDFDict)
+  ?.lookupMaybe(PDFName.of('Items'), PDFArray)
+assert.equal(structuredPortfolioItems?.size(), 1, 'the portfolio keeps its items')
+const structuredPortfolioItem = structured.context.lookup(structuredPortfolioItems!.get(0))
+assert.ok(structuredPortfolioItem instanceof PDFDict, 'the item of the portfolio is a dictionary')
+const structuredPortfolioStream = structured.context.lookup(
+  structuredPortfolioItem.lookupMaybe(PDFName.of('EF'), PDFDict)?.get(PDFName.of('F')))
+assert.ok(structuredPortfolioStream instanceof PDFRawStream, 'the file of the portfolio is copied')
+assert.equal(new TextDecoder().decode(decodePDFRawStream(structuredPortfolioStream).decode()),
+  'the sheet of the source', 'the file of the portfolio keeps its content')
 assert.equal(structured.catalog.lookupMaybe(PDFName.of('PieceInfo'), PDFDict)
   ?.lookupMaybe(PDFName.of('Private'), PDFDict)
   ?.lookup(PDFName.of('Owner'), PDFString).decodeText(), 'Example studio',

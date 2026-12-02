@@ -4038,6 +4038,114 @@ assert.match(new TextDecoder().decode(packetStream.getContents()), /<x:xmpmeta/,
 assert.equal(packetDoc.catalog.lookup(PDFName.of('Version'), PDFString).decodeText(), '2.0',
   'the export names the version of the document')
 
+// The web-capture information and the thumbnail of a page are kept.
+const spiderSource = await PDFDocument.create()
+const spiderPage = spiderSource.addPage([200, 100])
+const spiderFont = await spiderSource.embedFont(StandardFonts.Helvetica)
+spiderPage.drawText('Captured page', { x: 20, y: 85, size: 10, font: spiderFont })
+spiderPage.node.set(PDFName.of('Thumb'), spiderSource.context.obj({
+  Width: 20, Height: 10, ColorSpace: 'DeviceGray', BitsPerComponent: 8,
+}))
+spiderSource.catalog.set(PDFName.of('SpiderInfo'), spiderSource.context.obj({
+  Type: 'SpiderInfo',
+  Fonts: spiderSource.context.obj([spiderSource.context.obj({
+    Type: 'Font', Name: 'Body', FontFamily: 'Helvetica',
+  })]),
+}))
+const spiderBytes = await spiderSource.save()
+const spiderResult = await documentToVectorPdf(makeDoc([makeLayer({
+  kind: 'raster',
+  name: 'PDF Page 1 · Visual reference',
+  visible: true,
+  canvas: fakeCanvas(200, 100),
+  pdfSource: {
+    sourceFormat: 'pdf', pageNumber: 1, visualReference: true, rasterScale: 1,
+    sourceUserUnit: 1,
+  },
+})], {
+  pdfSource: {
+    bytes: new Uint8Array(spiderBytes),
+    fileName: 'spider.pdf',
+    pageCount: 1,
+    importedPages: [0],
+  },
+}), options())
+const spiderDoc = await loadPdf(spiderResult.blob)
+const spiderInfo = spiderDoc.catalog.lookupMaybe(PDFName.of('SpiderInfo'), PDFDict)
+assert.ok(spiderInfo, 'the export keeps the web-capture information')
+assert.equal(spiderInfo?.lookupMaybe(PDFName.of('Fonts'), PDFArray)?.size(), 1,
+  'the web-capture information keeps its faces')
+const spiderThumb = spiderDoc.getPages()[0].node.lookupMaybe(PDFName.of('Thumb'), PDFDict)
+assert.ok(spiderThumb, 'the thumbnail of the page is kept')
+assert.equal(spiderThumb?.get(PDFName.of('Width'))?.toString(), '20',
+  'the thumbnail keeps its width')
+
+// The portfolio of the document is kept, together with the files it holds.
+const portfolioSource = await PDFDocument.create()
+const portfolioPage = portfolioSource.addPage([200, 100])
+const portfolioFont = await portfolioSource.embedFont(StandardFonts.Helvetica)
+portfolioPage.drawText('Page with a portfolio', { x: 20, y: 85, size: 10, font: portfolioFont })
+const portfolioFile = portfolioSource.context.flateStream(
+  new TextEncoder().encode('the sheet of the source'), { Type: 'EmbeddedFile' })
+portfolioSource.catalog.set(PDFName.of('Collection'), portfolioSource.context.register(
+  portfolioSource.context.obj({
+    Type: 'Collection',
+    View: 'D',
+    D: portfolioSource.context.register(portfolioSource.context.obj({
+      Type: 'CollectionDetails', Name: PDFString.of('The collection'), Size: 1,
+    })),
+    Schema: portfolioSource.context.register(portfolioSource.context.obj({
+      Type: 'CollectionSchema',
+      Items: portfolioSource.context.obj([portfolioSource.context.register(
+        portfolioSource.context.obj({
+          Type: 'Filespec',
+          N: PDFString.of('sheet.csv'),
+          FS: portfolioSource.context.register(portfolioSource.context.obj({
+            Type: 'Filespec', F: PDFString.of('sheet.csv'),
+          })),
+          EF: portfolioSource.context.obj({ F: portfolioSource.context.register(portfolioFile) }),
+        }))]),
+    })),
+  })))
+const portfolioBytes = await portfolioSource.save()
+const portfolioResult = await documentToVectorPdf(makeDoc([makeLayer({
+  kind: 'raster',
+  name: 'PDF Page 1 · Visual reference',
+  visible: true,
+  canvas: fakeCanvas(200, 100),
+  pdfSource: {
+    sourceFormat: 'pdf', pageNumber: 1, visualReference: true, rasterScale: 1,
+    sourceUserUnit: 1,
+  },
+})], {
+  pdfSource: {
+    bytes: new Uint8Array(portfolioBytes),
+    fileName: 'portfolio.pdf',
+    pageCount: 1,
+    importedPages: [0],
+  },
+}), options())
+const portfolioDoc = await loadPdf(portfolioResult.blob)
+const portfolio = portfolioDoc.catalog.lookupMaybe(PDFName.of('Collection'), PDFDict)
+assert.ok(portfolio, 'the export keeps the portfolio of the document')
+assert.equal(portfolio?.get(PDFName.of('View'))?.toString(), '/D',
+  'the portfolio keeps the way it is shown')
+const portfolioDetails = portfolio?.lookupMaybe(PDFName.of('D'), PDFDict)
+assert.equal(portfolioDetails?.lookup(PDFName.of('Name'), PDFString).decodeText(),
+  'The collection', 'the portfolio keeps its details')
+const portfolioSchema = portfolio?.lookupMaybe(PDFName.of('Schema'), PDFDict)
+const portfolioItems = portfolioSchema?.lookupMaybe(PDFName.of('Items'), PDFArray)
+assert.equal(portfolioItems?.size(), 1, 'the portfolio keeps its items')
+const portfolioItem = portfolioDoc.context.lookup(portfolioItems!.get(0))
+assert.ok(portfolioItem instanceof PDFDict, 'the item of the portfolio is a dictionary')
+assert.equal(portfolioItem.lookup(PDFName.of('N'), PDFString).decodeText(), 'sheet.csv',
+  'the item of the portfolio keeps its name')
+const portfolioStream = portfolioDoc.context.lookup(
+  portfolioItem.lookupMaybe(PDFName.of('EF'), PDFDict)?.get(PDFName.of('F')))
+assert.ok(portfolioStream instanceof PDFRawStream, 'the file of the portfolio is copied')
+assert.equal(new TextDecoder().decode(decodePDFRawStream(portfolioStream).decode()),
+  'the sheet of the source', 'the file of the portfolio keeps its content')
+
 // The transparency group, the XMP packet, the files and the scripts of a page
 // are kept as well.
 const groupSource = await PDFDocument.create()

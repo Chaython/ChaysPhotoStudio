@@ -46,6 +46,7 @@ import {
 import { copyPdfBeads, type PdfBeadPage } from './pdf-beads'
 import { copyPdfPlainValue, resolvePdfValue } from './pdf-plain-values'
 import { raisePdfVersion } from './pdf-version'
+import { copyPdfPortfolio } from './pdf-portfolio'
 
 /** The color spaces a group may name without a resource of the page. */
 const DEVICE_COLOR_SPACES = new Set(['DeviceGray', 'DeviceRGB', 'DeviceCMYK'])
@@ -1429,6 +1430,14 @@ export class PdfSourceIndex {
       if (value instanceof PDFStream) {
         target.node.set(PDFName.of('Thumb'), copier.copy(value))
         thumbnails++
+      } else if (value instanceof PDFDict) {
+        // The thumbnail may also be the picture itself, written as a
+        // dictionary of an image.
+        const copied = copyPdfPlainValue(pdf, this.source, value)
+        if (copied) {
+          target.node.set(PDFName.of('Thumb'), copied)
+          thumbnails++
+        }
       }
     }
     return { transitions, thumbnails }
@@ -1713,6 +1722,38 @@ export class PdfSourceIndex {
       return false
     }
     return raisePdfVersion(pdf, text)
+  }
+
+  /**
+   * Copy the web-capture information of the source document into the export.
+   *
+   * A document that was made by capturing a web page keeps the faces and the
+   * colors of that page in its catalog. The information is copied into the
+   * export, so a reader that shows it finds the same faces and colors.
+   */
+  webCapture(pdf: PDFDocument): boolean {
+    const info = this.source.catalog.lookupMaybe(PDFName.of('SpiderInfo'), PDFDict)
+    if (!info) return false
+    const copied = copyPdfPlainValue(pdf, this.source, info)
+    if (!(copied instanceof PDFDict)) return false
+    pdf.catalog.set(PDFName.of('SpiderInfo'), copied)
+    return true
+  }
+
+  /**
+   * Copy the portfolio of the source document into the export.
+   *
+   * A portfolio is a collection of files that a document carries, such as the
+   * sheets of a spreadsheet. It lives in the catalog under `/Collection`, and
+   * the files of the collection travel with their own content.
+   */
+  portfolio(pdf: PDFDocument): boolean {
+    const collection = this.source.catalog.lookupMaybe(PDFName.of('Collection'), PDFDict)
+    if (!collection) return false
+    const copied = copyPdfPortfolio(pdf, this.source, collection, this.copier(pdf))
+    if (!copied) return false
+    pdf.catalog.set(PDFName.of('Collection'), copied)
+    return true
   }
 
   /**
