@@ -28,6 +28,7 @@ import {
   type PDFPage,
 } from 'pdf-lib'
 import { copyPdfPlainValue, resolvePdfValue } from './pdf-plain-values'
+import { raisePdfVersion } from './pdf-version'
 
 /** The largest number of threads that are copied from one document. */
 const MAX_THREADS = 64
@@ -145,7 +146,7 @@ export function writePdfThreads(out: PDFDocument, refs: readonly PDFRef[]): numb
   // The threads are a feature of PDF 2.0, so the document says so: the header
   // of a written file names version 1.7, and the catalog names the version of
   // the document itself.
-  out.catalog.set(PDFName.of('Version'), PDFString.of('2.0'))
+  raisePdfVersion(out, '2.0')
   return refs.length
 }
 

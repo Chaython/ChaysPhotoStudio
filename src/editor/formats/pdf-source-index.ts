@@ -45,6 +45,10 @@ import {
 } from './pdf-threads'
 import { copyPdfBeads, type PdfBeadPage } from './pdf-beads'
 import { copyPdfPlainValue, resolvePdfValue } from './pdf-plain-values'
+import { raisePdfVersion } from './pdf-version'
+
+/** The color spaces a group may name without a resource of the page. */
+const DEVICE_COLOR_SPACES = new Set(['DeviceGray', 'DeviceRGB', 'DeviceCMYK'])
 
 /** Normalize a rectangle so the same annotation is found again. */
 function annotationRectKey(rect: readonly number[]): string {
@@ -1431,6 +1435,186 @@ export class PdfSourceIndex {
   }
 
   /**
+   * Copy the settings of a source page into the exported page.
+   *
+   * A page carries more than its content: it says how it is shown (the tabs of
+   * the user interface, the preferred zoom, the viewport), when it was changed
+   * and what the program that wrote it kept in its private data. Those
+   * settings are copied into the page of the export, so the page of the export
+   * is described the same way as the page of the source.
+   *
+   * The private data is application specific, so only the plain values of it
+   * are copied: a value that points at a page of the source is left out,
+   * because copying it would bring the source into the export.
+   */
+  pageSettings(pdf: PDFDocument, pageNumber: number, target: PDFPage): number {
+    const page = this.source.getPages()[pageNumber - 1]
+    if (!page) return 0
+    let copied = 0
+    const copier = this.copier(pdf)
+    // The entries that hold a name, a number or a text.
+    for (const name of ['Tabs', 'LastModified', 'PZ', 'TemplateInstantiated']) {
+      const value = page.node.get(PDFName.of(name))
+      if (!value) continue
+      const resolved = value instanceof PDFRef
+        ? this.source.context.lookup(value)
+        : value
+      if (resolved instanceof PDFName || resolved instanceof PDFNumber ||
+          resolved instanceof PDFString || resolved instanceof PDFHexString) {
+        target.node.set(PDFName.of(name), copier.copy(resolved))
+        copied++
+      }
+    }
+    // The entries that hold the plain data of the program that wrote the
+    // document: the private data, the viewport, the separation information and
+    // the steps of a presentation.
+    for (const name of ['PieceInfo', 'VP', 'SeparationInfo', 'BoxColorInfo', 'PresSteps']) {
+      const value = page.node.get(PDFName.of(name))
+      if (!value) continue
+      const setting = copyPdfPlainValue(pdf, this.source, value)
+      if (setting) {
+        target.node.set(PDFName.of(name), setting)
+        copied++
+      }
+    }
+    copied += this.copyPageGroup(pdf, page, target)
+    copied += this.copyPageMetadata(pdf, page, target)
+    copied += this.copyPageAssociatedFiles(pdf, page, target)
+    return copied
+  }
+
+  /**
+   * Copy the additional actions of a source page into the exported page.
+   *
+   * The actions of a page are scripts that run inside the reader when the page
+   * is opened, closed or printed. They are only copied when the caller asks
+   * for them, because a script runs without asking the reader first.
+   */
+  pageActions(pdf: PDFDocument, pageNumber: number, target: PDFPage): boolean {
+    const page = this.source.getPages()[pageNumber - 1]
+    if (!page) return false
+    const actions = page.node.get(PDFName.of('AA'))
+    if (!actions) return false
+    const value = actions instanceof PDFRef ? this.source.context.lookup(actions) : actions
+    if (!(value instanceof PDFDict)) return false
+    const copied = this.copier(pdf).copy(value)
+    if (!(copied instanceof PDFDict)) return false
+    target.node.set(PDFName.of('AA'), pdf.context.register(copied))
+    return true
+  }
+
+  /**
+   * Copy the transparency group of a source page into the exported page.
+   *
+   * The group says how the content of the page blends with what is behind it.
+   * The color space of the group may name a color space of the resources of the
+   * page, so that color space travels with the group.
+   */
+  private copyPageGroup(pdf: PDFDocument, page: PDFPage, target: PDFPage): number {
+    const group = page.node.get(PDFName.of('Group'))
+    if (!group) return 0
+    const value = group instanceof PDFRef ? this.source.context.lookup(group) : group
+    if (!(value instanceof PDFDict)) return 0
+    const copied = copyPdfPlainValue(pdf, this.source, value)
+    if (!(copied instanceof PDFDict)) return 0
+    // The color space of the group is a device color space or the name of one
+    // of the resources of the page.
+    const space = copied.get(PDFName.of('CS'))
+    if (space instanceof PDFName) {
+      const name = space.decodeText()
+      if (!DEVICE_COLOR_SPACES.has(name)) {
+        const resource = this.pageColorSpace(page, name)
+        if (!resource) {
+          // A color space that cannot be found would leave the group
+          // unreadable, so it is left out and the group keeps its default.
+          copied.delete(PDFName.of('CS'))
+        } else {
+          this.addPageColorSpace(pdf, target, name, resource)
+        }
+      }
+    }
+    target.node.set(PDFName.of('Group'), copied)
+    return 1
+  }
+
+  /** The color space of the resources of a source page. */
+  private pageColorSpace(page: PDFPage, name: string): PDFObject | null {
+    const resources = page.node.Resources()
+    if (!resources) return null
+    const spaces = resources.lookupMaybe(PDFName.of('ColorSpace'), PDFDict)
+    if (!spaces) return null
+    const value = spaces.get(PDFName.of(name))
+    if (!value) return null
+    return resolvePdfValue(this.source, value)
+  }
+
+  /** Make a color space of a source page available to the exported page. */
+  private addPageColorSpace(
+    pdf: PDFDocument,
+    target: PDFPage,
+    name: string,
+    value: PDFObject,
+  ): void {
+    let resources = target.node.Resources()
+    if (!resources) {
+      resources = pdf.context.obj({})
+      target.node.set(PDFName.of('Resources'), resources)
+    }
+    let spaces = resources.lookupMaybe(PDFName.of('ColorSpace'), PDFDict)
+    if (!spaces) {
+      spaces = pdf.context.obj({})
+      resources.set(PDFName.of('ColorSpace'), spaces)
+    }
+    if (spaces.has(PDFName.of(name))) return
+    spaces.set(PDFName.of(name), this.copier(pdf).copy(value))
+  }
+
+  /**
+   * Copy the XMP packet of a source page into the exported page.
+   *
+   * A page may carry its own packet with the properties of the page, such as
+   * the name of the template it was made from.
+   */
+  private copyPageMetadata(pdf: PDFDocument, page: PDFPage, target: PDFPage): number {
+    const packet = page.node.get(PDFName.of('Metadata'))
+    if (!packet) return 0
+    const value = packet instanceof PDFRef ? this.source.context.lookup(packet) : packet
+    if (!(value instanceof PDFStream)) return 0
+    const copier = this.copier(pdf)
+    const copied = copier.copy(value)
+    target.node.set(PDFName.of('Metadata'),
+      copied instanceof PDFStream ? pdf.context.register(copied) : copied)
+    return 1
+  }
+
+  /**
+   * Copy the files that belong to a source page into the exported page.
+   *
+   * A page may name the files that belong to it, such as the model behind a
+   * three-dimensional annotation. They live in the page under `/AF`, and every
+   * file travels with its own content.
+   */
+  private copyPageAssociatedFiles(pdf: PDFDocument, page: PDFPage, target: PDFPage): number {
+    const raw = page.node.get(PDFName.of('AF'))
+    if (!raw) return 0
+    const value = resolvePdfValue(this.source, raw)
+    const specs: PDFObject[] = []
+    if (value instanceof PDFArray) {
+      for (const entry of value.asArray()) {
+        if (specs.length >= 256) break
+        const spec = resolvePdfValue(this.source, entry)
+        if (spec instanceof PDFDict) specs.push(entry)
+      }
+    } else if (value instanceof PDFDict) {
+      specs.push(raw)
+    }
+    if (!specs.length) return 0
+    const copier = this.copier(pdf)
+    target.node.set(PDFName.of('AF'), pdf.context.obj(specs.map(spec => copier.copy(spec))))
+    return specs.length
+  }
+
+  /**
    * The document information of the source document.
    *
    * A PDF carries a title, an author, a subject, keywords and the name of the
@@ -1492,6 +1676,43 @@ export class PdfSourceIndex {
       }
     }
     return copied
+  }
+
+  /**
+   * Copy the XMP packet of the source document into the export.
+   *
+   * The packet holds the properties of the document in the form that the
+   * modern tools read. The export writes a packet of its own when it has
+   * properties to write, so the packet of the source is only copied when there
+   * is nothing to write.
+   */
+  xmp(pdf: PDFDocument): boolean {
+    const packet = this.source.catalog.get(PDFName.of('Metadata'))
+    if (!packet) return false
+    const copier = this.copier(pdf)
+    const copied = copier.copy(packet)
+    pdf.catalog.set(PDFName.of('Metadata'),
+      copied instanceof PDFStream ? pdf.context.register(copied) : copied)
+    return true
+  }
+
+  /**
+   * Copy the version of the source document into the export.
+   *
+   * The catalog names the version of PDF the document was written for. The
+   * export keeps it, and a document that uses a feature of a newer version
+   * needs the newer version, so the higher of the two wins.
+   */
+  version(pdf: PDFDocument): boolean {
+    const version = this.source.catalog.lookupMaybe(PDFName.of('Version'), PDFString, PDFHexString)
+    if (!version) return false
+    let text: string
+    try {
+      text = version.decodeText()
+    } catch {
+      return false
+    }
+    return raisePdfVersion(pdf, text)
   }
 
   /**

@@ -268,6 +268,7 @@ async function makeCatalogStructuresPdf(): Promise<Uint8Array> {
     Nums: [PDFNumber.of(0), doc.context.obj({ S: PDFName.of('r'), St: 1 })],
   }))
   doc.catalog.set(PDFName.of('Legal'), PDFString.of('Copyright the example studio'))
+  doc.catalog.set(PDFName.of('Version'), PDFString.of('1.7'))
   doc.catalog.set(PDFName.of('PieceInfo'), doc.context.obj({
     Type: 'PieceInfo',
     Private: doc.context.obj({ Owner: PDFString.of('Example studio') }),
@@ -859,6 +860,8 @@ assert.equal(structured.catalog.lookup(PDFName.of('PageMode'), PDFName).decodeTe
   'UseAttachments', 'the page mode of the source is copied when the export has the files')
 assert.equal(structured.catalog.lookup(PDFName.of('Legal'), PDFString).decodeText(),
   'Copyright the example studio', 'the legal notice of the source is copied')
+assert.equal(structured.catalog.lookup(PDFName.of('Version'), PDFString).decodeText(), '1.7',
+  'the version of the source is copied')
 assert.equal(structured.catalog.lookupMaybe(PDFName.of('PieceInfo'), PDFDict)
   ?.lookupMaybe(PDFName.of('Private'), PDFDict)
   ?.lookup(PDFName.of('Owner'), PDFString).decodeText(), 'Example studio',

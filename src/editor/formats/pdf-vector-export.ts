@@ -4734,6 +4734,12 @@ async function flattenedPdf(
     documentDetails = sourceIndex?.documentDetails(pdf) ?? 0
     // The files that belong to the source are copied as well.
     associatedFiles = sourceIndex?.associatedFiles(pdf) ?? 0
+    // The packet of the source is kept when the export has no properties of
+    // its own to write.
+    if (!metadata) sourceIndex?.xmp(pdf)
+    // The version of the source is kept, so the export says which version of
+    // PDF it was written for.
+    sourceIndex?.version(pdf)
     sourceIndex?.viewerSettings(
       pdf,
       new Map(pages.map((descriptor, index) => [descriptor.pageNumber, index])),
@@ -4750,6 +4756,14 @@ async function flattenedPdf(
       const extras = sourceIndex?.pageExtras(pdf, descriptor.pageNumber, page)
       pageTransitions += extras?.transitions ?? 0
       pageThumbnails += extras?.thumbnails ?? 0
+      // The settings of the page are copied as well, so the page of the export
+      // is described the same way as the page of the source.
+      sourceIndex?.pageSettings(pdf, descriptor.pageNumber, page)
+      // The scripts of a page run inside the reader, so they are only kept
+      // when the user asks for them.
+      if (options.formActions) {
+        sourceIndex?.pageActions(pdf, descriptor.pageNumber, page)
+      }
     }
     // The article threads of the source document are copied as well, so the
     // reading order of the document survives the flattened export.
@@ -5449,6 +5463,14 @@ export async function documentToVectorPdf(
     const extras = sourceAnnotations?.pageExtras(pdf, page.group.pageNumber, written.page)
     pageTransitions += extras?.transitions ?? 0
     pageThumbnails += extras?.thumbnails ?? 0
+    // The settings of the source page are copied as well, so the page of the
+    // export is described the same way as the page of the source.
+    sourceAnnotations?.pageSettings(pdf, page.group.pageNumber, written.page)
+    // The scripts of a page run inside the reader, so they are only kept when
+    // the user asks for them.
+    if (options.formActions) {
+      sourceAnnotations?.pageActions(pdf, page.group.pageNumber, written.page)
+    }
     if (!firstPage) firstPage = written.page
   }
   // Every page of the export is known, so a link or a bookmark may point at
@@ -5579,9 +5601,14 @@ export async function documentToVectorPdf(
   const metadata = exportMetadata(sourceAnnotations?.documentInfo(), options.metadata)
   applyPdfMetadata(pdf, defaultPdfMetadata(metadata))
   // Modern tools read the XMP packet of the catalog, so the properties of the
-  // document are written there as well.
+  // document are written there as well. The packet of the source is kept when
+  // the export has no properties of its own to write.
   const xmp = metadata ? pdfXmpPacket(doc.metadata, metadata) : undefined
   if (xmp) writePdfXmpMetadata(pdf, xmp)
+  else sourceAnnotations?.xmp(pdf)
+  // The version of the source is kept, so the export says which version of PDF
+  // it was written for.
+  sourceAnnotations?.version(pdf)
   // Text fields carry hand-built appearance streams that mirror the canvas.
   // Saving with pdf-lib's default appearance update would replace them with a
   // WinAnsi standard-font rendering and lose the embedded face.

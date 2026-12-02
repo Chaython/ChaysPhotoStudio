@@ -38,6 +38,7 @@ import {
 } from './pdf-threads'
 import { copyPdfBeads, type PdfBeadPage } from './pdf-beads'
 import { copyPdfPlainValue, resolvePdfValue } from './pdf-plain-values'
+import { raisePdfVersion } from './pdf-version'
 
 export const MAX_PDF_OPERATION_PAGES = 512
 export const MAX_PDF_PAGE_POINTS = 14_400
@@ -1219,6 +1220,30 @@ function copyPdfXmp(out: PDFDocument, maps: readonly PdfCopiedPageMap[]): number
 }
 
 /**
+ * Copy the version of the source document into the output document.
+ *
+ * The catalog names the version of PDF the document was written for. The
+ * version of the first source that names one is kept, and a document that uses
+ * a feature of a newer version needs the newer version, so the higher of the
+ * two wins.
+ */
+function copyPdfVersion(out: PDFDocument, maps: readonly PdfCopiedPageMap[]): number {
+  let copied = 0
+  for (const map of maps) {
+    const version = map.source.catalog.lookupMaybe(PDFName.of('Version'), PDFString, PDFHexString)
+    if (!version) continue
+    let text = ''
+    try {
+      text = version.decodeText()
+    } catch {
+      continue
+    }
+    if (raisePdfVersion(out, text)) copied++
+  }
+  return copied
+}
+
+/**
  * Copy the output intents of the source document into the output document.
  *
  * An output intent names the color profile a document was prepared for, so a
@@ -1490,6 +1515,7 @@ function copyPdfDocumentStructures(
   copyPdfStructureTrees(out, maps)
   copyPdfOptionalContent(out, maps)
   copyPdfXmp(out, maps)
+  copyPdfVersion(out, maps)
   copyPdfOutputIntents(out, maps)
   copyPdfOpenAction(out, maps)
   copyPdfPageExtras(out, maps)

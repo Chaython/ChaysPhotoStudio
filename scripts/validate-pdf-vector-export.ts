@@ -3937,6 +3937,202 @@ assert.ok(associatedStream instanceof PDFRawStream, 'the file of the annotation 
 assert.equal(new TextDecoder().decode(decodePDFRawStream(associatedStream).decode()),
   'the model of the source', 'the associated file keeps its content')
 
+// The settings of a page are kept, so the page of the export is described the
+// same way as the page of the source.
+const settingsSource = await PDFDocument.create()
+const settingsPage = settingsSource.addPage([200, 100])
+const settingsFont = await settingsSource.embedFont(StandardFonts.Helvetica)
+settingsPage.drawText('Page with settings', { x: 20, y: 85, size: 10, font: settingsFont })
+settingsPage.node.set(PDFName.of('Tabs'), PDFName.of('S'))
+settingsPage.node.set(PDFName.of('LastModified'), PDFString.of('D:20260101120000Z'))
+settingsPage.node.set(PDFName.of('PZ'), PDFNumber.of(1.5))
+settingsPage.node.set(PDFName.of('TemplateInstantiated'), PDFName.of('Slide'))
+settingsPage.node.set(PDFName.of('PieceInfo'), settingsSource.context.obj({
+  Type: 'PieceInfo',
+  Private: settingsSource.context.obj({ Owner: PDFString.of('Example studio') }),
+}))
+settingsPage.node.set(PDFName.of('VP'), settingsSource.context.obj([
+  settingsSource.context.obj({ Name: 'View', Rotate: 0, Zoom: 1.5 }),
+]))
+settingsPage.node.set(PDFName.of('SeparationInfo'), settingsSource.context.obj({
+  Type: 'SeparationInfo',
+  SeparationType: 'All',
+}))
+settingsPage.node.set(PDFName.of('PresSteps'), settingsSource.context.obj({ Entry: 'First' }))
+const settingsBytes = await settingsSource.save()
+const settingsResult = await documentToVectorPdf(makeDoc([makeLayer({
+  kind: 'raster',
+  name: 'PDF Page 1 · Visual reference',
+  visible: true,
+  canvas: fakeCanvas(200, 100),
+  pdfSource: {
+    sourceFormat: 'pdf', pageNumber: 1, visualReference: true, rasterScale: 1,
+    sourceUserUnit: 1,
+  },
+})], {
+  pdfSource: {
+    bytes: new Uint8Array(settingsBytes),
+    fileName: 'settings.pdf',
+    pageCount: 1,
+    importedPages: [0],
+  },
+}), options())
+const settingsDoc = await loadPdf(settingsResult.blob)
+const settingsPageNode = settingsDoc.getPages()[0].node
+assert.equal(settingsPageNode.get(PDFName.of('Tabs'))?.toString(), '/S',
+  'the tabs of the page are kept')
+assert.equal(settingsPageNode.lookup(PDFName.of('LastModified'), PDFString).decodeText(),
+  'D:20260101120000Z', 'the date of the page is kept')
+assert.equal(settingsPageNode.get(PDFName.of('PZ'))?.toString(), '1.5',
+  'the preferred zoom of the page is kept')
+assert.equal(settingsPageNode.get(PDFName.of('TemplateInstantiated'))?.toString(), '/Slide',
+  'the template of the page is kept')
+assert.equal(settingsPageNode.lookupMaybe(PDFName.of('PieceInfo'), PDFDict)
+  ?.lookupMaybe(PDFName.of('Private'), PDFDict)
+  ?.lookup(PDFName.of('Owner'), PDFString).decodeText(), 'Example studio',
+  'the private data of the page is kept')
+const settingsViewport = settingsPageNode.lookupMaybe(PDFName.of('VP'), PDFArray)
+assert.equal(settingsViewport?.size(), 1, 'the viewport of the page is kept')
+assert.equal(settingsViewport?.lookupMaybe(0, PDFDict)?.get(PDFName.of('Zoom'))?.toString(),
+  '1.5', 'the viewport keeps its zoom')
+assert.equal(settingsPageNode.lookupMaybe(PDFName.of('SeparationInfo'), PDFDict)
+  ?.get(PDFName.of('SeparationType'))?.toString(), '/All',
+  'the separation information of the page is kept')
+assert.equal(settingsPageNode.lookupMaybe(PDFName.of('PresSteps'), PDFDict)
+  ?.get(PDFName.of('Entry'))?.toString(), '/First',
+  'the steps of the page are kept')
+
+// The XMP packet of the document and the version it was written for are kept.
+const packetSource = await PDFDocument.create()
+const packetPage = packetSource.addPage([200, 100])
+const packetFont = await packetSource.embedFont(StandardFonts.Helvetica)
+packetPage.drawText('Page with a packet', { x: 20, y: 85, size: 10, font: packetFont })
+packetSource.catalog.set(PDFName.of('Metadata'), packetSource.context.register(
+  packetSource.context.stream(new TextEncoder().encode('<x:xmpmeta><rdf/></x:xmpmeta>'), {
+    Type: 'Metadata', Subtype: 'XML',
+  })))
+packetSource.catalog.set(PDFName.of('Version'), PDFString.of('2.0'))
+const packetBytes = await packetSource.save()
+const packetResult = await documentToVectorPdf(makeDoc([makeLayer({
+  kind: 'raster',
+  name: 'PDF Page 1 · Visual reference',
+  visible: true,
+  canvas: fakeCanvas(200, 100),
+  pdfSource: {
+    sourceFormat: 'pdf', pageNumber: 1, visualReference: true, rasterScale: 1,
+    sourceUserUnit: 1,
+  },
+})], {
+  pdfSource: {
+    bytes: new Uint8Array(packetBytes),
+    fileName: 'packet.pdf',
+    pageCount: 1,
+    importedPages: [0],
+  },
+}), options())
+const packetDoc = await loadPdf(packetResult.blob)
+const packetStream = packetDoc.context.lookup(packetDoc.catalog.get(PDFName.of('Metadata')))
+assert.ok(packetStream instanceof PDFRawStream, 'the export keeps the packet of the document')
+assert.match(new TextDecoder().decode(packetStream.getContents()), /<x:xmpmeta/,
+  'the packet of the document keeps its content')
+assert.equal(packetDoc.catalog.lookup(PDFName.of('Version'), PDFString).decodeText(), '2.0',
+  'the export names the version of the document')
+
+// The transparency group, the XMP packet, the files and the scripts of a page
+// are kept as well.
+const groupSource = await PDFDocument.create()
+const groupPage = groupSource.addPage([200, 100])
+const groupFont = await groupSource.embedFont(StandardFonts.Helvetica)
+groupPage.drawText('Page with a group', { x: 20, y: 85, size: 10, font: groupFont })
+groupPage.node.set(PDFName.of('Group'), groupSource.context.obj({
+  Type: 'Group', S: 'Transparency', CS: 'DeviceRGB', I: true, K: false,
+}))
+groupPage.node.set(PDFName.of('Metadata'), groupSource.context.register(
+  groupSource.context.stream(new TextEncoder().encode('<x:xmpmeta/>'), {
+    Type: 'Metadata', Subtype: 'XML',
+  })))
+const groupFile = groupSource.context.flateStream(
+  new TextEncoder().encode('the model of the page'), { Type: 'EmbeddedFile' })
+groupPage.node.set(PDFName.of('AF'), groupSource.context.obj([
+  groupSource.context.register(groupSource.context.obj({
+    Type: 'Filespec', F: PDFString.of('page.u3d'), UF: PDFString.of('page.u3d'),
+    EF: { F: groupSource.context.register(groupFile) },
+  })),
+]))
+groupPage.node.set(PDFName.of('AA'), groupSource.context.register(groupSource.context.obj({
+  WC: groupSource.context.register(groupSource.context.obj({
+    S: 'JavaScript', JS: groupSource.context.register(groupSource.context.stream(
+      new TextEncoder().encode('app.alert("page");'), {})),
+  })),
+})))
+const groupBytes = await groupSource.save()
+const groupResult = await documentToVectorPdf(makeDoc([makeLayer({
+  kind: 'raster',
+  name: 'PDF Page 1 · Visual reference',
+  visible: true,
+  canvas: fakeCanvas(200, 100),
+  pdfSource: {
+    sourceFormat: 'pdf', pageNumber: 1, visualReference: true, rasterScale: 1,
+    sourceUserUnit: 1,
+  },
+})], {
+  pdfSource: {
+    bytes: new Uint8Array(groupBytes),
+    fileName: 'group.pdf',
+    pageCount: 1,
+    importedPages: [0],
+  },
+}), options())
+const groupDoc = await loadPdf(groupResult.blob)
+const groupNode = groupDoc.getPages()[0].node
+const groupGroup = groupNode.lookupMaybe(PDFName.of('Group'), PDFDict)
+assert.ok(groupGroup, 'the transparency group of the page is kept')
+assert.equal(groupGroup?.get(PDFName.of('S'))?.toString(), '/Transparency',
+  'the group keeps its kind')
+assert.equal(groupGroup?.get(PDFName.of('CS'))?.toString(), '/DeviceRGB',
+  'the group keeps its color space')
+assert.equal(groupGroup?.get(PDFName.of('I'))?.toString(), 'true',
+  'the group keeps its isolation')
+const groupPacket = groupDoc.context.lookup(groupNode.get(PDFName.of('Metadata')))
+assert.ok(groupPacket instanceof PDFRawStream, 'the XMP packet of the page is copied')
+assert.match(new TextDecoder().decode(groupPacket.getContents()), /<x:xmpmeta/,
+  'the XMP packet of the page keeps its content')
+const groupFiles = groupNode.lookupMaybe(PDFName.of('AF'), PDFArray)
+assert.equal(groupFiles?.size(), 1, 'the files of the page are kept')
+const groupFileSpec = groupDoc.context.lookup(groupFiles!.get(0))
+assert.ok(groupFileSpec instanceof PDFDict, 'the file of the page is a dictionary')
+assert.equal(groupFileSpec.lookup(PDFName.of('UF'), PDFString).decodeText(), 'page.u3d',
+  'the file of the page keeps its name')
+assert.equal(groupNode.get(PDFName.of('AA')), undefined,
+  'the scripts of the page are only kept when the user asks for them')
+
+// The scripts of the page are kept when the user asks for them.
+const groupScripted = await documentToVectorPdf(makeDoc([makeLayer({
+  kind: 'raster',
+  name: 'PDF Page 1 · Visual reference',
+  visible: true,
+  canvas: fakeCanvas(200, 100),
+  pdfSource: {
+    sourceFormat: 'pdf', pageNumber: 1, visualReference: true, rasterScale: 1,
+    sourceUserUnit: 1,
+  },
+})], {
+  pdfSource: {
+    bytes: new Uint8Array(groupBytes),
+    fileName: 'group.pdf',
+    pageCount: 1,
+    importedPages: [0],
+  },
+}), { ...options(), formActions: true })
+const groupScriptedDoc = await loadPdf(groupScripted.blob)
+const groupActions = groupScriptedDoc.getPages()[0].node.lookupMaybe(PDFName.of('AA'), PDFDict)
+assert.ok(groupActions, 'the export keeps the actions of the page')
+const groupScript = groupScriptedDoc.context.lookup(
+  groupActions?.lookupMaybe(PDFName.of('WC'), PDFDict)?.get(PDFName.of('JS')))
+assert.ok(groupScript instanceof PDFRawStream, 'the script of the page is a stream')
+assert.match(new TextDecoder().decode(decodePDFRawStream(groupScript).decode()), /app\.alert/,
+  'the action of the page keeps its script')
+
 // The media of a multimedia annotation belongs to the document, so it is listed
 // with the embedded files and a reader finds it in the attachment panel.
 const mediaSource = await PDFDocument.create()
