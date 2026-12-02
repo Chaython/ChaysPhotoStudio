@@ -2413,7 +2413,8 @@ function addDrawingAnnotation(
   // document survive the export. A stroke the user changed is drawn by the
   // export instead, so the mark of the source does not show through the
   // new one.
-  const original = unchanged
+  const original = unchanged && sourceAppearanceFitsMark(
+    sourceAnnotations, drawing.pageNumber, drawing.subtype, drawing.pdfRect)
     ? sourceAnnotationAppearances(
         sourceAnnotations, pdf, drawing.pageNumber, drawing.subtype, drawing.pdfRect)
     : null
@@ -2905,7 +2906,8 @@ function addMarkupAnnotation(
   // the imported document survives the export. A markup the user changed is
   // drawn by the export instead, so the mark of the source does not show
   // through the new one.
-  const original = unchanged
+  const original = unchanged && sourceAppearanceFitsMark(
+    sourceAnnotations, markup.pageNumber, markup.subtype, markup.pdfRect)
     ? sourceAnnotationAppearances(
         sourceAnnotations, pdf, markup.pageNumber, markup.subtype, markup.pdfRect)
     : null
@@ -4575,6 +4577,25 @@ function sourceAnnotationAppearances(
   if (appearances.rollover) dict.set(PDFName.of('R'), appearances.rollover)
   if (dict.keys().length === 0) return null
   return dict
+}
+
+/**
+ * True when the appearance of the source annotation belongs to one mark only.
+ *
+ * An ink annotation holds a stroke for every line the pen drew, and a text
+ * markup holds a quad for every line of text it covers. The import turns every
+ * stroke and every quad into a layer of its own, so the appearance of the
+ * source covers all of them at once. Copying it onto one of the marks would
+ * paint every mark again, so only an annotation with a single mark keeps it.
+ */
+function sourceAppearanceFitsMark(
+  source: PdfSourceIndex | null,
+  pageNumber: number,
+  subtype: string,
+  rect: readonly number[] | null,
+): boolean {
+  if (!source) return false
+  return source.appearanceParts(pageNumber, subtype, rect) <= 1
 }
 
 /**

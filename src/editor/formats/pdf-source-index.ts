@@ -519,6 +519,31 @@ export class PdfSourceIndex {
   }
 
   /**
+   * The number of marks an annotation of the source holds.
+   *
+   * An ink annotation holds a stroke for every line the pen drew, and a text
+   * markup holds a quad for every line of text it covers. The appearance of
+   * such an annotation covers all of them, so it only fits one of the marks
+   * when the annotation holds a single one.
+   */
+  appearanceParts(
+    pageNumber: number,
+    subtype: string,
+    rect: readonly number[] | null,
+  ): number {
+    if (!rect || !Number.isFinite(pageNumber) || pageNumber < 1) return 1
+    const annotation = this.annotations.get(annotationKey(pageNumber, subtype, rect))
+    if (!annotation) return 1
+    if (subtype === 'Ink') {
+      const list = annotation.lookupMaybe(PDFName.of('InkList'), PDFArray)
+      return list && list.size() > 1 ? list.size() : 1
+    }
+    const quads = annotation.lookupMaybe(PDFName.of('QuadPoints'), PDFArray)
+    if (quads && quads.size() >= 16 && quads.size() % 8 === 0) return quads.size() / 8
+    return 1
+  }
+
+  /**
    * The reference of the annotation of the source that an annotation of the
    * export stands for.
    *

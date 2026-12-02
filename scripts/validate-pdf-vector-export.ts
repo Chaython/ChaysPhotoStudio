@@ -6399,6 +6399,21 @@ assert.equal(detailsAnnot.get(PDFName.of('StateModel'))?.toString(), '/Review',
 assert.equal(detailsAnnot.get(PDFName.of('F'))?.toString(), '132',
   'the flags that change the behavior of the annotation are kept, the hidden flag is not')
 
+// The appearance of the source covers both quads at once, so it cannot be
+// copied onto one of them: every quad keeps its own mark.
+for (let index = 0; index < detailsAnnots.size(); index++) {
+  const annot = detailsDoc.context.lookup(detailsAnnots.get(index), PDFDict)!
+  const stream = detailsDoc.context.lookup(
+    annot.lookup(PDFName.of('AP'), PDFDict)!.get(PDFName.of('N')))
+  assert.ok(stream instanceof PDFRawStream, 'the annotation has an appearance stream')
+  const bbox = stream.dict.lookup(PDFName.of('BBox'), PDFArray)!.asArray()
+    .map(value => Number(value.toString()))
+  assert.equal(bbox[3], 12, 'the mark of a quad covers only that quad')
+  const content = new TextDecoder('latin1').decode(decodePDFRawStream(stream).decode())
+  assert.doesNotMatch(content, /0 0 100 32 re/,
+    'the mark of the source is not painted on every quad')
+}
+
 // The appearance of the source covers the whole annotation, so a mark the user
 // changed takes the appearance of every quad of that annotation with it.
 const detailsChanged = await documentToVectorPdf(makeDoc(
