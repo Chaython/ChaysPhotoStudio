@@ -959,13 +959,17 @@ function pdfSignatureIsSigned(
   return false
 }
 
-/** Recover unsigned PDF signature widgets as hidden native placeholders.
+/** Recover PDF signature widgets as hidden native placeholders.
  *
  * A signed field's value is a byte-range signature over the original document,
  * so it cannot be re-registered in a newly written PDF without invalidating it.
- * Signed field names are supplied by PDF.js (`getSignatures()`) and stay in the
- * visual reference. Unsigned widgets can be re-created at their source
- * rectangle when the layer is revealed for structured export. */
+ * The widget itself is still recovered: the export writes it as an empty
+ * signature field that can be signed again, and it keeps the appearance of the
+ * source, so the mark of the signature stays where the author put it.
+ *
+ * Signed field names are supplied by PDF.js (`getSignatures()`). Unsigned
+ * widgets can be re-created at their source rectangle when the layer is
+ * revealed for structured export. */
 export function pdfEditableSignatureWidgets(
   annotations: readonly PdfTextWidget[], viewport: PdfMatrix,
   width: number, height: number, pageNumber: number,
@@ -975,8 +979,8 @@ export function pdfEditableSignatureWidgets(
   for (const [index, annotation] of annotations.slice(0, 2000).entries()) {
     if (layers.length >= 100) break
     if (annotation.subtype !== 'Widget' || annotation.fieldType !== 'Sig' ||
-        annotation.hidden || annotation.noView ||
-        pdfSignatureIsSigned(annotation, signedFields)) continue
+        annotation.hidden || annotation.noView) continue
+    const signed = pdfSignatureIsSigned(annotation, signedFields)
     const rect = widgetRect(annotation, viewport)
     if (!rect || !bounded(rect.x, rect.y, width, height) ||
         !bounded(rect.x + rect.w, rect.y + rect.h, width, height) ||
@@ -1006,6 +1010,9 @@ export function pdfEditableSignatureWidgets(
         sourceRequired: annotation.required === true,
         sourceTooltip: tooltip,
         sourceFieldFlags: Number.isInteger(annotation.fieldFlags) ? annotation.fieldFlags : 0,
+        // A signed field keeps the mark of its signature, but the signature
+        // itself cannot travel into a newly written document.
+        sourceSignedSignature: signed,
         readOnlyField: annotation.readOnly === true, approximateAppearance: true,
       },
     })

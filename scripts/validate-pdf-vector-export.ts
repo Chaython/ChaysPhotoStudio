@@ -6080,6 +6080,67 @@ assert.equal(formXObjects(signedMarkDoc.getPage(0)).length, 2,
 assert.match(contentStream(signedMarkDoc.getPage(0)), /SourceAnnotation/,
   'the mark of the signature is drawn on the page')
 
+// ---------- a signed signature of an imported PDF can be signed again ----------
+// The signature of the source covers the bytes of the source document, so it
+// cannot travel into the export. The field itself can: the import recovers the
+// widget, and the export writes it as an empty signature field that keeps the
+// mark of the source.
+const signedFieldLayer = makeLayer({
+  kind: 'shape',
+  name: 'PDF P1 · Signature: Approval',
+  visible: false,
+  shape: makeShape({
+    shape: 'rect', x: 20, y: 50, w: 60, h: 20,
+    fill: '#ffffff', fillOpacity: 100,
+    stroke: '#8a8a8a', strokeWidth: 1, strokeOpacity: 100,
+  }),
+  pdfSource: {
+    sourceFormat: 'pdf', pageNumber: 1, editableObject: 'formSignature',
+    sourceFieldName: 'Approval',
+    sourceWidgetRect: [20, 50, 60, 20],
+    sourcePdfRect: [20, 30, 80, 50],
+    sourceSignedSignature: true,
+    defaultHidden: true,
+  },
+})
+const signedFieldResult = await documentToVectorPdf(makeDoc([
+  makeLayer({
+    kind: 'raster',
+    name: 'PDF Page 1 · Visual reference',
+    visible: true,
+    canvas: fakeCanvas(200, 100),
+    pdfSource: {
+      sourceFormat: 'pdf', pageNumber: 1, visualReference: true, rasterScale: 1,
+      sourceUserUnit: 1,
+    },
+  }),
+  signedFieldLayer,
+], {
+  pdfSource: {
+    bytes: new Uint8Array(signedBytes),
+    fileName: 'signed.pdf',
+    pageCount: 1,
+    importedPages: [0],
+  },
+}), { ...options(), textFields: true })
+assert.equal(signedFieldResult.flattened, false,
+  'a signed signature field does not flatten the page')
+assert.equal(signedFieldResult.signatureFields, 1,
+  'the signed signature is written as a signature field')
+const signedFieldDoc = await loadPdf(signedFieldResult.blob)
+const signedField = signedFieldDoc.getForm().getSignature('Approval')
+assert.ok(signedField, 'the signed signature keeps its field name')
+const [signedFieldWidget] = signedField.acroField.getWidgets()
+assert.equal(signedFieldWidget.dict.get(PDFName.of('V')), undefined,
+  'the signature of the source does not travel into the export')
+const signedFieldAppearance = signedFieldDoc.context.lookup(
+  signedFieldWidget.dict.lookup(PDFName.of('AP'), PDFDict)!.get(PDFName.of('N')))
+assert.ok(signedFieldAppearance instanceof PDFRawStream,
+  'the signature field has an appearance')
+assert.match(new TextDecoder('latin1').decode(
+  decodePDFRawStream(signedFieldAppearance).decode()), /0 0 1 rg/,
+  'the signature field keeps the mark of the source')
+
 // ---------- text the source never painted stays invisible ----------
 // A scanned page carries its words in a text layer that is not painted. The
 // import marks that text, and the export writes it as invisible text again,

@@ -29,10 +29,11 @@
  * same source field become widgets of one field so edits stay in sync. Revealed
  * checkboxes and radio buttons become real AcroForm button fields, revealed
  * dropdowns and list boxes become choice fields with their source option lists,
- * and revealed unsigned signature widgets become empty signature fields. Signed
- * fields stay raster-only because their byte-range signature cannot survive a
- * rewrite. The JavaScript additional actions of recovered fields can be written
- * back with the `formActions` option.
+ * and revealed signature widgets become empty signature fields that keep the
+ * mark of the source. A signed field keeps the mark of its signature, but the
+ * signature itself cannot survive a rewrite, so the field is written empty and
+ * can be signed once more. The JavaScript additional actions of recovered
+ * fields can be written back with the `formActions` option.
  */
 import {
   BlendMode as PdfBlendMode,
@@ -166,7 +167,8 @@ export interface VectorPdfOptions {
    * Write eligible text layers as fillable AcroForm text fields, re-register
    * revealed imported checkboxes/radio buttons as button fields, restore
    * revealed dropdown/list boxes as choice fields, and recreate revealed
-   * unsigned signature widgets as empty signature fields.
+   * signature widgets as empty signature fields that keep the mark of the
+   * source.
    */
   textFields?: boolean
   /**
@@ -604,6 +606,16 @@ function isRecoveredPdfForm(layer: Layer): boolean {
   const kind = layer.pdfSource?.editableObject
   return kind === 'formText' || kind === 'formChoice' || kind === 'formSignature' ||
     kind === 'formCheckbox' || kind === 'formRadio' || kind === 'formPushButton'
+}
+
+/**
+ * True when a layer stands for a signature widget of an imported form.
+ *
+ * A signature widget is a control of its own, so it is not a text field and
+ * not a choice field.
+ */
+function isRecoveredPdfSignature(layer: Layer): boolean {
+  return layer.pdfSource?.editableObject === 'formSignature'
 }
 
 /**
@@ -1519,12 +1531,19 @@ interface PdfSignatureSource {
   required: boolean
   readOnly: boolean
   exportable: boolean
+  /** True when the field of the source carries a signature. */
+  signed: boolean
+  /** Source page number (1-based), used to find the original appearance. */
+  pageNumber: number
+  /** Rectangle of the widget in the points of the source document. */
+  pdfRect: number[] | null
 }
 
 /**
- * Recovered unsigned signature widgets keep their source rectangle and field
- * flags in `layer.pdfSource`. Signed widgets are never recovered because their
- * byte-range signature cannot survive a newly written document.
+ * Recovered signature widgets keep their source rectangle and field flags in
+ * `layer.pdfSource`. A signed widget is recovered as well: its signature cannot
+ * travel into a newly written document, but the field itself can be written
+ * again as an empty field that can be signed once more.
  */
 function pdfSignatureFieldSource(layer: Layer): PdfSignatureSource | null {
   const source = layer.pdfSource
@@ -1543,6 +1562,11 @@ function pdfSignatureFieldSource(layer: Layer): PdfSignatureSource | null {
   const tooltip = typeof source.sourceTooltip === 'string' && source.sourceTooltip.trim()
     ? source.sourceTooltip.slice(0, 2000)
     : undefined
+  const pageNumber = Number(source.pageNumber)
+  const pdfRect = Array.isArray(source.sourcePdfRect) && source.sourcePdfRect.length === 4 &&
+    source.sourcePdfRect.every(value => typeof value === 'number' && Number.isFinite(value))
+    ? (source.sourcePdfRect as number[]).slice()
+    : null
   return {
     fieldName,
     bounds: { x, top: y, width, height },
@@ -1550,6 +1574,9 @@ function pdfSignatureFieldSource(layer: Layer): PdfSignatureSource | null {
     required: source.sourceRequired === true,
     readOnly: source.readOnlyField === true,
     exportable: (Number(source.sourceFieldFlags) & PDF_FIELD_FLAG_NO_EXPORT) === 0,
+    signed: source.sourceSignedSignature === true,
+    pageNumber: Number.isFinite(pageNumber) && pageNumber >= 1 ? Math.round(pageNumber) : 0,
+    pdfRect,
   }
 }
 
@@ -4457,8 +4484,12 @@ function addSignatureWidget(
   height: number,
   source?: PdfSignatureSource,
   groupRef?: PDFRef,
+  appearance?: PDFRef | null,
 ): PDFRef {
-  const appearance = pdf.context.formXObject([
+  // The appearance of the source is kept when there is one, so an imported
+  // signature field still shows the mark it carried. A field without one gets
+  // the empty box that shows where the signature belongs.
+  const appearanceRef = appearance ?? pdf.context.register(pdf.context.formXObject([
     pushGraphicsState(),
     setStrokingRgbColor(0.55, 0.55, 0.55),
     setLineWidth(0.75),
@@ -4466,8 +4497,7 @@ function addSignatureWidget(
     rectangle(0.5, 0.5, Math.max(0.1, width - 1), Math.max(0.1, height - 1)),
     stroke(),
     popGraphicsState(),
-  ], { BBox: [0, 0, width, height] })
-  const appearanceRef = pdf.context.register(appearance)
+  ], { BBox: [0, 0, width, height] }))
 
   const widget = pdf.context.obj({
     Type: 'Annot',
@@ -5251,6 +5281,8 @@ async function flattenedPdf(
     sourceIndex?.webCapture(pdf)
     // The portfolio of the source is copied as well.
     sourceIndex?.portfolio(pdf)
+    // The extensions an imported PDF names are copied as well.
+    sourceIndex?.extensions(pdf)
     // The files that belong to the source are copied as well.
     associatedFiles = sourceIndex?.associatedFiles(pdf) ?? 0
     // The packet of the source is kept when the export has no properties of
@@ -5631,9 +5663,13 @@ async function writePageLayers(context: PdfPageLayerContext): Promise<boolean> {
         const group = createLayerGroup(pdf, layerGroupName(layer, layerIndex), layerGroups.length)
         layerGroups.push(group)
         beginLayerGroup(page, group)
+        // The mark of an imported signature belongs to the widget of the
+        // source, so it is copied into the field of the export.
+        const appearance = sourceAnnotations?.appearance(
+          pdf, signature.pageNumber, 'Widget', signature.pdfRect) ?? null
         const widgetRef = addSignatureWidget(pdf, page,
           uniqueFieldName(pdf, signature.fieldName ?? layer.name, 'Signature'),
-          rectX, rectY, rectWidth, rectHeight, signature, group.ref)
+          rectX, rectY, rectWidth, rectHeight, signature, group.ref, appearance)
         if (signature.fieldName) {
           formFieldRegistry.calculation.set(signature.fieldName, widgetRef)
         }
@@ -5698,6 +5734,14 @@ async function writePageLayers(context: PdfPageLayerContext): Promise<boolean> {
         if (sourceContent && isRecoveredPdfForm(layer) &&
             drawSourceWidgetAppearance(pdf, page, layer, height, pointsPerPixel,
               sourceAnnotations)) {
+          endLayerGroup(page)
+          continue
+        }
+        // A signed signature of the source that cannot be copied showed nothing
+        // on the page of the source, so the placeholder of the editor stays out
+        // of the page as well.
+        if (isRecoveredPdfSignature(layer) &&
+            layer.pdfSource?.sourceSignedSignature === true) {
           endLayerGroup(page)
           continue
         }
