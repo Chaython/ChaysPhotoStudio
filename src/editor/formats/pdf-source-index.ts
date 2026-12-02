@@ -529,6 +529,76 @@ export class PdfSourceIndex {
   }
 
   /**
+   * Keep the signing rules of a signature field of the source.
+   *
+   * A signature field may name the fields that are locked when it is signed
+   * (`/Lock`) and the constraints a new signature must satisfy (`/SV`). The
+   * export writes the signature field again without the old signature, so the
+   * rules still apply when a recipient signs it.
+   *
+   * The lock names fields by their fully qualified name. Names that the export
+   * did not register again are left out, because a lock cannot name a field
+   * that is not there.
+   */
+  copySignatureDetails(
+    pdf: PDFDocument,
+    fieldName: string,
+    target: PDFDict,
+    exportedFields: ReadonlySet<string>,
+  ): number {
+    const field = this.fieldByName(fieldName)
+    if (!field) return 0
+    let written = 0
+    const lock = field.lookupMaybe(PDFName.of('Lock'), PDFDict)
+    if (lock) {
+      const action = lock.lookupMaybe(PDFName.of('Action'), PDFName)?.decodeText()
+      if (action === 'All' || action === 'Include' || action === 'Exclude') {
+        const copied = pdf.context.obj({ Action: PDFName.of(action) })
+        const fields = lock.lookupMaybe(PDFName.of('Fields'), PDFArray)
+        let named = action === 'All'
+        if (fields && action !== 'All') {
+          const names: PDFObject[] = []
+          for (const entry of fields.asArray().slice(0, 4096)) {
+            const value = this.source.context.lookupMaybe(entry, PDFString, PDFHexString)
+            if (!value) continue
+            let name = ''
+            try { name = value.decodeText() } catch { continue }
+            if (exportedFields.has(name)) names.push(PDFHexString.fromText(name))
+          }
+          if (names.length) {
+            copied.set(PDFName.of('Fields'), pdf.context.obj(names))
+            named = true
+          }
+        }
+        // Include and Exclude require a Fields array. A lock whose fields were
+        // not registered again is left out instead of naming nothing.
+        if (named) {
+          const permissions = lock.lookupMaybe(PDFName.of('P'), PDFNumber)?.asNumber()
+          if (permissions !== undefined && Number.isInteger(permissions) && permissions >= 0) {
+            copied.set(PDFName.of('P'), PDFNumber.of(permissions))
+            // The access permissions of a signature lock belong to PDF 2.0.
+            raisePdfVersion(pdf, '2.0')
+          }
+          target.set(PDFName.of('Lock'), pdf.context.register(copied))
+          written++
+        }
+      }
+    }
+    const seed = field.get(PDFName.of('SV'))
+    if (seed) {
+      const copied = this.copier(pdf).copy(seed)
+      if (copied instanceof PDFDict) {
+        target.set(PDFName.of('SV'), pdf.context.register(copied))
+        written++
+      } else if (copied instanceof PDFRef) {
+        target.set(PDFName.of('SV'), copied)
+        written++
+      }
+    }
+    return written
+  }
+
+  /**
    * The field of the source with a fully qualified name.
    *
    * The name of a field is built from the partial names (`/T`) of the field and

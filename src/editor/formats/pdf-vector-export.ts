@@ -1392,6 +1392,19 @@ interface PdfFormFieldRegistry {
    * page of the export exists.
    */
   pendingActions: PendingPdfFieldAction[]
+  /**
+   * The signature fields of the export that wait for the signing rules of the
+   * source. The lock names fields, so it is written when every field exists.
+   */
+  pendingSignatures: PendingPdfSignatureDetails[]
+}
+
+/** A signature field of the export that waits for its source signing rules. */
+interface PendingPdfSignatureDetails {
+  /** The dictionary of the signature field of the export. */
+  dict: PDFDict
+  /** The fully qualified name of the signature field of the source. */
+  fieldName: string
 }
 
 /** A field of the export that waits for the action of its source field. */
@@ -1473,6 +1486,36 @@ function registerWidgetAction(
     fieldName: '',
     widget: { pageNumber: place.pageNumber, rect: place.rect },
   })
+}
+
+/**
+ * Remember that a signature field of the export waits for its signing rules.
+ *
+ * The lock of a signature field names other fields, so the rules are copied
+ * when every field of the export exists.
+ */
+function registerSignatureDetails(
+  registry: PdfFormFieldRegistry,
+  dict: PDFDict,
+  fieldName: string | undefined,
+): void {
+  if (!fieldName) return
+  registry.pendingSignatures.push({ dict, fieldName })
+}
+
+/** Copy the lock and the seed value of the source signature fields. */
+function resolveSignatureDetails(
+  pdf: PDFDocument,
+  source: PdfSourceIndex | null,
+  pending: readonly PendingPdfSignatureDetails[],
+): number {
+  if (!source || !pending.length) return 0
+  const exportedFields = new Set(pdf.getForm().getFields().map(field => field.getName()))
+  let written = 0
+  for (const entry of pending) {
+    written += source.copySignatureDetails(pdf, entry.fieldName, entry.dict, exportedFields)
+  }
+  return written
 }
 
 /**
@@ -5683,6 +5726,7 @@ async function flattenedPdf(
     const fonts = new PdfFontProvider(pdf, options.fontLoader)
     const formFieldRegistry: PdfFormFieldRegistry = {
       text: new Map(), choice: new Map(), calculation: new Map(), pendingActions: [],
+      pendingSignatures: [],
     }
     const markupComments = new Set<string>()
     for (const [index, page] of pdfPages.entries()) {
@@ -5739,6 +5783,9 @@ async function flattenedPdf(
     // exists now, so the jump points at a page of the export.
     resolveFieldActions(pdf, sourceIndex, pageMap, formFieldRegistry.pendingActions,
       !!options.formActions)
+    // Every field exists now, so the lock of a signature field can name the
+    // fields it locks.
+    resolveSignatureDetails(pdf, sourceIndex, formFieldRegistry.pendingSignatures)
     // A reply points at the annotation it answers. Every page exists now, so
     // the replies that waited find their parent.
     sourceIndex?.resolveReplies(pdf)
@@ -6175,7 +6222,12 @@ async function writePageLayers(context: PdfPageLayerContext): Promise<boolean> {
         // The action of the source field is copied when every page of the
         // export exists, because it may jump to another page.
         const signatureDict = pdf.context.lookupMaybe(widgetRef, PDFDict)
-        if (signatureDict) registerFieldAction(formFieldRegistry, signatureDict, signature.fieldName)
+        if (signatureDict) {
+          registerFieldAction(formFieldRegistry, signatureDict, signature.fieldName)
+          // The lock and the seed value are copied when every field exists,
+          // because the lock names the fields it locks.
+          registerSignatureDetails(formFieldRegistry, signatureDict, signature.fieldName)
+        }
         endLayerGroup(page)
         signatureFields++
         // A signature field keeps its own appearance, so a reader shows the
@@ -6616,6 +6668,7 @@ export async function documentToVectorPdf(
   const fonts = new PdfFontProvider(pdf, options.fontLoader)
   const formFieldRegistry: PdfFormFieldRegistry = {
     text: new Map(), choice: new Map(), calculation: new Map(), pendingActions: [],
+    pendingSignatures: [],
   }
   const markupComments = new Set<string>()
   const counters: PdfExportCounters = {
@@ -6737,6 +6790,9 @@ export async function documentToVectorPdf(
   // exists now, so the jump points at a page of the export.
   resolveFieldActions(pdf, sourceAnnotations, pageMap, formFieldRegistry.pendingActions,
     !!options.formActions)
+  // Every field exists now, so the lock of a signature field can name the
+  // fields it locks.
+  resolveSignatureDetails(pdf, sourceAnnotations, formFieldRegistry.pendingSignatures)
   // A reply points at the annotation it answers. Every page exists now, so
   // the replies that waited find their parent.
   sourceAnnotations?.resolveReplies(pdf)

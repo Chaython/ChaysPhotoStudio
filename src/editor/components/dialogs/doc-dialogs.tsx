@@ -750,7 +750,8 @@ export function ExportDialog({ onClose }: DialogProps) {
               signature fields become real form controls with their source names, values, defaults, option
               lists, editing flags and rectangles. A signed signature field keeps the mark of its signature and is
               written empty, because the signature itself covers the bytes of the source document, so the field can
-              be signed again. The controls of an untouched imported form are re-registered as
+              be signed again. Its lock and seed value are kept, so the fields it locks and the constraints on a new
+              signature survive. The controls of an untouched imported form are re-registered as
               fields as well, so the export stays a fillable form. Widgets recovered from one source field stay linked,
               so an edit updates every copy. The name of an imported field is kept, so a tool that fills the form finds
               it under the same name, and the action of the field or of the widget - a web address or a jump to another

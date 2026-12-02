@@ -6721,6 +6721,95 @@ assert.match(new TextDecoder('latin1').decode(
   decodePDFRawStream(signedFieldAppearance).decode()), /0 0 1 rg/,
   'the signature field keeps the mark of the source')
 
+// A signature field can constrain the next signature: its lock names the
+// fields that are locked when it is signed, and its seed value names the
+// signature handler and the reasons a signer may choose. Those rules survive.
+const signatureRulesSource = await PDFDocument.create()
+const signatureRulesPage = signatureRulesSource.addPage([200, 100])
+const signatureRulesName = signatureRulesSource.getForm().createTextField('Name')
+signatureRulesName.setText('Ada')
+signatureRulesName.addToPage(signatureRulesPage, { x: 20, y: 70, width: 80, height: 20 })
+const signatureRulesWidget = signatureRulesSource.context.register(signatureRulesSource.context.obj({
+  Type: 'Annot', Subtype: 'Widget', FT: 'Sig', T: PDFString.of('Approval'),
+  Rect: [20, 30, 80, 50], F: 4,
+  Lock: {
+    Action: 'Include',
+    Fields: [PDFString.of('Name'), PDFString.of('Missing')],
+    P: 2,
+  },
+  SV: {
+    Type: 'SigSeedValue', Filter: 'Adobe.PPKLite', SubFilter: 'adbe.pkcs7.detached',
+    V: 2, Ff: 1, Reasons: [PDFString.of('Approved')],
+  },
+}))
+signatureRulesPage.node.addAnnot(signatureRulesWidget)
+signatureRulesSource.getForm().acroForm.addField(signatureRulesWidget)
+const signatureRulesBytes = await signatureRulesSource.save()
+const signatureRulesResult = await documentToVectorPdf(makeDoc([
+  makeLayer({
+    kind: 'raster',
+    name: 'PDF Page 1 · Visual reference',
+    visible: true,
+    canvas: fakeCanvas(200, 100),
+    pdfSource: {
+      sourceFormat: 'pdf', pageNumber: 1, visualReference: true, rasterScale: 1,
+      sourceUserUnit: 1,
+    },
+  }),
+  makeLayer({
+    kind: 'text',
+    name: 'PDF P1 · Field: Name',
+    text: makeText({ content: 'Ada', x: 22, y: 22, fontSize: 14 }),
+    pdfSource: {
+      sourceFormat: 'pdf', pageNumber: 1, editableObject: 'formText',
+      sourceFieldName: 'Name', sourceWidgetRect: [20, 20, 80, 20],
+      defaultHidden: true,
+    },
+  }),
+  makeLayer({
+    kind: 'shape',
+    name: 'PDF P1 · Signature: Approval',
+    visible: false,
+    shape: makeShape({
+      shape: 'rect', x: 20, y: 50, w: 60, h: 20,
+      fill: '#ffffff', fillOpacity: 100,
+      stroke: '#8a8a8a', strokeWidth: 1, strokeOpacity: 100,
+    }),
+    pdfSource: {
+      sourceFormat: 'pdf', pageNumber: 1, editableObject: 'formSignature',
+      sourceFieldName: 'Approval', sourceWidgetRect: [20, 50, 60, 20],
+      sourcePdfRect: [20, 30, 80, 50], defaultHidden: true,
+    },
+  }),
+], {
+  pdfSource: {
+    bytes: new Uint8Array(signatureRulesBytes),
+    fileName: 'signature-rules.pdf', pageCount: 1, importedPages: [0],
+  },
+}), { ...options(), textFields: true })
+const signatureRulesDoc = await loadPdf(signatureRulesResult.blob)
+const signatureRulesField = signatureRulesDoc.getForm().getSignature('Approval')
+const signatureRulesLock = signatureRulesField.acroField.dict.lookupMaybe(PDFName.of('Lock'), PDFDict)
+assert.equal(signatureRulesLock?.lookupMaybe(PDFName.of('Action'), PDFName)?.decodeText(),
+  'Include', 'the signature field keeps the action of its lock')
+const signatureRulesLockedFields = signatureRulesLock?.lookupMaybe(PDFName.of('Fields'), PDFArray)
+assert.equal(signatureRulesLockedFields?.size(), 1,
+  'a lock does not name a field the export did not register')
+assert.equal(signatureRulesLockedFields?.lookupMaybe(0, PDFString, PDFHexString)?.decodeText(),
+  'Name', 'the lock names the field of the export')
+assert.equal(signatureRulesLock?.lookupMaybe(PDFName.of('P'), PDFNumber)?.asNumber(), 2,
+  'the access permissions of the lock survive')
+assert.equal(signatureRulesDoc.catalog.lookupMaybe(PDFName.of('Version'), PDFString)?.decodeText(),
+  '2.0', 'the access permissions of a signature lock name PDF 2.0')
+const signatureRulesSeed = signatureRulesField.acroField.dict.lookupMaybe(PDFName.of('SV'), PDFDict)
+assert.equal(signatureRulesSeed?.lookupMaybe(PDFName.of('Filter'), PDFName)?.decodeText(),
+  'Adobe.PPKLite', 'the seed value keeps the signature handler')
+assert.equal(signatureRulesSeed?.lookupMaybe(PDFName.of('SubFilter'), PDFName)?.decodeText(),
+  'adbe.pkcs7.detached', 'the seed value keeps the signature format')
+assert.equal(signatureRulesSeed?.lookupMaybe(PDFName.of('Reasons'), PDFArray)
+  ?.lookupMaybe(0, PDFString, PDFHexString)?.decodeText(), 'Approved',
+  'the seed value keeps the reasons for signing')
+
 // ---------- text the source never painted stays invisible ----------
 // A scanned page carries its words in a text layer that is not painted. The
 // import marks that text, and the export writes it as invisible text again,
