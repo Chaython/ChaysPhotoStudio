@@ -21,6 +21,7 @@
  */
 import {
   PDFArray,
+  PDFBool,
   PDFDict,
   PDFHexString,
   PDFName,
@@ -65,6 +66,14 @@ export interface PdfSourceAnnotationDetails {
   flags: number | null
   /** The appearance state of the source, when its appearance holds states. */
   appearanceState: string | null
+  /**
+   * The reference of the annotation of the source this annotation answers.
+   *
+   * A reply points at the annotation it answers. The pointer of the source
+   * names an annotation of the source, so the export points at the annotation
+   * it really wrote.
+   */
+  reply: string | null
 }
 
 /**
@@ -327,6 +336,10 @@ export class PdfSourceIndex {
   private readonly annotationRefs: WeakMap<PDFDict, PDFRef>
   /** The annotations of the export, by the reference of the source. */
   private readonly written = new WeakMap<PDFDocument, Map<string, PDFRef>>()
+  /** The replies whose parent was not written yet. */
+  private readonly pendingReplies = new WeakMap<
+    PDFDocument, Array<{ annotation: PDFDict; sourceRef: string }>
+  >()
 
   private constructor(
     source: PDFDocument,
@@ -456,12 +469,20 @@ export class PdfSourceIndex {
   ): void {
     const key = this.annotationRef(pageNumber, subtype, rect)
     if (!key) return
+    this.rememberWritten(pdf, key, ref)
+  }
+
+  /**
+   * Remember the annotation of the export that stands for an annotation of the
+   * source, when the reference of the source is known.
+   */
+  private rememberWritten(pdf: PDFDocument, sourceRef: string, ref: PDFRef): void {
     let written = this.written.get(pdf)
     if (!written) {
       written = new Map()
       this.written.set(pdf, written)
     }
-    written.set(key, ref)
+    written.set(sourceRef, ref)
   }
 
   /**
@@ -505,7 +526,64 @@ export class PdfSourceIndex {
       entries,
       flags: flags ? pdfAnnotationFlags(flags.asNumber()) : null,
       appearanceState,
+      reply: this.replyOf(annotation),
     }
+  }
+
+  /**
+   * The reference of the annotation of the source that an annotation answers.
+   *
+   * A reply points at the annotation it answers. The pointer is a reference to
+   * an annotation of the source, so the export can point at the annotation it
+   * really wrote.
+   */
+  private replyOf(annotation: PDFDict): string | null {
+    const reply = annotation.get(PDFName.of('IRT'))
+    return reply instanceof PDFRef ? reply.toString() : null
+  }
+
+  /**
+   * The annotation of the export that stands for an annotation of the source.
+   *
+   * The map is filled while the export writes its annotations, so a reply can
+   * point at the annotation it answers.
+   */
+  writtenRef(pdf: PDFDocument, sourceRef: string): PDFRef | null {
+    return this.written.get(pdf)?.get(sourceRef) ?? null
+  }
+
+  /**
+   * Remember a reply whose parent was not written yet.
+   *
+   * The reply is completed when every page of the export exists, so a reply
+   * that answers an annotation of a later page still finds its parent.
+   */
+  deferReply(pdf: PDFDocument, annotation: PDFDict, sourceRef: string): void {
+    let pending = this.pendingReplies.get(pdf)
+    if (!pending) {
+      pending = []
+      this.pendingReplies.set(pdf, pending)
+    }
+    pending.push({ annotation, sourceRef })
+  }
+
+  /**
+   * Point the replies that waited at the annotations they answer.
+   *
+   * Returns the number of replies that found their parent.
+   */
+  resolveReplies(pdf: PDFDocument): number {
+    const pending = this.pendingReplies.get(pdf)
+    if (!pending?.length) return 0
+    this.pendingReplies.delete(pdf)
+    let resolved = 0
+    for (const reply of pending) {
+      const parent = this.writtenRef(pdf, reply.sourceRef)
+      if (!parent) continue
+      reply.annotation.set(PDFName.of('IRT'), parent)
+      resolved++
+    }
+    return resolved
   }
 
   /**
@@ -685,6 +763,47 @@ export class PdfSourceIndex {
       acroForm.set(PDFName.of('DR'), target)
     }
     return this.mergeFormResources(pdf, target, source)
+  }
+
+  /**
+   * Copy the flags of the form of the source into the export.
+   *
+   * The signature flags tell a reader that the document holds signatures, and
+   * the need-appearance flag tells it to build the appearance of the fields
+   * again. The flags of the export are kept, so a signature field the export
+   * added itself still counts.
+   *
+   * The need-appearance flag is only written when the export holds fields of
+   * its own, because there is nothing to build otherwise.
+   */
+  formFlags(pdf: PDFDocument): number {
+    const source = safeDictDict(this.source.catalog, 'AcroForm')
+    if (!source) return 0
+    const flags = source.lookupMaybe(PDFName.of('SigFlags'), PDFNumber)
+    const needsAppearance =
+      source.lookupMaybe(PDFName.of('NeedAppearances'), PDFBool)?.asBoolean() === true
+    if (!flags && !needsAppearance) return 0
+    let copied = 0
+    let acroForm = safeDictDict(pdf.catalog, 'AcroForm')
+    if (flags) {
+      const value = flags.asNumber()
+      if (Number.isFinite(value) && value >= 0) {
+        // The form of the export may not exist yet, but the flags of the
+        // source say that the document holds signatures.
+        if (!acroForm) acroForm = pdf.getForm().acroForm.dict
+        const current = acroForm.lookupMaybe(PDFName.of('SigFlags'), PDFNumber)?.asNumber() ?? 0
+        acroForm.set(PDFName.of('SigFlags'), PDFNumber.of(current | value))
+        copied++
+      }
+    }
+    if (needsAppearance && acroForm) {
+      const fields = acroForm.lookupMaybe(PDFName.of('Fields'), PDFArray)
+      if (fields && fields.size() > 0) {
+        acroForm.set(PDFName.of('NeedAppearances'), PDFBool.True)
+        copied++
+      }
+    }
+    return copied
   }
 
   /**
@@ -1162,11 +1281,16 @@ export class PdfSourceIndex {
         copied.set(key, copier.copy(value))
       }
       copied.set(PDFName.of('Rect'), pdf.context.obj(target))
+      const sourceRef = this.annotationRefs.get(annotation)?.toString() ?? null
+      const ref = pdf.context.register(copied)
+      // The annotation of the export stands for the annotation of the source,
+      // so a reply that answers it finds its parent.
+      if (sourceRef) this.rememberWritten(pdf, sourceRef, ref)
       carried.push({
         dict: copied,
-        ref: pdf.context.register(copied),
+        ref,
         rect: target,
-        sourceRef: this.annotationRefs.get(annotation)?.toString() ?? null,
+        sourceRef,
         structParent: annotationStructParent(annotation),
       })
     }

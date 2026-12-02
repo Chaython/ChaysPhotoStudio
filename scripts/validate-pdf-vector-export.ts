@@ -2,7 +2,7 @@ import { strict as assert } from 'node:assert'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
-  PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFNumber, PDFPageLeaf,
+  PDFArray, PDFBool, PDFDict, PDFDocument, PDFHexString, PDFName, PDFNumber, PDFPageLeaf,
   PDFRawStream, PDFRef, PDFStream, PDFString, StandardFonts, TextAlignment,
   TextRenderingMode, beginText, decodePDFRawStream, degrees, endText, rgb,
   rotateAndSkewTextRadiansAndTranslate, setFontAndSize, setTextRenderingMode,
@@ -6329,6 +6329,122 @@ const windowRect = windowPopupDict.lookup(PDFName.of('Rect'), PDFArray)!.asArray
   .map(value => Math.round(Number(value.toString()) * 100) / 100)
 assert.deepEqual(windowRect, [60, 40, 160, 80],
   'the window keeps its place on the page')
+
+// ---------- a reply points at the annotation it answers ----------
+// A reply names the annotation it answers. The pointer of the source names an
+// annotation of the source, so the export points at the annotation it wrote.
+const replySource = await PDFDocument.create()
+const replyPage = replySource.addPage([200, 100])
+const replyFont = await replySource.embedFont(StandardFonts.Helvetica)
+replyPage.drawText('Reviewed text', { x: 20, y: 85, size: 10, font: replyFont })
+const replyParent = replySource.context.obj({
+  Type: 'Annot', Subtype: 'Highlight', Rect: [20, 60, 120, 72],
+  QuadPoints: [20, 72, 120, 72, 20, 60, 120, 60],
+  Contents: PDFHexString.fromText('First comment'),
+})
+const replyParentRef = replySource.context.register(replyParent)
+const replyChild = replySource.context.obj({
+  Type: 'Annot', Subtype: 'Highlight', Rect: [20, 40, 120, 52],
+  QuadPoints: [20, 52, 120, 52, 20, 40, 120, 40],
+  Contents: PDFHexString.fromText('Second comment'),
+  IRT: replyParentRef,
+  RT: PDFName.of('R'),
+})
+replyPage.node.addAnnot(replyParentRef)
+replyPage.node.addAnnot(replySource.context.register(replyChild))
+const replyBytes = await replySource.save()
+
+const replyLayer = (top: number, id: string, contents: string): Layer => makeLayer({
+  id,
+  kind: 'shape',
+  name: 'PDF P1 · Highlight',
+  visible: false,
+  shape: makeShape({
+    shape: 'rect', x: 20, y: top, w: 100, h: 12,
+    fill: '#ffff00', fillOpacity: 100, stroke: null, strokeWidth: 0, strokeOpacity: 0,
+  }),
+  pdfSource: {
+    sourceFormat: 'pdf', pageNumber: 1, editableObject: 'annotationMarkup',
+    sourceAnnotationSubtype: 'Highlight',
+    sourcePdfRect: top === 28 ? [20, 60, 120, 72] : [20, 40, 120, 52],
+    sourceColor: '#ffff00', sourceContents: contents, defaultHidden: true,
+    sourceShapeKey: pdfLayerKey(makeLayer({
+      kind: 'shape',
+      shape: makeShape({
+        shape: 'rect', x: 20, y: top, w: 100, h: 12,
+        fill: '#ffff00', fillOpacity: 100, stroke: null, strokeWidth: 0, strokeOpacity: 0,
+      }),
+    })),
+  },
+})
+const replyResult = await documentToVectorPdf(makeDoc(
+  detailsLayers([
+    replyLayer(28, 'reply-parent', 'First comment'),
+    replyLayer(48, 'reply-child', 'Second comment'),
+  ]), {
+    pdfSource: {
+      bytes: new Uint8Array(replyBytes),
+      fileName: 'replied.pdf',
+      pageCount: 1,
+      importedPages: [0],
+    },
+  }), appearanceOptions)
+assert.equal(replyResult.markupAnnotations, 2, 'both comments become annotations')
+const replyDoc = await loadPdf(replyResult.blob)
+const replyAnnots = replyDoc.getPage(0).node.Annots()!
+assert.equal(replyAnnots.size(), 2, 'the export carries both comments')
+const replyChildDict = replyDoc.context.lookup(replyAnnots.get(1), PDFDict)!
+assert.equal(replyChildDict.get(PDFName.of('IRT'))?.toString(), replyAnnots.get(0).toString(),
+  'the reply points at the comment it answers')
+assert.equal(replyChildDict.get(PDFName.of('RT'))?.toString(), '/R',
+  'the kind of the reply survives the export')
+
+// ---------- the flags of the form of the source survive ----------
+// The signature flags tell a reader that the document holds signatures, and
+// the need-appearance flag tells it to build the appearance of the fields
+// again. Both are copied into the export.
+const flagsSource = await PDFDocument.create()
+const flagsPage = flagsSource.addPage([200, 100])
+const flagsFont = await flagsSource.embedFont(StandardFonts.Helvetica)
+flagsPage.drawText('Signed form', { x: 20, y: 85, size: 10, font: flagsFont })
+const flagsField = flagsSource.context.register(flagsSource.context.obj({
+  Type: 'Annot', Subtype: 'Widget', FT: 'Tx', T: PDFString.of('Name'),
+  Rect: [20, 40, 120, 60], V: PDFString.of('Ada'),
+}))
+flagsPage.node.set(PDFName.of('Annots'), flagsSource.context.obj([flagsField]))
+flagsSource.catalog.set(PDFName.of('AcroForm'), flagsSource.context.register(
+  flagsSource.context.obj({
+    Fields: flagsSource.context.obj([flagsField]),
+    DA: PDFString.of('/Helv 0 Tf 0 g'),
+    SigFlags: PDFNumber.of(3),
+    NeedAppearances: PDFBool.True,
+  })))
+const flagsBytes = await flagsSource.save()
+const flagsResult = await documentToVectorPdf(makeDoc([
+  makeLayer({
+    kind: 'text',
+    name: 'PDF P1 · Field: Name',
+    text: makeText({ content: 'Ada', x: 22, y: 32, fontSize: 14 }),
+    pdfSource: {
+      sourceFormat: 'pdf', editableObject: 'formText',
+      sourceFieldName: 'Name', sourceWidgetRect: [20, 30, 100, 20],
+    },
+  }),
+], {
+  pdfSource: {
+    bytes: new Uint8Array(flagsBytes),
+    fileName: 'signed-form.pdf',
+    pageCount: 1,
+    importedPages: [0],
+  },
+}), { ...options(), textFields: true })
+assert.equal(flagsResult.textFields, 1, 'the field of the source is written again')
+const flagsDoc = await loadPdf(flagsResult.blob)
+const flagsForm = flagsDoc.catalog.lookup(PDFName.of('AcroForm'), PDFDict)!
+assert.equal(flagsForm.get(PDFName.of('SigFlags'))?.toString(), '3',
+  'the signature flags of the source survive the export')
+assert.equal(flagsForm.get(PDFName.of('NeedAppearances'))?.toString(), 'true',
+  'the need-appearance flag of the source survives the export')
 
 // ---------- validation ----------
 await assert.rejects(

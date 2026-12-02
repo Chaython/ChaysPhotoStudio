@@ -4440,6 +4440,15 @@ function copySourceAnnotationDetails(
   if (unchanged && details.appearanceState) {
     annotation.set(PDFName.of('AS'), PDFName.of(details.appearanceState))
   }
+  // A reply points at the annotation it answers. The pointer of the source
+  // names an annotation of the source, so the export points at the annotation
+  // it really wrote. A parent that is written later is completed at the end
+  // of the export.
+  if (details.reply) {
+    const parent = source.writtenRef(pdf, details.reply)
+    if (parent) annotation.set(PDFName.of('IRT'), parent)
+    else source.deferReply(pdf, annotation, details.reply)
+  }
 }
 
 /**
@@ -4921,6 +4930,9 @@ async function flattenedPdf(
       }
     }
     resolvePendingLinks(pdf, pendingLinks, linkTargets)
+    // A reply points at the annotation it answers. Every page exists now, so
+    // the replies that waited find their parent.
+    sourceIndex?.resolveReplies(pdf)
     // The calculation order of the source names its fields, so it is carried
     // over to the fields the export registers again.
     calculationOrder = writePdfCalculationOrder(pdf, pdfCalculationRefs(
@@ -4950,6 +4962,13 @@ async function flattenedPdf(
     // The version of the source is kept, so the export says which version of
     // PDF it was written for.
     sourceIndex?.version(pdf)
+    // The default resources of the form of the source hold the faces its
+    // widgets use, so they travel with the export as well.
+    sourceIndex?.formResources(pdf)
+    // The flags of the form of the source are copied as well, so a reader knows
+    // that the document holds signatures and builds the appearance of the
+    // fields again when the source asked for it.
+    sourceIndex?.formFlags(pdf)
     sourceIndex?.viewerSettings(
       pdf,
       new Map(pages.map((descriptor, index) => [descriptor.pageNumber, index])),
@@ -5814,6 +5833,9 @@ export async function documentToVectorPdf(
   }
   // A link that points at another page is completed once every page exists.
   resolvePendingLinks(pdf, pendingLinks, pageTargets)
+  // A reply points at the annotation it answers. Every page exists now, so
+  // the replies that waited find their parent.
+  sourceAnnotations?.resolveReplies(pdf)
   // The calculation order of the source names its fields, so it is carried
   // over to the fields the export registers again.
   const calculationCount = writePdfCalculationOrder(pdf, pdfCalculationRefs(
@@ -5916,6 +5938,10 @@ export async function documentToVectorPdf(
   // from the form, so they have to travel with the export. They are added after
   // the fields of the export, because the fields of the export own their names.
   sourceAnnotations?.formResources(pdf)
+  // The flags of the form of the source are copied as well, so a reader knows
+  // that the document holds signatures and builds the appearance of the fields
+  // again when the source asked for it.
+  sourceAnnotations?.formFlags(pdf)
 
   // The document information of the source document is merged into the metadata
   // of the export, so an imported PDF keeps its title, its author and its
