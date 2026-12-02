@@ -274,6 +274,35 @@ async function makeCatalogStructuresPdf(): Promise<Uint8Array> {
     Dests: doc.context.obj({
       Names: [PDFString.of('chapter'), [second.ref, 'Fit']],
     }),
+    JavaScript: doc.context.obj({
+      Names: [PDFString.of('Greet'), doc.context.register(doc.context.obj({
+        S: 'JavaScript', JS: PDFString.of('app.alert("hello");'),
+        // A jump in the chain of the script.
+        Next: doc.context.register(doc.context.obj({
+          S: 'GoTo', D: [doc.getPages()[0].ref, 'Fit'],
+        })),
+      }))],
+    }),
+  }))
+  // The actions that run when the document is opened or closed.
+  doc.catalog.set(PDFName.of('AA'), doc.context.obj({
+    WC: doc.context.register(doc.context.obj({
+      S: 'JavaScript', JS: PDFString.of('app.alert("closed");'),
+      // A jump in the chain of the action.
+      Next: doc.context.register(doc.context.obj({
+        S: 'GoTo', D: [second.ref, 'Fit'],
+      })),
+    })),
+  }))
+  // The actions of a page run when the page is opened or closed.
+  doc.getPages()[0].node.set(PDFName.of('AA'), doc.context.obj({
+    O: doc.context.register(doc.context.obj({
+      S: 'JavaScript', JS: PDFString.of('app.alert("opened");'),
+      // A jump in the chain of the action.
+      Next: doc.context.register(doc.context.obj({
+        S: 'GoTo', D: [second.ref, 'Fit'],
+      })),
+    })),
   }))
   doc.catalog.set(PDFName.of('ViewerPreferences'), doc.context.obj({ FitWindow: true }))
   doc.catalog.set(PDFName.of('Lang'), PDFString.of('en-US'))
@@ -1005,6 +1034,44 @@ const structuredPacket = structured.context.lookup(structured.catalog.lookup(PDF
 assert.ok(structuredPacket instanceof PDFRawStream, 'the XMP packet of the source is copied')
 assert.match(new TextDecoder().decode(structuredPacket.getContents()), /<x:xmpmeta/,
   'the XMP packet keeps its content')
+const structuredScripts = structuredNames
+  ?.lookupMaybe(PDFName.of('JavaScript'), PDFDict)
+  ?.lookupMaybe(PDFName.of('Names'), PDFArray)
+assert.equal(structuredScripts?.size(), 2, 'the script of the document is kept')
+const structuredScript = structured.context.lookup(structuredScripts?.get(1))
+assert.ok(structuredScript instanceof PDFDict, 'the script is an action')
+assert.match(String(structuredScript.lookup(PDFName.of('JS'))?.toString()), /hello/,
+  'the script keeps its code')
+const structuredActions = structured.catalog.lookupMaybe(PDFName.of('AA'), PDFDict)
+const structuredClose = structured.context.lookup(structuredActions?.get(PDFName.of('WC')))
+assert.ok(structuredClose instanceof PDFDict, 'the action of the document is kept')
+assert.match(String(structuredClose.lookup(PDFName.of('JS'))?.toString()), /closed/,
+  'the action keeps its code')
+// The pages of the fixture were reordered, so the jump of the action points at
+// the first page of the output and the jump of the script at the second.
+const structuredCloseNext = structuredClose.lookupMaybe(PDFName.of('Next'), PDFDict)
+const structuredCloseDestination = structuredCloseNext?.lookupMaybe(PDFName.of('D'), PDFArray)
+assert.equal(structuredCloseDestination?.get(0).toString(), structured.getPage(0).ref.toString(),
+  'the jump of the action points at the copied page')
+const structuredScriptNext = structuredScript.lookupMaybe(PDFName.of('Next'), PDFDict)
+const structuredScriptDestination = structuredScriptNext?.lookupMaybe(PDFName.of('D'), PDFArray)
+assert.equal(structuredScriptDestination?.get(0).toString(), structured.getPage(1).ref.toString(),
+  'the jump of the script points at the copied page')
+const structuredPageObjects = [...structured.context.enumerateIndirectObjects()]
+  .filter(([, object]) => object instanceof PDFDict &&
+    object.lookupMaybe(PDFName.of('Type'), PDFName)?.decodeText() === 'Page')
+assert.equal(structuredPageObjects.length, 2, 'the output holds no page of the source')
+// The first page of the source is the second page of the output, and its jump
+// points at the second page of the source, which is the first page of the
+// output.
+const structuredPageActions = structured.getPages()[1].node
+  .lookupMaybe(PDFName.of('AA'), PDFDict)
+const structuredOpen = structuredPageActions?.lookupMaybe(PDFName.of('O'), PDFDict)
+assert.ok(structuredOpen, 'the actions of the page are kept')
+const structuredOpenNext = structuredOpen?.lookupMaybe(PDFName.of('Next'), PDFDict)
+const structuredOpenDestination = structuredOpenNext?.lookupMaybe(PDFName.of('D'), PDFArray)
+assert.equal(structuredOpenDestination?.get(0).toString(), structured.getPage(0).ref.toString(),
+  'the jump of the page points at the copied page')
 
 // ---------- The structure of a tagged PDF survives page operations ----------
 const tagged = await makeTaggedPdf(2)

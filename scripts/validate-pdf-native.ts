@@ -404,6 +404,9 @@ check(signatureWidgets[0].metadata?.sourceFieldName === 'Approval' &&
 check(signatureWidgets[0].metadata?.sourceSignedSignature === false &&
   signatureWidgets[1].metadata?.sourceSignedSignature === true,
   'a signed signature field is marked as signed')
+check(signatureWidgets[0].name.includes('Signature: Approval') &&
+  signatureWidgets[1].name.includes('Signature (signed): Signed'),
+  'the name of a signed signature says that it is signed')
 check(JSON.stringify(signatureWidgets[0].metadata?.sourceWidgetRect) ===
   JSON.stringify([10, 160, 200, 60]),
   'signature widget rectangle is mapped to document pixels')

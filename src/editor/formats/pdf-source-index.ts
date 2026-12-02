@@ -944,23 +944,31 @@ export class PdfSourceIndex {
     const copiedStream = pdf.context.lookup(ref)
     if (copiedStream instanceof PDFStream &&
         !copiedStream.dict.get(PDFName.of('Resources'))) {
-      const resources = annotation.lookup(PDFName.of('Resources')) ??
-        this.pageResources.get(pageNumber) ?? null
       const formResources = this.formDefaultResources()
+      const annotationResources = annotation.lookupMaybe(PDFName.of('Resources'), PDFDict)
+      const pageResources = annotationResources ??
+        this.pageResources.get(pageNumber) ?? null
+      // A widget draws its text with the default resources of the form, and
+      // another annotation inherits the resources of its page. The first source
+      // of resources wins, because the names of a document are shared.
+      const widget = annotation.lookupMaybe(PDFName.of('Subtype'), PDFName)
+        ?.decodeText() === 'Widget'
+      const first = widget ? formResources : pageResources
+      const second = widget ? pageResources : formResources
       let merged: PDFDict | null = null
-      if (resources) {
-        const copied = copier.copy(resources)
+      if (first) {
+        const copied = copier.copy(first)
         if (copied instanceof PDFDict) {
           merged = pdf.context.obj({})
           for (const [key, value] of copied.entries()) merged.set(key, value)
         }
       }
-      if (formResources) {
+      if (second) {
         if (!merged) merged = pdf.context.obj({})
-        const added = this.mergeFormResources(pdf, merged, formResources)
+        const added = this.mergeFormResources(pdf, merged, second)
         // Without resources of its own an appearance inherits them from the
         // page, so an empty dictionary is not written.
-        if (!resources && !added) merged = null
+        if (!first && !added) merged = null
       }
       if (merged) copiedStream.dict.set(PDFName.of('Resources'), merged)
     }
@@ -1750,14 +1758,19 @@ export class PdfSourceIndex {
    * The catalog of a document may carry actions that run when the document is
    * closed, saved or printed. They are scripts that run inside the reader, so
    * they are only copied when the caller asks for them.
+   *
+   * A jump of such an action is rebuilt, so it points at a page of the export
+   * and never at a page of the source.
    */
-  documentActions(pdf: PDFDocument): boolean {
+  documentActions(
+    pdf: PDFDocument,
+    pages: ReadonlyMap<number, PDFPage>,
+  ): boolean {
     const actions = this.source.catalog.lookupMaybe(PDFName.of('AA'), PDFDict)
     if (!actions) return false
-    const copier = this.copier(pdf)
-    const copied = copier.copy(actions)
-    if (!(copied instanceof PDFDict)) return false
-    pdf.catalog.set(PDFName.of('AA'), pdf.context.register(copied))
+    const copied = this.copyAction(pdf, actions, pages, true)
+    if (!copied) return false
+    pdf.catalog.set(PDFName.of('AA'), copied)
     return true
   }
 
@@ -1767,8 +1780,14 @@ export class PdfSourceIndex {
    * The scripts of a document live in the name tree of the catalog, where a
    * reader finds them. They run inside the reader, so they are only copied
    * when the caller asks for them.
+   *
+   * A script may chain other actions through `/Next`, and a jump of such a
+   * chain is rebuilt, so it points at a page of the export.
    */
-  documentScripts(pdf: PDFDocument): number {
+  documentScripts(
+    pdf: PDFDocument,
+    pages: ReadonlyMap<number, PDFPage>,
+  ): number {
     const names = this.source.catalog.lookupMaybe(PDFName.of('Names'), PDFDict)
     const tree = names?.lookupMaybe(PDFName.of('JavaScript'), PDFDict)
     if (!tree) return 0
@@ -1783,7 +1802,9 @@ export class PdfSourceIndex {
           if (!(name instanceof PDFString) && !(name instanceof PDFHexString)) continue
           const text = name.decodeText().replace(/[\u0000-\u001f\u007f]/g, '').trim()
           if (!text || text.length > 512) continue
-          entries.push([text, value])
+          const action = this.copyAction(pdf, value, pages, true)
+          if (!action) continue
+          entries.push([text, action])
         }
       }
       const kids = node.lookupMaybe(PDFName.of('Kids'), PDFArray)
@@ -1795,10 +1816,9 @@ export class PdfSourceIndex {
     }
     collect(tree, 0)
     if (!entries.length) return 0
-    const copier = this.copier(pdf)
     const list: PDFObject[] = []
     for (const [name, value] of entries) {
-      list.push(PDFString.of(name), copier.copy(value))
+      list.push(PDFString.of(name), value)
     }
     const root = pdf.context.obj({ Names: pdf.context.obj(list) })
     const catalogNames = pdf.catalog.lookupMaybe(PDFName.of('Names'), PDFDict)
@@ -2155,17 +2175,25 @@ export class PdfSourceIndex {
    * The actions of a page are scripts that run inside the reader when the page
    * is opened, closed or printed. They are only copied when the caller asks
    * for them, because a script runs without asking the reader first.
+   *
+   * A jump of such an action is rebuilt, so it points at a page of the export
+   * and never at a page of the source.
    */
-  pageActions(pdf: PDFDocument, pageNumber: number, target: PDFPage): boolean {
+  pageActions(
+    pdf: PDFDocument,
+    pageNumber: number,
+    target: PDFPage,
+    pages: ReadonlyMap<number, PDFPage>,
+  ): boolean {
     const page = this.source.getPages()[pageNumber - 1]
     if (!page) return false
     const actions = page.node.get(PDFName.of('AA'))
     if (!actions) return false
     const value = actions instanceof PDFRef ? this.source.context.lookup(actions) : actions
     if (!(value instanceof PDFDict)) return false
-    const copied = this.copier(pdf).copy(value)
-    if (!(copied instanceof PDFDict)) return false
-    target.node.set(PDFName.of('AA'), pdf.context.register(copied))
+    const copied = this.copyAction(pdf, value, pages, true)
+    if (!copied) return false
+    target.node.set(PDFName.of('AA'), copied)
     return true
   }
 

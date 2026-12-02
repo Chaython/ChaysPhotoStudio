@@ -990,7 +990,9 @@ export function pdfEditableSignatureWidgets(
       : undefined
     layers.push({
       kind: 'shape',
-      name: `PDF P${pageNumber} · Signature: ${(annotation.fieldName || 'Signature').slice(0, 50)}`,
+      // A signed field says so in its name, because the mark of the signature
+      // survives the export but the signature itself does not.
+      name: `PDF P${pageNumber} · Signature${signed ? ' (signed)' : ''}: ${(annotation.fieldName || 'Signature').slice(0, 50)}`,
       visible: false,
       shape: {
         shape: 'rect', x: rect.x, y: rect.y, w: rect.w, h: rect.h,

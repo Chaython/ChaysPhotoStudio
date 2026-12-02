@@ -5304,10 +5304,10 @@ async function flattenedPdf(
       { outline: outlineCount > 0, attachments: attachmentCount > 0, layers: false })
     // The open action and the page extras of the source document are copied as
     // well, so the flattened export reads like the source.
-    openAction = sourceIndex?.openAction(
-      pdf,
-      new Map(pages.map((descriptor, index) => [descriptor.pageNumber, pdfPages[index]])),
-    ) ?? false
+    // The pages of the export, so a jump of an action points at one of them.
+    const flatPageMap = new Map(pages.map((descriptor, index) =>
+      [descriptor.pageNumber, pdfPages[index]]))
+    openAction = sourceIndex?.openAction(pdf, flatPageMap) ?? false
     for (const [index, page] of pdfPages.entries()) {
       const descriptor = pages[index]
       if (!descriptor) continue
@@ -5320,21 +5320,21 @@ async function flattenedPdf(
       // The scripts of a page run inside the reader, so they are only kept
       // when the user asks for them.
       if (options.formActions) {
-        sourceIndex?.pageActions(pdf, descriptor.pageNumber, page)
+        sourceIndex?.pageActions(pdf, descriptor.pageNumber, page, flatPageMap)
       }
     }
     // The article threads of the source document are copied as well, so the
     // reading order of the document survives the flattened export.
     const flatThreadCopy = sourceIndex?.threads(
       pdf,
-      new Map(pages.map((descriptor, index) => [descriptor.pageNumber, pdfPages[index]])),
+      flatPageMap,
     ) ?? { threads: 0, bySource: new Map<PDFDict, PDFRef>() }
     threads = flatThreadCopy.threads
     // The beads of the pages of the source document are copied as well: a
     // document of PDF 1.6 and older keeps its articles in its pages.
     beads = sourceIndex?.beads(
       pdf,
-      new Map(pages.map((descriptor, index) => [descriptor.pageNumber, pdfPages[index]])),
+      flatPageMap,
       flatThreadCopy.bySource,
     ) ?? 0
     const bytes = await pdf.save({
@@ -6170,11 +6170,6 @@ export async function documentToVectorPdf(
     // The settings of the source page are copied as well, so the page of the
     // export is described the same way as the page of the source.
     sourceAnnotations?.pageSettings(pdf, page.group.pageNumber, written.page)
-    // The scripts of a page run inside the reader, so they are only kept when
-    // the user asks for them.
-    if (options.formActions) {
-      sourceAnnotations?.pageActions(pdf, page.group.pageNumber, written.page)
-    }
     if (!firstPage) firstPage = written.page
   }
   // Every page of the export is known, so a link or a bookmark may point at
@@ -6189,6 +6184,14 @@ export async function documentToVectorPdf(
   // export exists now, so a jump of an annotation points at a page of the
   // export and the pages of the source never travel into it.
   const pageMap = new Map(writtenPages.map(entry => [entry.group.pageNumber, entry.page]))
+  // The scripts of a page run inside the reader, so they are only kept when
+  // the user asks for them. They are copied now, because every page of the
+  // export exists and a jump of a script points at one of them.
+  if (options.formActions) {
+    for (const entry of writtenPages) {
+      sourceAnnotations?.pageActions(pdf, entry.group.pageNumber, entry.page, pageMap)
+    }
+  }
   /** The annotations that were carried over, so they can join the structure. */
   const carriedAnnotationsInStructure: PdfCarriedAnnotation[] = []
   for (const [index, entry] of writtenPages.entries()) {
@@ -6289,10 +6292,10 @@ export async function documentToVectorPdf(
   // The scripts of the document run inside the reader, so they are only kept
   // when the user asks for them.
   const documentActions = options.formActions
-    ? sourceAnnotations?.documentActions(pdf) ?? false
+    ? sourceAnnotations?.documentActions(pdf, pageMap) ?? false
     : false
   const documentScripts = options.formActions
-    ? sourceAnnotations?.documentScripts(pdf) ?? 0
+    ? sourceAnnotations?.documentScripts(pdf, pageMap) ?? 0
     : 0
   const layerGroups = allGroups.length
   registerOptionalContent(pdf, allGroups)

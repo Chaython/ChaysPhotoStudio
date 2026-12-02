@@ -2555,6 +2555,75 @@ const scriptedEntry = scriptedDoc.context.lookup(scriptedNames!.get(1), PDFDict)
 assert.equal(scriptedEntry?.get(PDFName.of('S'))?.toString(), '/JavaScript',
   'the script keeps its kind')
 
+// A jump of a script of the document points at a page of the export.
+const docJumpSource = await PDFDocument.create()
+const docJumpFirst = docJumpSource.addPage([200, 100])
+const docJumpSecond = docJumpSource.addPage([200, 100])
+const docJumpFont = await docJumpSource.embedFont(StandardFonts.Helvetica)
+docJumpFirst.drawText('First', { x: 10, y: 30, size: 8, font: docJumpFont })
+docJumpSecond.drawText('Second', { x: 10, y: 30, size: 8, font: docJumpFont })
+docJumpSource.catalog.set(PDFName.of('AA'), docJumpSource.context.obj({
+  WC: {
+    S: 'JavaScript',
+    JS: 'app.alert("closing");',
+    Next: { S: 'GoTo', D: [docJumpSecond.ref, 'Fit'] },
+  },
+}))
+docJumpSource.catalog.set(PDFName.of('Names'), docJumpSource.context.obj({
+  JavaScript: {
+    Names: [
+      PDFString.of('Hello'),
+      {
+        S: 'JavaScript',
+        JS: 'app.alert("hello");',
+        Next: { S: 'GoTo', D: [docJumpFirst.ref, 'Fit'] },
+      },
+    ],
+  },
+}))
+const docJumpBytes = await docJumpSource.save()
+const docJumpLayers = [1, 2].map(pageNumber => makeLayer({
+  kind: 'raster',
+  name: `PDF Page ${pageNumber} · Visual reference`,
+  visible: true,
+  canvas: fakeCanvas(200, 100),
+  pdfSource: {
+    sourceFormat: 'pdf', pageNumber, visualReference: true, rasterScale: 1,
+    sourceUserUnit: 1,
+  },
+}))
+const docJumpResult = await documentToVectorPdf(makeDoc(docJumpLayers, {
+  pdfSource: {
+    bytes: new Uint8Array(docJumpBytes),
+    fileName: 'document-jump.pdf',
+    pageCount: 2,
+    importedPages: [0, 1],
+  },
+}), { ...options(), formActions: true })
+const docJumpDoc = await loadPdf(docJumpResult.blob)
+assert.equal(docJumpDoc.getPageCount(), 2, 'the export has a page for every source page')
+const docJumpPageObjects = [...docJumpDoc.context.enumerateIndirectObjects()]
+  .filter(([, object]) => object instanceof PDFDict &&
+    object.lookupMaybe(PDFName.of('Type'), PDFName)?.decodeText() === 'Page')
+assert.equal(docJumpPageObjects.length, 2,
+  'the pages of the source do not travel into the export')
+const docJumpClose = docJumpDoc.catalog.lookupMaybe(PDFName.of('AA'), PDFDict)
+  ?.lookupMaybe(PDFName.of('WC'), PDFDict)
+const docJumpNext = docJumpClose?.lookupMaybe(PDFName.of('Next'), PDFDict)
+const docJumpDestination = docJumpNext?.lookupMaybe(PDFName.of('D'), PDFArray)
+assert.equal(docJumpDestination?.get(0).toString(), docJumpDoc.getPages()[1].ref.toString(),
+  'the jump of the action points at the page of the export')
+const docJumpScript = docJumpDoc.catalog.lookupMaybe(PDFName.of('Names'), PDFDict)
+  ?.lookupMaybe(PDFName.of('JavaScript'), PDFDict)
+  ?.lookupMaybe(PDFName.of('Names'), PDFArray)
+const docJumpScriptAction = docJumpScript
+  ? docJumpDoc.context.lookup(docJumpScript.get(1), PDFDict)
+  : undefined
+const docJumpScriptNext = docJumpScriptAction?.lookupMaybe(PDFName.of('Next'), PDFDict)
+const docJumpScriptDestination = docJumpScriptNext?.lookupMaybe(PDFName.of('D'), PDFArray)
+assert.equal(docJumpScriptDestination?.get(0).toString(), docJumpDoc.getPages()[0].ref.toString(),
+  'the jump of the script points at the page of the export')
+
 // The document information of an imported PDF survives the export.
 const infoSource = await PDFDocument.create()
 infoSource.addPage([240, 120])
@@ -6385,6 +6454,8 @@ const detailsHighlight = detailsSource.context.obj({
   NM: PDFHexString.fromText('mark-42'),
   State: PDFName.of('Accepted'),
   StateModel: PDFName.of('Review'),
+  Open: true,
+  Lang: PDFString.of('en-US'),
   AP: { N: detailsSource.context.register(detailsSource.context.stream(
     '0 0 1 rg 0 0 100 32 re f',
     { Type: 'XObject', Subtype: 'Form', BBox: [0, 0, 100, 32], Resources: {} })) },
@@ -6457,6 +6528,10 @@ assert.equal(detailsAnnot.get(PDFName.of('State'))?.toString(), '/Accepted',
   'the state of the source survives the export')
 assert.equal(detailsAnnot.get(PDFName.of('StateModel'))?.toString(), '/Review',
   'the state model of the source survives the export')
+assert.equal(detailsAnnot.get(PDFName.of('Open'))?.toString(), 'true',
+  'the pop-up of the source stays open')
+assert.equal(detailsAnnot.lookup(PDFName.of('Lang'), PDFString)?.decodeText(), 'en-US',
+  'the language of the source survives the export')
 assert.equal(detailsAnnot.get(PDFName.of('F'))?.toString(), '132',
   'the flags that change the behavior of the annotation are kept, the hidden flag is not')
 

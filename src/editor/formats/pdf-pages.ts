@@ -325,6 +325,17 @@ interface DetachedPdfLink {
   goToPageIndex: number | null
 }
 
+/** A jump of an action of a page that waits for the pages of the output. */
+interface DetachedPdfPageAction {
+  source: PDFDocument
+  /** The action of the source that holds the jump. */
+  action: PDFDict
+  /** The destination of the jump. */
+  destination: PDFArray
+  /** The page of the source the jump points at. */
+  pageIndex: number
+}
+
 function pdfTextKey(value: PDFObject | undefined): string | null {
   if (value instanceof PDFName) return value.decodeText()
   if (value instanceof PDFString || value instanceof PDFHexString) return value.decodeText()
@@ -516,6 +527,104 @@ function restorePdfPageLinks(
       }
     }
     page.node.addAnnot(out.context.register(copied))
+    restored++
+  }
+  return restored
+}
+
+/**
+ * Prepare the actions of the pages before the pages are copied.
+ *
+ * A page may carry actions that run when it is opened, closed or printed. A
+ * jump in such an action names a page of the source, and copying it as it is
+ * would drag that page into the output as a page outside the page tree. The
+ * destination is therefore taken out of the action and written again once the
+ * pages of the output exist.
+ *
+ * A jump to a page that is not part of the output loses its destination, so the
+ * output never points at a page it does not have.
+ */
+function detachPdfPageActions(
+  source: PDFDocument, included: ReadonlySet<number>,
+): DetachedPdfPageAction[] {
+  const pageRefs = pdfPageRefIndex(source)
+  const detached: DetachedPdfPageAction[] = []
+  const visit = (dict: PDFDict, depth: number): void => {
+    if (depth > 16) return
+    if (dict.get(PDFName.of('S'))?.toString() === '/GoTo') {
+      const destination = pdfDestinationArray(source, dict.get(PDFName.of('D')))
+      if (destination) {
+        const index = pdfDestinationPageIndex(source, destination, pageRefs)
+        dict.delete(PDFName.of('D'))
+        if (index !== null && included.has(index)) {
+          detached.push({ source, action: dict, destination, pageIndex: index })
+        }
+      }
+    }
+    const next = dict.get(PDFName.of('Next'))
+    const nextDict = next instanceof PDFRef
+      ? source.context.lookupMaybe(next, PDFDict)
+      : next
+    if (nextDict instanceof PDFDict) {
+      visit(nextDict, depth + 1)
+      return
+    }
+    if (!(next instanceof PDFArray)) return
+    for (let index = 0; index < next.size(); index++) {
+      const entry = next.get(index)
+      const entryDict = entry instanceof PDFRef
+        ? source.context.lookupMaybe(entry, PDFDict)
+        : entry
+      if (entryDict instanceof PDFDict) visit(entryDict, depth + 1)
+    }
+  }
+  for (const [pageIndex, page] of source.getPages().entries()) {
+    if (!included.has(pageIndex)) continue
+    const events = page.node.get(PDFName.of('AA'))
+    const dict = events instanceof PDFRef
+      ? source.context.lookupMaybe(events, PDFDict)
+      : events
+    if (!(dict instanceof PDFDict)) continue
+    for (const [, value] of dict.entries()) {
+      const action = value instanceof PDFRef
+        ? source.context.lookupMaybe(value, PDFDict)
+        : value
+      if (action instanceof PDFDict) {
+        visit(action, 0)
+        continue
+      }
+      if (!(value instanceof PDFArray)) continue
+      for (const entry of value.asArray()) {
+        const entryDict = entry instanceof PDFRef
+          ? source.context.lookupMaybe(entry, PDFDict)
+          : entry
+        if (entryDict instanceof PDFDict) visit(entryDict, 0)
+      }
+    }
+  }
+  return detached
+}
+
+/**
+ * Write the destinations of the jumps of the actions of the pages again.
+ *
+ * The action was copied with the page, so the copier of the source gives the
+ * action of the output, and its destination points at the copied page.
+ */
+function restorePdfPageActions(
+  out: PDFDocument, maps: readonly PdfCopiedPageMap[],
+  detached: readonly DetachedPdfPageAction[],
+): number {
+  let restored = 0
+  for (const entry of detached) {
+    const map = maps.find(candidate => candidate.source === entry.source)
+    if (!map) continue
+    const target = map.pages.get(entry.pageIndex)
+    if (!target) continue
+    const copied = map.copier.copy(entry.action)
+    if (!(copied instanceof PDFDict)) continue
+    copied.set(PDFName.of('D'),
+      remapPdfDestination(out, entry.destination, target, entry.source))
     restored++
   }
   return restored
@@ -1583,18 +1692,142 @@ function copyPdfDocumentStructures(
   copyPdfBeadsFromSources(out, maps)
   copyPdfDocumentDetails(out, maps)
   copyPdfAssociatedFiles(out, maps)
+  copyPdfDocumentScripts(out, maps)
   return { attachments, destinations, settings }
+}
+
+/**
+ * Copy the scripts of the source document into the output document.
+ *
+ * A document may carry actions that run when it is opened, closed, saved or
+ * printed, and it may list scripts in the name tree of the catalog. A page
+ * operation writes the pages of the source into a new document, so the scripts
+ * of the document belong to that document as well.
+ *
+ * The first source that carries the actions wins, because the output is one
+ * document and cannot run the actions of two documents at once. The scripts of
+ * the name tree of every source are kept, because a name tree may hold many
+ * scripts and every one of them has its own name.
+ */
+function copyPdfDocumentScripts(out: PDFDocument, maps: readonly PdfCopiedPageMap[]): number {
+  const entries: Array<[string, PDFObject]> = []
+  const names = new Set<string>()
+  let actions = false
+  for (const map of maps) {
+    if (!actions) {
+      const sourceActions = map.source.catalog.lookupMaybe(PDFName.of('AA'), PDFDict)
+      if (sourceActions) {
+        const copied = copyPdfActionEvents(out, map, sourceActions)
+        if (copied) {
+          out.catalog.set(PDFName.of('AA'), copied)
+          actions = true
+        }
+      }
+    }
+    const tree = map.source.catalog.lookupMaybe(PDFName.of('Names'), PDFDict)
+      ?.lookupMaybe(PDFName.of('JavaScript'), PDFDict)
+    if (!tree) continue
+    const pageRefs = pdfPageRefIndex(map.source)
+    for (const [name, value] of collectPdfNameTree(map.source, tree)) {
+      if (names.has(name)) continue
+      const action = copyPdfAction(out, map, value, pageRefs)
+      if (!action) continue
+      names.add(name)
+      entries.push([name, action])
+    }
+  }
+  writePdfNameTree(out, 'JavaScript', entries)
+  return entries.length
+}
+
+/**
+ * Copy the additional actions of a document into the output document.
+ *
+ * The additional actions of a document are a dictionary of events, and every
+ * event holds an action. An event whose action cannot be copied is left out.
+ */
+function copyPdfActionEvents(
+  out: PDFDocument, map: PdfCopiedPageMap, events: PDFDict,
+): PDFRef | null {
+  const pageRefs = pdfPageRefIndex(map.source)
+  const copied = out.context.obj({})
+  for (const [key, value] of events.entries()) {
+    const action = copyPdfAction(out, map, value, pageRefs)
+    if (!action) continue
+    copied.set(key, action)
+  }
+  return copied.keys().length ? out.context.register(copied) : null
+}
+
+/**
+ * Copy an action of a source document into the output document.
+ *
+ * A jump to a page is rebuilt: the page of the source is replaced by the page
+ * of the output, and a jump to a page that is not part of the output is left
+ * out, so the output never points at a page it does not have and the page of
+ * the source never travels into it. An action may chain other actions through
+ * `/Next`, and every action of the chain is copied as well.
+ */
+function copyPdfAction(
+  out: PDFDocument,
+  map: PdfCopiedPageMap,
+  value: PDFObject,
+  pageRefs: Map<string, number>,
+  depth = 0,
+): PDFObject | null {
+  if (depth > 16) return null
+  if (value instanceof PDFArray) {
+    const list: PDFObject[] = []
+    for (const entry of value.asArray()) {
+      const copied = copyPdfAction(out, map, entry, pageRefs, depth + 1)
+      if (copied) list.push(copied)
+    }
+    return list.length ? out.context.obj(list) : null
+  }
+  const dict = map.source.context.lookupMaybe(value, PDFDict)
+  if (!dict) return null
+  const type = dict.lookupMaybe(PDFName.of('S'), PDFName)?.decodeText() ?? null
+  const rawNext = dict.get(PDFName.of('Next'))
+  const next = rawNext
+    ? copyPdfAction(out, map, rawNext, pageRefs, depth + 1)
+    : null
+  // A jump to a page that is not part of the output is left out, and the
+  // action that follows it still runs.
+  if (type === 'GoTo') {
+    const destination = pdfDestinationArray(map.source, dict.get(PDFName.of('D')))
+    const index = destination
+      ? pdfDestinationPageIndex(map.source, destination, pageRefs)
+      : null
+    const target = index === null ? null : map.pages.get(index) ?? null
+    if (!destination || !target) return next
+    const action = out.context.obj({})
+    for (const [key, entry] of dict.entries()) {
+      if (key.toString() === '/Next' || key.toString() === '/D') continue
+      action.set(key, map.copier.copy(entry))
+    }
+    action.set(PDFName.of('D'), remapPdfDestination(out, destination, target, map.source))
+    if (next) action.set(PDFName.of('Next'), next)
+    return out.context.register(action)
+  }
+  const action = out.context.obj({})
+  for (const [key, entry] of dict.entries()) {
+    if (key.toString() === '/Next') continue
+    action.set(key, map.copier.copy(entry))
+  }
+  if (next) action.set(PDFName.of('Next'), next)
+  return out.context.register(action)
 }
 
 /**
  * Give a copied widget appearance the resources of its own document.
  *
  * Many writers leave the resources of a widget appearance out and let the
- * viewer find the face in the default resources of the form. Merged documents
- * use the same names for different faces, so the appearance of every widget
- * receives the resources of the page it sits on and the default resources of
- * the form it came from. An appearance that brings its own resources is used
- * as it is.
+ * viewer find the face in the default resources of the form: a widget
+ * appearance inherits them from the AcroForm, not from its page. Merged
+ * documents use the same names for different faces, so the appearance of every
+ * widget receives the default resources of the form it came from, and the
+ * resources of its page fill the gaps. An appearance that brings its own
+ * resources is used as it is.
  */
 function attachWidgetAppearanceResources(
   out: PDFDocument,
@@ -1620,21 +1853,21 @@ function attachWidgetAppearanceResources(
   for (const category of PDF_FORM_RESOURCE_CATEGORIES) {
     const entries = out.context.obj({})
     let count = 0
-    // The resources of the page come first: they belong to the document the
-    // widget came from.
-    const pageEntries = pageResources ? safePdfDict(pageResources, category) : null
-    if (pageEntries) {
-      for (const [key, value] of pageEntries.entries()) {
-        entries.set(key, value)
-        count++
-      }
-    }
-    // The default resources of the form fill the gaps.
+    // The default resources of the form come first: they belong to the widget
+    // and name the faces it draws with.
     const formEntries = formResources ? safePdfDict(formResources, category) : null
     if (formEntries && copier) {
       for (const [key, value] of formEntries.entries()) {
-        if (entries.has(key)) continue
         entries.set(key, copier.copy(value))
+        count++
+      }
+    }
+    // The resources of the page fill the gaps.
+    const pageEntries = pageResources ? safePdfDict(pageResources, category) : null
+    if (pageEntries) {
+      for (const [key, value] of pageEntries.entries()) {
+        if (entries.has(key)) continue
+        entries.set(key, value)
         count++
       }
     }
@@ -1939,6 +2172,7 @@ async function copyPagesToNewDocument(
   copyMetadata(source, out)
   applyPdfMetadata(out, metadata)
   const detachedLinks = detachPdfPageLinks(source, new Set(indices))
+  const detachedActions = detachPdfPageActions(source, new Set(indices))
   const copier = PDFObjectCopier.for(source.context, out.context)
   const copied = await copyPdfPages(out, source, indices, copier)
   for (const [position, page] of copied.entries()) {
@@ -1951,6 +2185,7 @@ async function copyPagesToNewDocument(
   indices.forEach((originalIndex, position) => pages.set(originalIndex, out.getPage(position)))
   const pageMap: PdfCopiedPageMap = { source, pages, copier }
   restorePdfPageLinks(out, [pageMap], detachedLinks)
+  restorePdfPageActions(out, [pageMap], detachedActions)
   restoreCopiedAcroForm(out, [source], [pageMap])
   const outline = copyPdfOutlines(out, [pageMap])
   copyPdfDocumentStructures(out, [pageMap], outline)
@@ -2038,6 +2273,8 @@ export async function insertPdfPages(
   const insertedIndices = Array.from({ length: insertedCount }, (_, index) => index)
   const detachedBase = detachPdfPageLinks(base, new Set(baseIndices))
   const detachedInserted = detachPdfPageLinks(inserted, new Set(insertedIndices))
+  const detachedBaseActions = detachPdfPageActions(base, new Set(baseIndices))
+  const detachedInsertedActions = detachPdfPageActions(inserted, new Set(insertedIndices))
   // Copy every base page in one pass so a field whose widgets span the insert
   // position keeps a single shared field dictionary instead of being split.
   const baseCopier = PDFObjectCopier.for(base.context, out.context)
@@ -2058,6 +2295,8 @@ export async function insertPdfPages(
     copier: insertedCopier,
   }
   restorePdfPageLinks(out, [baseMap, insertedMap], [...detachedBase, ...detachedInserted])
+  restorePdfPageActions(out, [baseMap, insertedMap],
+    [...detachedBaseActions, ...detachedInsertedActions])
   restoreCopiedAcroForm(out, [base, inserted], [baseMap, insertedMap])
   const outline = copyPdfOutlines(out, [baseMap, insertedMap])
   copyPdfDocumentStructures(out, [baseMap, insertedMap], outline)
@@ -2078,9 +2317,11 @@ export async function mergePdfDocuments(
   applyPdfMetadata(out, metadata)
   const maps: PdfCopiedPageMap[] = []
   const detachedLinks: DetachedPdfLink[] = []
+  const detachedActions: DetachedPdfPageAction[] = []
   for (const doc of docs) {
     const indices = Array.from({ length: doc.getPageCount() }, (_, index) => index)
     detachedLinks.push(...detachPdfPageLinks(doc, new Set(indices)))
+    detachedActions.push(...detachPdfPageActions(doc, new Set(indices)))
     const copier = PDFObjectCopier.for(doc.context, out.context)
     const copied = await copyPdfPages(out, doc, indices, copier)
     copied.forEach(page => out.addPage(page))
@@ -2091,6 +2332,7 @@ export async function mergePdfDocuments(
     })
   }
   restorePdfPageLinks(out, maps, detachedLinks)
+  restorePdfPageActions(out, maps, detachedActions)
   restoreCopiedAcroForm(out, docs, maps)
   const outline = copyPdfOutlines(out, maps)
   copyPdfDocumentStructures(out, maps, outline)
