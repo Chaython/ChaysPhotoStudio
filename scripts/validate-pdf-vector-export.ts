@@ -1097,6 +1097,8 @@ assert.equal(richField.acroField.dict.lookup(PDFName.of('TI'), PDFHexString)?.de
 assert.equal(richField.acroField.dict.lookup(PDFName.of('RV'), PDFHexString)?.decodeText(),
   '<body><p>Hello <b>rich</b> text</p></body>',
   'the rich-text value keeps its formatting')
+assert.equal(richField.acroField.hasFlag(0x2000000), true,
+  'the rich-text flag is written back')
 
 // A value that was edited in the editor drops the formatting of the source.
 const editedRichResult = await documentToVectorPdf(makeDoc([
@@ -1123,6 +1125,8 @@ const editedRichField = (await loadPdf(editedRichResult.blob)).getForm().getText
 assert.equal(editedRichField.getText(), 'Edited text')
 assert.equal(editedRichField.acroField.dict.lookup(PDFName.of('RV')), undefined,
   'an edited value drops the formatting of the source')
+assert.equal(editedRichField.acroField.hasFlag(0x2000000), false,
+  'an edited value drops the rich-text flag as well')
 
 // The border style and the appearance characteristics of a widget are recovered
 // from the imported document and written back into the exported field.

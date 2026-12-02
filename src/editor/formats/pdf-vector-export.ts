@@ -1169,6 +1169,11 @@ const PDF_FIELD_FLAG_NO_TOGGLE_TO_OFF = 0x4000
  * buttons of the group share one on-state when they carry the same value.
  */
 const PDF_FIELD_FLAG_RADIOS_IN_UNISON = 0x2000000
+/**
+ * The rich-text flag of a text field (bit 26 of the field flags). It tells a
+ * reader that the value of the field is a rich text string.
+ */
+const PDF_FIELD_FLAG_RICH_TEXT = 0x2000000
 // Text/choice flag bits from the PDF specification. `/DV` and these flags make
 // reset-form and editing behavior match the imported source document.
 const PDF_FIELD_FLAG_SORT = 0x80000
@@ -3648,6 +3653,8 @@ function drawTextFormField(
   const recoveredKey = source.recovered && source.fieldName ? source.fieldName : null
   let field = recoveredKey ? registry.text.get(recoveredKey) : undefined
   const created = !field
+  /** The rich-text value of the source, written when the field is created. */
+  let richTextValue: string | undefined
   if (!field) {
     field = form.createTextField(
       uniqueFieldName(pdf, source.fieldName ?? layer.name, 'Text'))
@@ -3682,6 +3689,7 @@ function drawTextFormField(
     // field was not changed in the editor.
     if (source.richTextXml && source.richText === layout.content) {
       field.acroField.dict.set(PDFName.of('RV'), PDFHexString.fromText(source.richTextXml))
+      richTextValue = source.richTextXml
     }
     if (formActions && source.actions.length) {
       writeFieldActions(pdf, field.acroField.dict, source.actions)
@@ -3713,6 +3721,11 @@ function drawTextFormField(
     borderWidth: 0,
   })
   if (savedText !== undefined) field.setText(savedText)
+  // pdf-lib drops the rich-text flag whenever the text of a field is written,
+  // so the flag of the source is set again after the value.
+  if (richTextValue !== undefined) {
+    field.acroField.setFlagTo(PDF_FIELD_FLAG_RICH_TEXT, true)
+  }
 
   const widget = field.acroField.getWidgets()[widgetCount]
   if (!widget) return false
