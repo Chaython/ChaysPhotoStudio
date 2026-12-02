@@ -50,6 +50,22 @@ import { copyPdfPlainValue, resolvePdfValue } from './pdf-plain-values'
 import { raisePdfVersion } from './pdf-version'
 import { copyPdfPortfolio } from './pdf-portfolio'
 import { pdfCalculationOrder } from './pdf-form-order'
+import {
+  PDF_ANNOTATION_SOURCE_ENTRIES, pdfAnnotationFlags,
+} from './pdf-annotation-entries'
+
+/**
+ * The details of an annotation of the source that an annotation of the export
+ * stands for.
+ */
+export interface PdfSourceAnnotationDetails {
+  /** The entries of the source that the export keeps. */
+  entries: Array<[PDFName, PDFObject]>
+  /** The flags of the source, or null when the source has none. */
+  flags: number | null
+  /** The appearance state of the source, when its appearance holds states. */
+  appearanceState: string | null
+}
 
 /** The color spaces a group may name without a resource of the page. */
 const DEVICE_COLOR_SPACES = new Set(['DeviceGray', 'DeviceRGB', 'DeviceCMYK'])
@@ -436,6 +452,50 @@ export class PdfSourceIndex {
       this.written.set(pdf, written)
     }
     written.set(key, ref)
+  }
+
+  /**
+   * The details of the annotation of the source that an annotation of the
+   * export stands for.
+   *
+   * The editor models the mark of an annotation, not every entry of it. The
+   * subject, the state, the reply information and the rich content of the
+   * source are copied into the export, so an imported comment keeps its
+   * details. The values are copied, so the entries of the export never point
+   * at the objects of the source.
+   */
+  annotationDetails(
+    pdf: PDFDocument,
+    pageNumber: number,
+    subtype: string,
+    rect: readonly number[] | null,
+  ): PdfSourceAnnotationDetails | null {
+    if (!rect || !Number.isFinite(pageNumber) || pageNumber < 1) return null
+    const annotation = this.annotations.get(annotationKey(pageNumber, subtype, rect))
+    if (!annotation) return null
+    const copier = this.copier(pdf)
+    const entries: Array<[PDFName, PDFObject]> = []
+    for (const [key, value] of annotation.entries()) {
+      if (!PDF_ANNOTATION_SOURCE_ENTRIES.has(key.decodeText())) continue
+      entries.push([key, copier.copy(value)])
+    }
+    // The flags of the source are kept when they change how the annotation
+    // behaves, not when they decide whether it is shown.
+    const flags = annotation.lookupMaybe(PDFName.of('F'), PDFNumber)
+    // The appearance state only exists when the appearance of the source holds
+    // a dictionary of states.
+    let appearanceState: string | null = null
+    const normal = safeDictDict(annotation, 'AP')?.get(PDFName.of('N'))
+    const normalDict = normal ? this.source.context.lookup(normal) : null
+    if (normalDict instanceof PDFDict) {
+      const state = annotation.lookupMaybe(PDFName.of('AS'), PDFName)
+      if (state) appearanceState = state.decodeText()
+    }
+    return {
+      entries,
+      flags: flags ? pdfAnnotationFlags(flags.asNumber()) : null,
+      appearanceState,
+    }
   }
 
   /**

@@ -6132,6 +6132,122 @@ assert.doesNotMatch(changedAppearance, /0 0 1 rg/,
   'the mark of the source does not show through the changed one')
 assert.match(changedAppearance, /0 1 0 rg/, 'the annotation shows the new color of the mark')
 
+// ---------- the details of an imported annotation survive ----------
+// The editor models the mark of an annotation, not every entry of it. The
+// subject, the state and the name of the source are copied into the export,
+// and the flags that change how the annotation behaves are kept. The flags
+// that decide whether the annotation is shown are left out, so an annotation
+// the editor shows stays visible.
+const detailsSource = await PDFDocument.create()
+const detailsPage = detailsSource.addPage([200, 100])
+const detailsFont = await detailsSource.embedFont(StandardFonts.Helvetica)
+detailsPage.drawText('Reviewed text', { x: 20, y: 60, size: 10, font: detailsFont })
+const detailsHighlight = detailsSource.context.obj({
+  Type: 'Annot', Subtype: 'Highlight', Rect: [20, 40, 120, 72],
+  QuadPoints: [
+    20, 72, 120, 72, 20, 60, 120, 60,
+    20, 52, 120, 52, 20, 40, 120, 40,
+  ],
+  C: [0, 0, 1],
+  // Print, hidden and locked.
+  F: 134,
+  Subj: PDFHexString.fromText('Check the wording'),
+  NM: PDFHexString.fromText('mark-42'),
+  State: PDFName.of('Accepted'),
+  StateModel: PDFName.of('Review'),
+  AP: { N: detailsSource.context.register(detailsSource.context.stream(
+    '0 0 1 rg 0 0 100 32 re f',
+    { Type: 'XObject', Subtype: 'Form', BBox: [0, 0, 100, 32], Resources: {} })) },
+})
+detailsPage.node.addAnnot(detailsSource.context.register(detailsHighlight))
+const detailsBytes = await detailsSource.save()
+
+const detailsQuad = (top: number, fill: string, id: string): Layer => makeLayer({
+  id,
+  kind: 'shape',
+  name: 'PDF P1 · Highlight',
+  visible: false,
+  shape: makeShape({
+    shape: 'rect', x: 20, y: top, w: 100, h: 12,
+    fill, fillOpacity: 100, stroke: null, strokeWidth: 0, strokeOpacity: 0,
+  }),
+  pdfSource: {
+    sourceFormat: 'pdf', pageNumber: 1, editableObject: 'annotationMarkup',
+    sourceAnnotationSubtype: 'Highlight',
+    sourcePdfRect: [20, 40, 120, 72],
+    sourceColor: '#ffff00', defaultHidden: true,
+  },
+})
+// The import remembers how the mark looked, so the export knows whether the
+// user changed it. The key belongs to the mark of the import, so a layer the
+// user changed does not match it.
+const detailsLayer = (top: number, fill: string, id: string): Layer => {
+  const layer = detailsQuad(top, fill, id)
+  const imported = detailsQuad(top, '#ffff00', id)
+  return {
+    ...layer,
+    pdfSource: { ...layer.pdfSource, sourceShapeKey: pdfLayerKey(imported) },
+  }
+}
+const detailsDocument = {
+  pdfSource: {
+    bytes: new Uint8Array(detailsBytes),
+    fileName: 'reviewed.pdf',
+    pageCount: 1,
+    importedPages: [0],
+  },
+}
+const detailsLayers = (markup: Layer[]): Layer[] => [
+  makeLayer({
+    kind: 'raster',
+    name: 'PDF Page 1 · Visual reference',
+    visible: true,
+    canvas: fakeCanvas(200, 100),
+    pdfSource: {
+      sourceFormat: 'pdf', pageNumber: 1, visualReference: true, rasterScale: 1,
+      sourceUserUnit: 1,
+    },
+  }),
+  ...markup,
+]
+const detailsResult = await documentToVectorPdf(makeDoc(
+  detailsLayers([detailsLayer(28, '#ffff00', 'quad-1'), detailsLayer(48, '#ffff00', 'quad-2')]),
+  detailsDocument), appearanceOptions)
+assert.equal(detailsResult.flattened, false, 'the page keeps its original content')
+assert.equal(detailsResult.markupAnnotations, 2, 'both quads become annotations')
+const detailsDoc = await loadPdf(detailsResult.blob)
+const detailsAnnots = detailsDoc.getPage(0).node.Annots()!
+assert.equal(detailsAnnots.size(), 2, 'the export carries both quads')
+const detailsAnnot = detailsDoc.context.lookup(detailsAnnots.get(0), PDFDict)!
+assert.equal(detailsAnnot.lookup(PDFName.of('Subj'), PDFHexString)?.decodeText(),
+  'Check the wording', 'the subject of the source survives the export')
+assert.equal(detailsAnnot.lookup(PDFName.of('NM'), PDFHexString)?.decodeText(), 'mark-42',
+  'the name of the source survives the export')
+assert.equal(detailsAnnot.get(PDFName.of('State'))?.toString(), '/Accepted',
+  'the state of the source survives the export')
+assert.equal(detailsAnnot.get(PDFName.of('StateModel'))?.toString(), '/Review',
+  'the state model of the source survives the export')
+assert.equal(detailsAnnot.get(PDFName.of('F'))?.toString(), '132',
+  'the flags that change the behavior of the annotation are kept, the hidden flag is not')
+
+// The appearance of the source covers the whole annotation, so a mark the user
+// changed takes the appearance of every quad of that annotation with it.
+const detailsChanged = await documentToVectorPdf(makeDoc(
+  detailsLayers([detailsLayer(28, '#00ff00', 'quad-1'), detailsLayer(48, '#ffff00', 'quad-2')]),
+  detailsDocument), appearanceOptions)
+assert.equal(detailsChanged.markupAnnotations, 2, 'both quads become annotations')
+const detailsChangedDoc = await loadPdf(detailsChanged.blob)
+const detailsChangedAnnots = detailsChangedDoc.getPage(0).node.Annots()!
+for (let index = 0; index < detailsChangedAnnots.size(); index++) {
+  const annot = detailsChangedDoc.context.lookup(detailsChangedAnnots.get(index), PDFDict)!
+  const stream = detailsChangedDoc.context.lookup(
+    annot.lookup(PDFName.of('AP'), PDFDict)!.get(PDFName.of('N')))
+  assert.ok(stream instanceof PDFRawStream, 'the annotation has an appearance stream')
+  const content = new TextDecoder('latin1').decode(decodePDFRawStream(stream).decode())
+  assert.doesNotMatch(content, /0 0 1 rg/,
+    'the mark of the source does not show through the changed annotation')
+}
+
 // ---------- validation ----------
 await assert.rejects(
   documentToVectorPdf(makeDoc([shapeLayer]), { ...options(), scale: 0 }),
