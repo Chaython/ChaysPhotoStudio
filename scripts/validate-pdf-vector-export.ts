@@ -845,7 +845,8 @@ mappingPage.node.set(PDFName.of('Annots'), mappingSource.context.obj([mappingFie
 mappingSource.catalog.set(PDFName.of('AcroForm'), mappingSource.context.register(
   mappingSource.context.obj({
     Fields: mappingSource.context.obj([mappingField]),
-    DA: PDFString.of('/Helv 0 Tf 0 g'),
+    DA: PDFString.of('/Helv 12 Tf 0 g'),
+    Q: 2,
   })))
 const mappingBytes = await mappingSource.save()
 const mappingResult = await documentToVectorPdf(makeDoc([
@@ -874,6 +875,11 @@ assert.equal(mappingFieldOut.acroField.dict.lookup(PDFName.of('TM'), PDFHexStrin
   'contact', 'the mapping name of the source field survives the export')
 assert.equal(mappingDoc.catalog.lookupMaybe(PDFName.of('Version'), PDFString)?.decodeText(),
   '2.0', 'a document with a mapping name names the version of PDF 2.0')
+const mappingForm = mappingDoc.catalog.lookupMaybe(PDFName.of('AcroForm'), PDFDict)
+assert.equal(mappingForm?.lookupMaybe(PDFName.of('DA'), PDFString, PDFHexString)?.decodeText(),
+  '/Helv 12 Tf 0 g', 'the document-wide default appearance of the form survives')
+assert.equal(mappingForm?.lookupMaybe(PDFName.of('Q'), PDFNumber)?.asNumber(), 2,
+  'the document-wide quadding of the form survives')
 
 // The partial field name, the mapping name and the default style belong to
 // every kind of field with variable text, so a choice field keeps them as well.

@@ -5831,6 +5831,9 @@ async function flattenedPdf(
     // The default resources of the form of the source hold the faces its
     // widgets use, so they travel with the export as well.
     sourceIndex?.formResources(pdf)
+    // The document-wide appearance and quadding of the source form are kept as
+    // well, so a reader uses them for a field that has no default of its own.
+    sourceIndex?.formDefaults(pdf)
     // The flags of the form of the source are copied as well, so a reader knows
     // that the document holds signatures and builds the appearance of the
     // fields again when the source asked for it.
@@ -6908,6 +6911,9 @@ export async function documentToVectorPdf(
   // from the form, so they have to travel with the export. They are added after
   // the fields of the export, because the fields of the export own their names.
   sourceAnnotations?.formResources(pdf)
+  // The document-wide appearance and quadding of the source form are kept as
+  // well, so a reader uses them for a field that has no default of its own.
+  sourceAnnotations?.formDefaults(pdf)
   // The flags of the form of the source are copied as well, so a reader knows
   // that the document holds signatures and builds the appearance of the fields
   // again when the source asked for it.

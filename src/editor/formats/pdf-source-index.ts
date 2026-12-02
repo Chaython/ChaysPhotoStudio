@@ -1191,6 +1191,32 @@ export class PdfSourceIndex {
   }
 
   /**
+   * Copy the document-wide text defaults of the form of the source.
+   *
+   * The interactive form dictionary may hold a default appearance (`/DA`) and
+   * a default quadding (`/Q`) for every field with variable text. The fields
+   * of the export keep their own appearance, but the document-wide defaults
+   * still belong to the form, so a reader uses them for a field that has none.
+   */
+  formDefaults(pdf: PDFDocument): number {
+    const source = safeDictDict(this.source.catalog, 'AcroForm')
+    if (!source) return 0
+    const target = safeDictDict(pdf.catalog, 'AcroForm') ?? pdf.getForm().acroForm.dict
+    let copied = 0
+    const appearance = source.lookupMaybe(PDFName.of('DA'), PDFString, PDFHexString)
+    if (appearance) {
+      target.set(PDFName.of('DA'), appearance.clone())
+      copied++
+    }
+    const quadding = source.lookupMaybe(PDFName.of('Q'), PDFNumber)?.asNumber()
+    if (quadding === 0 || quadding === 1 || quadding === 2) {
+      target.set(PDFName.of('Q'), PDFNumber.of(quadding))
+      copied++
+    }
+    return copied
+  }
+
+  /**
    * Copy the flags of the form of the source into the export.
    *
    * The signature flags tell a reader that the document holds signatures, and
