@@ -1396,6 +1396,11 @@ interface PendingPdfFieldAction {
   dict: PDFDict
   /** The fully qualified name of the field of the source. */
   fieldName: string
+  /**
+   * The place of the source widget, when the action belongs to the widget
+   * instead of the field.
+   */
+  widget?: { pageNumber: number; rect: number[] | null }
 }
 
 /**
@@ -1416,7 +1421,10 @@ function resolveFieldActions(
   if (!source || !pending.length) return 0
   let written = 0
   for (const entry of pending) {
-    const action = source.fieldAction(pdf, entry.fieldName, pages, keepScripts)
+    const action = entry.widget
+      ? source.widgetFieldAction(
+        pdf, entry.widget.pageNumber, entry.widget.rect, pages, keepScripts)
+      : source.fieldAction(pdf, entry.fieldName, pages, keepScripts)
     if (!action) continue
     entry.dict.set(PDFName.of('A'), action)
     written++
@@ -1437,6 +1445,30 @@ function registerFieldAction(
 ): void {
   if (!fieldName) return
   registry.pendingActions.push({ dict, fieldName })
+}
+
+/**
+ * Remember that a widget of the export waits for the action of its source.
+ *
+ * A widget may run an action of its own, even when the field of the widget has
+ * none. The action of the widget is found in the source by the page and the
+ * rectangle of the widget, so it is copied when every page of the export
+ * exists.
+ */
+function registerWidgetAction(
+  registry: PdfFormFieldRegistry,
+  dict: PDFDict,
+  layer: Layer,
+): void {
+  const info = layer.pdfSource
+  if (!info || info.sourceFormat !== 'pdf') return
+  const place = sourceWidgetPlace(layer)
+  if (!place.rect || place.pageNumber < 1) return
+  registry.pendingActions.push({
+    dict,
+    fieldName: '',
+    widget: { pageNumber: place.pageNumber, rect: place.rect },
+  })
 }
 
 /**
@@ -3491,6 +3523,7 @@ function addButtonWidget(
   pointsPerPixel: number,
   unitFactor: number,
   sourceAnnotations: PdfSourceIndex | null,
+  registry: PdfFormFieldRegistry,
 ): void {
   const source = pdfButtonSource(layer)
   const field = plan.field
@@ -3534,6 +3567,8 @@ function addButtonWidget(
     const place = sourceWidgetPlace(layer)
     writeWidgetFlags(page.doc, widget.dict, sourceAnnotations, place.pageNumber, place.rect)
   }
+  // A widget may run an action of its own, even when the field has none.
+  registerWidgetAction(registry, widget.dict, layer)
   linkSourceWidget(sourceAnnotations, page.doc, page, before, layer)
   if (source.tooltip) {
     widget.dict.set(PDFName.of('TU'), PDFHexString.fromText(source.tooltip))
@@ -3603,6 +3638,7 @@ function addPushButtonWidget(
   pointsPerPixel: number,
   sourceAnnotations: PdfSourceIndex | null,
   formActions: boolean,
+  registry: PdfFormFieldRegistry,
 ): PDFRef | null {
   const source = pdfPushButtonSource(layer)
   if (!source) return null
@@ -3652,11 +3688,10 @@ function addPushButtonWidget(
     // `/TI` names one part of a field that is split across several pages.
     writePartialName(widget, source.partialName)
   }
-  // The action of the button is copied when it is safe to run: a web address
-  // with an ordinary scheme, or a script when the export keeps scripts.
-  const action = sourceAnnotations?.widgetAction(
-    pdf, Number(layer.pdfSource?.pageNumber) || 0, source.pdfRect, formActions) ?? null
-  if (action) widget.set(PDFName.of('A'), action)
+  // The action of the button is copied when every page of the export exists,
+  // because it may jump to another page. A script is only copied when the
+  // export keeps scripts.
+  registerWidgetAction(registry, widget, layer)
   if (formActions && source.actions.length) {
     writeFieldActions(pdf, widget, source.actions)
   }
@@ -3926,6 +3961,8 @@ function drawTextFormField(
     const place = sourceWidgetPlace(layer)
     writeWidgetFlags(pdf, widget.dict, sourceAnnotations, place.pageNumber, place.rect)
   }
+  // A widget may run an action of its own, even when the field has none.
+  registerWidgetAction(registry, widget.dict, layer)
   if (source.tooltip) {
     // `/TU` is inheritable, but some readers only read the widget dictionary.
     field.acroField.dict.set(PDFName.of('TU'), PDFHexString.fromText(source.tooltip))
@@ -4179,6 +4216,8 @@ function drawChoiceFormField(
     const place = sourceWidgetPlace(layer)
     writeWidgetFlags(pdf, widget.dict, sourceAnnotations, place.pageNumber, place.rect)
   }
+  // A widget may run an action of its own, even when the field has none.
+  registerWidgetAction(registry, widget.dict, layer)
   if (source.tooltip) {
     // `/TU` is inheritable, but some readers only read the widget dictionary.
     field.acroField.dict.set(PDFName.of('TU'), PDFHexString.fromText(source.tooltip))
@@ -4818,6 +4857,7 @@ function addSignatureWidget(
   groupRef?: PDFRef,
   appearance?: PDFRef | null,
   sourceAnnotations?: PdfSourceIndex | null,
+  registry?: PdfFormFieldRegistry,
 ): PDFRef {
   // The appearance of the source is kept when there is one, so an imported
   // signature field still shows the mark it carried. A field without one gets
@@ -4872,6 +4912,14 @@ function addSignatureWidget(
   page.node.addAnnot(widgetRef)
   const form = pdf.getForm()
   form.acroForm.addField(widgetRef)
+  // A widget may run an action of its own, even when the field has none.
+  if (registry && source) {
+    registry.pendingActions.push({
+      dict: widget,
+      fieldName: '',
+      widget: { pageNumber: source.pageNumber, rect: source.pdfRect },
+    })
+  }
   // SignaturesExist; signing tools may add their own append-only flag later.
   form.acroForm.dict.set(PDFName.of('SigFlags'), pdf.context.obj(1))
   return widgetRef
@@ -6040,7 +6088,7 @@ async function writePageLayers(context: PdfPageLayerContext): Promise<boolean> {
             buttonPlan.fieldName)
         }
         addButtonWidget(page, buttonPlan, layer, group.ref, height, pointsPerPixel,
-          unitFactor, sourceAnnotations)
+          unitFactor, sourceAnnotations, formFieldRegistry)
         endLayerGroup(page)
         // A button keeps its own appearance: it holds the state of the control
         // and a reader needs it to show the box and the mark of the button.
@@ -6057,7 +6105,7 @@ async function writePageLayers(context: PdfPageLayerContext): Promise<boolean> {
         layerGroups.push(group)
         beginLayerGroup(page, group)
         const added = addPushButtonWidget(pdf, page, layer, group.ref, height,
-          pointsPerPixel, sourceAnnotations, !!options.formActions)
+          pointsPerPixel, sourceAnnotations, !!options.formActions, formFieldRegistry)
         endLayerGroup(page)
         if (added) {
           buttonFields++
@@ -6092,7 +6140,7 @@ async function writePageLayers(context: PdfPageLayerContext): Promise<boolean> {
         const widgetRef = addSignatureWidget(pdf, page,
           uniqueFieldName(pdf, signature.fieldName ?? layer.name, 'Signature'),
           rectX, rectY, rectWidth, rectHeight, signature, group.ref, appearance,
-          sourceAnnotations)
+          sourceAnnotations, formFieldRegistry)
         if (signature.fieldName) {
           formFieldRegistry.calculation.set(signature.fieldName, widgetRef)
         }

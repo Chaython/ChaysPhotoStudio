@@ -1381,6 +1381,82 @@ assert.ok(fieldActionDest, 'the jump names a destination')
 assert.equal(fieldActionDest?.get(0)?.toString(), fieldActionDoc.getPage(1).ref.toString(),
   'the jump points at the second page of the export')
 
+// A widget may run an action of its own, even when the field of the widget has
+// none. The action of the widget survives the export.
+const widgetActionSource = await PDFDocument.create()
+const widgetActionPageOne = widgetActionSource.addPage([240, 120])
+const widgetActionPageTwo = widgetActionSource.addPage([240, 120])
+const widgetActionFieldDict = widgetActionSource.context.obj({
+  FT: 'Tx', T: PDFString.of('WidgetAction'),
+})
+const widgetActionField = widgetActionSource.context.register(widgetActionFieldDict)
+const widgetActionWidget = widgetActionSource.context.register(widgetActionSource.context.obj({
+  Type: 'Annot', Subtype: 'Widget', Parent: widgetActionField,
+  Rect: [20, 40, 120, 60], V: PDFString.of('go'), F: 4,
+  DA: PDFString.of('/Helv 10 Tf 0 g'),
+  A: { S: 'GoTo', D: [widgetActionPageTwo.ref, PDFName.of('XYZ'), 100, 200, null] },
+}))
+widgetActionFieldDict.set(PDFName.of('Kids'), widgetActionSource.context.obj([widgetActionWidget]))
+widgetActionPageOne.node.set(PDFName.of('Annots'),
+  widgetActionSource.context.obj([widgetActionWidget]))
+widgetActionSource.catalog.set(PDFName.of('AcroForm'), widgetActionSource.context.register(
+  widgetActionSource.context.obj({
+    Fields: widgetActionSource.context.obj([widgetActionField]),
+    DA: PDFString.of('/Helv 0 Tf 0 g'),
+  })))
+const widgetActionBytes = await widgetActionSource.save()
+const widgetActionBlob = new Blob(
+  [widgetActionBytes.buffer as ArrayBuffer], { type: 'application/pdf' })
+const widgetActionAnnotations = await pdfjsAnnotations(widgetActionBlob)
+const widgetActionRecovered = pdfEditableTextWidgets(
+  widgetActionAnnotations as never, [1, 0, 0, -1, 0, 120], 240, 120, 1)
+assert.equal(widgetActionRecovered.length, 1, 'the field of the source is recovered')
+assert.equal(widgetActionRecovered[0]?.metadata?.sourceFieldName, 'WidgetAction',
+  'the widget reports the name of the field it belongs to')
+const widgetActionResult = await documentToVectorPdf(makeDoc([
+  makeLayer({
+    kind: 'text',
+    name: 'PDF P1 · Field: WidgetAction',
+    text: makeText({ content: 'go', x: 22, y: 42, fontSize: 14 }),
+    pdfSource: {
+      ...(widgetActionRecovered[0]?.metadata ?? {}),
+      sourceFormat: 'pdf',
+      editableObject: 'formText',
+      defaultHidden: true,
+    },
+  }),
+  makeLayer({
+    kind: 'shape', name: 'Page 2 shape', shape: makeShape(),
+    pdfSource: { sourceFormat: 'pdf', pageNumber: 2 },
+  }),
+], {
+  pdfSource: {
+    bytes: new Uint8Array(widgetActionBytes),
+    fileName: 'widget-actions.pdf',
+    pageCount: 2,
+    importedPages: [0, 1],
+  },
+}), { ...options(), textFields: true })
+const widgetActionDoc = await loadPdf(widgetActionResult.blob)
+const widgetActionFieldOut = widgetActionDoc.getForm().getTextField('WidgetAction')
+assert.ok(widgetActionFieldOut, 'the field of the export is registered')
+// The assertions never carry a PDF object, because a failing assertion would
+// print the whole document.
+const fieldHasAction = widgetActionFieldOut.acroField.dict
+  .lookupMaybe(PDFName.of('A'), PDFDict) !== undefined
+assert.equal(fieldHasAction, false,
+  'the field of the export has no action of its own')
+const widgetActionWidgetOut = widgetActionFieldOut.acroField.getWidgets()[0]
+const widgetActionJump = widgetActionWidgetOut?.dict.lookupMaybe(PDFName.of('A'), PDFDict)
+assert.equal(widgetActionJump !== undefined, true,
+  'the widget of the export keeps the action of the source widget')
+assert.equal(widgetActionJump?.lookupMaybe(PDFName.of('S'), PDFName)?.decodeText(), 'GoTo',
+  'the action of the widget is still a jump')
+const widgetActionDest = widgetActionJump?.lookupMaybe(PDFName.of('D'), PDFArray)
+assert.equal(widgetActionDest !== undefined, true, 'the jump of the widget names a destination')
+assert.equal(widgetActionDest?.get(0)?.toString(), widgetActionDoc.getPage(1).ref.toString(),
+  'the jump of the widget points at the second page of the export')
+
 // The name of an imported field may name a hierarchy: the partial names of the
 // field and of its parents, joined with a dot. A tool that fills a form uses
 // that name, so the export keeps it.

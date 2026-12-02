@@ -477,35 +477,30 @@ export class PdfSourceIndex {
   }
 
   /**
-   * The action of a widget of the source.
+   * The action of a widget of the source, copied into the export.
    *
-   * A push button runs an action when the reader clicks it. Only the actions
-   * that are safe to run are copied: a web address with an ordinary scheme, or
-   * a script when the export is allowed to keep scripts. The other actions of
-   * the source are left out, because they can reach outside the document.
+   * A widget may run an action of its own when the reader clicks it, even when
+   * the field of the widget has none. The action is copied with the same rules
+   * as the action of a field: a jump points at a page of the export, a web
+   * address keeps an ordinary scheme and a script is only copied when the
+   * export keeps scripts.
+   *
+   * The widget is found by its page and its rectangle, the way the import found
+   * it.
    */
-  widgetAction(
+  widgetFieldAction(
     pdf: PDFDocument,
     pageNumber: number,
     rect: readonly number[] | null,
-    allowScript: boolean,
+    pages: ReadonlyMap<number, PDFPage>,
+    keepScripts: boolean,
   ): PDFObject | null {
     if (!rect || !Number.isFinite(pageNumber) || pageNumber < 1) return null
     const annotation = this.annotations.get(annotationKey(pageNumber, 'Widget', rect))
     if (!annotation) return null
-    const action = annotation.lookupMaybe(PDFName.of('A'), PDFDict)
+    const action = annotation.get(PDFName.of('A'))
     if (!action) return null
-    const type = action.lookupMaybe(PDFName.of('S'), PDFName)?.decodeText()
-    if (type === 'URI') {
-      const uri = action.lookupMaybe(PDFName.of('URI'), PDFString)
-      const safe = safePdfLinkUrl(uri?.decodeText() ?? '')
-      if (!safe) return null
-      return pdf.context.obj({ S: 'URI', URI: PDFString.of(safe) })
-    }
-    if (type === 'JavaScript' && allowScript) {
-      return this.copier(pdf).copy(action)
-    }
-    return null
+    return this.copyAction(pdf, action, pages, keepScripts)
   }
 
   /**
@@ -539,6 +534,10 @@ export class PdfSourceIndex {
    * The name of a field is built from the partial names (`/T`) of the field and
    * of its parents, joined with a dot, which is the name PDF.js reports and the
    * import keeps in the metadata of the layer.
+   *
+   * A field that holds widgets of its own is found before its widgets, because
+   * the action of a field lives on the field and a widget may hold an action
+   * of its own.
    */
   private fieldByName(fieldName: string): PDFDict | null {
     const wanted = fieldName.trim()
@@ -556,12 +555,12 @@ export class PdfSourceIndex {
         let text = ''
         try { text = partial?.decodeText() ?? '' } catch { text = '' }
         const full = prefix ? (text ? `${prefix}.${text}` : prefix) : text
-        const kids = dict.lookupMaybe(PDFName.of('Kids'), PDFArray)
-        if (kids && kids.size() > 0) {
-          walk(kids, full, depth + 1)
-          if (found) return
+        if (full === wanted) {
+          found = dict
+          return
         }
-        if (full === wanted) found = dict
+        const kids = dict.lookupMaybe(PDFName.of('Kids'), PDFArray)
+        if (kids && kids.size() > 0) walk(kids, full, depth + 1)
       }
     }
     walk(fields, '', 0)
