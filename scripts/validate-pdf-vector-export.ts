@@ -4073,6 +4073,151 @@ assert.equal(imageXObjectCount(perPageDoc.getPage(1)), 0,
 assert.match(await extractedText(perPageResult.blob, 2), /Second page text/,
   'the page that kept its structure keeps its real text')
 
+// A page that is written as a picture keeps its objects: a comment stays a real
+// annotation and a control stays a real field. Their mark is already part of
+// the picture, so their appearance is emptied and the mark is not painted a
+// second time.
+const objectSource = await PDFDocument.create()
+const objectFirst = objectSource.addPage([200, 100])
+const objectSecond = objectSource.addPage([200, 100])
+const objectFont = await objectSource.embedFont(StandardFonts.Helvetica)
+objectFirst.drawText('First page text', { x: 10, y: 85, size: 10, font: objectFont })
+objectSecond.drawText('Second page text', { x: 10, y: 40, size: 12, font: objectFont })
+const objectField = objectSource.getForm().createTextField('customer name')
+objectField.addToPage(objectFirst, { x: 20, y: 60, width: 120, height: 20 })
+objectField.setText('Ada Lovelace')
+const objectHighlight = objectSource.context.obj({
+  Type: 'Annot', Subtype: 'Highlight', Rect: [20, 40, 120, 52],
+  QuadPoints: [20, 52, 120, 52, 20, 40, 120, 40],
+  Contents: PDFHexString.fromText('Important'),
+  T: PDFHexString.fromText('Reviewer'),
+  C: [1, 1, 0],
+})
+objectFirst.node.addAnnot(objectSource.context.register(objectHighlight))
+const objectBytes = await objectSource.save()
+// The import keeps the rectangle of the widget in the points of the source and
+// in the pixels of the rendered page.
+const objectRect = objectField.acroField.getWidgets()[0].getRectangle()
+const objectPdfRect = [
+  objectRect.x, objectRect.y,
+  objectRect.x + objectRect.width, objectRect.y + objectRect.height,
+]
+const objectCanvasRect = [
+  objectRect.x, 100 - (objectRect.y + objectRect.height),
+  objectRect.width, objectRect.height,
+]
+const objectResult = await documentToVectorPdf(makeDoc([
+  makeLayer({
+    kind: 'raster',
+    name: 'PDF Page 1 · Visual reference',
+    visible: true,
+    canvas: fakeCanvas(200, 100),
+    pdfSource: {
+      sourceFormat: 'pdf', pageNumber: 1, visualReference: true,
+      rasterScale: 1, sourceUserUnit: 1,
+    },
+  }),
+  makeLayer({
+    kind: 'shape',
+    name: 'PDF P1 · Highlight: Important',
+    visible: false,
+    shape: makeShape({
+      shape: 'rect', x: 20, y: 48, w: 100, h: 12,
+      fill: '#ffff00', fillOpacity: 100, stroke: null, strokeWidth: 0, strokeOpacity: 0,
+    }),
+    pdfSource: {
+      sourceFormat: 'pdf', pageNumber: 1, editableObject: 'annotationMarkup',
+      sourceObjectKey: 'pdf:p1:annot:0:0', sourceAnnotationSubtype: 'Highlight',
+      sourceWidgetRect: [20, 48, 100, 12], sourcePdfRect: [20, 40, 120, 52],
+      sourceColor: '#ffff00', sourceContents: 'Important', sourceTitle: 'Reviewer',
+      defaultHidden: true,
+    },
+  }),
+  makeLayer({
+    kind: 'text',
+    name: 'PDF P1 · Field: customer name',
+    visible: false,
+    text: makeText({ content: 'Ada Lovelace', x: 22, y: 22, fontSize: 14 }),
+    pdfSource: {
+      sourceFormat: 'pdf', pageNumber: 1, editableObject: 'formText',
+      sourceObjectKey: 'pdf:p1:widget:0', sourceFieldName: 'customer name',
+      sourceText: 'Ada Lovelace', sourceWidgetRect: objectCanvasRect,
+      sourcePdfRect: objectPdfRect, defaultHidden: true,
+    },
+  }),
+  makeLayer({
+    kind: 'adjustment',
+    name: 'Curves 1',
+    visible: true,
+    pdfSource: { sourceFormat: 'pdf', pageNumber: 1 },
+  }),
+  makeLayer({
+    kind: 'raster',
+    name: 'PDF Page 2 · Visual reference',
+    visible: false,
+    canvas: fakeCanvas(200, 100),
+    pdfSource: {
+      sourceFormat: 'pdf', pageNumber: 2, visualReference: true, defaultHidden: true,
+      rasterScale: 1, sourceUserUnit: 1,
+    },
+  }),
+], {
+  pdfSource: {
+    bytes: new Uint8Array(objectBytes),
+    fileName: 'objects.pdf',
+    pageCount: 2,
+    importedPages: [0, 1],
+  },
+}), {
+  ...options(),
+  textFields: true,
+  flattenPage: (layers, width, height) => fakeCanvas(width, height),
+})
+assert.equal(objectResult.flattened, false,
+  'the page with the adjustment does not flatten the document')
+assert.equal(objectResult.rasterLayers, 1, 'only the changed page is a picture')
+assert.equal(objectResult.markupAnnotations, 1,
+  'the comment of the page stays a real annotation')
+assert.equal(objectResult.textFields, 1,
+  'the control of the page stays a real field')
+const objectDoc = await loadPdf(objectResult.blob)
+const objectAnnots = objectDoc.getPage(0).node.Annots()
+assert.ok(objectAnnots, 'the page carries its annotations')
+const objectDicts = objectAnnots!.asArray().map(entry =>
+  entry instanceof PDFDict ? entry : objectDoc.context.lookup(entry))
+const objectHighlightDict = objectDicts.find(dict =>
+  dict.get(PDFName.of('Subtype'))?.toString() === '/Highlight')
+assert.ok(objectHighlightDict, 'the highlight is an annotation of the page')
+assert.equal(objectHighlightDict!.lookupMaybe(PDFName.of('Contents'), PDFHexString)?.decodeText(),
+  'Important', 'the comment of the highlight survives')
+const objectHighlightNormal = objectHighlightDict!
+  .lookupMaybe(PDFName.of('AP'), PDFDict)?.get(PDFName.of('N'))
+const objectHighlightStream = objectHighlightNormal
+  ? objectDoc.context.lookup(objectHighlightNormal) : null
+assert.ok(objectHighlightStream instanceof PDFRawStream,
+  'the highlight has an appearance')
+assert.equal(Buffer.from(
+  decodePDFRawStream(objectHighlightStream as PDFRawStream).decode()).toString('latin1').trim(), '',
+  'the highlight does not paint its mark a second time')
+const objectFieldExport = objectDoc.getForm().getTextField('customer name')
+assert.equal(objectFieldExport.getText(), 'Ada Lovelace',
+  'the control of the page keeps its value')
+const objectWidget = objectFieldExport.acroField.getWidgets()[0]
+const objectWidgetNormal = objectWidget.dict.lookupMaybe(PDFName.of('AP'), PDFDict)
+  ?.get(PDFName.of('N'))
+const objectWidgetStream = objectWidgetNormal
+  ? objectDoc.context.lookup(objectWidgetNormal) : null
+assert.ok(objectWidgetStream instanceof PDFRawStream,
+  'the control has an appearance')
+assert.equal(Buffer.from(
+  decodePDFRawStream(objectWidgetStream as PDFRawStream).decode()).toString('latin1').trim(), '',
+  'the control does not paint its mark a second time')
+const objectText = await extractedText(objectResult.blob, 1)
+assert.match(objectText, /Ada Lovelace/,
+  'the words of the control stay searchable')
+assert.equal(objectText.match(/Ada Lovelace/g)?.length, 1,
+  'the words of the control are written once')
+
 // The non-separable PDF blend modes stay structured instead of flattening.
 for (const mode of ['hue', 'saturation', 'color', 'luminosity'] as const) {
   const blendResult = await documentToVectorPdf(makeDoc([

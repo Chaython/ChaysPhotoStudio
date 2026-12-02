@@ -920,6 +920,25 @@ function drawInvisibleText(
 }
 
 /**
+ * Write the words of one layer as invisible text. The text rendering mode is
+ * set inside the text object so readers that reset the text state still keep
+ * the glyphs invisible while exposing them for selection and copy.
+ */
+async function drawInvisibleTextLayer(
+  pdf: PDFDocument,
+  page: PDFPage,
+  layer: Layer & { text: TextSpec },
+  provider: PdfFontProvider,
+  pageHeight: number,
+  pointsPerPixel: number,
+): Promise<boolean> {
+  const layout = await layoutStructuredText(layer, provider, pointsPerPixel, false)
+  if (!layout) return false
+  drawInvisibleText(page, layout, pageHeight, pointsPerPixel)
+  return true
+}
+
+/**
  * Add the recovered text of a page image as an invisible text layer. The page
  * keeps its exact appearance while the text becomes selectable, searchable and
  * copyable in readers.
@@ -935,10 +954,9 @@ async function drawInvisibleTextLayers(
 ): Promise<number> {
   let count = 0
   for (const layer of pdfInvisibleTextLayers(layers, includeVisible)) {
-    const layout = await layoutStructuredText(layer, provider, pointsPerPixel, false)
-    if (!layout) continue
-    drawInvisibleText(page, layout, pageHeight, pointsPerPixel)
-    count++
+    if (await drawInvisibleTextLayer(pdf, page, layer, provider, pageHeight, pointsPerPixel)) {
+      count++
+    }
   }
   return count
 }
@@ -3556,6 +3574,10 @@ function drawStaticStructuredText(
  * Draw one text layer as real PDF text, or as a fillable field when requested.
  * Returns false when the bundled face cannot encode the content, in which case
  * the caller rasterizes the layer.
+ *
+ * A page that is written as a picture does not paint the text again: the
+ * picture shows it already. The field of a recovered control is still written,
+ * so the form of the page stays fillable.
  */
 async function drawStructuredText(
   page: PDFPage,
@@ -3571,6 +3593,7 @@ async function drawStructuredText(
   formActions: boolean,
   unitFactor: number,
   sourceAnnotations: PdfSourceIndex | null,
+  paint = true,
 ): Promise<'text' | 'field' | 'fieldWidget' | 'choice' | 'choiceWidget' | false> {
   const layout = await layoutStructuredText(layer, provider, pointsPerPixel, asField)
   if (!layout) return false
@@ -3578,7 +3601,7 @@ async function drawStructuredText(
   // painted. The words stay searchable, but they must not appear over the
   // scan, so they are written as invisible text again.
   if (pdfInvisibleSourceText(layer)) {
-    drawInvisibleText(page, layout, pageHeight, pointsPerPixel)
+    if (paint) drawInvisibleText(page, layout, pageHeight, pointsPerPixel)
     return 'text'
   }
   const fillOpacity = clamp01(layout.fill.alpha * opacity)
@@ -3598,7 +3621,7 @@ async function drawStructuredText(
     if (written === 'created') return 'field'
     if (written === 'widget') return 'fieldWidget'
   }
-  drawStaticStructuredText(page, layout, pageHeight, pointsPerPixel, fillOpacity, blendMode)
+  if (paint) drawStaticStructuredText(page, layout, pageHeight, pointsPerPixel, fillOpacity, blendMode)
   return 'text'
 }
 
@@ -4291,6 +4314,131 @@ function drawSourceAnnotationAppearances(
   })
 }
 
+/**
+ * Empty the appearance of an annotation.
+ *
+ * A page that is written as a picture already shows the mark of the
+ * annotations and the controls it carries, so the object must not paint it a
+ * second time. An empty appearance keeps the object real: its comment, its
+ * author and its dates stay in the file, and a reader that opens the
+ * annotation still shows it.
+ *
+ * An annotation without an appearance paints nothing, so it is left alone. A
+ * state dictionary keeps every state of a control, so each of them is emptied
+ * instead of the dictionary itself.
+ */
+function blankPdfAppearance(pdf: PDFDocument, annotation: PDFDict): void {
+  const appearance = annotation.lookupMaybe(PDFName.of('AP'), PDFDict)
+  if (!appearance) return
+  const rect = annotation.lookupMaybe(PDFName.of('Rect'), PDFArray)
+  if (!rect) return
+  const left = rect.lookupMaybe(0, PDFNumber)?.asNumber()
+  const bottom = rect.lookupMaybe(1, PDFNumber)?.asNumber()
+  const right = rect.lookupMaybe(2, PDFNumber)?.asNumber()
+  const top = rect.lookupMaybe(3, PDFNumber)?.asNumber()
+  if (left === undefined || bottom === undefined || right === undefined || top === undefined) {
+    return
+  }
+  const width = Math.abs(right - left)
+  const height = Math.abs(top - bottom)
+  if (!(width > 0 && height > 0)) return
+  const empty = pdf.context.formXObject([], {
+    BBox: [0, 0, width, height],
+    Matrix: [1, 0, 0, 1, 0, 0],
+    Resources: {},
+  })
+  const emptyRef = pdf.context.register(empty)
+  for (const key of ['N', 'D', 'R']) {
+    const raw = appearance.get(PDFName.of(key))
+    if (!raw) continue
+    const value = pdf.context.lookup(raw)
+    if (value instanceof PDFDict) {
+      // A state dictionary holds the appearance of every state of a control.
+      for (const state of value.keys()) value.set(state, emptyRef)
+      continue
+    }
+    appearance.set(PDFName.of(key), emptyRef)
+  }
+}
+
+/**
+ * Empty the appearance of every annotation a page gained since a mark.
+ *
+ * The mark of an object is often already part of the picture of the page, so
+ * the object must not paint it a second time. The objects stay real: their
+ * comment, their author and their dates remain in the file.
+ */
+function blankPdfAppearancesSince(pdf: PDFDocument, page: PDFPage, mark: number): void {
+  const annotations = page.node.Annots()
+  if (!annotations) return
+  for (let index = mark; index < annotations.size(); index++) {
+    const raw = annotations.get(index)
+    const annotation = raw instanceof PDFDict ? raw : pdf.context.lookup(raw)
+    if (annotation instanceof PDFDict) blankPdfAppearance(pdf, annotation)
+  }
+}
+
+/**
+ * True when a layer becomes an object of the export: a link, an annotation or
+ * a form control.
+ *
+ * A hidden layer of an imported PDF still stands for an object of the source,
+ * so it is written even though the page shows it already.
+ */
+function pdfLayerHasObject(layer: Layer): boolean {
+  const hidden = !layer.visible &&
+    (isRecoveredPdfAnnotation(layer) || isRecoveredPdfForm(layer))
+  if (!layer.visible && !hidden) return false
+  return !!pdfLinkSource(layer) || !!pdfMarkupSource(layer) || !!pdfNoteSource(layer) ||
+    !!pdfStampSource(layer) || !!pdfAttachmentSource(layer) || !!pdfFreeTextSource(layer) ||
+    !!pdfDrawingSource(layer) || !!pdfSignatureFieldSource(layer) ||
+    isRecoveredPdfForm(layer)
+}
+
+/**
+ * The exported PDF points per source PDF point of a page.
+ *
+ * The source page may scale its user space units, so a length kept in source
+ * points (a widget border width) has to be scaled by this factor.
+ */
+function pdfPageUnitFactor(layers: readonly Layer[], scale: number | undefined): number {
+  const image = layers.find(layer => layer.pdfSource?.visualReference === true)
+  const userUnit = Number(image?.pdfSource?.sourceUserUnit)
+  return (Number.isFinite(userUnit) && userUnit > 0 ? userUnit : 1) * (scale ?? 1)
+}
+
+/**
+ * The layers that make up the picture of a rasterized page.
+ *
+ * A page that is written as a picture cannot paint an annotation twice. When
+ * the picture is built from the recovered layers of an imported page, the
+ * recovered annotations and controls are left out of it: they are written as
+ * real objects and paint their own mark.
+ */
+function rasterizedPictureLayers(layers: readonly Layer[]): Layer[] {
+  // The page image of the import shows the marks of the source, because PDF.js
+  // painted the annotations and the controls of the source into it.
+  if (layers.some(layer => layer.pdfSource?.visualReference === true)) return [...layers]
+  return layers.filter(layer => {
+    if (!isRecoveredPdfAnnotation(layer) && !isRecoveredPdfForm(layer)) return true
+    // A layer the import hid is written as a real object, so it is left out of
+    // the picture of the page.
+    return layer.pdfSource?.defaultHidden !== true
+  })
+}
+
+/**
+ * True when the picture of a rasterized page already shows the mark of a
+ * layer, so the object of the layer must not paint it a second time.
+ *
+ * The page image of the import shows every mark of the source. A layer the
+ * user showed is painted into the picture of the page as well.
+ */
+function rasterizedShowsMark(layers: readonly Layer[], layer: Layer): boolean {
+  if (layers.some(entry => entry.pdfSource?.visualReference === true)) return true
+  return layer.visible && layer.pdfSource?.defaultHidden !== true
+}
+
 /** One flattened PDF page: the layers it renders and its size in document pixels. */interface FlattenedPage {
   layers: Layer[]
   /** Page width in document pixels. */
@@ -4393,32 +4541,31 @@ async function flattenedPdf(
   })
   let signedBlob = blob
   let signatureFields = 0
-  let linkAnnotations = 0
   let bookmarks = 0
   let attachments = 0
   let namedDestinations = 0
   let openAction = false
   let pageTransitions = 0
   let pageThumbnails = 0
+  const counters: PdfExportCounters = {
+    vectorLayers: 0, textLayers: 0, textFields: 0, buttonFields: 0, choiceFields: 0,
+    signatureFields: 0, linkAnnotations: 0, stampAnnotations: 0, noteAnnotations: 0,
+    markupAnnotations: 0, freeTextAnnotations: 0, drawingAnnotations: 0,
+    attachmentAnnotations: 0, rasterLayers: 0,
+  }
+  const allGroups: PdfLayerGroup[] = []
   const pageWork = pages.map(page => {
-    const visible = page.layers.filter(layer =>
-      layer.visible && (layer.opacity ?? 100) > 0)
-    const links = visible.map(pdfLinkSource)
-      .filter((link): link is PdfLinkSource => !!link)
-    const signatures = options.textFields
-      ? visible
-        .filter(layer => (layer.blendMode ?? 'normal') === 'normal')
-        .map(pdfSignatureFieldSource)
-        .filter((source): source is PdfSignatureSource => !!source)
-      : []
     // A flat page paints the words into the page image, so the recovered text
     // is added back as an invisible text layer. The page stays selectable,
     // searchable and copyable even though the fallback writes no real text.
     const invisibleText = pdfInvisibleTextLayers(page.layers, true)
-    return { links, signatures, invisibleText }
+    // The objects of the page are written even though the page is a picture:
+    // a link stays clickable, a comment keeps its text and a form control
+    // stays fillable.
+    const objects = page.layers.some(layer => pdfLayerHasObject(layer))
+    return { invisibleText, objects }
   })
-  const hasWork = pageWork.some(work =>
-    work.links.length || work.signatures.length || work.invisibleText.length)
+  const hasWork = pageWork.some(work => work.invisibleText.length || work.objects)
   if (options.signatureField || hasWork || outline?.length || sourceIndex) {
     const pdf = await PDFDocument.load(
       new Uint8Array(await blob.arrayBuffer()), { updateMetadata: false })
@@ -4436,6 +4583,10 @@ async function flattenedPdf(
       return pointsPerPixel
     })
     const pendingLinks: PendingPdfLink[] = []
+    const targetPages = new Set(linkTargets.keys())
+    const fonts = new PdfFontProvider(pdf, options.fontLoader)
+    const formFieldRegistry: PdfFormFieldRegistry = { text: new Map(), choice: new Map() }
+    const markupComments = new Set<string>()
     for (const [index, page] of pdfPages.entries()) {
       const work = pageWork[index]
       const descriptor = pages[index]
@@ -4447,28 +4598,34 @@ async function flattenedPdf(
           typeof options.signatureField === 'object' ? options.signatureField : {})
         signatureFields++
       }
-      for (const source of work.signatures) {
-        const bounds = source.bounds
-        addSignatureWidget(pdf, page,
-          uniqueFieldName(pdf, source.fieldName ?? 'Signature', 'Signature'),
-          bounds.x * pointsPerPixel,
-          page.getHeight() - (bounds.top + bounds.height) * pointsPerPixel,
-          bounds.width * pointsPerPixel, bounds.height * pointsPerPixel, source)
-        signatureFields++
-      }
-      for (const link of work.links) {
-        if (addLinkAnnotation(page, link, page.getHeight(), pointsPerPixel,
-          pendingLinks, new Set(linkTargets.keys()))) {
-          linkAnnotations++
-        }
-      }
+      // The objects of the page are written even though the page is a picture.
+      // Their mark is already part of the picture, so their appearance is
+      // emptied: the object stays real without painting the mark twice.
+      const groups: PdfLayerGroup[] = []
+      const controlText: Array<Layer & { text: TextSpec }> = []
+      await writePageLayers({
+        pdf, page, layers: descriptor.layers, pageHeight: page.getHeight(),
+        pointsPerPixel, unitFactor: pdfPageUnitFactor(descriptor.layers, options.scale),
+        fonts, formFieldRegistry, markupComments, counters, options, pendingLinks,
+        targetPages, sourceAnnotations: sourceIndex, sourceContent: null, groups,
+        paint: false, controlText,
+      })
+      registerLayerGroups(pdf, page, groups)
+      allGroups.push(...groups)
       if (work.invisibleText.length) {
-        const fonts = new PdfFontProvider(pdf, options.fontLoader)
         await drawInvisibleTextLayers(pdf, page, descriptor.layers, fonts,
           page.getHeight(), pointsPerPixel, true)
       }
+      // The words of a control the picture does not show are added as well.
+      for (const layer of controlText) {
+        await drawInvisibleTextLayer(pdf, page, layer, fonts,
+          page.getHeight(), pointsPerPixel)
+      }
     }
     resolvePendingLinks(pdf, pendingLinks, linkTargets)
+    // The layers of the export are listed in the catalog, so a reader shows
+    // them in its Layers panel.
+    registerOptionalContent(pdf, allGroups)
     // The bookmarks of an imported PDF survive the flattened fallback as well.
     const outlineCount = writePdfOutline(pdf, outline, linkTargets)
     const namedDestinationCount = writePdfNamedDestinations(
@@ -4504,10 +4661,17 @@ async function flattenedPdf(
     namedDestinations = namedDestinationCount
   }
   return {
-    blob: signedBlob, pages: sources.length, vectorLayers: 0, textLayers: 0, textFields: 0,
-    buttonFields: 0, choiceFields: 0, linkAnnotations, stampAnnotations: 0,
-    noteAnnotations: 0, markupAnnotations: 0, freeTextAnnotations: 0,
-    drawingAnnotations: 0, attachmentAnnotations: 0, rasterLayers: 0, layerGroups: 0,
+    blob: signedBlob, pages: sources.length, vectorLayers: 0, textLayers: 0,
+    textFields: counters.textFields,
+    buttonFields: counters.buttonFields, choiceFields: counters.choiceFields,
+    linkAnnotations: counters.linkAnnotations,
+    stampAnnotations: counters.stampAnnotations,
+    noteAnnotations: counters.noteAnnotations,
+    markupAnnotations: counters.markupAnnotations,
+    freeTextAnnotations: counters.freeTextAnnotations,
+    drawingAnnotations: counters.drawingAnnotations,
+    attachmentAnnotations: counters.attachmentAnnotations,
+    rasterLayers: 0, layerGroups: allGroups.length,
     sourcePages: 0,
     carriedAnnotations: 0,
     bookmarks, attachments, namedDestinations, openAction, pageTransitions, pageThumbnails,
@@ -4516,7 +4680,7 @@ async function flattenedPdf(
     documentInfo,
     structureElements: 0,
     structurePages: 0,
-    signatureFields,
+    signatureFields: signatureFields + counters.signatureFields,
     flattened: true, reason,
   }
 }
@@ -4537,6 +4701,379 @@ interface PdfExportCounters {
   drawingAnnotations: number
   attachmentAnnotations: number
   rasterLayers: number
+}
+
+/** Everything one page of a PDF export needs to write its layers. */
+interface PdfPageLayerContext {
+  pdf: PDFDocument
+  page: PDFPage
+  layers: readonly Layer[]
+  /** Height of the page in PDF points. */
+  pageHeight: number
+  /** PDF points per document pixel. */
+  pointsPerPixel: number
+  /** Exported PDF points per source PDF point. */
+  unitFactor: number
+  fonts: PdfFontProvider
+  formFieldRegistry: PdfFormFieldRegistry
+  markupComments: Set<string>
+  counters: PdfExportCounters
+  options: VectorPdfOptions
+  pendingLinks: PendingPdfLink[]
+  targetPages: ReadonlySet<number>
+  sourceAnnotations: PdfSourceIndex | null
+  /** The original content of the page, when the page is written from it. */
+  sourceContent: PDFRef | null
+  /** The layer groups of the page. */
+  groups: PdfLayerGroup[]
+  /** False when the page is a picture: its layers are not painted again. */
+  paint: boolean
+  /**
+   * The controls whose words the page has to carry as invisible text.
+   *
+   * A page that is written as a picture paints no text of its own, so the
+   * words of a control are written again as invisible text when the control
+   * does not show them itself.
+   */
+  controlText: Array<Layer & { text: TextSpec }>
+}
+
+/**
+ * Write the layers of one page.
+ *
+ * A layer becomes a real object when it can: a link stays clickable, a
+ * comment keeps its text and a form control stays fillable. A page that is
+ * written as a picture does not paint its layers again, because the picture
+ * shows them already.
+ *
+ * Returns false when the page cannot be written as PDF objects.
+ */
+async function writePageLayers(context: PdfPageLayerContext): Promise<boolean> {
+  const {
+    pdf, page, layers: pageLayers, pageHeight: height, pointsPerPixel, unitFactor,
+    fonts, formFieldRegistry, markupComments, counters, options, pendingLinks,
+    targetPages, sourceAnnotations, sourceContent, groups: layerGroups, paint,
+    controlText,
+  } = context
+  const buttonPlans = options.textFields ? planButtonFields(pageLayers) : null
+  let vectorLayers = 0
+  let textLayers = 0
+  let textFields = 0
+  let buttonFields = 0
+  let choiceFields = 0
+  let signatureFields = 0
+  let linkAnnotations = 0
+  let stampAnnotations = 0
+  let noteAnnotations = 0
+  let markupAnnotations = 0
+  let freeTextAnnotations = 0
+  let drawingAnnotations = 0
+  let attachmentAnnotations = 0
+  let rasterLayers = 0
+  for (const [layerIndex, layer] of pageLayers.entries()) {
+    // A page written from the original content has no page image, and the
+    // annotations and form controls the import hid behind it are written as
+    // real annotations and fields again. A page that is written as a picture
+    // keeps them as well: a comment and a field are worth more than the
+    // pixels they cover. A layer the user hid is left out either way.
+    const hiddenObject = !layer.visible &&
+      (isRecoveredPdfAnnotation(layer) || isRecoveredPdfForm(layer)) &&
+      (sourceContent !== null || (!paint && layer.pdfSource?.defaultHidden === true))
+    if (!layer.visible && !hiddenObject) continue
+    if (sourceContent && layer.pdfSource?.visualReference === true) continue
+    // The picture of a page that is written as a picture already shows the
+    // page image of the import, so it is not embedded a second time.
+    if (!paint && layer.pdfSource?.visualReference === true) continue
+    // The picture of a page that is written as a picture shows the mark of the
+    // layer, so the object of the layer must not paint it a second time. The
+    // objects that keep their own appearance are the ones whose mark is not in
+    // the picture.
+    const annotationMark = paint ? 0 : page.node.Annots()?.size() ?? 0
+    let ownAppearance = false
+    // True when the layer wrote a control that shows its own text.
+    let ownText = false
+    try {
+      const opacity = clamp01((layer.opacity ?? 100) / 100)
+      if (opacity <= 0) continue
+      const blend = pdfBlendModeFor(layer.blendMode)
+      if (blend === null) {
+        // Defensive: fallbackReason() already rejects unsupported modes.
+        return false
+      }
+      const drawBlend = blend === PdfBlendMode.Normal ? undefined : blend
+
+      const link = pdfLinkSource(layer)
+      if (link) {
+        if (addLinkAnnotation(page, link, height, pointsPerPixel, pendingLinks, targetPages)) {
+          linkAnnotations++
+        }
+        continue
+      }
+
+      const markup = pdfMarkupSource(layer)
+      if (markup) {
+        const group = createLayerGroup(pdf, layerGroupName(layer, layerIndex), layerGroups.length)
+        layerGroups.push(group)
+        beginLayerGroup(page, group)
+        const includeComment = !markupComments.has(markup.commentKey)
+        const fillOpacity = clamp01((layer.shape?.fillOpacity ?? 100) / 100)
+        const added = addMarkupAnnotation(
+          pdf, page, markup, height, pointsPerPixel, group.ref,
+          opacity * fillOpacity * markup.colorAlpha, drawBlend, includeComment,
+          sourceAnnotations)
+        if (!added && layer.shape && paint) {
+          drawVectorShape(page, layer.shape, opacity, drawBlend, height, pointsPerPixel)
+          vectorLayers++
+        } else if (added) {
+          markupAnnotations++
+          if (includeComment) markupComments.add(markup.commentKey)
+        }
+        endLayerGroup(page)
+        continue
+      }
+
+      const note = pdfNoteSource(layer)
+      if (note && drawBlend === undefined) {
+        const group = createLayerGroup(pdf, layerGroupName(layer, layerIndex), layerGroups.length)
+        layerGroups.push(group)
+        beginLayerGroup(page, group)
+        const added = addNoteAnnotation(
+          pdf, page, note, height, pointsPerPixel, group.ref, opacity * note.colorAlpha,
+          sourceAnnotations)
+        if (!added && layer.shape && paint) {
+          drawVectorShape(page, layer.shape, opacity, drawBlend, height, pointsPerPixel)
+          vectorLayers++
+        } else if (added) {
+          noteAnnotations++
+        }
+        endLayerGroup(page)
+        continue
+      }
+
+      const stamp = pdfStampSource(layer)
+      if (stamp && drawBlend === undefined) {
+        const group = createLayerGroup(pdf, layerGroupName(layer, layerIndex), layerGroups.length)
+        layerGroups.push(group)
+        beginLayerGroup(page, group)
+        const added = await addStampAnnotation(
+          pdf, page, { ...stamp, opacity: opacity * stamp.colorAlpha },
+          height, pointsPerPixel, group.ref, fonts, sourceAnnotations)
+        if (!added && layer.shape && paint) {
+          drawVectorShape(page, layer.shape, opacity, drawBlend, height, pointsPerPixel)
+          vectorLayers++
+        } else if (added) {
+          stampAnnotations++
+        }
+        endLayerGroup(page)
+        continue
+      }
+
+      const attachment = pdfAttachmentSource(layer)
+      if (attachment && drawBlend === undefined) {
+        const group = createLayerGroup(pdf, layerGroupName(layer, layerIndex), layerGroups.length)
+        layerGroups.push(group)
+        beginLayerGroup(page, group)
+        const added = addFileAttachmentAnnotation(
+          pdf, page, attachment, height, pointsPerPixel, group.ref, sourceAnnotations)
+        if (!added && layer.shape && paint) {
+          drawVectorShape(page, layer.shape, opacity, drawBlend, height, pointsPerPixel)
+          vectorLayers++
+        } else if (added) {
+          attachmentAnnotations++
+        }
+        endLayerGroup(page)
+        continue
+      }
+
+      const buttonPlan = buttonPlans?.byLayer.get(layer)
+      if (buttonPlan) {
+        const group = createLayerGroup(pdf, layerGroupName(layer, layerIndex), layerGroups.length)
+        layerGroups.push(group)
+        beginLayerGroup(page, group)
+        if (!buttonPlan.field) {
+          buttonPlan.field = createButtonField(pdf, buttonPlan, layer)
+          buttonFields++
+        }
+        addButtonWidget(page, buttonPlan, layer, group.ref, height, pointsPerPixel,
+          unitFactor, sourceAnnotations)
+        endLayerGroup(page)
+        // A button keeps its own appearance: it holds the state of the control
+        // and a reader needs it to show the box and the mark of the button.
+        ownAppearance = true
+        continue
+      }
+
+      const signature = pdfSignatureFieldSource(layer)
+      if (signature && options.textFields && opacity >= 1 && drawBlend === undefined) {
+        const bounds = signature.bounds
+        const rectX = bounds.x * pointsPerPixel
+        const rectY = height - (bounds.top + bounds.height) * pointsPerPixel
+        const rectWidth = bounds.width * pointsPerPixel
+        const rectHeight = bounds.height * pointsPerPixel
+        const group = createLayerGroup(pdf, layerGroupName(layer, layerIndex), layerGroups.length)
+        layerGroups.push(group)
+        beginLayerGroup(page, group)
+        addSignatureWidget(pdf, page,
+          uniqueFieldName(pdf, signature.fieldName ?? layer.name, 'Signature'),
+          rectX, rectY, rectWidth, rectHeight, signature, group.ref)
+        endLayerGroup(page)
+        signatureFields++
+        // A signature field keeps its own appearance, so a reader shows the
+        // area that can be signed.
+        ownAppearance = true
+        continue
+      }
+
+      const freeText = pdfFreeTextSource(layer)
+      if (freeText && layer.kind === 'text' && layer.text) {
+        const textLayer = layer as Layer & { text: TextSpec }
+        const layout = await layoutStructuredText(textLayer, fonts, pointsPerPixel, false)
+        if (layout) {
+          const group = createLayerGroup(pdf, layerGroupName(layer, layerIndex), layerGroups.length)
+          layerGroups.push(group)
+          beginLayerGroup(page, group)
+          const added = addFreeTextAnnotation(
+            pdf, page, freeText, layout, height, pointsPerPixel, group.ref,
+            opacity * freeText.colorAlpha)
+          if (added) freeTextAnnotations++
+          endLayerGroup(page)
+          if (added) continue
+        }
+      }
+
+      const drawing = pdfDrawingSource(layer)
+      if (drawing && drawBlend === undefined) {
+        const group = createLayerGroup(pdf, layerGroupName(layer, layerIndex), layerGroups.length)
+        layerGroups.push(group)
+        beginLayerGroup(page, group)
+        const added = addDrawingAnnotation(
+          pdf, page, drawing, height, pointsPerPixel, group.ref, opacity, sourceAnnotations)
+        if (added) drawingAnnotations++
+        endLayerGroup(page)
+        if (added) continue
+      }
+
+      if (isVectorShapeLayer(layer)) {
+        // The picture of a page that is written as a picture shows the shape
+        // already.
+        if (!paint) continue
+        const group = createLayerGroup(pdf, layerGroupName(layer, layerIndex), layerGroups.length)
+        layerGroups.push(group)
+        beginLayerGroup(page, group)
+        // A recovered control that did not become a field keeps the appearance
+        // of the imported widget, so the page does not lose the control.
+        if (sourceContent && isRecoveredPdfForm(layer) &&
+            drawSourceWidgetAppearance(pdf, page, layer, height, pointsPerPixel,
+              sourceAnnotations)) {
+          endLayerGroup(page)
+          continue
+        }
+        drawVectorShape(page, layer.shape, opacity, drawBlend, height, pointsPerPixel)
+        endLayerGroup(page)
+        vectorLayers++
+        continue
+      }
+
+      if (isStructuredTextLayer(layer)) {
+        const group = createLayerGroup(pdf, layerGroupName(layer, layerIndex), layerGroups.length)
+        layerGroups.push(group)
+        beginLayerGroup(page, group)
+        const asField = !!options.textFields && canBecomeFormField(layer)
+        // A recovered control that is not written as a field keeps the
+        // appearance of the imported widget, so the page does not lose it.
+        if (!asField && sourceContent && isRecoveredPdfForm(layer) &&
+            drawSourceWidgetAppearance(pdf, page, layer, height, pointsPerPixel,
+              sourceAnnotations)) {
+          endLayerGroup(page)
+          continue
+        }
+        const written = await drawStructuredText(
+          page, layer, fonts, height, pointsPerPixel, opacity, drawBlend, asField,
+          group.ref, formFieldRegistry, !!options.formActions, unitFactor,
+          sourceAnnotations, paint)
+        if (written) {
+          endLayerGroup(page)
+          // A page that is written as a picture paints no text of its own:
+          // the picture shows it.
+          if (paint) textLayers++
+          // Recovered widgets of one source field share one field; only count
+          // the first widget so the result reports fields rather than rectangles.
+          if (written === 'field') textFields++
+          else if (written === 'choice') choiceFields++
+          // A control keeps its own appearance, so it shows its text itself.
+          ownText = written === 'field' || written === 'fieldWidget' ||
+            written === 'choice' || written === 'choiceWidget'
+          continue
+        }
+        // A recovered control whose text cannot be laid out with the bundled
+        // fonts keeps the appearance of the imported widget, so the page does
+        // not lose the control.
+        if (sourceContent && isRecoveredPdfForm(layer) &&
+            drawSourceWidgetAppearance(pdf, page, layer, height, pointsPerPixel,
+              sourceAnnotations)) {
+          endLayerGroup(page)
+          continue
+        }
+        // A font without the needed glyphs rasterizes inside the same group.
+        // A page that is written as a picture already shows the layer.
+        if (paint) {
+          const surface = surfaceFor(layer, options.prepareLayer)
+          if (surface) {
+            await drawLayerSurface(
+              pdf, page, surface, height, pointsPerPixel, opacity, drawBlend)
+            rasterLayers++
+          }
+        }
+        endLayerGroup(page)
+        continue
+      }
+
+      // The picture of a page that is written as a picture shows the layer
+      // already.
+      if (!paint) continue
+      const surface = surfaceFor(layer, options.prepareLayer)
+      if (!surface) continue
+      const group = createLayerGroup(pdf, layerGroupName(layer, layerIndex), layerGroups.length)
+      layerGroups.push(group)
+      beginLayerGroup(page, group)
+      await drawLayerSurface(pdf, page, surface, height, pointsPerPixel, opacity, drawBlend)
+      endLayerGroup(page)
+      rasterLayers++
+      } finally {
+        // The mark of an object is already part of the picture of the page, so
+        // its appearance is emptied: the object stays real, but the mark is not
+        // painted a second time.
+        const emptied = !paint && !ownAppearance && rasterizedShowsMark(pageLayers, layer)
+        if (emptied) blankPdfAppearancesSince(pdf, page, annotationMark)
+        // A page that is written as a picture paints no text of its own, so the
+        // words of a control are written again as invisible text when the
+        // control does not show them itself.
+        if (!paint && (!ownText || emptied) && isRecoveredPdfForm(layer) &&
+            isStructuredTextLayer(layer)) {
+          controlText.push(layer as Layer & { text: TextSpec })
+        }
+      }
+  }
+
+  if (buttonPlans) {
+    for (const plan of buttonPlans.plans) finalizeButtonField(plan, !!options.formActions)
+  }
+
+  counters.vectorLayers += vectorLayers
+  counters.textLayers += textLayers
+  counters.textFields += textFields
+  counters.buttonFields += buttonFields
+  counters.choiceFields += choiceFields
+  counters.signatureFields += signatureFields
+  counters.linkAnnotations += linkAnnotations
+  counters.stampAnnotations += stampAnnotations
+  counters.noteAnnotations += noteAnnotations
+  counters.markupAnnotations += markupAnnotations
+  counters.freeTextAnnotations += freeTextAnnotations
+  counters.drawingAnnotations += drawingAnnotations
+  counters.attachmentAnnotations += attachmentAnnotations
+  counters.rasterLayers += rasterLayers
+  return true
 }
 
 /**
@@ -4567,65 +5104,23 @@ async function writeStructuredPage(
   // Closed shapes are stroked with round joins in the canvas renderer.
   page.pushOperators(setLineJoin(LineJoinStyle.Round))
   page.drawRectangle({ x: 0, y: 0, width: pageWidth, height, color: rgb(1, 1, 1) })
-  const buttonPlans = options.textFields ? planButtonFields(pageLayers) : null
   const layerGroups: PdfLayerGroup[] = []
-  let vectorLayers = 0
-  let textLayers = 0
-  let textFields = 0
-  let buttonFields = 0
-  let choiceFields = 0
-  let signatureFields = 0
-  let linkAnnotations = 0
-  let stampAnnotations = 0
-  let noteAnnotations = 0
-  let markupAnnotations = 0
-  let freeTextAnnotations = 0
-  let drawingAnnotations = 0
-  let attachmentAnnotations = 0
   let rasterLayers = 0
   if (rasterize) {
     // The page carries something PDF cannot write, so its picture is embedded.
     // The words of the page are added back as invisible text, so it stays
     // selectable, searchable and copyable, and its links stay clickable.
+    // The objects of the page are written below: a comment keeps its text and
+    // a form control stays fillable, even though the page itself is a picture.
     const canvas = options.flattenPage
-      ? options.flattenPage(pageLayers, pageWidth / pointsPerPixel, height / pointsPerPixel)
+      ? options.flattenPage(rasterizedPictureLayers(pageLayers),
+          pageWidth / pointsPerPixel, height / pointsPerPixel)
       : null
     if (canvas) {
       await drawLayerSurface(pdf, page, { canvas, x: 0, y: 0 }, height, pointsPerPixel, 1, undefined)
       rasterLayers++
     }
-    for (const layer of pageLayers) {
-      if (!layer.visible || (layer.opacity ?? 100) <= 0) continue
-      const link = pdfLinkSource(layer)
-      if (!link) continue
-      if (addLinkAnnotation(page, link, height, pointsPerPixel, pendingLinks, targetPages)) {
-        linkAnnotations++
-      }
-    }
-    // A signature field of the page stays signable, even though the page
-    // itself is a picture.
-    if (options.textFields) {
-      for (const layer of pageLayers) {
-        if (!layer.visible || (layer.opacity ?? 100) <= 0) continue
-        if ((layer.blendMode ?? 'normal') !== 'normal') continue
-        const signature = pdfSignatureFieldSource(layer)
-        if (!signature) continue
-        const bounds = signature.bounds
-        addSignatureWidget(pdf, page,
-          uniqueFieldName(pdf, signature.fieldName ?? 'Signature', 'Signature'),
-          bounds.x * pointsPerPixel,
-          height - (bounds.top + bounds.height) * pointsPerPixel,
-          bounds.width * pointsPerPixel, bounds.height * pointsPerPixel, signature)
-        signatureFields++
-      }
-    }
-    await drawInvisibleTextLayers(pdf, page, pageLayers, fonts, height, pointsPerPixel, true)
-    counters.rasterLayers += rasterLayers
-    counters.linkAnnotations += linkAnnotations
-    counters.signatureFields += signatureFields
-    return { page, groups: layerGroups, failed: false }
-  }
-  if (sourceContent) {
+  } else if (sourceContent) {
     // The original content of the imported page is drawn instead of its
     // image, so the text, the vectors and the images of the page stay real
     // PDF objects.
@@ -4635,266 +5130,28 @@ async function writeStructuredPage(
     // its own appearance, which is drawn on the page.
     drawSourceAnnotationAppearances(page, staticAppearances)
   }
-  for (const [layerIndex, layer] of pageLayers.entries()) {
-    // A page written from the original content has no page image, and the
-    // annotations and form controls the import hid behind it are written as
-    // real annotations and fields again.
-    const hiddenObject = sourceContent !== null && !layer.visible &&
-      (isRecoveredPdfAnnotation(layer) || isRecoveredPdfForm(layer))
-    if (!layer.visible && !hiddenObject) continue
-    if (sourceContent && layer.pdfSource?.visualReference === true) continue
-    const opacity = clamp01((layer.opacity ?? 100) / 100)
-    if (opacity <= 0) continue
-    const blend = pdfBlendModeFor(layer.blendMode)
-    if (blend === null) {
-      // Defensive: fallbackReason() already rejects unsupported modes.
-      return { page, groups: layerGroups, failed: true }
-    }
-    const drawBlend = blend === PdfBlendMode.Normal ? undefined : blend
-
-    const link = pdfLinkSource(layer)
-    if (link) {
-      if (addLinkAnnotation(page, link, height, pointsPerPixel, pendingLinks, targetPages)) {
-        linkAnnotations++
-      }
-      continue
-    }
-
-    const markup = pdfMarkupSource(layer)
-    if (markup) {
-      const group = createLayerGroup(pdf, layerGroupName(layer, layerIndex), layerGroups.length)
-      layerGroups.push(group)
-      beginLayerGroup(page, group)
-      const includeComment = !markupComments.has(markup.commentKey)
-      const fillOpacity = clamp01((layer.shape?.fillOpacity ?? 100) / 100)
-      const added = addMarkupAnnotation(
-        pdf, page, markup, height, pointsPerPixel, group.ref,
-        opacity * fillOpacity * markup.colorAlpha, drawBlend, includeComment,
-        sourceAnnotations)
-      if (!added && layer.shape) {
-        drawVectorShape(page, layer.shape, opacity, drawBlend, height, pointsPerPixel)
-        vectorLayers++
-      } else if (added) {
-        markupAnnotations++
-        if (includeComment) markupComments.add(markup.commentKey)
-      }
-      endLayerGroup(page)
-      continue
-    }
-
-    const note = pdfNoteSource(layer)
-    if (note && drawBlend === undefined) {
-      const group = createLayerGroup(pdf, layerGroupName(layer, layerIndex), layerGroups.length)
-      layerGroups.push(group)
-      beginLayerGroup(page, group)
-      const added = addNoteAnnotation(
-        pdf, page, note, height, pointsPerPixel, group.ref, opacity * note.colorAlpha,
-        sourceAnnotations)
-      if (!added && layer.shape) {
-        drawVectorShape(page, layer.shape, opacity, drawBlend, height, pointsPerPixel)
-        vectorLayers++
-      } else if (added) {
-        noteAnnotations++
-      }
-      endLayerGroup(page)
-      continue
-    }
-
-    const stamp = pdfStampSource(layer)
-    if (stamp && drawBlend === undefined) {
-      const group = createLayerGroup(pdf, layerGroupName(layer, layerIndex), layerGroups.length)
-      layerGroups.push(group)
-      beginLayerGroup(page, group)
-      const added = await addStampAnnotation(
-        pdf, page, { ...stamp, opacity: opacity * stamp.colorAlpha },
-        height, pointsPerPixel, group.ref, fonts, sourceAnnotations)
-      if (!added && layer.shape) {
-        drawVectorShape(page, layer.shape, opacity, drawBlend, height, pointsPerPixel)
-        vectorLayers++
-      } else if (added) {
-        stampAnnotations++
-      }
-      endLayerGroup(page)
-      continue
-    }
-
-    const attachment = pdfAttachmentSource(layer)
-    if (attachment && drawBlend === undefined) {
-      const group = createLayerGroup(pdf, layerGroupName(layer, layerIndex), layerGroups.length)
-      layerGroups.push(group)
-      beginLayerGroup(page, group)
-      const added = addFileAttachmentAnnotation(
-        pdf, page, attachment, height, pointsPerPixel, group.ref, sourceAnnotations)
-      if (!added && layer.shape) {
-        drawVectorShape(page, layer.shape, opacity, drawBlend, height, pointsPerPixel)
-        vectorLayers++
-      } else if (added) {
-        attachmentAnnotations++
-      }
-      endLayerGroup(page)
-      continue
-    }
-
-    const buttonPlan = buttonPlans?.byLayer.get(layer)
-    if (buttonPlan) {
-      const group = createLayerGroup(pdf, layerGroupName(layer, layerIndex), layerGroups.length)
-      layerGroups.push(group)
-      beginLayerGroup(page, group)
-      if (!buttonPlan.field) {
-        buttonPlan.field = createButtonField(pdf, buttonPlan, layer)
-        buttonFields++
-      }
-      addButtonWidget(page, buttonPlan, layer, group.ref, height, pointsPerPixel,
-        unitFactor, sourceAnnotations)
-      endLayerGroup(page)
-      continue
-    }
-
-    const signature = pdfSignatureFieldSource(layer)
-    if (signature && options.textFields && opacity >= 1 && drawBlend === undefined) {
-      const bounds = signature.bounds
-      const rectX = bounds.x * pointsPerPixel
-      const rectY = height - (bounds.top + bounds.height) * pointsPerPixel
-      const rectWidth = bounds.width * pointsPerPixel
-      const rectHeight = bounds.height * pointsPerPixel
-      const group = createLayerGroup(pdf, layerGroupName(layer, layerIndex), layerGroups.length)
-      layerGroups.push(group)
-      beginLayerGroup(page, group)
-      addSignatureWidget(pdf, page,
-        uniqueFieldName(pdf, signature.fieldName ?? layer.name, 'Signature'),
-        rectX, rectY, rectWidth, rectHeight, signature, group.ref)
-      endLayerGroup(page)
-      signatureFields++
-      continue
-    }
-
-    const freeText = pdfFreeTextSource(layer)
-    if (freeText && layer.kind === 'text' && layer.text) {
-      const textLayer = layer as Layer & { text: TextSpec }
-      const layout = await layoutStructuredText(textLayer, fonts, pointsPerPixel, false)
-      if (layout) {
-        const group = createLayerGroup(pdf, layerGroupName(layer, layerIndex), layerGroups.length)
-        layerGroups.push(group)
-        beginLayerGroup(page, group)
-        const added = addFreeTextAnnotation(
-          pdf, page, freeText, layout, height, pointsPerPixel, group.ref,
-          opacity * freeText.colorAlpha)
-        if (added) freeTextAnnotations++
-        endLayerGroup(page)
-        if (added) continue
-      }
-    }
-
-    const drawing = pdfDrawingSource(layer)
-    if (drawing && drawBlend === undefined) {
-      const group = createLayerGroup(pdf, layerGroupName(layer, layerIndex), layerGroups.length)
-      layerGroups.push(group)
-      beginLayerGroup(page, group)
-      const added = addDrawingAnnotation(
-        pdf, page, drawing, height, pointsPerPixel, group.ref, opacity, sourceAnnotations)
-      if (added) drawingAnnotations++
-      endLayerGroup(page)
-      if (added) continue
-    }
-
-    if (isVectorShapeLayer(layer)) {
-      const group = createLayerGroup(pdf, layerGroupName(layer, layerIndex), layerGroups.length)
-      layerGroups.push(group)
-      beginLayerGroup(page, group)
-      // A recovered control that did not become a field keeps the appearance
-      // of the imported widget, so the page does not lose the control.
-      if (sourceContent && isRecoveredPdfForm(layer) &&
-          drawSourceWidgetAppearance(pdf, page, layer, height, pointsPerPixel,
-            sourceAnnotations)) {
-        endLayerGroup(page)
-        continue
-      }
-      drawVectorShape(page, layer.shape, opacity, drawBlend, height, pointsPerPixel)
-      endLayerGroup(page)
-      vectorLayers++
-      continue
-    }
-
-    if (isStructuredTextLayer(layer)) {
-      const group = createLayerGroup(pdf, layerGroupName(layer, layerIndex), layerGroups.length)
-      layerGroups.push(group)
-      beginLayerGroup(page, group)
-      const asField = !!options.textFields && canBecomeFormField(layer)
-      // A recovered control that is not written as a field keeps the
-      // appearance of the imported widget, so the page does not lose it.
-      if (!asField && sourceContent && isRecoveredPdfForm(layer) &&
-          drawSourceWidgetAppearance(pdf, page, layer, height, pointsPerPixel,
-            sourceAnnotations)) {
-        endLayerGroup(page)
-        continue
-      }
-      const written = await drawStructuredText(
-        page, layer, fonts, height, pointsPerPixel, opacity, drawBlend, asField,
-        group.ref, formFieldRegistry, !!options.formActions, unitFactor,
-        sourceAnnotations)
-      if (written) {
-        endLayerGroup(page)
-        textLayers++
-        // Recovered widgets of one source field share one field; only count
-        // the first widget so the result reports fields rather than rectangles.
-        if (written === 'field') textFields++
-        else if (written === 'choice') choiceFields++
-        continue
-      }
-      // A recovered control whose text cannot be laid out with the bundled
-      // fonts keeps the appearance of the imported widget, so the page does
-      // not lose the control.
-      if (sourceContent && isRecoveredPdfForm(layer) &&
-          drawSourceWidgetAppearance(pdf, page, layer, height, pointsPerPixel,
-            sourceAnnotations)) {
-        endLayerGroup(page)
-        continue
-      }
-      // A font without the needed glyphs rasterizes inside the same group.
-      const surface = surfaceFor(layer, options.prepareLayer)
-      if (surface) {
-        await drawLayerSurface(
-          pdf, page, surface, height, pointsPerPixel, opacity, drawBlend)
-        rasterLayers++
-      }
-      endLayerGroup(page)
-      continue
-    }
-
-    const surface = surfaceFor(layer, options.prepareLayer)
-    if (!surface) continue
-    const group = createLayerGroup(pdf, layerGroupName(layer, layerIndex), layerGroups.length)
-    layerGroups.push(group)
-    beginLayerGroup(page, group)
-    await drawLayerSurface(pdf, page, surface, height, pointsPerPixel, opacity, drawBlend)
-    endLayerGroup(page)
-    rasterLayers++
-  }
-
-  if (buttonPlans) {
-    for (const plan of buttonPlans.plans) finalizeButtonField(plan, !!options.formActions)
-  }
-
+  const controlText: Array<Layer & { text: TextSpec }> = []
+  const failed = !(await writePageLayers({
+    pdf, page, layers: pageLayers, pageHeight: height, pointsPerPixel, unitFactor,
+    fonts, formFieldRegistry, markupComments, counters, options, pendingLinks,
+    targetPages, sourceAnnotations, sourceContent, groups: layerGroups,
+    paint: !rasterize, controlText,
+  }))
+  if (failed) return { page, groups: layerGroups, failed: true }
   // Text that only exists in the imported page image is added as an invisible
   // text layer, so the page stays selectable and searchable. A page written
   // from the original content already carries its text.
-  if (!sourceContent && pdfKeepsPageImage(pageLayers)) {
+  if (rasterize) {
+    // Every word of the picture is added back as invisible text, so a page
+    // that is written as a picture stays selectable, searchable and copyable.
+    await drawInvisibleTextLayers(pdf, page, pageLayers, fonts, height, pointsPerPixel, true)
+    // The words of a control the picture does not show are added as well.
+    for (const layer of controlText) {
+      await drawInvisibleTextLayer(pdf, page, layer, fonts, height, pointsPerPixel)
+    }
+  } else if (!sourceContent && pdfKeepsPageImage(pageLayers)) {
     await drawInvisibleTextLayers(pdf, page, pageLayers, fonts, height, pointsPerPixel)
   }
-
-  counters.vectorLayers += vectorLayers
-  counters.textLayers += textLayers
-  counters.textFields += textFields
-  counters.buttonFields += buttonFields
-  counters.choiceFields += choiceFields
-  counters.signatureFields += signatureFields
-  counters.linkAnnotations += linkAnnotations
-  counters.stampAnnotations += stampAnnotations
-  counters.noteAnnotations += noteAnnotations
-  counters.markupAnnotations += markupAnnotations
-  counters.freeTextAnnotations += freeTextAnnotations
-  counters.drawingAnnotations += drawingAnnotations
-  counters.attachmentAnnotations += attachmentAnnotations
   counters.rasterLayers += rasterLayers
   return { page, groups: layerGroups, failed: false }
 }
