@@ -881,7 +881,7 @@ export function pdfEditableTextWidgets(
   for (const [index, annotation] of annotations.slice(0, 2000).entries()) {
     if (layers.length >= 100) break
     if (annotation.subtype !== 'Widget' || annotation.fieldType !== 'Tx' ||
-        annotation.password || annotation.hidden || annotation.noView ||
+        annotation.hidden || annotation.noView ||
         (annotation.fieldValue !== undefined && annotation.fieldValue !== null &&
           typeof annotation.fieldValue !== 'string') ||
         !Array.isArray(annotation.rect) || annotation.rect.length !== 4 ||
@@ -928,6 +928,9 @@ export function pdfEditableTextWidgets(
         sourceTextAlignment: alignment,
         sourceComb: annotation.comb === true,
         sourceDoNotScroll: annotation.doNotScroll === true,
+        // A password field stays a password field in the export, so a reader
+        // masks its value the way it masks the value of the source.
+        sourcePassword: annotation.password === true,
         sourceTooltip: tooltip,
         sourceDefaultValue: defaultValue,
         sourceFieldActions: actions,

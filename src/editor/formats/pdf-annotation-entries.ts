@@ -43,7 +43,7 @@ export const PDF_ANNOTATION_SOURCE_LOOK_ENTRIES = new Set([
 ])
 
 /** The annotation is printed. */
-const PDF_ANNOTATION_PRINT = 4
+export const PDF_ANNOTATION_PRINT = 4
 /** The annotation cannot be zoomed. */
 const PDF_ANNOTATION_NO_ZOOM = 8
 /** The annotation does not rotate with the page. */

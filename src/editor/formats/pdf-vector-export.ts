@@ -116,6 +116,7 @@ import {
   type StaticPdfAppearance,
 } from './pdf-source-index'
 import { canvasPageSourcesToPdf, defaultPdfMetadata, type PdfPageSource } from './pdf-multipage-export'
+import { PDF_ANNOTATION_PRINT } from './pdf-annotation-entries'
 import {
   PdfFontProvider,
   pdfFontCanEncode,
@@ -911,6 +912,18 @@ function pdfInvisibleTextLayers(
 }
 
 /**
+ * True when the layer holds a password field of an imported PDF.
+ *
+ * The words of a password field are never written as page text, because a
+ * reader masks them and a copy of the page must not reveal them.
+ */
+function isPdfPasswordField(layer: Layer): boolean {
+  const source = layer.pdfSource
+  if (!source || source.sourceFormat !== 'pdf') return false
+  return source.sourcePassword === true
+}
+
+/**
  * The text layers of the editor whose words a page that is written as a picture
  * needs.
  *
@@ -1137,6 +1150,8 @@ interface PdfTextFieldSource {
   doNotScroll: boolean
   doNotSpellCheck: boolean
   fileSelect: boolean
+  /** The field holds a password, so a reader masks its value. */
+  password: boolean
   /** Recovered JavaScript additional actions, re-emitted as `/AA`. */
   actions: PdfFieldAction[]
   /** JavaScript of the field action (`/A`), re-emitted with the actions. */
@@ -1181,6 +1196,11 @@ const PDF_FIELD_FLAG_FILE_SELECT = 0x100000
 const PDF_FIELD_FLAG_DO_NOT_SPELL_CHECK = 0x400000
 const PDF_FIELD_FLAG_DO_NOT_SCROLL = 0x800000
 const PDF_FIELD_FLAG_COMMIT_ON_SEL_CHANGE = 0x4000000
+/**
+ * The password flag of a text field (bit 14 of the field flags). A reader
+ * masks the value of such a field, so the flag of the source is kept.
+ */
+const PDF_FIELD_FLAG_PASSWORD = 0x2000
 
 /** AcroForm additional action (`/AA`) recovered from an imported widget. */
 interface PdfFieldAction {
@@ -1370,6 +1390,7 @@ function pdfTextFieldSource(layer: Layer): PdfTextFieldSource {
     return {
       multiline: false, readOnly: false, required: false, exportable: true,
       comb: false, doNotScroll: false, doNotSpellCheck: false, fileSelect: false,
+      password: false,
       actions: [], actionScripts: [], appearance: null,
       recovered: false,
     }
@@ -1439,6 +1460,8 @@ function pdfTextFieldSource(layer: Layer): PdfTextFieldSource {
       (flags & PDF_FIELD_FLAG_DO_NOT_SCROLL) !== 0,
     doNotSpellCheck: (flags & PDF_FIELD_FLAG_DO_NOT_SPELL_CHECK) !== 0,
     fileSelect: (flags & PDF_FIELD_FLAG_FILE_SELECT) !== 0,
+    password: source.sourcePassword === true ||
+      (flags & PDF_FIELD_FLAG_PASSWORD) !== 0,
     actions: pdfFieldActionsFromSource(source),
     actionScripts: pdfFieldActionScriptsFromSource(source),
     quadding: pdfFieldQuaddingFromSource(source),
@@ -3432,6 +3455,11 @@ function addButtonWidget(
   if (!widget) return
   // Annotation visibility follows the same optional-content group as the layer.
   widget.dict.set(PDFName.of('OC'), groupRef)
+  {
+    // The flags of the source decide whether the widget is shown or locked.
+    const place = sourceWidgetPlace(layer)
+    writeWidgetFlags(page.doc, widget.dict, sourceAnnotations, place.pageNumber, place.rect)
+  }
   linkSourceWidget(sourceAnnotations, page.doc, page, before, layer)
   if (source.tooltip) {
     widget.dict.set(PDFName.of('TU'), PDFHexString.fromText(source.tooltip))
@@ -3524,12 +3552,17 @@ function addPushButtonWidget(
     FT: 'Btn',
     T: PDFString.of(name),
     Rect: [rectX, rectY, rectX + rectWidth, rectY + rectHeight],
-    F: 4,
+    F: PDF_ANNOTATION_PRINT,
     Ff: flags,
     P: page.ref,
     DA: PDFString.of('/Helv 0 Tf 0 g'),
     ...(appearance ? { AP: { N: appearance } } : {}),
   })
+  {
+    // The flags of the source decide whether the widget is shown or locked.
+    const place = sourceWidgetPlace(layer)
+    writeWidgetFlags(pdf, widget, sourceAnnotations, place.pageNumber, place.rect)
+  }
   if (source.tooltip) {
     widget.set(PDFName.of('TU'), PDFHexString.fromText(source.tooltip))
   }
@@ -3728,6 +3761,11 @@ function drawTextFormField(
     if (source.doNotScroll) field.disableScrolling()
     if (source.doNotSpellCheck) field.disableSpellChecking()
     if (source.fileSelect) field.enableFileSelection()
+    if (source.password) {
+      // A reader masks the value of a password field, so the flag of the
+      // source is kept and the field keeps its place in the form.
+      field.enablePassword()
+    }
     if (source.defaultValue !== undefined) {
       field.acroField.dict.set(PDFName.of('DV'), PDFHexString.fromText(source.defaultValue))
     }
@@ -3775,6 +3813,11 @@ function drawTextFormField(
 
   const widget = field.acroField.getWidgets()[widgetCount]
   if (!widget) return false
+  {
+    // The flags of the source decide whether the widget is shown or locked.
+    const place = sourceWidgetPlace(layer)
+    writeWidgetFlags(pdf, widget.dict, sourceAnnotations, place.pageNumber, place.rect)
+  }
   if (source.tooltip) {
     // `/TU` is inheritable, but some readers only read the widget dictionary.
     field.acroField.dict.set(PDFName.of('TU'), PDFHexString.fromText(source.tooltip))
@@ -4017,6 +4060,11 @@ function drawChoiceFormField(
 
   const widget = field.acroField.getWidgets()[widgetCount]
   if (!widget) return false
+  {
+    // The flags of the source decide whether the widget is shown or locked.
+    const place = sourceWidgetPlace(layer)
+    writeWidgetFlags(pdf, widget.dict, sourceAnnotations, place.pageNumber, place.rect)
+  }
   if (source.tooltip) {
     // `/TU` is inheritable, but some readers only read the widget dictionary.
     field.acroField.dict.set(PDFName.of('TU'), PDFHexString.fromText(source.tooltip))
@@ -4655,6 +4703,7 @@ function addSignatureWidget(
   source?: PdfSignatureSource,
   groupRef?: PDFRef,
   appearance?: PDFRef | null,
+  sourceAnnotations?: PdfSourceIndex | null,
 ): PDFRef {
   // The appearance of the source is kept when there is one, so an imported
   // signature field still shows the mark it carried. A field without one gets
@@ -4675,10 +4724,14 @@ function addSignatureWidget(
     FT: 'Sig',
     Rect: [x, y, x + width, y + height],
     T: PDFString.of(fieldName),
-    F: 4, // Print
+    F: PDF_ANNOTATION_PRINT,
     P: page.ref,
     AP: { N: appearanceRef },
   })
+  if (source) {
+    // The flags of the source decide whether the widget is shown or locked.
+    writeWidgetFlags(pdf, widget, sourceAnnotations ?? null, source.pageNumber, source.pdfRect)
+  }
   let fieldFlags = 0
   if (source?.readOnly) fieldFlags |= 1
   if (source?.required) fieldFlags |= 2
@@ -4976,6 +5029,42 @@ function sourceWidgetAppearance(
   if (!Array.isArray(rect) || rect.length !== 4 ||
       !rect.every(value => typeof value === 'number' && Number.isFinite(value))) return null
   return source.appearance(pdf, pageNumber, 'Widget', rect as number[])
+}
+
+/**
+ * The place of a recovered widget in the source document.
+ *
+ * The rectangle is the one of the source PDF, so the widget can be found in
+ * the retained source bytes.
+ */
+function sourceWidgetPlace(layer: Layer): { pageNumber: number; rect: number[] | null } {
+  const info = layer.pdfSource
+  const pageNumber = typeof info?.pageNumber === 'number' ? info.pageNumber : 0
+  const raw = info?.sourcePdfRect
+  const rect = Array.isArray(raw) && raw.length === 4 &&
+    raw.every(value => typeof value === 'number' && Number.isFinite(value))
+    ? (raw as number[]).slice()
+    : null
+  return { pageNumber, rect }
+}
+
+/**
+ * Keep the annotation flags (`/F`) of a widget of the source.
+ *
+ * The flags decide whether a widget is shown, printed or locked. An invisible
+ * widget of the source stays invisible in the export and a locked widget stays
+ * locked. The print flag is always set, so a control stays on the paper.
+ */
+function writeWidgetFlags(
+  pdf: PDFDocument,
+  widget: PDFDict,
+  source: PdfSourceIndex | null,
+  pageNumber: number,
+  rect: readonly number[] | null,
+): void {
+  const flags = source?.annotationFlags(pageNumber, 'Widget', rect)
+  if (flags === null || flags === undefined) return
+  widget.set(PDFName.of('F'), pdf.context.obj(flags | PDF_ANNOTATION_PRINT))
 }
 
 /** The rectangle of a recovered widget, in the pixels of the rendered page. */
@@ -5848,7 +5937,8 @@ async function writePageLayers(context: PdfPageLayerContext): Promise<boolean> {
           pdf, signature.pageNumber, 'Widget', signature.pdfRect) ?? null
         const widgetRef = addSignatureWidget(pdf, page,
           uniqueFieldName(pdf, signature.fieldName ?? layer.name, 'Signature'),
-          rectX, rectY, rectWidth, rectHeight, signature, group.ref, appearance)
+          rectX, rectY, rectWidth, rectHeight, signature, group.ref, appearance,
+          sourceAnnotations)
         if (signature.fieldName) {
           formFieldRegistry.calculation.set(signature.fieldName, widgetRef)
         }
@@ -6013,9 +6103,10 @@ async function writePageLayers(context: PdfPageLayerContext): Promise<boolean> {
         if (emptied) blankPdfAppearancesSince(pdf, page, annotationMark)
         // A page that is written as a picture paints no text of its own, so the
         // words of a control are written again as invisible text when the
-        // control does not show them itself.
+        // control does not show them itself. The words of a password field stay
+        // out of the page text, because a reader masks them.
         if (!paint && (!ownText || emptied) && isRecoveredPdfForm(layer) &&
-            isStructuredTextLayer(layer)) {
+            !isPdfPasswordField(layer) && isStructuredTextLayer(layer)) {
           controlText.push(layer as Layer & { text: TextSpec })
         }
       }

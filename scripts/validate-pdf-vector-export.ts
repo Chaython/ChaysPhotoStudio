@@ -171,6 +171,7 @@ async function pdfjsAnnotations(blob: Blob): Promise<Array<{
   vertices?: ArrayLike<number>
   lineCoordinates?: number[]
   borderStyle?: { width?: number; rawWidth?: number }
+  password?: boolean
   actions?: unknown
 }>> {
   const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs')
@@ -1174,6 +1175,119 @@ assert.equal(editedRichField.acroField.dict.lookup(PDFName.of('RV')), undefined,
   'an edited value drops the formatting of the source')
 assert.equal(editedRichField.acroField.hasFlag(0x2000000), false,
   'an edited value drops the rich-text flag as well')
+
+// A password field stays a password field, so a reader masks its value.
+const passwordSource = await PDFDocument.create()
+const passwordPage = passwordSource.addPage([240, 120])
+const passwordSourceField = passwordSource.getForm().createTextField('Secret')
+passwordSourceField.enablePassword()
+passwordSourceField.setText('hunter2')
+passwordSourceField.addToPage(passwordPage, { x: 20, y: 70, width: 100, height: 20 })
+const passwordBytes = await passwordSource.save()
+const passwordBlob = new Blob(
+  [passwordBytes.buffer as ArrayBuffer], { type: 'application/pdf' })
+const passwordAnnotations = await pdfjsAnnotations(passwordBlob)
+assert.equal(passwordAnnotations[0]?.password, true,
+  'PDF.js reports the password flag of the source field')
+const passwordRecovered = pdfEditableTextWidgets(
+  passwordAnnotations as never, [1, 0, 0, -1, 0, 120], 240, 120, 1)
+assert.equal(passwordRecovered.length, 1, 'a password field is recovered')
+const passwordResult = await documentToVectorPdf(makeDoc([
+  makeLayer({
+    kind: 'text',
+    name: 'PDF P1 · Field: Secret',
+    text: makeText({ content: 'hunter2', x: 22, y: 72, fontSize: 14 }),
+    pdfSource: {
+      ...(passwordRecovered[0]?.metadata ?? {}),
+      sourceFormat: 'pdf',
+      editableObject: 'formText',
+    },
+  }),
+], {
+  pdfSource: {
+    bytes: new Uint8Array(passwordBytes),
+    fileName: 'password.pdf',
+    pageCount: 1,
+    importedPages: [0],
+  },
+}), { ...options(), textFields: true })
+const passwordField = (await loadPdf(passwordResult.blob)).getForm().getTextField('Secret')
+assert.equal(passwordField.acroField.hasFlag(0x2000), true,
+  'the password flag is written back')
+assert.equal(passwordField.getText(), 'hunter2',
+  'the value of the password field survives the export')
+
+// The words of a password field never become page text, because a reader masks
+// them and a copy of the page must not reveal them.
+const passwordPicture = await documentToVectorPdf(makeDoc([
+  makeLayer({
+    kind: 'raster',
+    name: 'PDF Page 1 · Visual reference',
+    visible: true,
+    canvas: fakeCanvas(200, 100),
+    pdfSource: { sourceFormat: 'pdf', pageNumber: 1, visualReference: true },
+  }),
+  makeLayer({
+    kind: 'text',
+    name: 'PDF P1 · Field: Secret',
+    visible: false,
+    text: makeText({ content: 'hunter2', x: 10, y: 20, fontSize: 12 }),
+    pdfSource: {
+      sourceFormat: 'pdf', editableObject: 'formText', sourceFieldName: 'Secret',
+      sourceWidgetRect: [10, 20, 100, 20], sourcePassword: true,
+    },
+  }),
+]), options())
+assert.equal((await extractedText(passwordPicture.blob)).includes('hunter2'), false,
+  'the words of a password field stay out of the text of the page')
+
+// The annotation flags of a widget decide whether it is shown, printed or
+// locked, so they are kept in the export.
+const flaggedSource = await PDFDocument.create()
+const flaggedPage = flaggedSource.addPage([240, 120])
+const flaggedWidget = flaggedSource.context.register(flaggedSource.context.obj({
+  Type: 'Annot', Subtype: 'Widget', FT: 'Tx', T: PDFString.of('Hidden'),
+  Rect: [20, 70, 120, 90], V: PDFString.of('value'),
+  F: 1 | 128, // invisible and locked
+  DA: PDFString.of('/Helv 10 Tf 0 g'),
+}))
+flaggedPage.node.set(PDFName.of('Annots'), flaggedSource.context.obj([flaggedWidget]))
+flaggedSource.catalog.set(PDFName.of('AcroForm'), flaggedSource.context.register(
+  flaggedSource.context.obj({
+    Fields: flaggedSource.context.obj([flaggedWidget]),
+    DA: PDFString.of('/Helv 0 Tf 0 g'),
+  })))
+const flaggedBytes = await flaggedSource.save()
+const flaggedBlob = new Blob(
+  [flaggedBytes.buffer as ArrayBuffer], { type: 'application/pdf' })
+const flaggedAnnotations = await pdfjsAnnotations(flaggedBlob)
+const flaggedRecovered = pdfEditableTextWidgets(
+  flaggedAnnotations as never, [1, 0, 0, -1, 0, 120], 240, 120, 1)
+assert.equal(flaggedRecovered.length, 1, 'an invisible widget is recovered')
+const flaggedResult = await documentToVectorPdf(makeDoc([
+  makeLayer({
+    kind: 'text',
+    name: 'PDF P1 · Field: Hidden',
+    text: makeText({ content: 'value', x: 22, y: 72, fontSize: 14 }),
+    pdfSource: {
+      ...(flaggedRecovered[0]?.metadata ?? {}),
+      sourceFormat: 'pdf',
+      editableObject: 'formText',
+    },
+  }),
+], {
+  pdfSource: {
+    bytes: new Uint8Array(flaggedBytes),
+    fileName: 'flagged.pdf',
+    pageCount: 1,
+    importedPages: [0],
+  },
+}), { ...options(), textFields: true })
+const flaggedOut = (await loadPdf(flaggedResult.blob)).getForm().getTextField('Hidden')
+const flaggedFlags = flaggedOut.acroField.getWidgets()[0]?.dict
+  .lookup(PDFName.of('F'), PDFNumber)?.asNumber()
+assert.equal(flaggedFlags, 1 | 128 | 4,
+  'the annotation flags of an imported widget are kept, with the print flag')
 
 // The border style and the appearance characteristics of a widget are recovered
 // from the imported document and written back into the exported field.

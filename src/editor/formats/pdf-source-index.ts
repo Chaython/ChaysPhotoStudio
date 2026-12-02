@@ -456,6 +456,27 @@ export class PdfSourceIndex {
   }
 
   /**
+   * The flags (`/F`) of an annotation of the source.
+   *
+   * The flags decide whether an annotation is shown, printed or locked. The
+   * export keeps the flags of a widget, so an invisible or locked control of
+   * the source behaves the same way in the export.
+   */
+  annotationFlags(
+    pageNumber: number,
+    subtype: string,
+    rect: readonly number[] | null,
+  ): number | null {
+    if (!rect || !Number.isFinite(pageNumber) || pageNumber < 1) return null
+    const annotation = this.annotations.get(annotationKey(pageNumber, subtype, rect))
+    if (!annotation) return null
+    const flags = annotation.lookupMaybe(PDFName.of('F'), PDFNumber)
+    if (!flags) return null
+    const value = flags.asNumber()
+    return Number.isInteger(value) && value >= 0 ? value : null
+  }
+
+  /**
    * The action of a widget of the source.
    *
    * A push button runs an action when the reader clicks it. Only the actions
