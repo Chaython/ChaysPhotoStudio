@@ -6640,6 +6640,186 @@ assert.equal(flagsForm.get(PDFName.of('SigFlags'))?.toString(), '3',
 assert.equal(flagsForm.get(PDFName.of('NeedAppearances'))?.toString(), 'true',
   'the need-appearance flag of the source survives the export')
 
+// ---------- the action of a comment survives ----------
+// A comment can open a page or a file when it is clicked. The action belongs to
+// the comment and not to its mark, so it is kept even when the mark changes.
+const commentSource = await PDFDocument.create()
+const commentPage = commentSource.addPage([200, 100])
+const commentFont = await commentSource.embedFont(StandardFonts.Helvetica)
+commentPage.drawText('Reviewed text', { x: 20, y: 60, size: 10, font: commentFont })
+commentPage.node.addAnnot(commentSource.context.register(commentSource.context.obj({
+  Type: 'Annot', Subtype: 'Highlight', Rect: [20, 40, 120, 52],
+  QuadPoints: [20, 52, 120, 52, 20, 40, 120, 40],
+  C: [0, 0, 1],
+  A: commentSource.context.obj({
+    S: 'URI', URI: PDFString.of('https://example.com/review'),
+  }),
+})))
+const commentBytes = await commentSource.save()
+const commentDocument = {
+  pdfSource: {
+    bytes: new Uint8Array(commentBytes), fileName: 'action.pdf',
+    pageCount: 1, importedPages: [0],
+  },
+}
+const commentMarkup = (fill: string): Layer => {
+  const layer = makeLayer({
+    kind: 'shape',
+    name: 'PDF P1 · Highlight',
+    visible: false,
+    shape: makeShape({
+      shape: 'rect', x: 20, y: 48, w: 100, h: 12,
+      fill, fillOpacity: 100, stroke: null, strokeWidth: 0, strokeOpacity: 0,
+    }),
+    pdfSource: {
+      sourceFormat: 'pdf', pageNumber: 1, editableObject: 'annotationMarkup',
+      sourceAnnotationSubtype: 'Highlight',
+      sourcePdfRect: [20, 40, 120, 52],
+      sourceColor: '#ffff00', defaultHidden: true,
+    },
+  })
+  const imported = makeLayer({
+    kind: 'shape',
+    name: 'PDF P1 · Highlight',
+    visible: false,
+    shape: makeShape({
+      shape: 'rect', x: 20, y: 48, w: 100, h: 12,
+      fill: '#ffff00', fillOpacity: 100, stroke: null, strokeWidth: 0, strokeOpacity: 0,
+    }),
+    pdfSource: layer.pdfSource,
+  })
+  return { ...layer, pdfSource: { ...layer.pdfSource, sourceShapeKey: pdfLayerKey(imported) } }
+}
+const commentResult = await documentToVectorPdf(makeDoc([
+  makeLayer({
+    kind: 'raster', name: 'PDF Page 1 · Visual reference', visible: true,
+    canvas: fakeCanvas(200, 100),
+    pdfSource: {
+      sourceFormat: 'pdf', pageNumber: 1, visualReference: true, rasterScale: 1,
+      sourceUserUnit: 1,
+    },
+  }),
+  commentMarkup('#ffff00'),
+], commentDocument), appearanceOptions)
+assert.equal(commentResult.markupAnnotations, 1, 'the highlight is written as an annotation')
+const commentDoc = await loadPdf(commentResult.blob)
+const commentAnnot = commentDoc.context.lookup(
+  commentDoc.getPage(0).node.Annots()!.get(0), PDFDict)!
+const commentUri = commentAnnot.lookup(PDFName.of('A'), PDFDict)
+  ?.lookup(PDFName.of('URI'), PDFString)?.decodeText()
+assert.equal(commentUri, 'https://example.com/review',
+  'the action of the comment survives the export')
+// A web address with an unsafe scheme is left out. The page of this source has
+// no content of its own, so it is written from its layers: the comment of the
+// source still has to survive.
+const unsafeSource = await PDFDocument.create()
+const unsafePage = unsafeSource.addPage([200, 100])
+unsafePage.node.addAnnot(unsafeSource.context.register(unsafeSource.context.obj({
+  Type: 'Annot', Subtype: 'Highlight', Rect: [20, 40, 120, 52],
+  QuadPoints: [20, 52, 120, 52, 20, 40, 120, 40],
+  C: [0, 0, 1],
+  A: unsafeSource.context.obj({ S: 'URI', URI: PDFString.of('javascript:alert(1)') }),
+})))
+const unsafeBytes = await unsafeSource.save()
+const unsafeResult = await documentToVectorPdf(makeDoc([
+  makeLayer({
+    kind: 'raster', name: 'PDF Page 1 · Visual reference', visible: true,
+    canvas: fakeCanvas(200, 100),
+    pdfSource: {
+      sourceFormat: 'pdf', pageNumber: 1, visualReference: true, rasterScale: 1,
+      sourceUserUnit: 1,
+    },
+  }),
+  commentMarkup('#ffff00'),
+], {
+  pdfSource: {
+    bytes: new Uint8Array(unsafeBytes), fileName: 'unsafe.pdf',
+    pageCount: 1, importedPages: [0],
+  },
+}), appearanceOptions)
+const unsafeDoc = await loadPdf(unsafeResult.blob)
+const unsafeAnnots = unsafeDoc.getPage(0).node.Annots()
+assert.equal(unsafeAnnots?.size() ?? 0, 1,
+  'the comment of a page without content survives the export')
+const unsafeAnnot = unsafeDoc.context.lookup(unsafeAnnots!.get(0), PDFDict)!
+assert.equal(unsafeAnnot.lookupMaybe(PDFName.of('A'), PDFDict), undefined,
+  'an unsafe web address is not copied into the export')
+
+// ---------- the look of an ink annotation survives ----------
+// The opacity and the interior colour belong to the mark of the source, so they
+// are kept while the mark is unchanged.
+const lookSource = await PDFDocument.create()
+const lookPage = lookSource.addPage([200, 100])
+lookPage.node.addAnnot(lookSource.context.register(lookSource.context.obj({
+  Type: 'Annot', Subtype: 'Ink', Rect: [20, 10, 60, 30],
+  InkList: [[20, 10, 60, 30]],
+  C: [1, 0, 0], IC: [0, 1, 0], CA: 0.7,
+})))
+const lookBytes = await lookSource.save()
+const lookAnchors = [
+  { x: 20, y: 10, inX: 0, inY: 0, outX: 0, outY: 0, pair: false },
+  { x: 60, y: 10, inX: 0, inY: 0, outX: 0, outY: 0, pair: false },
+  { x: 60, y: 30, inX: 0, inY: 0, outX: 0, outY: 0, pair: false },
+]
+const lookLayer = (stroke: string): Layer => {
+  const layer = makeLayer({
+    kind: 'shape',
+    name: 'PDF P1 · Ink 1: A stroke',
+    visible: false,
+    shape: makeShape({
+      shape: 'path', x: 20, y: 10, w: 40, h: 20,
+      fill: null, fillOpacity: 0,
+      stroke, strokeWidth: 2, strokeOpacity: 70,
+      pathAnchors: lookAnchors, pathClosed: false,
+    }),
+    pdfSource: {
+      sourceFormat: 'pdf', pageNumber: 1, editableObject: 'annotationInk',
+      sourceAnnotationSubtype: 'Ink',
+      sourcePdfRect: [20, 10, 60, 30],
+      sourceColor: '#ff0000', sourceInteriorColor: '#00ff00',
+      defaultHidden: true,
+    },
+  })
+  const imported = makeLayer({
+    kind: 'shape',
+    name: 'PDF P1 · Ink 1: A stroke',
+    visible: false,
+    shape: makeShape({
+      shape: 'path', x: 20, y: 10, w: 40, h: 20,
+      fill: null, fillOpacity: 0,
+      stroke: '#ff0000', strokeWidth: 2, strokeOpacity: 70,
+      pathAnchors: lookAnchors, pathClosed: false,
+    }),
+    pdfSource: layer.pdfSource,
+  })
+  return { ...layer, pdfSource: { ...layer.pdfSource, sourceShapeKey: pdfLayerKey(imported) } }
+}
+const lookResult = await documentToVectorPdf(makeDoc([
+  makeLayer({
+    kind: 'raster', name: 'PDF Page 1 · Visual reference', visible: true,
+    canvas: fakeCanvas(200, 100),
+    pdfSource: {
+      sourceFormat: 'pdf', pageNumber: 1, visualReference: true, rasterScale: 1,
+      sourceUserUnit: 1,
+    },
+  }),
+  lookLayer('#ff0000'),
+], {
+  pdfSource: {
+    bytes: new Uint8Array(lookBytes), fileName: 'ink.pdf',
+    pageCount: 1, importedPages: [0],
+  },
+}), appearanceOptions)
+assert.equal(lookResult.drawingAnnotations, 1, 'the ink is written as an annotation')
+const lookDoc = await loadPdf(lookResult.blob)
+const lookAnnot = lookDoc.context.lookup(
+  lookDoc.getPage(0).node.Annots()!.get(0), PDFDict)!
+assert.equal(lookAnnot.lookup(PDFName.of('CA'), PDFNumber)?.asNumber(), 0.7,
+  'the opacity of the source survives the export')
+assert.equal(lookAnnot.lookup(PDFName.of('IC'), PDFArray)?.asArray()
+  .map(value => Number(value.toString())).join(','), '0,1,0',
+  'the interior colour of the source survives the export')
+
 // ---------- validation ----------
 await assert.rejects(
   documentToVectorPdf(makeDoc([shapeLayer]), { ...options(), scale: 0 }),

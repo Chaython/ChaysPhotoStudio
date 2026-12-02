@@ -21,19 +21,23 @@ export const PDF_ANNOTATION_SOURCE_ENTRIES = new Set([
   'LE',       // line ending styles
   'PL',       // line ending paths
   'BE',       // border effect
+  'IT',       // intent of the annotation, for example FreeTextCallout
+  'DS',       // default style of the text of a free-text annotation
 ])
 
 /**
- * The entries that describe the border of an annotation.
+ * The entries that describe how an annotation looks.
  *
- * A reader draws the border of an annotation around its appearance, so it
- * belongs to the mark and not to the comment. The border is copied while the
- * mark of the source is unchanged; a mark the user changed is drawn by the
- * export, and the border of the source would not fit it anymore.
+ * A reader draws these on top of the appearance of the annotation, so they
+ * belong to the mark and not to the comment. They are copied while the mark of
+ * the source is unchanged; a mark the user changed is drawn by the export, so
+ * the look of the source would not fit it anymore.
  */
-export const PDF_ANNOTATION_SOURCE_BORDER_ENTRIES = new Set([
+export const PDF_ANNOTATION_SOURCE_LOOK_ENTRIES = new Set([
   'BS',       // style of the border: width, style and dash array
   'Border',   // radius and width of the border
+  'CA',       // constant opacity of the annotation
+  'IC',       // interior colour of the annotation
 ])
 
 /** The annotation is printed. */

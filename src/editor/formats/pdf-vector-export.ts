@@ -2009,6 +2009,7 @@ async function addStampAnnotation(
   fonts: PdfFontProvider,
   sourceAnnotations: PdfSourceIndex | null,
   unchanged: boolean,
+  formActions: boolean,
 ): Promise<boolean> {
   const { bounds } = stamp
   const x1 = bounds.x * pointsPerPixel
@@ -2069,7 +2070,7 @@ async function addStampAnnotation(
     AP: original ?? { N: pdf.context.register(appearance) },
   })
   copySourceAnnotationDetails(annotation, sourceAnnotations, pdf,
-    stamp.pageNumber, 'Stamp', stamp.pdfRect, unchanged)
+    stamp.pageNumber, 'Stamp', stamp.pdfRect, unchanged, unchanged, formActions)
   if (stamp.author) {
     annotation.set(PDFName.of('T'), PDFHexString.fromText(stamp.author))
   }
@@ -2089,6 +2090,7 @@ async function addStampAnnotation(
 interface PdfFreeTextSource {
   bounds: TextFieldBounds
   contents: string
+  author?: string
   color: ReturnType<typeof rgb>
   colorAlpha: number
   /** Source page number (1-based), used to find the original annotation. */
@@ -2115,10 +2117,14 @@ function pdfFreeTextSource(layer: Layer): PdfFreeTextSource | null {
   if (!contents.trim()) return null
   const requested = typeof source.sourceColor === 'string' ? source.sourceColor : '#000000'
   const parsed = parsePdfColor(requested) ?? { color: rgb(0, 0, 0), alpha: 1 }
+  const author = typeof source.sourceTitle === 'string'
+    ? source.sourceTitle.replace(/\s+/g, ' ').trim().slice(0, 2000) || undefined
+    : undefined
   const pageNumber = Number(source.pageNumber)
   return {
     bounds: { x, top: y, width, height },
     contents: contents.slice(0, 5000),
+    author,
     color: parsed.color,
     colorAlpha: parsed.alpha,
     pageNumber: Number.isFinite(pageNumber) && pageNumber > 0 ? Math.round(pageNumber) : 0,
@@ -2137,6 +2143,7 @@ function addFreeTextAnnotation(
   groupRef: PDFRef | undefined,
   opacity: number,
   sourceAnnotations: PdfSourceIndex | null,
+  formActions: boolean,
 ): boolean {
   const { bounds } = freeText
   const x1 = bounds.x * pointsPerPixel
@@ -2165,8 +2172,35 @@ function addFreeTextAnnotation(
     Resources: { Font: fontResource },
   })
   annotation.set(PDFName.of('Contents'), PDFHexString.fromText(freeText.contents))
+  if (freeText.author) {
+    annotation.set(PDFName.of('T'), PDFHexString.fromText(freeText.author))
+  }
+  // `/Q` names the justification of the text in the box of the annotation.
+  // The export draws the text itself, so the justification of the layer is
+  // written instead of the one of the source.
+  const align = layout.spec.align
+  annotation.set(PDFName.of('Q'), PDFNumber.of(
+    align === 'center' ? 1 : align === 'right' ? 2 : 0))
+  // A callout points at a place on the page. The line is copied from the
+  // source and mapped onto the page of the export, so it keeps its place.
+  const callout = sourceAnnotations?.callout(
+    freeText.pageNumber, 'FreeText', freeText.pdfRect,
+    page.getWidth(), page.getHeight()) ?? null
+  if (callout) {
+    annotation.set(PDFName.of('CL'), pdf.context.obj(callout))
+  }
+  // The free text is always drawn by the export, but the border, the opacity
+  // and the interior colour of the source still describe the annotation.
   copySourceAnnotationDetails(annotation, sourceAnnotations, pdf,
-    freeText.pageNumber, 'FreeText', freeText.pdfRect, false)
+    freeText.pageNumber, 'FreeText', freeText.pdfRect, false, true, formActions)
+  // A callout without a line would confuse a reader, so the intent of the
+  // source is only kept when its line could be mapped onto the page.
+  if (!callout) {
+    const intent = annotation.lookupMaybe(PDFName.of('IT'), PDFName)
+    if (intent && /Callout/.test(intent.decodeText())) {
+      annotation.delete(PDFName.of('IT'))
+    }
+  }
   if (opacity < 1) annotation.set(PDFName.of('CA'), pdf.context.obj(opacity))
   if (groupRef) annotation.set(PDFName.of('OC'), groupRef)
   page.node.addAnnot(pdf.context.register(annotation))
@@ -2190,6 +2224,8 @@ interface PdfDrawingSource {
   stroke: PdfColor | null
   fill: PdfColor | null
   strokeWidth: number
+  /** Opacity of the mark of the layer, between 0 and 1. */
+  markOpacity: number
   contents: string
   author?: string
   /** Source page number (1-based), used to find the original appearance. */
@@ -2242,6 +2278,14 @@ function pdfDrawingSource(layer: Layer): PdfDrawingSource | null {
   if (!stroke && !fill) return null
   const rawWidth = Number(spec.strokeWidth ?? source.sourceStrokeWidth ?? 1)
   const strokeWidth = Number.isFinite(rawWidth) ? Math.max(0, Math.min(64, rawWidth)) : 1
+  // The mark of the layer carries the opacity of the source, so the constant
+  // opacity of the annotation keeps it.
+  const rawOpacity = Number(spec.pathClosed === true
+    ? spec.fillOpacity ?? 100
+    : spec.strokeOpacity ?? 100)
+  const markOpacity = Number.isFinite(rawOpacity)
+    ? Math.max(0, Math.min(1, rawOpacity / 100))
+    : 1
   const contents = typeof source.sourceContents === 'string'
     ? source.sourceContents.replace(/\s+/g, ' ').trim().slice(0, 5000) : ''
   const author = typeof source.sourceTitle === 'string'
@@ -2251,7 +2295,7 @@ function pdfDrawingSource(layer: Layer): PdfDrawingSource | null {
     subtype: subtype as PdfDrawingSubtype,
     points, controls,
     closed: spec.pathClosed === true,
-    stroke, fill, strokeWidth, contents, author,
+    stroke, fill, strokeWidth, markOpacity, contents, author,
     pageNumber: Number(source.pageNumber) || 0,
     pdfRect: Array.isArray(source.sourcePdfRect) &&
       source.sourcePdfRect.length === 4 &&
@@ -2277,6 +2321,7 @@ function addDrawingAnnotation(
   opacity: number,
   sourceAnnotations: PdfSourceIndex | null,
   unchanged: boolean,
+  formActions: boolean,
 ): boolean {
   const { points, controls } = drawing
   if (points.length < 2) return false
@@ -2361,8 +2406,6 @@ function addDrawingAnnotation(
     C: [strokeColor.red, strokeColor.green, strokeColor.blue],
     AP: original ?? { N: pdf.context.register(appearance) },
   })
-  copySourceAnnotationDetails(annotation, sourceAnnotations, pdf,
-    drawing.pageNumber, drawing.subtype, drawing.pdfRect, unchanged)
   if (drawing.fill) {
     annotation.set(PDFName.of('IC'), pdf.context.obj([
       drawing.fill.color.red, drawing.fill.color.green, drawing.fill.color.blue,
@@ -2396,7 +2439,15 @@ function addDrawingAnnotation(
   if (drawing.author) {
     annotation.set(PDFName.of('T'), PDFHexString.fromText(drawing.author))
   }
-  if (opacity < 1) annotation.set(PDFName.of('CA'), pdf.context.obj(opacity))
+  // The mark of the layer carries the opacity of the source, so the constant
+  // opacity of the annotation keeps the mark as faint as it was.
+  const alpha = opacity * drawing.markOpacity
+  if (alpha < 1) annotation.set(PDFName.of('CA'), pdf.context.obj(alpha))
+  // The details of the source are copied last, so the border, the opacity and
+  // the interior colour of an unchanged mark win over the ones of the export.
+  copySourceAnnotationDetails(annotation, sourceAnnotations, pdf,
+    drawing.pageNumber, drawing.subtype, drawing.pdfRect, unchanged, unchanged,
+    formActions)
   if (groupRef) annotation.set(PDFName.of('OC'), groupRef)
   page.node.addAnnot(pdf.context.register(annotation))
   return true
@@ -2529,6 +2580,7 @@ function addNoteAnnotation(
   opacity: number,
   sourceAnnotations: PdfSourceIndex | null,
   unchanged: boolean,
+  formActions: boolean,
 ): boolean {
   const { bounds } = note
   const x1 = bounds.x * pointsPerPixel
@@ -2558,7 +2610,7 @@ function addNoteAnnotation(
     AP: original ?? { N: pdf.context.register(appearance) },
   })
   copySourceAnnotationDetails(annotation, sourceAnnotations, pdf,
-    note.pageNumber, 'Text', note.pdfRect, unchanged)
+    note.pageNumber, 'Text', note.pdfRect, unchanged, unchanged, formActions)
   if (note.contents) {
     annotation.set(PDFName.of('Contents'), PDFHexString.fromText(note.contents))
   }
@@ -2594,6 +2646,8 @@ interface PdfAttachmentSource {
   fileName: string
   description?: string
   icon: string
+  /** Colour of the paperclip of the source. */
+  color: ReturnType<typeof rgb> | null
   /** Source page number (1-based), used to find the original file. */
   pageNumber: number
   /** Rectangle of the annotation in the user space of the source PDF. */
@@ -2635,8 +2689,10 @@ function pdfAttachmentSource(layer: Layer): PdfAttachmentSource | null {
     : ''
   const icon = typeof source.sourceIcon === 'string' && source.sourceIcon.trim()
     ? source.sourceIcon.trim().slice(0, 64) : 'PushPin'
+  const color = parsePdfColor(typeof source.sourceColor === 'string'
+    ? source.sourceColor : '')?.color ?? null
   return {
-    bounds, fileName, description: description || undefined, icon,
+    bounds, fileName, description: description || undefined, icon, color,
     pageNumber: Number(source.pageNumber) || 0,
     pdfRect: Array.isArray(source.sourcePdfRect) &&
       source.sourcePdfRect.length === 4 &&
@@ -2660,6 +2716,7 @@ function addFileAttachmentAnnotation(
   pointsPerPixel: number,
   groupRef: PDFRef | undefined,
   sourceIndex: PdfSourceIndex | null,
+  formActions: boolean,
 ): boolean {
   const { bounds } = attachment
   const x1 = bounds.x * pointsPerPixel
@@ -2678,9 +2735,13 @@ function addFileAttachmentAnnotation(
     Border: [0, 0, 0],
     F: 4,
     FS: file,
+    ...(attachment.color
+      ? { C: [attachment.color.red, attachment.color.green, attachment.color.blue] }
+      : {}),
   })
   copySourceAnnotationDetails(annotation, sourceIndex, pdf,
-    attachment.pageNumber, 'FileAttachment', attachment.pdfRect, true)
+    attachment.pageNumber, 'FileAttachment', attachment.pdfRect, true, true,
+    formActions)
   if (attachment.description) {
     annotation.set(PDFName.of('Contents'), PDFHexString.fromText(attachment.description))
   }
@@ -2794,6 +2855,7 @@ function addMarkupAnnotation(
   includeComment: boolean,
   sourceAnnotations: PdfSourceIndex | null,
   unchanged: boolean,
+  formActions: boolean,
 ): boolean {
   const { bounds } = markup
   const x1 = bounds.x * pointsPerPixel
@@ -2842,7 +2904,8 @@ function addMarkupAnnotation(
     AP: original ?? { N: pdf.context.register(appearance) },
   })
   copySourceAnnotationDetails(annotation, sourceAnnotations, pdf,
-    markup.pageNumber, markup.subtype, markup.pdfRect, unchanged)
+    markup.pageNumber, markup.subtype, markup.pdfRect, unchanged, unchanged,
+    formActions)
   if (includeComment && markup.contents) {
     annotation.set(PDFName.of('Contents'), PDFHexString.fromText(markup.contents))
   }
@@ -3186,11 +3249,12 @@ function addButtonWidget(
     widget.dict.set(PDFName.of('TU'), PDFHexString.fromText(source.tooltip))
   }
   // The imported widget keeps its own appearance, so the exported form looks
-  // like the imported one, including the mark of a checked box.
+  // like the imported one, including the mark of a checked box. The border and
+  // the colors of the widget are written as well, so a reader that builds the
+  // appearance of the widget again draws the same box.
   const original = sourceWidgetAppearance(sourceAnnotations, page.doc, layer)
-  if (original) {
-    widget.setNormalAppearance(original)
-  } else if (source.appearance) {
+  if (original) widget.setNormalAppearance(original)
+  if (source.appearance) {
     writeWidgetAppearance(page.doc, widget, source.appearance, unitFactor)
   }
   if (source.checked && !plan.addedCheckedLayer) plan.addedCheckedLayer = layer
@@ -4575,9 +4639,13 @@ function keepsSourceAppearance(layer: Layer, changed: ReadonlySet<string>): bool
  * are copied, so an imported comment keeps its details. The entries the export
  * writes itself are not touched.
  *
- * The border of the source belongs to its mark, so it is only copied while the
- * mark is unchanged. A mark the user changed is drawn by the export, and the
- * border of the source would not fit it anymore.
+ * The border, the opacity and the interior colour of the source belong to its
+ * mark, so they are only copied while the mark is unchanged. A mark the user
+ * changed is drawn by the export, and the look of the source would not fit it
+ * anymore.
+ *
+ * The action of the source is copied as well: a comment can open a page or a
+ * file when it is clicked, and that belongs to the comment and not to its mark.
  */
 function copySourceAnnotationDetails(
   annotation: PDFDict,
@@ -4587,14 +4655,19 @@ function copySourceAnnotationDetails(
   subtype: string,
   rect: readonly number[] | null,
   unchanged: boolean,
+  look: boolean,
+  keepScripts: boolean,
 ): void {
   if (!source) return
   const details = source.annotationDetails(pdf, pageNumber, subtype, rect)
   if (!details) return
   for (const [key, value] of details.entries) annotation.set(key, value)
-  if (unchanged) {
-    for (const [key, value] of details.border) annotation.set(key, value)
+  if (look) {
+    for (const [key, value] of details.look) annotation.set(key, value)
   }
+  // The action of the source is copied once every page of the export exists,
+  // because a jump points at a page of the source.
+  source.keepAnnotationActions(pdf, annotation, pageNumber, subtype, rect, keepScripts)
   if (details.flags !== null) {
     annotation.set(PDFName.of('F'), PDFNumber.of(details.flags))
   }
@@ -5101,6 +5174,9 @@ async function flattenedPdf(
     // A reply points at the annotation it answers. Every page exists now, so
     // the replies that waited find their parent.
     sourceIndex?.resolveReplies(pdf)
+    // The action of a comment can open a page or a file. Every page exists now,
+    // so a jump of an action points at a page of the export.
+    sourceIndex?.resolveActions(pdf, pageMap)
     // The calculation order of the source names its fields, so it is carried
     // over to the fields the export registers again.
     calculationOrder = writePdfCalculationOrder(pdf, pdfCalculationRefs(
@@ -5316,17 +5392,15 @@ async function writePageLayers(context: PdfPageLayerContext): Promise<boolean> {
     // pixels they cover. A layer the user hid is left out either way.
     const hiddenObject = !layer.visible &&
       (isRecoveredPdfAnnotation(layer) || isRecoveredPdfForm(layer)) &&
-      (sourceContent !== null || (!paint && layer.pdfSource?.defaultHidden === true))
+      (sourceContent !== null || layer.pdfSource?.defaultHidden === true)
     if (!layer.visible && !hiddenObject) continue
     if (sourceContent && layer.pdfSource?.visualReference === true) continue
     // The picture of a page that is written as a picture already shows the
     // page image of the import, so it is not embedded a second time.
     if (!paint && layer.pdfSource?.visualReference === true) continue
-    // The picture of a page that is written as a picture shows the mark of the
-    // layer, so the object of the layer must not paint it a second time. The
-    // objects that keep their own appearance are the ones whose mark is not in
-    // the picture.
-    const annotationMark = paint ? 0 : page.node.Annots()?.size() ?? 0
+    // The number of annotations of the page before the object of this layer is
+    // written, so only the appearance of that object can be emptied.
+    const annotationMark = page.node.Annots()?.size() ?? 0
     let ownAppearance = false
     // True when the layer wrote a control that shows its own text.
     let ownText = false
@@ -5362,7 +5436,8 @@ async function writePageLayers(context: PdfPageLayerContext): Promise<boolean> {
         const added = addMarkupAnnotation(
           pdf, page, markup, height, pointsPerPixel, group.ref,
           opacity * fillOpacity * markup.colorAlpha, drawBlend, includeComment,
-          sourceAnnotations, keepsSourceAppearance(layer, changedAnnotations))
+          sourceAnnotations, keepsSourceAppearance(layer, changedAnnotations),
+          !!options.formActions)
         if (added) {
           linkSourceAnnotation(sourceAnnotations, pdf, page, before,
             markup.pageNumber, markup.subtype, markup.pdfRect)
@@ -5386,7 +5461,8 @@ async function writePageLayers(context: PdfPageLayerContext): Promise<boolean> {
         const before = page.node.Annots()?.size() ?? 0
         const added = addNoteAnnotation(
           pdf, page, note, height, pointsPerPixel, group.ref, opacity * note.colorAlpha,
-          sourceAnnotations, keepsSourceAppearance(layer, changedAnnotations))
+          sourceAnnotations, keepsSourceAppearance(layer, changedAnnotations),
+          !!options.formActions)
         if (added) {
           linkSourceAnnotation(sourceAnnotations, pdf, page, before,
             note.pageNumber, 'Text', note.pdfRect)
@@ -5410,7 +5486,7 @@ async function writePageLayers(context: PdfPageLayerContext): Promise<boolean> {
         const added = await addStampAnnotation(
           pdf, page, { ...stamp, opacity: opacity * stamp.colorAlpha },
           height, pointsPerPixel, group.ref, fonts, sourceAnnotations,
-          keepsSourceAppearance(layer, changedAnnotations))
+          keepsSourceAppearance(layer, changedAnnotations), !!options.formActions)
         if (added) {
           linkSourceAnnotation(sourceAnnotations, pdf, page, before,
             stamp.pageNumber, 'Stamp', stamp.pdfRect)
@@ -5432,7 +5508,8 @@ async function writePageLayers(context: PdfPageLayerContext): Promise<boolean> {
         beginLayerGroup(page, group)
         const before = page.node.Annots()?.size() ?? 0
         const added = addFileAttachmentAnnotation(
-          pdf, page, attachment, height, pointsPerPixel, group.ref, sourceAnnotations)
+          pdf, page, attachment, height, pointsPerPixel, group.ref, sourceAnnotations,
+          !!options.formActions)
         if (added) {
           linkSourceAnnotation(sourceAnnotations, pdf, page, before,
             attachment.pageNumber, 'FileAttachment', attachment.pdfRect)
@@ -5526,7 +5603,7 @@ async function writePageLayers(context: PdfPageLayerContext): Promise<boolean> {
           const before = page.node.Annots()?.size() ?? 0
           const added = addFreeTextAnnotation(
             pdf, page, freeText, layout, height, pointsPerPixel, group.ref,
-            opacity * freeText.colorAlpha, sourceAnnotations)
+            opacity * freeText.colorAlpha, sourceAnnotations, !!options.formActions)
           if (added) {
             freeTextAnnotations++
             linkSourceAnnotation(sourceAnnotations, pdf, page, before,
@@ -5545,7 +5622,7 @@ async function writePageLayers(context: PdfPageLayerContext): Promise<boolean> {
         const before = page.node.Annots()?.size() ?? 0
         const added = addDrawingAnnotation(
           pdf, page, drawing, height, pointsPerPixel, group.ref, opacity, sourceAnnotations,
-          keepsSourceAppearance(layer, changedAnnotations))
+          keepsSourceAppearance(layer, changedAnnotations), !!options.formActions)
         if (added) {
           drawingAnnotations++
           linkSourceAnnotation(sourceAnnotations, pdf, page, before,
@@ -5645,7 +5722,17 @@ async function writePageLayers(context: PdfPageLayerContext): Promise<boolean> {
         // The mark of an object is already part of the picture of the page, so
         // its appearance is emptied: the object stays real, but the mark is not
         // painted a second time.
-        const emptied = !paint && !ownAppearance && rasterizedShowsMark(pageLayers, layer)
+        //
+        // A rasterized page shows every layer of the page, so the picture holds
+        // the mark of the object. A page that is written from its layers shows
+        // the page image of the import, so the picture holds the mark of the
+        // source for every object the import hid. A layer the user showed is
+        // drawn by the export, so it keeps its own appearance.
+        const pictureShowsMark = sourceContent === null && (
+          !paint
+            ? rasterizedShowsMark(pageLayers, layer)
+            : !layer.visible && rasterizedShowsSourceMarks(pageLayers))
+        const emptied = pictureShowsMark && !ownAppearance
         if (emptied) blankPdfAppearancesSince(pdf, page, annotationMark)
         // A page that is written as a picture paints no text of its own, so the
         // words of a control are written again as invisible text when the
@@ -6027,6 +6114,9 @@ export async function documentToVectorPdf(
   // A reply points at the annotation it answers. Every page exists now, so
   // the replies that waited find their parent.
   sourceAnnotations?.resolveReplies(pdf)
+  // The action of a comment can open a page or a file. Every page exists now,
+  // so a jump of an action points at a page of the export.
+  sourceAnnotations?.resolveActions(pdf, pageMap)
   // The calculation order of the source names its fields, so it is carried
   // over to the fields the export registers again.
   const calculationCount = writePdfCalculationOrder(pdf, pdfCalculationRefs(

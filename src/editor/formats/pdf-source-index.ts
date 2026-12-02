@@ -53,7 +53,7 @@ import { copyPdfPortfolio } from './pdf-portfolio'
 import { pdfCalculationOrder } from './pdf-form-order'
 import { safePdfLinkUrl } from './pdf-native'
 import {
-  PDF_ANNOTATION_SOURCE_BORDER_ENTRIES, PDF_ANNOTATION_SOURCE_ENTRIES,
+  PDF_ANNOTATION_SOURCE_ENTRIES, PDF_ANNOTATION_SOURCE_LOOK_ENTRIES,
   pdfAnnotationFlags,
 } from './pdf-annotation-entries'
 
@@ -65,12 +65,12 @@ export interface PdfSourceAnnotationDetails {
   /** The entries of the source that the export keeps. */
   entries: Array<[PDFName, PDFObject]>
   /**
-   * The entries that describe the border of the source.
+   * The entries that describe how the source looks.
    *
-   * The border belongs to the mark of the annotation, so it is only copied
-   * while the mark is unchanged.
+   * The border, the opacity and the interior colour belong to the mark of the
+   * annotation, so they are only copied while the mark is unchanged.
    */
-  border: Array<[PDFName, PDFObject]>
+  look: Array<[PDFName, PDFObject]>
   /** The flags of the source, or null when the source has none. */
   flags: number | null
   /** The appearance state of the source, when its appearance holds states. */
@@ -361,6 +361,10 @@ export class PdfSourceIndex {
   private readonly pendingReplies = new WeakMap<
     PDFDocument, Array<{ annotation: PDFDict; sourceRef: string }>
   >()
+  /** The actions of the annotations that wait for the pages of the export. */
+  private readonly pendingActions = new WeakMap<
+    PDFDocument, Array<{ annotation: PDFDict; source: PDFDict; keepScripts: boolean }>
+  >()
 
   private constructor(
     source: PDFDocument,
@@ -589,13 +593,13 @@ export class PdfSourceIndex {
     if (!annotation) return null
     const copier = this.copier(pdf)
     const entries: Array<[PDFName, PDFObject]> = []
-    const border: Array<[PDFName, PDFObject]> = []
+    const look: Array<[PDFName, PDFObject]> = []
     for (const [key, value] of annotation.entries()) {
       const name = key.decodeText()
       if (PDF_ANNOTATION_SOURCE_ENTRIES.has(name)) {
         entries.push([key, copier.copy(value)])
-      } else if (PDF_ANNOTATION_SOURCE_BORDER_ENTRIES.has(name)) {
-        border.push([key, copier.copy(value)])
+      } else if (PDF_ANNOTATION_SOURCE_LOOK_ENTRIES.has(name)) {
+        look.push([key, copier.copy(value)])
       }
     }
     // The flags of the source are kept when they change how the annotation
@@ -612,11 +616,44 @@ export class PdfSourceIndex {
     }
     return {
       entries,
-      border,
+      look,
       flags: flags ? pdfAnnotationFlags(flags.asNumber()) : null,
       appearanceState,
       reply: this.replyOf(annotation),
     }
+  }
+
+  /**
+   * The callout line of a free-text annotation, mapped onto the export page.
+   *
+   * The line points at a place on the page, so its points are mapped with the
+   * matrix of the page. A line without a usable place is skipped.
+   */
+  callout(
+    pageNumber: number,
+    subtype: string,
+    rect: readonly number[] | null,
+    width: number,
+    height: number,
+  ): number[] | null {
+    if (!rect || !Number.isFinite(pageNumber) || pageNumber < 1) return null
+    const annotation = this.annotations.get(annotationKey(pageNumber, subtype, rect))
+    if (!annotation) return null
+    const raw = annotation.lookupMaybe(PDFName.of('CL'), PDFArray)
+    if (!raw || raw.size() < 4 || raw.size() % 2) return null
+    const transform = this.pageTransform(pageNumber, width, height)
+    if (!transform) return null
+    const [a, b, c, d, e, f] = transform.matrix
+    const mapped: number[] = []
+    for (let index = 0; index + 1 < raw.size(); index += 2) {
+      const x = raw.lookupMaybe(index, PDFNumber)
+      const y = raw.lookupMaybe(index + 1, PDFNumber)
+      if (!x || !y) return null
+      const px = x.asNumber(), py = y.asNumber()
+      if (!Number.isFinite(px) || !Number.isFinite(py)) return null
+      mapped.push(a * px + c * py + e, b * px + d * py + f)
+    }
+    return mapped.length ? mapped : null
   }
 
   /**
@@ -671,6 +708,69 @@ export class PdfSourceIndex {
       if (!parent) continue
       reply.annotation.set(PDFName.of('IRT'), parent)
       resolved++
+    }
+    return resolved
+  }
+
+  /**
+   * Keep the actions of an annotation of the source.
+   *
+   * A comment can have an action: a link that opens a page or a file when the
+   * comment is clicked. The action is copied into the export once every page of
+   * the export exists, because a jump points at a page of the source that has
+   * to be rebuilt against the pages of the export.
+   */
+  keepAnnotationActions(
+    pdf: PDFDocument,
+    annotation: PDFDict,
+    pageNumber: number,
+    subtype: string,
+    rect: readonly number[] | null,
+    keepScripts: boolean,
+  ): void {
+    if (!rect || !Number.isFinite(pageNumber) || pageNumber < 1) return
+    const source = this.annotations.get(annotationKey(pageNumber, subtype, rect))
+    if (!source) return
+    if (!source.get(PDFName.of('A')) && !source.get(PDFName.of('AA'))) return
+    let pending = this.pendingActions.get(pdf)
+    if (!pending) {
+      pending = []
+      this.pendingActions.set(pdf, pending)
+    }
+    pending.push({ annotation, source, keepScripts })
+  }
+
+  /**
+   * Copy the actions of the annotations of the source into the export.
+   *
+   * Every page of the export exists now, so a jump of an action points at a
+   * page of the export. Returns the number of actions that were copied.
+   */
+  resolveActions(
+    pdf: PDFDocument,
+    pages: ReadonlyMap<number, PDFPage>,
+  ): number {
+    const pending = this.pendingActions.get(pdf)
+    if (!pending?.length) return 0
+    this.pendingActions.delete(pdf)
+    let resolved = 0
+    for (const entry of pending) {
+      const action = entry.source.get(PDFName.of('A'))
+      if (action) {
+        const copied = this.copyAction(pdf, action, pages, entry.keepScripts)
+        if (copied) {
+          entry.annotation.set(PDFName.of('A'), copied)
+          resolved++
+        }
+      }
+      const additional = entry.source.get(PDFName.of('AA'))
+      if (additional) {
+        const copied = this.copyAction(pdf, additional, pages, entry.keepScripts)
+        if (copied) {
+          entry.annotation.set(PDFName.of('AA'), copied)
+          resolved++
+        }
+      }
     }
     return resolved
   }
@@ -1458,6 +1558,12 @@ export class PdfSourceIndex {
     // A script runs inside the reader, so it is only copied when the caller
     // asks for the scripts of the document.
     if (type === 'JavaScript' && !keepScripts) return next
+    // A web address is only copied when its scheme is an ordinary one, so a
+    // document cannot reach outside the reader through it.
+    if (type === 'URI') {
+      const uri = dict.lookupMaybe(PDFName.of('URI'), PDFString)
+      if (!safePdfLinkUrl(uri?.decodeText() ?? '')) return next
+    }
     const action = pdf.context.obj({})
     for (const [key, entry] of dict.entries()) {
       const name = key.toString()

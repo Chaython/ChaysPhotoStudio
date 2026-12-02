@@ -1700,6 +1700,7 @@ export function pdfEditableFileAttachmentAnnotations(
         rect.w < 3 || rect.h < 3 || rect.w > 4096 || rect.h > 4096) continue
     const fileName = (annotation.file?.filename ?? '').replace(/[\\/]/g, '/').slice(0, 200)
     const description = (annotation.file?.description ?? '').replace(/\s+/g, ' ').trim().slice(0, 500)
+    const color = pdfAnnotationColor(annotation.color)
     layers.push({
       kind: 'shape',
       name: `PDF P${pageNumber} · Attachment: ${fileName || 'File'}`,
@@ -1707,8 +1708,8 @@ export function pdfEditableFileAttachmentAnnotations(
       shape: {
         shape: 'rect', x: rect.x, y: rect.y, w: rect.w, h: rect.h,
         radius: 2, sides: 5, starInset: 50,
-        fill: '#b45309', fillOpacity: 12,
-        stroke: '#b45309', strokeWidth: 1, strokeOpacity: 100,
+        fill: color ?? '#b45309', fillOpacity: 12,
+        stroke: color ?? '#b45309', strokeWidth: 1, strokeOpacity: 100,
       },
       metadata: {
         sourceFormat: 'pdf', pageNumber, editableObject: 'annotationFileAttachment',
@@ -1718,6 +1719,7 @@ export function pdfEditableFileAttachmentAnnotations(
         sourcePdfRect: pdfAnnotationPdfRect(annotation),
         sourceFileName: fileName,
         sourceFileDescription: description,
+        sourceColor: color ?? undefined,
         sourceIcon: typeof annotation.name === 'string' ? annotation.name.slice(0, 64) : 'PushPin',
         approximateAppearance: true,
       },
@@ -1745,6 +1747,7 @@ export function pdfEditableFreeTextAnnotations(
     const fontSize = Number.isFinite(rawSize)
       ? Math.max(4, Math.min(96, rawSize)) : 10
     const color = pdfAnnotationColor(annotation.defaultAppearanceData?.fontColor) ?? '#000000'
+    const title = pdfAnnotationString(annotation, 'title')
     layers.push({
       kind: 'text',
       name: `PDF P${pageNumber} · Free text: ${contents.slice(0, 50)}`,
@@ -1761,7 +1764,8 @@ export function pdfEditableFreeTextAnnotations(
         sourceWidgetRect: [rect.x, rect.y, rect.w, rect.h],
         sourcePdfRect: pdfAnnotationPdfRect(annotation),
         sourceColor: color, sourceFontSize: fontSize,
-        sourceContents: contents, approximateAppearance: true,
+        sourceContents: contents, sourceTitle: title,
+        approximateAppearance: true,
       },
     })
   }
