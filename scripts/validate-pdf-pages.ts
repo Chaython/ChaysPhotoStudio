@@ -457,6 +457,32 @@ async function makeThreadedPdf(pages = 2): Promise<Uint8Array> {
   return doc.save()
 }
 
+/** A PDF with the article beads of the old form, in its pages. */
+async function makeBeadedPdf(pages = 2): Promise<Uint8Array> {
+  const doc = await PDFDocument.create()
+  const context = doc.context
+  const font = await doc.embedFont(StandardFonts.Helvetica)
+  const beads: PDFRef[] = []
+  for (let index = 0; index < pages; index++) {
+    const page = doc.addPage([200, 200])
+    page.drawText(`Column ${index + 1}`, { x: 20, y: 100, size: 12, font })
+    const bead = context.register(context.obj({
+      Type: 'Bead', P: page.ref, R: [20, 90, 180, 120],
+    }))
+    beads.push(bead)
+    // A document of PDF 1.6 and older lists the beads of a page in the page.
+    page.node.set(PDFName.of('B'), context.obj([bead]))
+  }
+  // The beads of an article form a chain that runs through the pages.
+  beads.forEach((bead, index) => {
+    const dict = context.lookup(bead, PDFDict)
+    if (!dict) return
+    dict.set(PDFName.of('N'), beads[(index + 1) % beads.length])
+    dict.set(PDFName.of('V'), beads[(index - 1 + beads.length) % beads.length])
+  })
+  return doc.save()
+}
+
 function linkAnnotations(doc: PDFDocument, pageIndex: number): PDFDict[] {
   const annots = doc.getPage(pageIndex).node.Annots()
   const links: PDFDict[] = []
@@ -976,6 +1002,39 @@ const mergedBead = mergedThreaded.context.lookup(mergedThread.get(PDFName.of('F'
 assert.ok(mergedBead instanceof PDFDict, 'the bead is a dictionary')
 assert.equal(mergedBead.get(PDFName.of('P'))?.toString(),
   mergedThreaded.getPage(2).ref.toString(), 'the thread keeps the pages of its own document')
+
+// ---------- The article beads of the pages of a PDF survive page operations ----------
+const beaded = await makeBeadedPdf(2)
+
+const extractedBeaded = await loadPdfDocument(await extractPdfPages(beaded, [1]))
+const extractedBeadList = extractedBeaded.getPage(0).node.lookupMaybe(PDFName.of('B'), PDFArray)
+assert.equal(extractedBeadList?.size(), 1, 'the bead of the copied page survives extraction')
+const extractedOldBead = extractedBeaded.context.lookup(extractedBeadList!.get(0))
+assert.ok(extractedOldBead instanceof PDFDict, 'the bead is a dictionary')
+assert.equal(extractedOldBead.get(PDFName.of('P'))?.toString(),
+  extractedBeaded.getPage(0).ref.toString(), 'the bead points at the copied page')
+// The bead of the page that was not copied is left out, so the chain is closed
+// around the bead that stayed.
+assert.equal(extractedOldBead.get(PDFName.of('N'))?.toString(),
+  extractedOldBead.get(PDFName.of('V'))?.toString(), 'the chain is closed around the bead that stayed')
+
+const reorderedBeaded = await loadPdfDocument(await reorderPdfPages(beaded, [1, 0]))
+const reorderedBeadList = reorderedBeaded.getPage(0).node.lookupMaybe(PDFName.of('B'), PDFArray)
+assert.equal(reorderedBeadList?.size(), 1, 'the bead survives a reordering')
+const reorderedOldBead = reorderedBeaded.context.lookup(reorderedBeadList!.get(0))
+assert.ok(reorderedOldBead instanceof PDFDict, 'the bead is a dictionary')
+// The second page of the source is the first page of the output, and its bead
+// follows it there.
+assert.equal(reorderedOldBead.get(PDFName.of('P'))?.toString(),
+  reorderedBeaded.getPage(0).ref.toString(), 'the bead follows its page through a reordering')
+
+const mergedBeaded = await loadPdfDocument(await mergePdfDocuments([beaded, beaded]))
+const mergedBeadList = mergedBeaded.getPage(0).node.lookupMaybe(PDFName.of('B'), PDFArray)
+assert.equal(mergedBeadList?.size(), 1, 'the bead of the first document is kept')
+const mergedOldBead = mergedBeaded.context.lookup(mergedBeadList!.get(0))
+assert.ok(mergedOldBead instanceof PDFDict, 'the bead is a dictionary')
+assert.equal(mergedOldBead.get(PDFName.of('P'))?.toString(),
+  mergedBeaded.getPage(0).ref.toString(), 'the bead keeps the pages of its own document')
 
 // ---------- The layers of a PDF survive page operations ----------
 const layered = await makeLayeredPdf(2)

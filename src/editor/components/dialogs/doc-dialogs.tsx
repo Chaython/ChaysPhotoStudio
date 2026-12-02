@@ -428,6 +428,9 @@ export function ExportDialog({ onClose }: DialogProps) {
         if (result.threads) {
           parts.push(`${result.threads} article thread${result.threads === 1 ? '' : 's'}`)
         }
+        if (result.beads) {
+          parts.push(`${result.beads} article bead${result.beads === 1 ? '' : 's'}`)
+        }
         if (result.outputIntents) {
           parts.push('the color profile of the source')
         }

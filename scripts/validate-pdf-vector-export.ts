@@ -4911,6 +4911,117 @@ assert.equal(partialBead.get(PDFName.of('P'))?.toString(),
 assert.equal(partialBead.get(PDFName.of('N'))?.toString(), partialBead.get(PDFName.of('V'))?.toString(),
   'the ring is closed around the bead that stayed')
 
+// ---------- the article beads of the pages of an imported PDF are copied ----------
+// A document of PDF 1.6 and older keeps its articles in its pages: every page
+// lists its beads under `/B`, and every bead points at the bead that follows.
+const beadSource = await PDFDocument.create()
+const beadFirst = beadSource.addPage([200, 100])
+const beadSecond = beadSource.addPage([200, 100])
+const beadFont = await beadSource.embedFont(StandardFonts.Helvetica)
+beadFirst.drawText('First column', { x: 10, y: 40, size: 12, font: beadFont })
+beadSecond.drawText('Second column', { x: 10, y: 40, size: 12, font: beadFont })
+const beadOneRef = beadSource.context.register(beadSource.context.obj({
+  Type: 'Bead', P: beadFirst.ref, R: [10, 40, 190, 60],
+}))
+const beadTwoRef = beadSource.context.register(beadSource.context.obj({
+  Type: 'Bead', P: beadSecond.ref, R: [10, 40, 190, 60],
+}))
+// The beads of an article form a chain that runs through the pages.
+const beadOne = beadSource.context.lookup(beadOneRef, PDFDict)
+const beadTwo = beadSource.context.lookup(beadTwoRef, PDFDict)
+assert.ok(beadOne && beadTwo, 'the beads of the article are dictionaries')
+beadOne.set(PDFName.of('N'), beadTwoRef)
+beadOne.set(PDFName.of('V'), beadTwoRef)
+beadTwo.set(PDFName.of('N'), beadOneRef)
+beadTwo.set(PDFName.of('V'), beadOneRef)
+beadFirst.node.set(PDFName.of('B'), beadSource.context.obj([beadOneRef]))
+beadSecond.node.set(PDFName.of('B'), beadSource.context.obj([beadTwoRef]))
+const beadBytes = await beadSource.save()
+
+const beadResult = await documentToVectorPdf(makeDoc([
+  makeLayer({
+    kind: 'raster',
+    name: 'PDF Page 1 · Visual reference',
+    visible: true,
+    canvas: fakeCanvas(200, 100),
+    pdfSource: {
+      sourceFormat: 'pdf', pageNumber: 1, visualReference: true, rasterScale: 1,
+      sourceUserUnit: 1,
+    },
+  }),
+  makeLayer({
+    kind: 'raster',
+    name: 'PDF Page 2 · Visual reference',
+    visible: true,
+    canvas: fakeCanvas(200, 100),
+    pdfSource: {
+      sourceFormat: 'pdf', pageNumber: 2, visualReference: true, rasterScale: 1,
+      sourceUserUnit: 1,
+    },
+  }),
+], {
+  pdfSource: {
+    bytes: new Uint8Array(beadBytes),
+    fileName: 'beads.pdf',
+    pageCount: 2,
+    importedPages: [0, 1],
+  },
+}), options())
+assert.equal(beadResult.flattened, false, 'the pages keep their original content')
+assert.equal(beadResult.beads, 2, 'the beads of the imported document are copied')
+
+const beadDoc = await loadPdf(beadResult.blob)
+const copiedBeadList = beadDoc.getPages()[0].node.lookupMaybe(PDFName.of('B'), PDFArray)
+assert.equal(copiedBeadList?.size(), 1, 'the page lists its bead')
+const copiedBead = beadDoc.context.lookup(copiedBeadList!.get(0))
+assert.ok(copiedBead instanceof PDFDict, 'the bead is a dictionary')
+assert.equal(copiedBead.get(PDFName.of('P'))?.toString(),
+  beadDoc.getPages()[0].ref.toString(), 'the bead points at the page of the export')
+const copiedBeadRect = copiedBead.lookupMaybe(PDFName.of('R'), PDFArray)
+assert.ok(copiedBeadRect, 'the bead keeps its place on the page')
+const copiedBeadRectValues = [0, 1, 2, 3].map(index =>
+  copiedBeadRect.lookupMaybe(index, PDFNumber)?.asNumber() ?? NaN)
+assert.deepEqual(copiedBeadRectValues, [10, 40, 190, 60],
+  'the place of the bead is moved onto the page of the export')
+const copiedBeadNext = beadDoc.context.lookup(copiedBead.get(PDFName.of('N')))
+assert.ok(copiedBeadNext instanceof PDFDict, 'the next bead is a dictionary')
+assert.equal(copiedBeadNext.get(PDFName.of('P'))?.toString(),
+  beadDoc.getPages()[1].ref.toString(), 'the next bead points at the second page')
+const copiedBeadPrevious = beadDoc.context.lookup(copiedBead.get(PDFName.of('V')))
+assert.ok(copiedBeadPrevious instanceof PDFDict, 'the bead before it is a dictionary')
+assert.equal(copiedBeadPrevious.get(PDFName.of('P'))?.toString(),
+  beadDoc.getPages()[1].ref.toString(), 'the bead before it is the last bead of the chain')
+
+// A page of the article that is not in the export is left out, and the chain is
+// closed around the beads that stayed.
+const beadPartial = await documentToVectorPdf(makeDoc([
+  makeLayer({
+    kind: 'raster',
+    name: 'PDF Page 2 · Visual reference',
+    visible: true,
+    canvas: fakeCanvas(200, 100),
+    pdfSource: {
+      sourceFormat: 'pdf', pageNumber: 2, visualReference: true, rasterScale: 1,
+      sourceUserUnit: 1,
+    },
+  }),
+], {
+  pdfSource: {
+    bytes: new Uint8Array(beadBytes),
+    fileName: 'beads.pdf',
+    pageCount: 2,
+    importedPages: [1],
+  },
+}), options())
+assert.equal(beadPartial.beads, 1, 'the bead of the article survives without its first page')
+const beadPartialDoc = await loadPdf(beadPartial.blob)
+const partialBeadList = beadPartialDoc.getPages()[0].node.lookupMaybe(PDFName.of('B'), PDFArray)
+assert.equal(partialBeadList?.size(), 1, 'the page lists its bead')
+const loneBead = beadPartialDoc.context.lookup(partialBeadList!.get(0))
+assert.ok(loneBead instanceof PDFDict, 'the bead is a dictionary')
+assert.equal(loneBead.get(PDFName.of('N'))?.toString(), loneBead.get(PDFName.of('V'))?.toString(),
+  'the chain is closed around the bead that stayed')
+
 // ---------- the layers of an imported PDF keep their visibility ----------
 const layeredSource = await PDFDocument.create()
 const layeredPage = layeredSource.addPage([200, 100])

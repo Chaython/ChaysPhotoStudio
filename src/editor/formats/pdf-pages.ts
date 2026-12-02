@@ -36,6 +36,7 @@ import {
   writePdfThreads,
   type PdfThreadPage,
 } from './pdf-threads'
+import { copyPdfBeads, type PdfBeadPage } from './pdf-beads'
 
 export const MAX_PDF_OPERATION_PAGES = 512
 export const MAX_PDF_PAGE_POINTS = 14_400
@@ -1351,6 +1352,31 @@ function copyPdfThreadsFromSources(
 }
 
 /**
+ * Copy the article beads of the pages of the sources into the output document.
+ *
+ * A document of PDF 1.3 to PDF 1.6 keeps its articles in its pages: every page
+ * lists its beads under `/B`, and every bead points at the bead that follows
+ * it. A bead whose page was not copied is left out, and the chain is closed
+ * around the beads that stayed.
+ */
+function copyPdfBeadsFromSources(
+  out: PDFDocument,
+  maps: readonly PdfCopiedPageMap[],
+): number {
+  let copied = 0
+  for (const map of maps) {
+    const pages = new Map<number, PdfBeadPage>()
+    for (const [sourceIndex, page] of map.pages) {
+      // A copied page keeps its own size and its own rotation, so the place of
+      // a bead does not move.
+      pages.set(sourceIndex + 1, { page })
+    }
+    copied += copyPdfBeads(out, map.source, pages)
+  }
+  return copied
+}
+
+/**
  * Copy the document structures of the sources into the output document.
  *
  * The attachments, the named destinations, the viewer settings, the page
@@ -1375,6 +1401,7 @@ function copyPdfDocumentStructures(
   copyPdfOpenAction(out, maps)
   copyPdfPageExtras(out, maps)
   copyPdfThreadsFromSources(out, maps)
+  copyPdfBeadsFromSources(out, maps)
   return { attachments, destinations, settings }
 }
 

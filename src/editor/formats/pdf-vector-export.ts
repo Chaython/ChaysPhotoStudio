@@ -241,6 +241,8 @@ export interface VectorPdfResult {
   structurePages: number
   /** Article threads of the imported document written back into the export. */
   threads: number
+  /** Article beads of the pages of the imported document written back. */
+  beads: number
   /** Output intents (color profiles) of the imported document kept in the export. */
   outputIntents: number
   /** AcroForm signature widgets added to the page. */
@@ -4608,6 +4610,7 @@ async function flattenedPdf(
   let pageTransitions = 0
   let pageThumbnails = 0
   let threads = 0
+  let beads = 0
   let carriedAnnotations = 0
   let outputIntents = 0
   const counters: PdfExportCounters = {
@@ -4740,9 +4743,17 @@ async function flattenedPdf(
     }
     // The article threads of the source document are copied as well, so the
     // reading order of the document survives the flattened export.
-    threads = sourceIndex?.threads(
+    const flatThreadCopy = sourceIndex?.threads(
       pdf,
       new Map(pages.map((descriptor, index) => [descriptor.pageNumber, pdfPages[index]])),
+    ) ?? { threads: 0, bySource: new Map<PDFDict, PDFRef>() }
+    threads = flatThreadCopy.threads
+    // The beads of the pages of the source document are copied as well: a
+    // document of PDF 1.6 and older keeps its articles in its pages.
+    beads = sourceIndex?.beads(
+      pdf,
+      new Map(pages.map((descriptor, index) => [descriptor.pageNumber, pdfPages[index]])),
+      flatThreadCopy.bySource,
     ) ?? 0
     const bytes = await pdf.save({
       useObjectStreams: true,
@@ -4777,6 +4788,7 @@ async function flattenedPdf(
     structureElements: 0,
     structurePages: 0,
     threads,
+    beads,
     outputIntents,
     signatureFields: signatureFields + counters.signatureFields,
     flattened: true, reason,
@@ -5471,9 +5483,17 @@ export async function documentToVectorPdf(
   ) ?? { elements: 0, pages: 0 }
   // The article threads of the imported PDF are copied, so a reader that shows
   // the reading order of a document finds the same articles.
-  const threadCount = sourceAnnotations?.threads(
+  const threadCopy = sourceAnnotations?.threads(
     pdf,
     new Map(writtenPages.map(entry => [entry.group.pageNumber, entry.page])),
+  ) ?? { threads: 0, bySource: new Map<PDFDict, PDFRef>() }
+  const threadCount = threadCopy.threads
+  // The beads of the pages of the imported PDF are copied as well: a document
+  // of PDF 1.6 and older keeps its articles in its pages.
+  const beadCount = sourceAnnotations?.beads(
+    pdf,
+    new Map(writtenPages.map(entry => [entry.group.pageNumber, entry.page])),
+    threadCopy.bySource,
   ) ?? 0
   // The embedded files of an imported PDF are copied into the export, so the
   // attachments of the document survive.
@@ -5585,6 +5605,7 @@ export async function documentToVectorPdf(
     structureElements: structure.elements,
     structurePages: structure.pages,
     threads: threadCount,
+    beads: beadCount,
     outputIntents: outputIntentCount,
     signatureFields: counters.signatureFields,
     flattened: false,

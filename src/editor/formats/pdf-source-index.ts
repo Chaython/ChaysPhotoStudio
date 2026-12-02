@@ -43,6 +43,7 @@ import { copyPdfStructureTree, writePdfStructureTree } from './pdf-structure'
 import {
   copyPdfThreads, writePdfThreads, type PdfThreadPage,
 } from './pdf-threads'
+import { copyPdfBeads, type PdfBeadPage } from './pdf-beads'
 
 /** Normalize a rectangle so the same annotation is found again. */
 function annotationRectKey(rect: readonly number[]): string {
@@ -1592,7 +1593,10 @@ export class PdfSourceIndex {
    * to, so a bead whose page is not in the export is left out and the place of
    * the other beads is moved onto the page of the export.
    */
-  threads(pdf: PDFDocument, pages: ReadonlyMap<number, PDFPage>): number {
+  threads(pdf: PDFDocument, pages: ReadonlyMap<number, PDFPage>): {
+    threads: number
+    bySource: Map<PDFDict, PDFRef>
+  } {
     const entries = new Map<number, PdfThreadPage>()
     for (const [number, page] of pages) {
       // The page of the export shows the page of the source at the size of the
@@ -1601,6 +1605,30 @@ export class PdfSourceIndex {
       entries.set(number, { page, matrix: transform?.matrix ?? null })
     }
     const copy = copyPdfThreads(pdf, this.source, entries)
-    return writePdfThreads(pdf, copy.refs)
+    return {
+      threads: writePdfThreads(pdf, copy.refs),
+      bySource: copy.bySource,
+    }
+  }
+
+  /**
+   * Copy the article beads of the pages of the document into the export.
+   *
+   * A document of PDF 1.3 to PDF 1.6 keeps its articles in its pages: every
+   * page lists its beads under `/B`, and every bead points at the bead that
+   * follows it. A bead whose page is not in the export is left out, and the
+   * place of the other beads is moved onto the page of the export.
+   */
+  beads(
+    pdf: PDFDocument,
+    pages: ReadonlyMap<number, PDFPage>,
+    threads: ReadonlyMap<PDFDict, PDFRef>,
+  ): number {
+    const entries = new Map<number, PdfBeadPage>()
+    for (const [number, page] of pages) {
+      const transform = this.pageTransform(number, page.getWidth(), page.getHeight())
+      entries.set(number, { page, matrix: transform?.matrix ?? null })
+    }
+    return copyPdfBeads(pdf, this.source, entries, threads)
   }
 }

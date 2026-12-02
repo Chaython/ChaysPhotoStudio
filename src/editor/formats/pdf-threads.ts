@@ -52,6 +52,8 @@ export interface PdfThreadCopy {
   refs: PDFRef[]
   /** The number of copied beads. */
   beads: number
+  /** The copied threads, by the thread of the source. */
+  bySource: Map<PDFDict, PDFRef>
 }
 
 /** The state of a copy of the threads of a document. */
@@ -105,7 +107,7 @@ export function copyPdfThreads(
   pages: ReadonlyMap<number, PdfThreadPage>,
 ): PdfThreadCopy {
   const threads = safeArray(source.catalog, 'Threads')
-  if (!threads) return { refs: [], beads: 0 }
+  if (!threads) return { refs: [], beads: 0, bySource: new Map() }
   const state: ThreadCopyState = {
     source,
     pageNumbers: new Map(),
@@ -117,13 +119,16 @@ export function copyPdfThreads(
     state.pageObjects.set(page.node, index + 1)
   }
   const refs: PDFRef[] = []
+  const bySource = new Map<PDFDict, PDFRef>()
   for (let index = 0; index < threads.size() && refs.length < MAX_THREADS; index++) {
     const thread = resolveDict(source, threads.get(index))
     if (!thread) continue
     const ref = copyThread(out, source, thread, pages, state)
-    if (ref) refs.push(ref)
+    if (!ref) continue
+    refs.push(ref)
+    bySource.set(thread, ref)
   }
-  return { refs, beads: state.beads }
+  return { refs, beads: state.beads, bySource }
 }
 
 /**
