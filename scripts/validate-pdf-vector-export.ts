@@ -3815,6 +3815,39 @@ assert.equal(Buffer.from(
   'the color profile of the source',
   'the color profile of the source travels into the export')
 
+// The base URI of the document is kept, so a relative link of the source still
+// finds its target.
+const baseSource = await PDFDocument.create()
+const basePage = baseSource.addPage([200, 100])
+const baseFont = await baseSource.embedFont(StandardFonts.Helvetica)
+basePage.drawText('Page with a relative link', { x: 20, y: 85, size: 10, font: baseFont })
+baseSource.catalog.set(PDFName.of('URI'), baseSource.context.obj({
+  Base: PDFString.of('https://example.com/handbook/'),
+}))
+const baseBytes = await baseSource.save()
+const baseResult = await documentToVectorPdf(makeDoc([makeLayer({
+  kind: 'raster',
+  name: 'PDF Page 1 · Visual reference',
+  visible: true,
+  canvas: fakeCanvas(200, 100),
+  pdfSource: {
+    sourceFormat: 'pdf', pageNumber: 1, visualReference: true, rasterScale: 1,
+    sourceUserUnit: 1,
+  },
+})], {
+  pdfSource: {
+    bytes: new Uint8Array(baseBytes),
+    fileName: 'base.pdf',
+    pageCount: 1,
+    importedPages: [0],
+  },
+}), options())
+const baseDoc = await loadPdf(baseResult.blob)
+const baseUri = baseDoc.catalog.lookupMaybe(PDFName.of('URI'), PDFDict)
+assert.ok(baseUri, 'the export carries the base URI of the document')
+assert.equal(baseUri?.lookup(PDFName.of('Base'), PDFString).decodeText(),
+  'https://example.com/handbook/', 'the base URI of the source is kept')
+
 // The media of a multimedia annotation belongs to the document, so it is listed
 // with the embedded files and a reader finds it in the attachment panel.
 const mediaSource = await PDFDocument.create()
@@ -4814,6 +4847,10 @@ assert.equal(threadResult.threads, 1, 'the thread of the imported document is co
 const threadDoc = await loadPdf(threadResult.blob)
 const copiedThreads = threadDoc.catalog.lookupMaybe(PDFName.of('Threads'), PDFArray)
 assert.equal(copiedThreads?.size(), 1, 'the export carries the thread')
+// The threads are a feature of PDF 2.0, so the document says which version it
+// is: the header of the file names version 1.7.
+assert.equal(threadDoc.catalog.lookup(PDFName.of('Version'), PDFString).decodeText(), '2.0',
+  'the export names the version of the document')
 const copiedThread = threadDoc.context.lookup(copiedThreads!.get(0))
 assert.ok(copiedThread instanceof PDFDict, 'the thread is a dictionary')
 const copiedInfo = copiedThread.lookupMaybe(PDFName.of('I'), PDFDict)

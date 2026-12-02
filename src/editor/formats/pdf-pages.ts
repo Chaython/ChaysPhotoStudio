@@ -949,6 +949,9 @@ function copyPdfNamedDestinations(out: PDFDocument, maps: readonly PdfCopiedPage
  * the page labels describe how a document is read. The page labels are
  * remapped to the pages of the output, and a page mode is only kept when the
  * output carries what it shows.
+ *
+ * The base URI of the document is copied as well: a relative link of the
+ * source only finds its target when the base URI is there.
  */
 function copyPdfViewerSettings(
   out: PDFDocument,
@@ -967,6 +970,11 @@ function copyPdfViewerSettings(
   const language = first.source.catalog.lookupMaybe(PDFName.of('Lang'), PDFString, PDFHexString)
   if (language) {
     out.catalog.set(PDFName.of('Lang'), copier.copy(language))
+    copied++
+  }
+  const base = first.source.catalog.lookupMaybe(PDFName.of('URI'), PDFDict)
+  if (base) {
+    out.catalog.set(PDFName.of('URI'), copier.copy(base))
     copied++
   }
   const layout = first.source.catalog.lookupMaybe(PDFName.of('PageLayout'), PDFName)

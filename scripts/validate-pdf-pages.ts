@@ -259,6 +259,9 @@ async function makeCatalogStructuresPdf(): Promise<Uint8Array> {
   }))
   doc.catalog.set(PDFName.of('ViewerPreferences'), doc.context.obj({ FitWindow: true }))
   doc.catalog.set(PDFName.of('Lang'), PDFString.of('en-US'))
+  doc.catalog.set(PDFName.of('URI'), doc.context.obj({
+    Base: PDFString.of('https://example.com/handbook/'),
+  }))
   doc.catalog.set(PDFName.of('PageLayout'), PDFName.of('TwoColumnLeft'))
   doc.catalog.set(PDFName.of('PageMode'), PDFName.of('UseAttachments'))
   doc.catalog.set(PDFName.of('PageLabels'), doc.context.obj({
@@ -806,6 +809,9 @@ assert.equal(structured.catalog.lookupMaybe(PDFName.of('ViewerPreferences'), PDF
   'the viewer preferences of the source are copied')
 assert.equal(structured.catalog.lookup(PDFName.of('Lang'), PDFString).decodeText(), 'en-US',
   'the language of the source is copied')
+assert.equal(structured.catalog.lookupMaybe(PDFName.of('URI'), PDFDict)
+  ?.lookup(PDFName.of('Base'), PDFString).decodeText(), 'https://example.com/handbook/',
+  'the base URI of the source is copied')
 assert.equal(structured.catalog.lookup(PDFName.of('PageLayout'), PDFName).decodeText(),
   'TwoColumnLeft', 'the page layout of the source is copied')
 assert.equal(structured.catalog.lookup(PDFName.of('PageMode'), PDFName).decodeText(),

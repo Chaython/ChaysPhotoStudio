@@ -138,6 +138,10 @@ export function writePdfThreads(out: PDFDocument, refs: readonly PDFRef[]): numb
   const list: PDFObject[] = existing ? existing.asArray().slice() : []
   for (const ref of refs) list.push(ref)
   out.catalog.set(PDFName.of('Threads'), out.context.obj(list))
+  // The threads are a feature of PDF 2.0, so the document says so: the header
+  // of a written file names version 1.7, and the catalog names the version of
+  // the document itself.
+  out.catalog.set(PDFName.of('Version'), PDFString.of('2.0'))
   return refs.length
 }
 

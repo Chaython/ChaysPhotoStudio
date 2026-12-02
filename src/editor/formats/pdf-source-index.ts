@@ -1438,6 +1438,9 @@ export class PdfSourceIndex {
    * the page labels describe how a document is read. They are copied into the
    * exported document; the page labels are remapped to the exported pages, and
    * a page mode is only kept when the export carries what it shows.
+   *
+   * The base URI of the document is copied as well: a relative link of the
+   * source only finds its target when the base URI is there.
    */
   viewerSettings(
     pdf: PDFDocument,
@@ -1454,6 +1457,11 @@ export class PdfSourceIndex {
     const language = this.source.catalog.lookupMaybe(PDFName.of('Lang'), PDFString, PDFHexString)
     if (language) {
       pdf.catalog.set(PDFName.of('Lang'), copier.copy(language))
+      copied++
+    }
+    const base = this.source.catalog.lookupMaybe(PDFName.of('URI'), PDFDict)
+    if (base) {
+      pdf.catalog.set(PDFName.of('URI'), copier.copy(base))
       copied++
     }
     const layout = this.source.catalog.lookupMaybe(PDFName.of('PageLayout'), PDFName)
