@@ -103,6 +103,24 @@ async function makeBareAppearanceFormPdf(
   return doc.save({ updateFieldAppearances: false })
 }
 
+/** A form whose fields name the order in which they are calculated. */
+async function makeCalculatedFormPdf(names: string[]): Promise<Uint8Array> {
+  const doc = await PDFDocument.create()
+  const page = doc.addPage([200, 200])
+  const fields = names.map((name, index) => doc.context.register(doc.context.obj({
+    Type: 'Annot', Subtype: 'Widget', FT: 'Tx', T: PDFString.of(name),
+    Rect: [20, 20 + index * 30, 140, 40 + index * 30], V: PDFString.of('value'),
+  })))
+  page.node.set(PDFName.of('Annots'), doc.context.obj(fields))
+  doc.catalog.set(PDFName.of('AcroForm'), doc.context.register(doc.context.obj({
+    Fields: doc.context.obj(fields),
+    DA: PDFString.of('/Helv 0 Tf 0 g'),
+    // The fields are calculated in the reverse order.
+    CO: doc.context.obj([...fields].reverse()),
+  })))
+  return doc.save()
+}
+
 async function makeMultiWidgetFormPdf(): Promise<Uint8Array> {  const doc = await PDFDocument.create()
   const first = doc.addPage([200, 200])
   const second = doc.addPage([200, 200])
@@ -739,6 +757,28 @@ const insertedShared = await loadPdfDocument(await insertPdfPages(
 assert.deepEqual(fieldNames(insertedShared), ['Shared'])
 assert.equal(insertedShared.getForm().getField('Shared').acroField.getWidgets().length, 2,
   'inserting between widget pages keeps one shared field')
+
+// The calculation order of a form survives a page operation.
+const calculatedForm = await loadPdfDocument(
+  await extractPdfPages(await makeCalculatedFormPdf(['First', 'Second']), [0]))
+const calculatedOrder = calculatedForm.catalog.lookupMaybe(PDFName.of('AcroForm'), PDFDict)
+  ?.lookupMaybe(PDFName.of('CO'), PDFArray)
+assert.equal(calculatedOrder?.size(), 2, 'the calculation order survives a page operation')
+const calculatedNames = calculatedOrder?.asArray().map(entry => {
+  const field = calculatedForm.context.lookup(entry, PDFDict)
+  return field?.lookupMaybe(PDFName.of('T'), PDFString, PDFHexString)?.decodeText()
+})
+assert.deepEqual(calculatedNames, ['Second', 'First'], 'the calculation order keeps its order')
+// A field that was not copied is left out of the order, because a calculation
+// cannot run on a field that is not there.
+const calculatedMerged = await loadPdfDocument(await mergePdfDocuments([
+  await makeCalculatedFormPdf(['First', 'Second']),
+  await makeCalculatedFormPdf(['Third']),
+]))
+const calculatedMergedOrder = calculatedMerged.catalog.lookupMaybe(PDFName.of('AcroForm'), PDFDict)
+  ?.lookupMaybe(PDFName.of('CO'), PDFArray)
+assert.equal(calculatedMergedOrder?.size(), 3,
+  'the calculation orders of both documents are kept')
 
 // Signature widgets keep their field type and signable flags.
 const extractedSignature = await loadPdfDocument(await extractPdfPages(await makeSignaturePdf(), [0]))

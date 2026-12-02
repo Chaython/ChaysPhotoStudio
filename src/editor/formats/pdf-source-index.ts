@@ -47,6 +47,7 @@ import { copyPdfBeads, type PdfBeadPage } from './pdf-beads'
 import { copyPdfPlainValue, resolvePdfValue } from './pdf-plain-values'
 import { raisePdfVersion } from './pdf-version'
 import { copyPdfPortfolio } from './pdf-portfolio'
+import { pdfCalculationOrder } from './pdf-form-order'
 
 /** The color spaces a group may name without a resource of the page. */
 const DEVICE_COLOR_SPACES = new Set(['DeviceGray', 'DeviceRGB', 'DeviceCMYK'])
@@ -1621,6 +1622,18 @@ export class PdfSourceIndex {
     const copier = this.copier(pdf)
     target.node.set(PDFName.of('AF'), pdf.context.obj(specs.map(spec => copier.copy(spec))))
     return specs.length
+  }
+
+  /**
+   * The calculation order of the form of the source document.
+   *
+   * A form may name the order in which its fields are calculated when the
+   * document is opened or when a value changes. The names of the fields are
+   * read from the source, so the export can point the order at the fields it
+   * registers again.
+   */
+  calculationOrder(): string[] {
+    return pdfCalculationOrder(this.source)
   }
 
   /**

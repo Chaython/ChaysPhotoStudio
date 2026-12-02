@@ -40,6 +40,9 @@ import { copyPdfBeads, type PdfBeadPage } from './pdf-beads'
 import { copyPdfPlainValue, resolvePdfValue } from './pdf-plain-values'
 import { raisePdfVersion } from './pdf-version'
 import { copyPdfPortfolio } from './pdf-portfolio'
+import {
+  pdfCalculationOrder, pdfCalculationRefs, pdfFieldFullName, writePdfCalculationOrder,
+} from './pdf-form-order'
 
 export const MAX_PDF_OPERATION_PAGES = 512
 export const MAX_PDF_PAGE_POINTS = 14_400
@@ -1702,6 +1705,26 @@ function restoreCopiedAcroForm(
     for (const kid of kept) kids.push(kid)
   }
 
+  // The calculation order of a form names its fields, so the order of the
+  // source is carried over to the fields that were copied. The names are read
+  // before the duplicate names are renamed, because the order names the fields
+  // of the source.
+  const calculationFields = new Map<number, Map<string, PDFRef>>()
+  for (const [fieldKey, sourceIndex] of fieldSources) {
+    const fieldRef = terminalFields.get(fieldKey)
+    if (!fieldRef) continue
+    const field = out.context.lookup(fieldRef, PDFDict)
+    if (!field) continue
+    const name = pdfFieldFullName(out, field)
+    if (!name) continue
+    let names = calculationFields.get(sourceIndex)
+    if (!names) {
+      names = new Map<string, PDFRef>()
+      calculationFields.set(sourceIndex, names)
+    }
+    if (!names.has(name)) names.set(name, fieldRef)
+  }
+
   // Merging documents commonly produces fields with identical names; suffix
   // the terminal names so viewers do not link unrelated fields into one value.
   const usedNames = new Set<string>()
@@ -1724,6 +1747,16 @@ function restoreCopiedAcroForm(
 
   const acroForm = out.getForm().acroForm
   for (const ref of rootFields.values()) acroForm.addField(ref)
+
+  // The calculation order of every source is carried over, so a reader that
+  // calculates the form of the output finds the same order.
+  const calculationRefs: PDFRef[] = []
+  sources.forEach((source, index) => {
+    const names = calculationFields.get(index)
+    if (!names) return
+    calculationRefs.push(...pdfCalculationRefs(pdfCalculationOrder(source), names))
+  })
+  writePdfCalculationOrder(out, calculationRefs)
 
   let sigFlags = 0
   let needAppearances = false

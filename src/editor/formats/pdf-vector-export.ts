@@ -104,6 +104,7 @@ import {
 } from './pdf-pages'
 import { safePdfLinkUrl, pdfStandardStampName } from './pdf-native'
 import { pdfSourceFieldInfo, type PdfSourceFieldInfo } from './pdf-form-source'
+import { pdfCalculationRefs, writePdfCalculationOrder } from './pdf-form-order'
 import { pdfXmpPacket } from './pdf-metadata'
 import {
   PdfSourceIndex,
@@ -249,6 +250,8 @@ export interface VectorPdfResult {
   documentDetails: number
   /** Associated files of the imported document kept in the export. */
   associatedFiles: number
+  /** Fields of the imported document kept in the calculation order of the form. */
+  calculationOrder: number
   /** AcroForm signature widgets added to the page. */
   signatureFields: number
   /** True when the whole page had to be flattened. */
@@ -1282,6 +1285,13 @@ function writeWidgetAppearance(
 interface PdfFormFieldRegistry {
   text: Map<string, PDFTextField>
   choice: Map<string, { field: PDFDropdown | PDFOptionList; combo: boolean }>
+  /**
+   * The fields of the export, by the name of the field of the source.
+   *
+   * The calculation order of the source names its fields, so the order can be
+   * carried over to the fields the export registers again.
+   */
+  calculation: Map<string, PDFRef>
 }
 
 /**
@@ -3217,7 +3227,10 @@ function drawTextFormField(
   if (!field) {
     field = form.createTextField(
       uniqueFieldName(pdf, source.fieldName ?? layer.name, 'Text'))
-    if (recoveredKey) registry.text.set(recoveredKey, field)
+    if (recoveredKey) {
+      registry.text.set(recoveredKey, field)
+      registry.calculation.set(recoveredKey, field.ref)
+    }
     const maxLength = source.maxLength
     const appliedMaxLength = maxLength !== undefined &&
       (!layout.content || layout.content.length <= maxLength)
@@ -3413,7 +3426,10 @@ function drawChoiceFormField(
     field = source.combo
       ? form.createDropdown(uniqueFieldName(pdf, source.fieldName ?? layer.name, 'Dropdown'))
       : form.createOptionList(uniqueFieldName(pdf, source.fieldName ?? layer.name, 'List'))
-    if (recoveredKey) registry.choice.set(recoveredKey, { field, combo: source.combo })
+    if (recoveredKey) {
+      registry.choice.set(recoveredKey, { field, combo: source.combo })
+      registry.calculation.set(recoveredKey, field.ref)
+    }
     if (source.readOnly) field.enableReadOnly()
     if (source.required) field.enableRequired()
     if (!source.exportable) field.disableExporting()
@@ -4137,7 +4153,7 @@ function addSignatureWidget(
   height: number,
   source?: PdfSignatureSource,
   groupRef?: PDFRef,
-): void {
+): PDFRef {
   const appearance = pdf.context.formXObject([
     pushGraphicsState(),
     setStrokingRgbColor(0.55, 0.55, 0.55),
@@ -4175,6 +4191,7 @@ function addSignatureWidget(
   form.acroForm.addField(widgetRef)
   // SignaturesExist; signing tools may add their own append-only flag later.
   form.acroForm.dict.set(PDFName.of('SigFlags'), pdf.context.obj(1))
+  return widgetRef
 }
 
 /** Add the optional empty signature widget in the page's bottom-right corner. */
@@ -4619,6 +4636,7 @@ async function flattenedPdf(
   let outputIntents = 0
   let documentDetails = 0
   let associatedFiles = 0
+  let calculationOrder = 0
   const counters: PdfExportCounters = {
     vectorLayers: 0, textLayers: 0, textFields: 0, buttonFields: 0, choiceFields: 0,
     signatureFields: 0, linkAnnotations: 0, stampAnnotations: 0, noteAnnotations: 0,
@@ -4667,7 +4685,9 @@ async function flattenedPdf(
       if (descriptor?.pageNumber) pageMap.set(descriptor.pageNumber, page)
     }
     const fonts = new PdfFontProvider(pdf, options.fontLoader)
-    const formFieldRegistry: PdfFormFieldRegistry = { text: new Map(), choice: new Map() }
+    const formFieldRegistry: PdfFormFieldRegistry = {
+      text: new Map(), choice: new Map(), calculation: new Map(),
+    }
     const markupComments = new Set<string>()
     for (const [index, page] of pdfPages.entries()) {
       const work = pageWork[index]
@@ -4719,6 +4739,10 @@ async function flattenedPdf(
       }
     }
     resolvePendingLinks(pdf, pendingLinks, linkTargets)
+    // The calculation order of the source names its fields, so it is carried
+    // over to the fields the export registers again.
+    calculationOrder = writePdfCalculationOrder(pdf, pdfCalculationRefs(
+      sourceIndex?.calculationOrder() ?? [], formFieldRegistry.calculation))
     // The layers of the export are listed in the catalog, so a reader shows
     // them in its Layers panel.
     registerOptionalContent(pdf, allGroups)
@@ -4820,6 +4844,7 @@ async function flattenedPdf(
     outputIntents,
     documentDetails,
     associatedFiles,
+    calculationOrder,
     signatureFields: signatureFields + counters.signatureFields,
     flattened: true, reason,
   }
@@ -5033,6 +5058,9 @@ async function writePageLayers(context: PdfPageLayerContext): Promise<boolean> {
         if (!buttonPlan.field) {
           buttonPlan.field = createButtonField(pdf, buttonPlan, layer)
           buttonFields++
+          if (buttonPlan.fieldName) {
+            formFieldRegistry.calculation.set(buttonPlan.fieldName, buttonPlan.field.ref)
+          }
         }
         addButtonWidget(page, buttonPlan, layer, group.ref, height, pointsPerPixel,
           unitFactor, sourceAnnotations)
@@ -5053,9 +5081,12 @@ async function writePageLayers(context: PdfPageLayerContext): Promise<boolean> {
         const group = createLayerGroup(pdf, layerGroupName(layer, layerIndex), layerGroups.length)
         layerGroups.push(group)
         beginLayerGroup(page, group)
-        addSignatureWidget(pdf, page,
+        const widgetRef = addSignatureWidget(pdf, page,
           uniqueFieldName(pdf, signature.fieldName ?? layer.name, 'Signature'),
           rectX, rectY, rectWidth, rectHeight, signature, group.ref)
+        if (signature.fieldName) {
+          formFieldRegistry.calculation.set(signature.fieldName, widgetRef)
+        }
         endLayerGroup(page)
         signatureFields++
         // A signature field keeps its own appearance, so a reader shows the
@@ -5395,7 +5426,9 @@ export async function documentToVectorPdf(
 
   const pdf = await PDFDocument.create()
   const fonts = new PdfFontProvider(pdf, options.fontLoader)
-  const formFieldRegistry: PdfFormFieldRegistry = { text: new Map(), choice: new Map() }
+  const formFieldRegistry: PdfFormFieldRegistry = {
+    text: new Map(), choice: new Map(), calculation: new Map(),
+  }
   const markupComments = new Set<string>()
   const counters: PdfExportCounters = {
     vectorLayers: 0, textLayers: 0, textFields: 0, buttonFields: 0, choiceFields: 0,
@@ -5506,6 +5539,10 @@ export async function documentToVectorPdf(
   }
   // A link that points at another page is completed once every page exists.
   resolvePendingLinks(pdf, pendingLinks, pageTargets)
+  // The calculation order of the source names its fields, so it is carried
+  // over to the fields the export registers again.
+  const calculationCount = writePdfCalculationOrder(pdf, pdfCalculationRefs(
+    sourceAnnotations?.calculationOrder() ?? [], formFieldRegistry.calculation))
   // The bookmarks of an imported PDF are written back with their destinations
   // pointing at the pages of this export.
   const outlineCount = writePdfOutline(pdf, doc.pdfSource?.outline, pageTargets)
@@ -5662,6 +5699,7 @@ export async function documentToVectorPdf(
     outputIntents: outputIntentCount,
     documentDetails: detailCount,
     associatedFiles: associatedCount,
+    calculationOrder: calculationCount,
     signatureFields: counters.signatureFields,
     flattened: false,
   }

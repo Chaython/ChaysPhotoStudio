@@ -758,6 +758,68 @@ assert.ok(Math.abs(importedRect.y - 36) < 0.01, 'source widget y is preserved')
 assert.ok(Math.abs(importedRect.width - 72) < 0.01, 'source widget width is preserved')
 assert.ok(Math.abs(importedRect.height - 14.4) < 0.01, 'source widget height is preserved')
 
+// The calculation order of an imported form is carried over to the fields the
+// export registers again.
+const orderSource = await PDFDocument.create()
+const orderPage = orderSource.addPage([200, 100])
+const orderFont = await orderSource.embedFont(StandardFonts.Helvetica)
+orderPage.drawText('Order', { x: 20, y: 85, size: 10, font: orderFont })
+const orderFields = ['First', 'Second'].map(name => orderSource.context.register(
+  orderSource.context.obj({
+    Type: 'Annot', Subtype: 'Widget', FT: 'Tx', T: PDFString.of(name),
+    Rect: [20, 40, 120, 60], V: PDFString.of('value'),
+  })))
+orderPage.node.set(PDFName.of('Annots'), orderSource.context.obj(orderFields))
+orderSource.catalog.set(PDFName.of('AcroForm'), orderSource.context.register(
+  orderSource.context.obj({
+    Fields: orderSource.context.obj(orderFields),
+    DA: PDFString.of('/Helv 0 Tf 0 g'),
+    // The second field is calculated before the first one.
+    CO: orderSource.context.obj([orderFields[1], orderFields[0]]),
+  })))
+const orderBytes = await orderSource.save()
+const orderResult = await documentToVectorPdf(makeDoc([
+  makeLayer({
+    kind: 'text',
+    name: 'PDF P1 · Field: First',
+    text: makeText({ content: 'One', x: 22, y: 32, fontSize: 14 }),
+    pdfSource: {
+      sourceFormat: 'pdf',
+      editableObject: 'formText',
+      sourceFieldName: 'First',
+      sourceWidgetRect: [20, 30, 100, 20],
+    },
+  }),
+  makeLayer({
+    kind: 'text',
+    name: 'PDF P1 · Field: Second',
+    text: makeText({ content: 'Two', x: 22, y: 62, fontSize: 14 }),
+    pdfSource: {
+      sourceFormat: 'pdf',
+      editableObject: 'formText',
+      sourceFieldName: 'Second',
+      sourceWidgetRect: [20, 60, 100, 20],
+    },
+  }),
+], {
+  pdfSource: {
+    bytes: new Uint8Array(orderBytes),
+    fileName: 'order.pdf',
+    pageCount: 1,
+    importedPages: [0],
+  },
+}), { ...options(), textFields: true })
+assert.equal(orderResult.calculationOrder, 2, 'the calculation order keeps both fields')
+const orderDoc = await loadPdf(orderResult.blob)
+const orderForm = orderDoc.catalog.lookupMaybe(PDFName.of('AcroForm'), PDFDict)
+const orderList = orderForm?.lookupMaybe(PDFName.of('CO'), PDFArray)
+assert.equal(orderList?.size(), 2, 'the export carries the calculation order')
+const orderNames = orderList?.asArray().map(entry => {
+  const field = orderDoc.context.lookup(entry, PDFDict)
+  return field?.lookupMaybe(PDFName.of('T'), PDFString, PDFHexString)?.decodeText()
+})
+assert.deepEqual(orderNames, ['Second', 'First'], 'the calculation order keeps its order')
+
 
 // Widgets recovered from one source field become widgets of one field so a
 // viewer edit updates every occurrence instead of creating detached fields.
