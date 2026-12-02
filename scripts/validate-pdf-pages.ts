@@ -386,8 +386,28 @@ async function makeTaggedPdf(pages = 2): Promise<Uint8Array> {
   return doc.save()
 }
 
-/** A PDF with an output intent, the color profile of the document. */
-async function makeIntentPdf(): Promise<Uint8Array> {
+/** A PDF with a multimedia annotation whose media is an embedded file. */
+async function makeMediaPdf(): Promise<Uint8Array> {
+  const doc = await PDFDocument.create()
+  const context = doc.context
+  const font = await doc.embedFont(StandardFonts.Helvetica)
+  const page = doc.addPage([200, 200])
+  page.drawText('A page with a model', { x: 20, y: 100, size: 12, font })
+  const file = context.flateStream(new TextEncoder().encode('the model of the source'), {
+    Type: 'EmbeddedFile', Subtype: 'application#2Foctet-stream', Params: { Size: 18 },
+  })
+  const spec = context.register(context.obj({
+    Type: 'Filespec', F: PDFString.of('model.u3d'), UF: PDFString.of('model.u3d'),
+    EF: { F: context.register(file) },
+  }))
+  page.node.addAnnot(context.register(context.obj({
+    Type: 'Annot', Subtype: 'RichMedia', Rect: [20, 40, 80, 60], F: 4,
+    RichMediaContent: { Assets: { Names: context.obj([PDFString.of('model.u3d'), spec]) } },
+  })))
+  return doc.save()
+}
+
+/** A PDF with an output intent, the color profile of the document. */async function makeIntentPdf(): Promise<Uint8Array> {
   const doc = await PDFDocument.create()
   const context = doc.context
   const font = await doc.embedFont(StandardFonts.Helvetica)
@@ -870,6 +890,22 @@ const mergedSecondHeading = mergedTagged.context.lookup(mergedSecondHeadings!.ge
 assert.ok(mergedSecondHeading instanceof PDFDict, 'the heading is a dictionary')
 assert.equal(mergedSecondHeading.get(PDFName.of('Pg'))?.toString(),
   mergedTagged.getPage(2).ref.toString(), 'the second document keeps its page')
+
+// ---------- The media of a multimedia annotation survives page operations ----------
+const media = await makeMediaPdf()
+
+const extractedMedia = await loadPdfDocument(await extractPdfPages(media, [0]))
+const mediaFiles = extractedMedia.catalog.lookupMaybe(PDFName.of('Names'), PDFDict)
+  ?.lookupMaybe(PDFName.of('EmbeddedFiles'), PDFDict)
+  ?.lookupMaybe(PDFName.of('Names'), PDFArray)
+assert.equal(mediaFiles?.size(), 2, 'the media of the annotation is listed as a file')
+const mediaFile = extractedMedia.context.lookup(mediaFiles?.get(1))
+assert.ok(mediaFile instanceof PDFDict, 'the file of the annotation is a dictionary')
+const mediaStream = extractedMedia.context.lookup(
+  mediaFile.lookupMaybe(PDFName.of('EF'), PDFDict)?.get(PDFName.of('F')))
+assert.ok(mediaStream instanceof PDFRawStream, 'the file of the annotation is copied')
+assert.equal(new TextDecoder().decode(decodePDFRawStream(mediaStream).decode()),
+  'the model of the source', 'the media of the annotation keeps its content')
 
 // ---------- The color profile of a PDF survives page operations ----------
 const intent = await makeIntentPdf()

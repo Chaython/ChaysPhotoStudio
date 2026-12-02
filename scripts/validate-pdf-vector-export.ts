@@ -3815,6 +3815,67 @@ assert.equal(Buffer.from(
   'the color profile of the source',
   'the color profile of the source travels into the export')
 
+// The media of a multimedia annotation belongs to the document, so it is listed
+// with the embedded files and a reader finds it in the attachment panel.
+const mediaSource = await PDFDocument.create()
+const mediaPage = mediaSource.addPage([200, 100])
+const mediaFont = await mediaSource.embedFont(StandardFonts.Helvetica)
+mediaPage.drawText('Page with a model', { x: 20, y: 85, size: 10, font: mediaFont })
+const mediaFile = mediaSource.context.flateStream(
+  new TextEncoder().encode('the model of the source'), {
+    Type: 'EmbeddedFile', Subtype: 'application#2Foctet-stream', Params: { Size: 18 },
+  })
+const mediaSpec = mediaSource.context.register(mediaSource.context.obj({
+  Type: 'Filespec', F: PDFString.of('model.u3d'), UF: PDFString.of('model.u3d'),
+  EF: { F: mediaSource.context.register(mediaFile) },
+}))
+mediaPage.node.addAnnot(mediaSource.context.register(mediaSource.context.obj({
+  Type: 'Annot', Subtype: 'RichMedia', Rect: [20, 40, 80, 60], F: 4,
+  RichMediaContent: { Assets: { Names: mediaSource.context.obj([PDFString.of('model.u3d'), mediaSpec]) } },
+})))
+const mediaBytes = await mediaSource.save()
+const mediaResult = await documentToVectorPdf(makeDoc([makeLayer({
+  kind: 'raster',
+  name: 'PDF Page 1 · Visual reference',
+  visible: true,
+  canvas: fakeCanvas(200, 100),
+  pdfSource: {
+    sourceFormat: 'pdf', pageNumber: 1, visualReference: true, rasterScale: 1,
+    sourceUserUnit: 1,
+  },
+})], {
+  pdfSource: {
+    bytes: new Uint8Array(mediaBytes),
+    fileName: 'media.pdf',
+    pageCount: 1,
+    importedPages: [0],
+  },
+}), options())
+assert.equal(mediaResult.attachments, 1, 'the media of the annotation is an embedded file')
+const mediaDoc = await loadPdf(mediaResult.blob)
+const mediaFiles = mediaDoc.catalog.lookupMaybe(PDFName.of('Names'), PDFDict)
+  ?.lookupMaybe(PDFName.of('EmbeddedFiles'), PDFDict)
+  ?.lookupMaybe(PDFName.of('Names'), PDFArray)
+assert.equal(mediaFiles?.size() ?? 0, 2, 'the export lists the file of the document')
+const mediaEntry = mediaFiles ? mediaDoc.context.lookup(mediaFiles.get(1)) : null
+assert.ok(mediaEntry instanceof PDFDict, 'the file of the document is a dictionary')
+const mediaStream = mediaEntry instanceof PDFDict
+  ? mediaEntry.lookupMaybe(PDFName.of('EF'), PDFDict)?.lookupMaybe(PDFName.of('F'), PDFStream)
+  : null
+assert.ok(mediaStream instanceof PDFRawStream, 'the file of the document keeps its content')
+assert.equal(Buffer.from(
+  decodePDFRawStream(mediaStream as PDFRawStream).decode()).toString('latin1'),
+  'the model of the source', 'the media of the annotation travels into the export')
+// The annotation and the attachment panel name the same file, so the file is
+// stored only once.
+const mediaAnnots = mediaDoc.getPages()[0].node.Annots()
+const mediaAnnot = mediaAnnots ? mediaDoc.context.lookup(mediaAnnots.get(0), PDFDict) : null
+const mediaAssets = mediaAnnot?.lookupMaybe(PDFName.of('RichMediaContent'), PDFDict)
+  ?.lookupMaybe(PDFName.of('Assets'), PDFDict)
+  ?.lookupMaybe(PDFName.of('Names'), PDFArray)
+const mediaAsset = mediaAssets ? mediaDoc.context.lookup(mediaAssets.get(1)) : null
+assert.equal(mediaAsset, mediaEntry, 'the annotation and the attachment panel share the file')
+
 // An annotation that the import did not recover and that has no appearance
 // cannot be drawn, so the page keeps its image.
 const caretSource = await PDFDocument.create()

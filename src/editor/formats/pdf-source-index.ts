@@ -1025,34 +1025,42 @@ export class PdfSourceIndex {
    * The files are listed in the catalog under `/Names /EmbeddedFiles`, which is
    * where a viewer shows the attachments of a PDF. The names of the tree are
    * kept, and every file specification is copied with its file.
+   *
+   * The media of a multimedia annotation belongs to the document as well, so it
+   * is listed with the files when the source does not list it already.
    */
   embeddedFiles(pdf: PDFDocument): number {
+    const entries: Array<[string, PDFObject]> = []
     const names = this.source.catalog.lookupMaybe(PDFName.of('Names'), PDFDict)
     const tree = names?.lookupMaybe(PDFName.of('EmbeddedFiles'), PDFDict)
-    if (!tree) return 0
-    const entries: Array<[string, PDFObject]> = []
-    const collect = (node: PDFDict, depth: number): void => {
-      if (depth > 16 || entries.length >= 512) return
-      const list = node.lookupMaybe(PDFName.of('Names'), PDFArray)
-      if (list) {
-        for (let index = 0; index + 1 < list.size() && entries.length < 512; index += 2) {
-          const name = list.get(index)
-          const value = list.get(index + 1)
-          if (!(name instanceof PDFString) && !(name instanceof PDFHexString)) continue
-          const text = name.decodeText().replace(/[\u0000-\u001f\u007f]/g, '').trim()
-          if (!text || text.length > 512) continue
-          entries.push([text, value])
+    if (tree) {
+      const collect = (node: PDFDict, depth: number): void => {
+        if (depth > 16 || entries.length >= 512) return
+        const list = node.lookupMaybe(PDFName.of('Names'), PDFArray)
+        if (list) {
+          for (let index = 0; index + 1 < list.size() && entries.length < 512; index += 2) {
+            const name = list.get(index)
+            const value = list.get(index + 1)
+            if (!(name instanceof PDFString) && !(name instanceof PDFHexString)) continue
+            const text = name.decodeText().replace(/[\u0000-\u001f\u007f]/g, '').trim()
+            if (!text || text.length > 512) continue
+            entries.push([text, value])
+          }
+        }
+        const kids = node.lookupMaybe(PDFName.of('Kids'), PDFArray)
+        if (!kids) return
+        for (let index = 0; index < Math.min(kids.size(), 64); index++) {
+          const kid = this.source.context.lookupMaybe(kids.get(index), PDFDict)
+          if (kid) collect(kid, depth + 1)
         }
       }
-      const kids = node.lookupMaybe(PDFName.of('Kids'), PDFArray)
-      if (!kids) return
-      for (let index = 0; index < Math.min(kids.size(), 64); index++) {
-        const kid = this.source.context.lookupMaybe(kids.get(index), PDFDict)
-        if (kid) collect(kid, depth + 1)
-      }
+      collect(tree, 0)
     }
-    collect(tree, 0)
+    this.collectMediaAssets(entries)
     if (!entries.length) return 0
+    // The names of a name tree are sorted, so the files are listed in the order
+    // of their names.
+    entries.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
     const copier = this.copier(pdf)
     const list: PDFObject[] = []
     for (const [name, value] of entries) {
@@ -1069,6 +1077,36 @@ export class PdfSourceIndex {
       }))
     }
     return entries.length
+  }
+
+  /**
+   * The files of the multimedia annotations of the source.
+   *
+   * A multimedia annotation holds its media in a list of assets. The files are
+   * part of the document, so they are listed with the embedded files and a
+   * reader finds them in its attachment panel.
+   */
+  private collectMediaAssets(entries: Array<[string, PDFObject]>): void {
+    const names = new Set(entries.map(entry => entry[0]))
+    for (const annotations of this.annotationsByPage.values()) {
+      for (const annotation of annotations) {
+        const subtype = annotation.lookupMaybe(PDFName.of('Subtype'), PDFName)?.decodeText()
+        if (subtype !== 'RichMedia') continue
+        const content = safeDictDict(annotation, 'RichMediaContent')
+        const assets = content ? safeDictDict(content, 'Assets') : null
+        const list = assets ? safeDictArray(assets, 'Names') : null
+        if (!list) continue
+        for (let index = 0; index + 1 < list.size() && entries.length < 512; index += 2) {
+          const name = list.get(index)
+          const value = list.get(index + 1)
+          if (!(name instanceof PDFString) && !(name instanceof PDFHexString)) continue
+          const text = name.decodeText().replace(/[\u0000-\u001f\u007f]/g, '').trim()
+          if (!text || text.length > 512 || names.has(text)) continue
+          names.add(text)
+          entries.push([text, value])
+        }
+      }
+    }
   }
 
   /**

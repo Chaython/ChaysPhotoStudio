@@ -851,6 +851,9 @@ function writePdfNameTree(
  * The files are listed in the catalog under `/Names /EmbeddedFiles`, which is
  * where a viewer shows the attachments of a PDF. The names of the tree are
  * kept, and every file specification is copied with its file.
+ *
+ * The media of a multimedia annotation belongs to the document as well, so it
+ * is listed with the files when the source does not list it already.
  */
 function copyPdfEmbeddedFiles(out: PDFDocument, maps: readonly PdfCopiedPageMap[]): number {
   const entries: Array<[string, PDFObject]> = []
@@ -858,9 +861,15 @@ function copyPdfEmbeddedFiles(out: PDFDocument, maps: readonly PdfCopiedPageMap[
   for (const map of maps) {
     const tree = map.source.catalog.lookupMaybe(PDFName.of('Names'), PDFDict)
       ?.lookupMaybe(PDFName.of('EmbeddedFiles'), PDFDict)
-    if (!tree) continue
     const copier = PDFObjectCopier.for(map.source.context, out.context)
-    for (const [name, value] of collectPdfNameTree(map.source, tree)) {
+    if (tree) {
+      for (const [name, value] of collectPdfNameTree(map.source, tree)) {
+        if (names.has(name)) continue
+        names.add(name)
+        entries.push([name, copier.copy(value)])
+      }
+    }
+    for (const [name, value] of collectPdfMediaAssets(map.source)) {
       if (names.has(name)) continue
       names.add(name)
       entries.push([name, copier.copy(value)])
@@ -868,6 +877,38 @@ function copyPdfEmbeddedFiles(out: PDFDocument, maps: readonly PdfCopiedPageMap[
   }
   writePdfNameTree(out, 'EmbeddedFiles', entries)
   return entries.length
+}
+
+/**
+ * The media of the multimedia annotations of a document.
+ *
+ * A multimedia annotation holds its media in a list of assets. The files are
+ * part of the document, so they are listed with the embedded files and a reader
+ * finds them in its attachment panel.
+ */
+function collectPdfMediaAssets(source: PDFDocument): Array<[string, PDFObject]> {
+  const entries: Array<[string, PDFObject]> = []
+  for (const page of source.getPages()) {
+    const annots = page.node.Annots()
+    if (!annots) continue
+    for (let index = 0; index < annots.size(); index++) {
+      const annot = annots.lookupMaybe(index, PDFDict)
+      if (!annot) continue
+      if (annot.get(PDFName.of('Subtype'))?.toString() !== '/RichMedia') continue
+      const content = safePdfDict(annot, 'RichMediaContent')
+      const assets = content ? safePdfDict(content, 'Assets') : null
+      const list = assets?.lookupMaybe(PDFName.of('Names'), PDFArray)
+      if (!list) continue
+      for (let entry = 0; entry + 1 < list.size() && entries.length < 512; entry += 2) {
+        const name = list.get(entry)
+        const value = list.get(entry + 1)
+        const text = pdfTextKey(name)
+        if (!text || text.length > 512) continue
+        entries.push([text, value])
+      }
+    }
+  }
+  return entries
 }
 
 /**
