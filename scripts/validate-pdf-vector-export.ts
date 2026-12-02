@@ -5340,6 +5340,8 @@ const markedResult = await documentToVectorPdf(makeDoc([
   },
 }), options())
 assert.equal(markedResult.carriedAnnotations, 1, 'the printer mark is carried over')
+assert.equal(markedResult.structureAnnotations, 1,
+  'the printer mark is put back into the structure')
 const markedDoc = await loadPdf(markedResult.blob)
 const markedAnnots = markedDoc.getPages()[0].node.lookupMaybe(PDFName.of('Annots'), PDFArray)
 assert.equal(markedAnnots?.size(), 1, 'the export carries the printer mark')
@@ -5351,6 +5353,9 @@ const markedNums = markedDoc.catalog.lookupMaybe(PDFName.of('StructTreeRoot'), P
   ?.lookupMaybe(PDFName.of('ParentTree'), PDFDict)
   ?.lookupMaybe(PDFName.of('Nums'), PDFArray)
 assert.equal(markedNums?.size(), 4, 'the parent tree holds the page and the annotation')
+assert.equal(markedDoc.catalog.lookupMaybe(PDFName.of('StructTreeRoot'), PDFDict)
+  ?.get(PDFName.of('ParentTreeNextKey'))?.toString(), '2',
+  'the parent tree names the next free number')
 const markedEntry = markedDoc.context.lookup(markedNums!.get(3))
 assert.ok(markedEntry instanceof PDFDict, 'the entry of the annotation is an element')
 assert.equal(markedEntry.lookup(PDFName.of('S'))?.toString(), '/Figure',

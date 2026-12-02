@@ -338,6 +338,10 @@ export function writePdfStructureTree(
   if (nums.length) {
     root.set(PDFName.of('ParentTree'), out.context.register(
       out.context.obj({ Nums: out.context.obj(nums) })))
+    // The entries of the parent tree are numbered without a gap, so the next
+    // free number is the number of the entries. A reader that adds an entry
+    // of its own uses it and does not overwrite an entry of the document.
+    root.set(PDFName.of('ParentTreeNextKey'), out.context.obj(nums.length / 2))
   }
   out.catalog.set(PDFName.of('StructTreeRoot'), out.context.register(root))
   out.catalog.set(PDFName.of('MarkInfo'), out.context.obj({ Marked: true }))

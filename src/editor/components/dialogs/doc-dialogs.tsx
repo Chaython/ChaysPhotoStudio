@@ -425,6 +425,9 @@ export function ExportDialog({ onClose }: DialogProps) {
         if (result.structureElements) {
           parts.push(`${result.structureElements} structure element${result.structureElements === 1 ? '' : 's'}`)
         }
+        if (result.structureAnnotations) {
+          parts.push(`${result.structureAnnotations} tagged annotation${result.structureAnnotations === 1 ? '' : 's'}`)
+        }
         if (result.threads) {
           parts.push(`${result.threads} article thread${result.threads === 1 ? '' : 's'}`)
         }

@@ -241,6 +241,8 @@ export interface VectorPdfResult {
   structureElements: number
   /** Pages of the imported document that kept their structure. */
   structurePages: number
+  /** Annotations of the imported document put back into the structure. */
+  structureAnnotations: number
   /** Article threads of the imported document written back into the export. */
   threads: number
   /** Article beads of the pages of the imported document written back. */
@@ -4864,6 +4866,7 @@ async function flattenedPdf(
     documentInfo,
     structureElements: 0,
     structurePages: 0,
+    structureAnnotations: 0,
     threads,
     beads,
     outputIntents,
@@ -5804,6 +5807,7 @@ export async function documentToVectorPdf(
       Object.keys(sourceAnnotations.documentInfo()).length > 0,
     structureElements: structure.elements,
     structurePages: structure.pages,
+    structureAnnotations: structure.annotations,
     threads: threadCount,
     beads: beadCount,
     outputIntents: outputIntentCount,
