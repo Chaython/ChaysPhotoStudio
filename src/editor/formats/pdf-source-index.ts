@@ -144,6 +144,90 @@ function isCarriedAnnotation(annotation: PDFDict): boolean {
   return subtype !== 'Link' && subtype !== 'Popup' && subtype !== 'Widget'
 }
 
+/**
+ * Copy the action of an annotation without its scripts.
+ *
+ * An action may chain other actions through `/Next`. A JavaScript action is
+ * left out and the chain that follows it takes its place, so the action after
+ * it still runs. The script itself never reaches the export.
+ *
+ * The additional actions of an annotation are a dictionary of events, and every
+ * event holds an action.
+ */
+function copyPdfAction(
+  pdf: PDFDocument,
+  source: PDFDocument,
+  value: PDFObject,
+  copier: PDFObjectCopier,
+  depth = 0,
+): PDFObject | null {
+  if (depth > 16) return null
+  // The additional actions of an annotation: a dictionary of events.
+  if (value instanceof PDFRef || value instanceof PDFDict) {
+    const dict = resolvePdfDict(source, value)
+    if (dict && !isPdfAction(source, dict)) {
+      const events = pdf.context.obj({})
+      for (const [key, entry] of dict.entries()) {
+        const copied = copyPdfAction(pdf, source, entry, copier, depth + 1)
+        if (copied) events.set(key, copied)
+      }
+      return events.keys().length ? events : null
+    }
+  }
+  if (value instanceof PDFArray) {
+    const list: PDFObject[] = []
+    for (const entry of value.asArray()) {
+      const copied = copyPdfAction(pdf, source, entry, copier, depth + 1)
+      if (copied) list.push(copied)
+    }
+    return list.length ? pdf.context.obj(list) : null
+  }
+  const dict = resolvePdfDict(source, value)
+  if (!dict) return null
+  // A script runs inside the reader, so it is only copied when the caller asks
+  // for the scripts of the document.
+  if (isPdfAction(source, dict) && pdfActionType(source, dict) === 'JavaScript') {
+    const next = dict.get(PDFName.of('Next'))
+    return next ? copyPdfAction(pdf, source, next, copier, depth + 1) : null
+  }
+  const dest = pdf.context.obj({})
+  for (const [key, entry] of dict.entries()) {
+    if (key.toString() === '/Next') continue
+    dest.set(key, copier.copy(entry))
+  }
+  const next = dict.get(PDFName.of('Next'))
+  if (next) {
+    const copiedNext = copyPdfAction(pdf, source, next, copier, depth + 1)
+    if (copiedNext) dest.set(PDFName.of('Next'), copiedNext)
+  }
+  return dest
+}
+
+/** The dictionary a value names, whether it is given directly or by a reference. */
+function resolvePdfDict(source: PDFDocument, value: PDFObject): PDFDict | null {
+  try {
+    const resolved = source.context.lookupMaybe(value, PDFDict)
+    return resolved ?? null
+  } catch {
+    return null
+  }
+}
+
+/** True when a dictionary is an action rather than a dictionary of events. */
+function isPdfAction(source: PDFDocument, dict: PDFDict): boolean {
+  return pdfActionType(source, dict) !== null
+}
+
+/** The kind of an action, when the dictionary is one. */
+function pdfActionType(source: PDFDocument, dict: PDFDict): string | null {
+  try {
+    const type = source.context.lookupMaybe(dict.get(PDFName.of('S')), PDFName)
+    return type ? type.decodeText() : null
+  } catch {
+    return null
+  }
+}
+
 /** The area a source page shows, in the points of the source document. */
 interface SourcePageBox {
   x0: number
@@ -844,6 +928,9 @@ export class PdfSourceIndex {
    * export: the dictionary of the source is copied and its rectangle is moved
    * onto the page of the export. The annotation keeps its own appearance, its
    * action, its dates and the media it points at.
+   *
+   * The scripts of an annotation only run inside a reader, so they are written
+   * back when the caller asks for the scripts of the document.
    */
   carriedAnnotations(
     pdf: PDFDocument,
@@ -851,6 +938,7 @@ export class PdfSourceIndex {
     recovered: readonly RecoveredPdfAnnotation[],
     width: number,
     height: number,
+    keepScripts = false,
   ): PdfCarriedAnnotation[] {
     const transform = this.pageTransform(pageNumber, width, height)
     if (!transform) return []
@@ -870,6 +958,15 @@ export class PdfSourceIndex {
         // source is not copied either, because the structure tree of the
         // export does not know it.
         if (name === '/P' || name === '/StructParent' || name === '/IRT') continue
+        if (name === '/A' || name === '/AA') {
+          // The action of the annotation may run a script, so it is copied
+          // without its scripts unless the caller asks for them.
+          const action = keepScripts
+            ? copier.copy(value)
+            : copyPdfAction(pdf, this.source, value, copier)
+          if (action) copied.set(key, action)
+          continue
+        }
         copied.set(key, copier.copy(value))
       }
       copied.set(PDFName.of('Rect'), pdf.context.obj(target))

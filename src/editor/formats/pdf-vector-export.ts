@@ -4679,7 +4679,8 @@ async function flattenedPdf(
       // survives the fallback. The picture of the page already shows its mark,
       // so its appearance is emptied.
       const carried = sourceIndex?.carriedAnnotations(pdf, descriptor.pageNumber,
-        recoveredSourceAnnotations(descriptor.layers), page.getWidth(), page.getHeight()) ?? []
+        recoveredSourceAnnotations(descriptor.layers), page.getWidth(), page.getHeight(),
+        !!options.formActions) ?? []
       for (const annotation of carried) {
         annotation.dict.set(PDFName.of('P'), page.ref)
         blankPdfAppearance(pdf, annotation.dict)
@@ -5381,7 +5382,7 @@ export async function documentToVectorPdf(
     // keeps its action, its dates and the media it points at.
     if (sourceContent) {
       const carried = sourceAnnotations?.carriedAnnotations(pdf, page.group.pageNumber,
-        recoveredByPage[pageIndex], pageWidth, pageHeight) ?? []
+        recoveredByPage[pageIndex], pageWidth, pageHeight, !!options.formActions) ?? []
       for (const annotation of carried) {
         annotation.dict.set(PDFName.of('P'), written.page.ref)
         written.page.node.addAnnot(pdf.context.register(annotation.dict))

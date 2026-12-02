@@ -325,6 +325,17 @@ function fontDictionaries(page: PDFPage): PDFDict[] {
   return out
 }
 
+/** The JavaScript actions of a document. */
+function javascriptActions(doc: PDFDocument): number {
+  let count = 0
+  for (const [, object] of doc.context.enumerateIndirectObjects()) {
+    if (!(object instanceof PDFDict)) continue
+    const type = object.lookupMaybe(PDFName.of('S'), PDFName)?.decodeText()
+    if (type === 'JavaScript') count++
+  }
+  return count
+}
+
 function contentStream(page: PDFPage): string {
   const contents = page.node.normalizedEntries().Contents
   if (!contents) return ''
@@ -3626,6 +3637,61 @@ const markFlatStream = markFlatNormal ? markFlatDoc.context.lookup(markFlatNorma
 assert.ok(markFlatStream instanceof PDFRawStream, 'the mark keeps an appearance')
 assert.equal(decodePDFRawStream(markFlatStream).decode().length, 0,
   'the appearance of the mark is empty, because the picture shows it already')
+
+// The scripts of an annotation only run inside a reader, so they are written
+// back only when the user asks for the scripts of the document.
+const actionSource = await PDFDocument.create()
+const actionPage = actionSource.addPage([200, 100])
+const actionFont = await actionSource.embedFont(StandardFonts.Helvetica)
+actionPage.drawText('Page with a script', { x: 20, y: 85, size: 10, font: actionFont })
+actionPage.node.addAnnot(actionSource.context.register(actionSource.context.obj({
+  Type: 'Annot', Subtype: 'RichMedia', Rect: [20, 40, 80, 60], F: 4,
+  A: actionSource.context.register(actionSource.context.obj({
+    S: 'JavaScript',
+    JS: actionSource.context.register(actionSource.context.stream(
+      new TextEncoder().encode('app.alert("hello");'), {})),
+  })),
+})))
+const actionBytes = await actionSource.save()
+const actionLayers = [makeLayer({
+  kind: 'raster',
+  name: 'PDF Page 1 · Visual reference',
+  visible: true,
+  canvas: fakeCanvas(200, 100),
+  pdfSource: {
+    sourceFormat: 'pdf', pageNumber: 1, visualReference: true, rasterScale: 1,
+    sourceUserUnit: 1,
+  },
+})]
+const actionSourceInfo = {
+  pdfSource: {
+    bytes: new Uint8Array(actionBytes),
+    fileName: 'script.pdf',
+    pageCount: 1,
+    importedPages: [0],
+  },
+}
+const actionResult = await documentToVectorPdf(makeDoc(actionLayers, actionSourceInfo), options())
+assert.equal(actionResult.carriedAnnotations, 1, 'the annotation is written back')
+const actionDoc = await loadPdf(actionResult.blob)
+const actionAnnots = actionDoc.getPages()[0].node.Annots()
+assert.equal(actionAnnots?.size() ?? 0, 1, 'the annotation is an annotation of the page')
+const actionAnnot = actionDoc.context.lookup(actionAnnots!.get(0), PDFDict)
+assert.equal(actionAnnot?.get(PDFName.of('Subtype'))?.toString(), '/RichMedia',
+  'the annotation keeps its kind')
+assert.equal(actionAnnot?.get(PDFName.of('A')), undefined,
+  'the script of the annotation is not kept')
+assert.equal(javascriptActions(actionDoc), 0, 'the export holds no script')
+
+const actionKeptResult = await documentToVectorPdf(makeDoc(actionLayers, actionSourceInfo), {
+  ...options(), formActions: true,
+})
+const actionKeptDoc = await loadPdf(actionKeptResult.blob)
+const actionKeptAnnots = actionKeptDoc.getPages()[0].node.Annots()
+const actionKeptAnnot = actionKeptDoc.context.lookup(actionKeptAnnots!.get(0), PDFDict)
+assert.ok(actionKeptAnnot?.get(PDFName.of('A')),
+  'the script of the annotation is kept when the user asks for it')
+assert.equal(javascriptActions(actionKeptDoc), 1, 'the export holds the script of the annotation')
 
 // An annotation that the import did not recover and that has no appearance
 // cannot be drawn, so the page keeps its image.
