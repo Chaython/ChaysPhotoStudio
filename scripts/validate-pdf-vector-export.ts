@@ -3587,6 +3587,46 @@ assert.ok(markAnnot?.lookupMaybe(PDFName.of('AP'), PDFDict),
 assert.match(await extractedText(markResult.blob), /Page with a printer mark/,
   'the text of the page stays selectable')
 
+// The annotations the editor cannot edit survive the flattened export as well.
+// The page is a picture then, but the annotation stays an annotation of the
+// page, so a multimedia annotation or a redaction is not lost.
+const markFlatResult = await documentToVectorPdf(makeDoc([
+  makeLayer({
+    kind: 'raster',
+    name: 'PDF Page 1 · Visual reference',
+    visible: true,
+    canvas: fakeCanvas(200, 100),
+    pdfSource: {
+      sourceFormat: 'pdf', pageNumber: 1, visualReference: true, rasterScale: 1,
+      sourceUserUnit: 1,
+    },
+  }),
+], {
+  pdfSource: {
+    bytes: new Uint8Array(markBytes),
+    fileName: 'mark.pdf',
+    pageCount: 1,
+    importedPages: [0],
+  },
+  // A channel target makes every page of the document a picture.
+  channelTarget: 'r',
+}), options())
+assert.equal(markFlatResult.flattened, true, 'a channel target flattens the document')
+assert.equal(markFlatResult.carriedAnnotations, 1,
+  'the unrecovered mark is written back into the flattened export')
+const markFlatDoc = await loadPdf(markFlatResult.blob)
+const markFlatAnnots = markFlatDoc.getPages()[0].node.Annots()
+assert.equal(markFlatAnnots?.size() ?? 0, 1, 'the mark is an annotation of the page')
+const markFlatAnnot = markFlatDoc.context.lookup(markFlatAnnots!.get(0), PDFDict)
+assert.equal(markFlatAnnot?.get(PDFName.of('Subtype'))?.toString(), '/PrinterMark',
+  'the mark keeps its kind')
+const markFlatNormal = markFlatAnnot?.lookupMaybe(PDFName.of('AP'), PDFDict)
+  ?.lookup(PDFName.of('N'))
+const markFlatStream = markFlatNormal ? markFlatDoc.context.lookup(markFlatNormal) : null
+assert.ok(markFlatStream instanceof PDFRawStream, 'the mark keeps an appearance')
+assert.equal(decodePDFRawStream(markFlatStream).decode().length, 0,
+  'the appearance of the mark is empty, because the picture shows it already')
+
 // An annotation that the import did not recover and that has no appearance
 // cannot be drawn, so the page keeps its image.
 const caretSource = await PDFDocument.create()

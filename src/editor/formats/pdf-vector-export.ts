@@ -598,9 +598,9 @@ function isRecoveredPdfForm(layer: Layer): boolean {
  * metadata, so every recovered layer can be matched with the annotation of
  * the retained bytes that it stands for.
  */
-function recoveredSourceAnnotations(group: PdfPageGroup): RecoveredPdfAnnotation[] {
+function recoveredSourceAnnotations(layers: readonly Layer[]): RecoveredPdfAnnotation[] {
   const recovered: RecoveredPdfAnnotation[] = []
-  for (const layer of group.layers) {
+  for (const layer of layers) {
     const info = layer.pdfSource
     if (!info || info.sourceFormat !== 'pdf') continue
     const form = isRecoveredPdfForm(layer)
@@ -4594,6 +4594,7 @@ async function flattenedPdf(
   let pageTransitions = 0
   let pageThumbnails = 0
   let threads = 0
+  let carriedAnnotations = 0
   const counters: PdfExportCounters = {
     vectorLayers: 0, textLayers: 0, textFields: 0, buttonFields: 0, choiceFields: 0,
     signatureFields: 0, linkAnnotations: 0, stampAnnotations: 0, noteAnnotations: 0,
@@ -4673,6 +4674,18 @@ async function flattenedPdf(
       // The words of the editor are pixels in the picture, so they are added too.
       await drawInvisibleTextList(pdf, page, work.editorText, fonts,
         page.getHeight(), pointsPerPixel)
+      // An annotation that the editor cannot edit is written back as an
+      // annotation of the export, so a multimedia annotation or a redaction
+      // survives the fallback. The picture of the page already shows its mark,
+      // so its appearance is emptied.
+      const carried = sourceIndex?.carriedAnnotations(pdf, descriptor.pageNumber,
+        recoveredSourceAnnotations(descriptor.layers), page.getWidth(), page.getHeight()) ?? []
+      for (const annotation of carried) {
+        annotation.dict.set(PDFName.of('P'), page.ref)
+        blankPdfAppearance(pdf, annotation.dict)
+        page.node.addAnnot(pdf.context.register(annotation.dict))
+        carriedAnnotations++
+      }
     }
     resolvePendingLinks(pdf, pendingLinks, linkTargets)
     // The layers of the export are listed in the catalog, so a reader shows
@@ -4731,7 +4744,7 @@ async function flattenedPdf(
     attachmentAnnotations: counters.attachmentAnnotations,
     rasterLayers: 0, layerGroups: allGroups.length,
     sourcePages: 0,
-    carriedAnnotations: 0,
+    carriedAnnotations,
     bookmarks, attachments, namedDestinations, openAction, pageTransitions, pageThumbnails,
     documentActions: false,
     documentScripts: 0,
@@ -5294,7 +5307,7 @@ export async function documentToVectorPdf(
       !!pdfStampSource(layer) || !!pdfNoteSource(layer) || !!pdfMarkupSource(layer) ||
       !!pdfFreeTextSource(layer) || !!pdfDrawingSource(layer)))
   // The annotations of every source page that the import recovered.
-  const recoveredByPage = pages.map(page => recoveredSourceAnnotations(page.group))
+  const recoveredByPage = pages.map(page => recoveredSourceAnnotations(page.group.layers))
   // An untouched imported page is written from the original content of the
   // source, so its text, vectors and images stay real PDF objects.
   const sourceContentPages = pages.map((page, index) => !options.preferPdfStructure &&
