@@ -1474,6 +1474,8 @@ const importedRadioResult = await documentToVectorPdf(makeDoc([
       buttonValue: 'Basic',
       checked: true,
       sourceDefaultValue: 'Pro',
+      // The group keeps one of its buttons selected and shares one on-state.
+      sourceFieldFlags: 0x4000 | 0x2000000,
     },
   }),
   makeLayer({
@@ -1502,6 +1504,10 @@ assert.equal(importedRadio.getSelected(), 'Basic')
 assert.equal(importedRadio.acroField.dict.lookup(PDFName.of('DV'), PDFName)?.decodeText(),
   'Pro', 'radio default option is preserved independently of the current selection')
 assert.equal(importedRadio.acroField.getWidgets().length, 2)
+assert.equal(importedRadio.isOffToggleable(), false,
+  'the no-toggle-to-off flag of the radio group is preserved')
+assert.equal(importedRadio.isMutuallyExclusive(), false,
+  'the radios-in-unison flag of the radio group is preserved')
 for (const radioWidget of importedRadio.acroField.getWidgets()) {
   assert.ok(radioWidget.dict.get(PDFName.of('OC')),
     'each radio widget follows its own layer group')

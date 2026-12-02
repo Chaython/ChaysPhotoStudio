@@ -1159,6 +1159,16 @@ const PDF_FIELD_FLAG_NO_EXPORT = 4
  * like one of the options of a radio group instead of running its action.
  */
 const PDF_FIELD_FLAG_PUSH_BUTTON = 0x10000
+/**
+ * The no-toggle-to-off flag of a radio group (bit 15 of the field flags). It
+ * keeps one button of the group selected at all times.
+ */
+const PDF_FIELD_FLAG_NO_TOGGLE_TO_OFF = 0x4000
+/**
+ * The radios-in-unison flag of a radio group (bit 26 of the field flags). The
+ * buttons of the group share one on-state when they carry the same value.
+ */
+const PDF_FIELD_FLAG_RADIOS_IN_UNISON = 0x2000000
 // Text/choice flag bits from the PDF specification. `/DV` and these flags make
 // reset-form and editing behavior match the imported source document.
 const PDF_FIELD_FLAG_SORT = 0x80000
@@ -3022,6 +3032,10 @@ interface PdfButtonSource {
   tooltip?: string
   /** Source `/TM` mapping name of the field. */
   mappingName?: string
+  /** The group keeps one of its buttons selected at all times. */
+  noToggleToOff: boolean
+  /** The buttons of the group share one on-state. */
+  radiosInUnison: boolean
   /** Recovered JavaScript additional actions, re-emitted as `/AA`. */
   actions: PdfFieldAction[]
   /** Recovered border and appearance characteristics of the widget. */
@@ -3066,6 +3080,7 @@ function pdfButtonSource(layer: Layer): PdfButtonSource | null {
   const defaultChecked = source.defaultChecked === true ||
     (defaultValue !== undefined && defaultValue !== 'Off' &&
       (kind === 'radio' ? defaultValue === buttonValue : true))
+  const flags = Number(source.sourceFieldFlags)
   return {
     kind,
     fieldName,
@@ -3074,9 +3089,13 @@ function pdfButtonSource(layer: Layer): PdfButtonSource | null {
     defaultChecked,
     readOnly: source.readOnlyField === true,
     required: source.sourceRequired === true,
-    exportable: (Number(source.sourceFieldFlags) & PDF_FIELD_FLAG_NO_EXPORT) === 0,
+    exportable: (flags & PDF_FIELD_FLAG_NO_EXPORT) === 0,
     tooltip,
     mappingName,
+    noToggleToOff: kind === 'radio' &&
+      (flags & PDF_FIELD_FLAG_NO_TOGGLE_TO_OFF) !== 0,
+    radiosInUnison: kind === 'radio' &&
+      (flags & PDF_FIELD_FLAG_RADIOS_IN_UNISON) !== 0,
     actions: pdfFieldActionsFromSource(source),
     appearance: pdfWidgetAppearance(source),
     bounds: { x, top, width, height },
@@ -3200,6 +3219,10 @@ interface PdfButtonFieldPlan {
   tooltip?: string
   /** Source `/TM` mapping name of the field. */
   mappingName?: string
+  /** The group keeps one of its buttons selected at all times. */
+  noToggleToOff: boolean
+  /** The buttons of the group share one on-state. */
+  radiosInUnison: boolean
   /** Recovered JavaScript additional actions, re-emitted as `/AA`. */
   actions: PdfFieldAction[]
   field?: PDFCheckBox | PDFRadioGroup
@@ -3239,6 +3262,8 @@ function planButtonFields(layers: readonly Layer[]): {
         exportable: source.exportable,
         tooltip: source.tooltip,
         mappingName: source.mappingName,
+        noToggleToOff: source.noToggleToOff,
+        radiosInUnison: source.radiosInUnison,
         actions: source.actions,
         optionByLayer: new Map(),
         usedOptions: new Set(),
@@ -3253,6 +3278,8 @@ function planButtonFields(layers: readonly Layer[]): {
     plan.exportable &&= source.exportable
     plan.tooltip ??= source.tooltip
     plan.mappingName ??= source.mappingName
+    plan.noToggleToOff ||= source.noToggleToOff
+    plan.radiosInUnison ||= source.radiosInUnison
     if (!plan.actions.length) plan.actions = source.actions
     plan.defaultChecked ||= source.defaultChecked
     if (source.defaultChecked && !plan.defaultLayer) plan.defaultLayer = layer
@@ -3300,6 +3327,13 @@ function createButtonField(
     // `/TM` binds the field to a named entry of the data model of the
     // document. PDF 2.0 uses it to fill the field from an external dataset.
     writeMappingName(pdf, field.acroField.dict, plan.mappingName)
+  }
+  if (plan.kind === 'radio') {
+    // The flags of a radio group decide whether a button of the group may be
+    // switched off and whether the buttons share one on-state.
+    const radio = field as PDFRadioGroup
+    if (plan.noToggleToOff) radio.disableOffToggling()
+    if (plan.radiosInUnison) radio.disableMutualExclusion()
   }
   return field
 }
