@@ -2061,6 +2061,7 @@ function addLinkAnnotation(
   pointsPerPixel: number,
   pending: PendingPdfLink[],
   targetPages: ReadonlySet<number>,
+  sourceAnnotations: PdfSourceIndex | null,
 ): boolean {
   const { bounds, url, dest } = link
   const x1 = bounds.x * pointsPerPixel
@@ -2082,6 +2083,11 @@ function addLinkAnnotation(
     // Print flag keeps links usable when the PDF is printed to paper.
     F: 4,
   })
+  // The highlighting mode only changes the effect while the link is pressed,
+  // so keeping it does not paint anything on the page.
+  const highlighting = sourceAnnotations?.annotationHighlightingMode(
+    link.pageNumber, 'Link', link.pdfRect)
+  if (highlighting) annotation.set(PDFName.of('H'), PDFName.of(highlighting))
   if (url) {
     annotation.set(PDFName.of('A'),
       page.doc.context.obj({ S: 'URI', URI: PDFString.of(url) }))
@@ -6047,7 +6053,8 @@ async function writePageLayers(context: PdfPageLayerContext): Promise<boolean> {
       const link = pdfLinkSource(layer)
       if (link) {
         const before = page.node.Annots()?.size() ?? 0
-        if (addLinkAnnotation(page, link, height, pointsPerPixel, pendingLinks, targetPages)) {
+        if (addLinkAnnotation(
+          page, link, height, pointsPerPixel, pendingLinks, targetPages, sourceAnnotations)) {
           linkAnnotations++
           linkSourceAnnotation(sourceAnnotations, pdf, page, before,
             link.pageNumber, 'Link', link.pdfRect)

@@ -5282,7 +5282,7 @@ linkContentPage.drawText('Page with a link', {
   x: 20, y: 60, size: 12, font: linkContentFont,
 })
 linkContentPage.node.addAnnot(linkContentSource.context.register(linkContentSource.context.obj({
-  Type: 'Annot', Subtype: 'Link', Rect: [20, 60, 120, 80], F: 4,
+  Type: 'Annot', Subtype: 'Link', Rect: [20, 60, 120, 80], F: 4, H: 'O',
   A: { S: 'URI', URI: PDFString.of('https://example.com/docs') },
 })))
 const linkContentBytes = await linkContentSource.save()
@@ -5323,6 +5323,13 @@ assert.equal(linkContentResult.sourcePages, 1,
   'a page with a link keeps the original content')
 assert.equal(linkContentResult.linkAnnotations, 1,
   'the link of the page is written as an annotation')
+const linkContentDoc = await loadPdf(linkContentResult.blob)
+const linkContentAnnots = linkContentDoc.getPage(0).node.Annots()
+const linkContentAnnot = linkContentAnnots
+  ? linkContentDoc.context.lookup(linkContentAnnots.get(0), PDFDict)
+  : undefined
+assert.equal(linkContentAnnot?.lookupMaybe(PDFName.of('H'), PDFName)?.decodeText(), 'O',
+  'the highlighting mode of the source link survives without painting the page')
 assert.match(await extractedText(linkContentResult.blob), /Page with a link/,
   'the text of a page with a link is selectable')
 
