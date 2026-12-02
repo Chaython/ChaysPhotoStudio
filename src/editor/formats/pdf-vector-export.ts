@@ -108,6 +108,7 @@ import { pdfCalculationRefs, writePdfCalculationOrder } from './pdf-form-order'
 import { pdfXmpPacket } from './pdf-metadata'
 import {
   PdfSourceIndex,
+  type PdfCarriedAnnotation,
   type RecoveredPdfAnnotation,
   type StaticPdfAppearance,
 } from './pdf-source-index'
@@ -5522,6 +5523,8 @@ export async function documentToVectorPdf(
   // export exists now, so a jump of an annotation points at a page of the
   // export and the pages of the source never travel into it.
   const pageMap = new Map(writtenPages.map(entry => [entry.group.pageNumber, entry.page]))
+  /** The annotations that were carried over, so they can join the structure. */
+  const carriedAnnotationsInStructure: PdfCarriedAnnotation[] = []
   for (const [index, entry] of writtenPages.entries()) {
     const carried = sourceAnnotations?.carriedAnnotations(pdf, entry.group.pageNumber,
       recoveredByPage[index], entry.page.getWidth(), entry.page.getHeight(),
@@ -5534,6 +5537,7 @@ export async function documentToVectorPdf(
         blankPdfAppearance(pdf, annotation.dict)
       }
       entry.page.node.addAnnot(pdf.context.register(annotation.dict))
+      carriedAnnotationsInStructure.push(annotation)
       carriedAnnotations++
     }
   }
@@ -5551,11 +5555,13 @@ export async function documentToVectorPdf(
     pdf, doc.pdfSource?.namedDestinations, pageTargets)
   // The logical structure of an imported PDF is copied, so a reader that shows
   // the structure of a document still finds its headings and its paragraphs.
+  // The annotations that were carried over join the structure as well.
   const structure = sourceAnnotations?.structureTree(
     pdf,
     new Map(writtenPages.map(entry => [entry.group.pageNumber, entry.page])),
     sourceContentRefs,
-  ) ?? { elements: 0, pages: 0 }
+    carriedAnnotationsInStructure,
+  ) ?? { elements: 0, pages: 0, annotations: 0 }
   // The article threads of the imported PDF are copied, so a reader that shows
   // the reading order of a document finds the same articles.
   const threadCopy = sourceAnnotations?.threads(

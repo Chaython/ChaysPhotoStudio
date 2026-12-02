@@ -5231,6 +5231,82 @@ const taggedFormText = new TextDecoder('latin1').decode(
   decodePDFRawStream(taggedForms[0]).decode())
 assert.match(taggedFormText, /\/MCID 0/, 'the marked content of the source is kept')
 
+// ---------- a carried annotation joins the structure tree of the export ----------
+const markedSource = await PDFDocument.create()
+const markedPage = markedSource.addPage([200, 100])
+const markedFont = await markedSource.embedFont(StandardFonts.Helvetica)
+markedPage.node.setFontDictionary(PDFName.of('F1'), markedFont.ref)
+const markedContentStream = markedSource.context.flateStream(new TextEncoder().encode(
+  '/P <</MCID 0>> BDC\nBT /F1 12 Tf 20 60 Td (Marked) Tj ET\nEMC'), {})
+markedPage.node.set(PDFName.of('Contents'),
+  markedSource.context.obj([markedSource.context.register(markedContentStream)]))
+const markedElement = markedSource.context.obj({
+  Type: 'StructElem', S: 'Figure', T: PDFString.of('The mark'), Pg: markedPage.ref,
+  K: markedSource.context.obj([0]),
+})
+const markedElementRef = markedSource.context.register(markedElement)
+// A printer mark has no editable form in the editor, so it is carried over as
+// an annotation of the export. It belongs to an element of the structure.
+const markedAppearance = markedSource.context.flateStream(
+  new TextEncoder().encode('0 0 1 rg 0 0 10 10 re f'),
+  { Type: 'XObject', Subtype: 'Form', BBox: [0, 0, 10, 10] })
+const markedAnnot = markedSource.context.register(markedSource.context.obj({
+  Type: 'Annot', Subtype: 'PrinterMark', Rect: [20, 40, 60, 60],
+  StructParent: 1,
+  AP: { N: markedSource.context.register(markedAppearance) },
+}))
+markedPage.node.set(PDFName.of('Annots'), markedSource.context.obj([markedAnnot]))
+markedSource.catalog.set(PDFName.of('StructTreeRoot'), markedSource.context.register(
+  markedSource.context.obj({
+    Type: 'StructTreeRoot',
+    K: markedSource.context.obj([markedElementRef]),
+    ParentTree: markedSource.context.register(markedSource.context.obj({
+      Nums: markedSource.context.obj([
+        0, markedSource.context.obj([markedElementRef]),
+        1, markedElementRef,
+      ]),
+    })),
+  })))
+markedSource.catalog.set(PDFName.of('MarkInfo'), markedSource.context.obj({ Marked: true }))
+markedPage.node.set(PDFName.of('StructParents'), markedSource.context.obj(0))
+const markedBytes = await markedSource.save()
+
+const markedResult = await documentToVectorPdf(makeDoc([
+  makeLayer({
+    kind: 'raster',
+    name: 'PDF Page 1 · Visual reference',
+    visible: true,
+    canvas: fakeCanvas(200, 100),
+    pdfSource: {
+      sourceFormat: 'pdf', pageNumber: 1, visualReference: true, rasterScale: 1,
+      sourceUserUnit: 1,
+    },
+  }),
+], {
+  pdfSource: {
+    bytes: new Uint8Array(markedBytes),
+    fileName: 'marked.pdf',
+    pageCount: 1,
+    importedPages: [0],
+  },
+}), options())
+assert.equal(markedResult.carriedAnnotations, 1, 'the printer mark is carried over')
+const markedDoc = await loadPdf(markedResult.blob)
+const markedAnnots = markedDoc.getPages()[0].node.lookupMaybe(PDFName.of('Annots'), PDFArray)
+assert.equal(markedAnnots?.size(), 1, 'the export carries the printer mark')
+const markedOutput = markedDoc.context.lookup(markedAnnots!.get(0))
+assert.ok(markedOutput instanceof PDFDict, 'the printer mark is a dictionary')
+const markedParent = markedOutput.lookup(PDFName.of('StructParent'), PDFNumber)
+assert.ok(markedParent, 'the printer mark names its place in the structure')
+const markedNums = markedDoc.catalog.lookupMaybe(PDFName.of('StructTreeRoot'), PDFDict)
+  ?.lookupMaybe(PDFName.of('ParentTree'), PDFDict)
+  ?.lookupMaybe(PDFName.of('Nums'), PDFArray)
+assert.equal(markedNums?.size(), 4, 'the parent tree holds the page and the annotation')
+const markedEntry = markedDoc.context.lookup(markedNums!.get(3))
+assert.ok(markedEntry instanceof PDFDict, 'the entry of the annotation is an element')
+assert.equal(markedEntry.lookup(PDFName.of('S'))?.toString(), '/Figure',
+  'the annotation belongs to the element of the source')
+
 // ---------- the article threads of an imported PDF are copied into the export ----------
 const threadSource = await PDFDocument.create()
 const threadFirst = threadSource.addPage([200, 100])

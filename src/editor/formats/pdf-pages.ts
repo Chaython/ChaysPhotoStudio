@@ -28,6 +28,7 @@ import type { PDFObject } from 'pdf-lib'
 import { MAX_PDF_BYTES } from './pdf-import-plan'
 import {
   copyPdfStructureTree,
+  pdfStructureParents,
   pdfStructureRoles,
   writePdfStructureTree,
 } from './pdf-structure'
@@ -1155,6 +1156,7 @@ function copyPdfStructureTrees(out: PDFDocument, maps: readonly PdfCopiedPageMap
   const ids: Array<[string, PDFObject]> = []
   const parentTree = new Map<number, Map<number, PDFRef>>()
   const parentPages = new Map<number, PDFPage>()
+  const annotationTree = new Map<number, PDFRef>()
   let key = 0
   let overflow = false
   for (const [index, map] of maps.entries()) {
@@ -1191,6 +1193,34 @@ function copyPdfStructureTrees(out: PDFDocument, maps: readonly PdfCopiedPageMap
       parentTree.set(key, marked)
       key++
     }
+    // The annotations of a copied page name the entry of the parent tree of
+    // the source that holds the element they belong to. The parent tree of the
+    // output has its own numbers, so every annotation is given a number of its
+    // own that points at the copy of its element.
+    const parents = pdfStructureParents(map.source)
+    for (const page of map.pages.values()) {
+      const annots = page.node.Annots()
+      if (!annots) continue
+      for (let position = 0; position < annots.size(); position++) {
+        const ref = annots.get(position)
+        if (!(ref instanceof PDFRef)) continue
+        const annotation = out.context.lookup(ref, PDFDict)
+        if (!annotation) continue
+        const number = annotation.lookupMaybe(PDFName.of('StructParent'), PDFNumber)
+        if (!number) continue
+        const element = parents.get(number.asNumber())
+        const copiedElement = element ? copy.refs.get(element.toString()) : undefined
+        if (!copiedElement) {
+          // The element of the annotation was not copied, so the annotation
+          // belongs to no element of the output.
+          annotation.delete(PDFName.of('StructParent'))
+          continue
+        }
+        annotationTree.set(key, copiedElement)
+        annotation.set(PDFName.of('StructParent'), out.context.obj(key))
+        key++
+      }
+    }
   }
   // A page without structure carries no number of a parent tree, so the
   // number of the source is removed from the copied page.
@@ -1205,8 +1235,11 @@ function copyPdfStructureTrees(out: PDFDocument, maps: readonly PdfCopiedPageMap
   if (overflow) {
     parentTree.clear()
     parentPages.clear()
+    annotationTree.clear()
   }
-  return writePdfStructureTree(out, { elements, roles, ids, parentTree }, parentPages)
+  return writePdfStructureTree(out, {
+    elements, roles, ids, parentTree, annotationTree,
+  }, parentPages)
 }
 
 /** Copy the XMP packet of the source document into the output document. */

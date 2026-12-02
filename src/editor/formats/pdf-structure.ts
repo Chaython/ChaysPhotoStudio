@@ -89,6 +89,8 @@ export interface PdfStructureCopy {
   pages: Set<number>
   /** The element of every marked content, by the page of the source. */
   parentTree: Map<number, Map<number, PDFRef>>
+  /** The copied elements, by the reference of the element in the source. */
+  refs: Map<string, PDFRef>
   /** The identifiers of the elements, with the element they name. */
   ids: Array<[string, PDFObject]>
   /** The roles of the source that are not standard. */
@@ -231,6 +233,7 @@ export function copyPdfStructureTree(
     count: state.count,
     pages: state.structuredPages,
     parentTree: state.parentTree,
+    refs: state.elements,
     ids: state.ids,
     roles: state.roles,
     overflow: state.overflow,
@@ -252,6 +255,14 @@ export function writePdfStructureTree(
     roles: ReadonlyMap<string, string>
     ids: readonly [string, PDFObject][]
     parentTree: ReadonlyMap<number, Map<number, PDFRef>>
+    /**
+     * The element that owns an annotation, by the number of its entry.
+     *
+     * An annotation of the structure names the entry of the parent tree that
+     * holds the element it belongs to, so the entry holds the element itself
+     * rather than a list of elements.
+     */
+    annotationTree?: ReadonlyMap<number, PDFRef>
   },
   pages: ReadonlyMap<number, PDFPage>,
 ): number {
@@ -295,6 +306,14 @@ export function writePdfStructureTree(
       array.push(map.get(mcid) ?? PDFNull)
     }
     nums.push(out.context.obj(key), out.context.register(array))
+  }
+  // An annotation that belongs to an element of the structure names the entry
+  // of the parent tree that holds it. The entry holds the element itself
+  // rather than a list of elements.
+  if (tree.annotationTree) {
+    for (const [key, element] of tree.annotationTree) {
+      nums.push(out.context.obj(key), element)
+    }
   }
   if (nums.length) {
     root.set(PDFName.of('ParentTree'), out.context.register(
@@ -502,9 +521,39 @@ function copyStructureObject(
 }
 
 /** True when a dictionary of the source is an element of the structure tree. */
-function isStructureElement(dict: PDFDict): boolean {
+export function isStructureElement(dict: PDFDict): boolean {
   if (dict.get(PDFName.of('S'))) return true
   return safeDictName(dict, 'Type')?.decodeText() === 'StructElem'
+}
+
+/**
+ * The elements of the structure that own an annotation.
+ *
+ * The parent tree of a document holds the elements of the structure. The entry
+ * of a page is a list of elements, one for every marked content of the page,
+ * and the entry of an annotation is the element the annotation belongs to. The
+ * number of the annotation names its entry.
+ */
+export function pdfStructureParents(source: PDFDocument): Map<number, PDFRef> {
+  const parents = new Map<number, PDFRef>()
+  const root = safeDictDict(source.catalog, 'StructTreeRoot')
+  const tree = root ? safeDictDict(root, 'ParentTree') : null
+  const nums = tree ? safeDictArray(tree, 'Nums') : null
+  if (!nums) return parents
+  for (let index = 0; index + 1 < nums.size(); index += 2) {
+    const key = nums.get(index)
+    if (!(key instanceof PDFNumber)) continue
+    const number = key.asNumber()
+    if (!Number.isSafeInteger(number) || number < 0) continue
+    const value = nums.get(index + 1)
+    if (!(value instanceof PDFRef)) continue
+    const element = source.context.lookupMaybe(value, PDFDict)
+    // The entry of a page is a list of elements; the entry of an annotation
+    // is the element itself.
+    if (!element || !isStructureElement(element)) continue
+    parents.set(number, value)
+  }
+  return parents
 }
 
 /** The number of the page of the source that a page reference names. */

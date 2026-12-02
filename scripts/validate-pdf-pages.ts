@@ -449,6 +449,36 @@ async function makeTaggedPdf(pages = 2): Promise<Uint8Array> {
   return doc.save()
 }
 
+/** A tagged page with an annotation that belongs to an element of the structure. */
+async function makeTaggedAnnotationPdf(): Promise<Uint8Array> {
+  const doc = await PDFDocument.create()
+  const context = doc.context
+  const font = await doc.embedFont(StandardFonts.Helvetica)
+  const page = doc.addPage([200, 200])
+  page.node.setFontDictionary(PDFName.of('F1'), font.ref)
+  const stream = context.flateStream(new TextEncoder().encode(
+    '/P <</MCID 0>> BDC\nBT /F1 12 Tf 20 150 Td (Marked) Tj ET\nEMC'), {})
+  page.node.set(PDFName.of('Contents'), context.obj([context.register(stream)]))
+  const element = context.obj({
+    Type: 'StructElem', S: 'Figure', T: PDFString.of('The mark'), Pg: page.ref,
+    K: context.obj([0]),
+  })
+  const elementRef = context.register(element)
+  page.node.addAnnot(context.register(context.obj({
+    Type: 'Annot', Subtype: 'PrinterMark', Rect: [20, 40, 60, 60], StructParent: 1,
+  })))
+  doc.catalog.set(PDFName.of('StructTreeRoot'), context.register(context.obj({
+    Type: 'StructTreeRoot',
+    K: context.obj([elementRef]),
+    ParentTree: context.register(context.obj({
+      Nums: context.obj([PDFNumber.of(0), context.obj([elementRef]), PDFNumber.of(1), elementRef]),
+    })),
+  })))
+  doc.catalog.set(PDFName.of('MarkInfo'), context.obj({ Marked: true }))
+  page.node.set(PDFName.of('StructParents'), context.obj(0))
+  return doc.save()
+}
+
 /** A PDF with a multimedia annotation whose media is an embedded file. */
 async function makeMediaPdf(): Promise<Uint8Array> {
   const doc = await PDFDocument.create()
@@ -997,6 +1027,29 @@ const taggedTreeArray = extractedTagged.context.lookup(taggedNums!.get(1))
 assert.ok(taggedTreeArray instanceof PDFArray, 'the parent tree entry is a list')
 assert.equal(extractedTagged.context.lookup(taggedTreeArray.get(0)), taggedHeading,
   'the parent tree points at the element of the marked content')
+
+// An annotation of a copied page keeps its place in the structure: the parent
+// tree of the output has its own numbers, so the annotation names the entry of
+// the output that holds the element it belongs to.
+const taggedAnnotation = await loadPdfDocument(
+  await extractPdfPages(await makeTaggedAnnotationPdf(), [0]))
+const taggedAnnotationAnnots = taggedAnnotation.getPages()[0].node
+  .lookupMaybe(PDFName.of('Annots'), PDFArray)
+assert.equal(taggedAnnotationAnnots?.size(), 1, 'the annotation of the page is copied')
+const taggedAnnotationStructParent = taggedAnnotation.context
+  .lookup(taggedAnnotationAnnots!.get(0), PDFDict)
+  ?.lookup(PDFName.of('StructParent'), PDFNumber)
+assert.ok(taggedAnnotationStructParent, 'the annotation names its place in the structure')
+const taggedAnnotationNums = taggedAnnotation.catalog
+  .lookupMaybe(PDFName.of('StructTreeRoot'), PDFDict)
+  ?.lookupMaybe(PDFName.of('ParentTree'), PDFDict)
+  ?.lookupMaybe(PDFName.of('Nums'), PDFArray)
+assert.ok(taggedAnnotationNums, 'the output carries the parent tree')
+const taggedAnnotationEntry = taggedAnnotation.context.lookup(
+  taggedAnnotationNums!.get(taggedAnnotationStructParent.asNumber() * 2 + 1))
+assert.ok(taggedAnnotationEntry instanceof PDFDict, 'the entry of the annotation is an element')
+assert.equal(taggedAnnotationEntry.lookup(PDFName.of('S'))?.toString(), '/Figure',
+  'the annotation belongs to the element of the source')
 
 const reorderedTagged = await loadPdfDocument(await reorderPdfPages(tagged, [1, 0]))
 const reorderedElements = reorderedTagged.catalog

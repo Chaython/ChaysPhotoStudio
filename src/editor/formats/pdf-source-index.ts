@@ -39,7 +39,9 @@ import {
   keywordsOf, loadPdfDocument, mergePdfFormResources, pdfDestinationArray,
   type PdfMetadata,
 } from './pdf-pages'
-import { copyPdfStructureTree, writePdfStructureTree } from './pdf-structure'
+import {
+  copyPdfStructureTree, pdfStructureParents, writePdfStructureTree,
+} from './pdf-structure'
 import {
   copyPdfThreads, writePdfThreads, type PdfThreadPage,
 } from './pdf-threads'
@@ -137,6 +139,13 @@ export interface PdfCarriedAnnotation {
   dict: PDFDict
   /** The rectangle of the annotation in the points of the exported page. */
   rect: number[]
+  /**
+   * The number the annotation uses to name its place in the structure.
+   *
+   * The number is the one of the source; the export gives the annotation a
+   * number of its own when the structure tree of the source is copied.
+   */
+  structParent?: number
 }
 
 /**
@@ -151,6 +160,22 @@ function isCarriedAnnotation(annotation: PDFDict): boolean {
   const subtype = annotation.lookupMaybe(PDFName.of('Subtype'), PDFName)?.decodeText()
   if (!subtype) return false
   return subtype !== 'Link' && subtype !== 'Popup' && subtype !== 'Widget'
+}
+
+/**
+ * The number an annotation uses to name its place in the structure.
+ *
+ * An annotation that belongs to an element of the structure names the entry of
+ * the parent tree that holds the element. The number of the source is only
+ * meaningful in the source, so the export gives the annotation a number of its
+ * own.
+ */
+function annotationStructParent(annotation: PDFDict): number | undefined {
+  const value = annotation.lookupMaybe(PDFName.of('StructParent'), PDFNumber)
+  if (!value) return undefined
+  const number = value.asNumber()
+  if (!Number.isSafeInteger(number) || number < 0) return undefined
+  return number
 }
 
 /** The dictionary a value names, whether it is given directly or by a reference. */
@@ -922,7 +947,7 @@ export class PdfSourceIndex {
         copied.set(key, copier.copy(value))
       }
       copied.set(PDFName.of('Rect'), pdf.context.obj(target))
-      carried.push({ dict: copied, rect: target })
+      carried.push({ dict: copied, rect: target, structParent: annotationStructParent(annotation) })
     }
     return carried
   }
@@ -1887,21 +1912,27 @@ export class PdfSourceIndex {
    * The page of an element is remapped to the page of the export, and the
    * marked content of the source keeps its number: the content of the page is
    * copied byte for byte, so the marked content operators are still there.
+   *
+   * An annotation that was carried over is put back into the structure: the
+   * element of the source that owns it is found in the parent tree of the
+   * source, and the annotation names the entry of the parent tree of the
+   * export that holds the copy of that element.
    */
   structureTree(
     pdf: PDFDocument,
     pages: ReadonlyMap<number, PDFPage>,
     content: ReadonlyMap<number, PDFRef>,
-  ): { elements: number; pages: number } {
+    carried: readonly PdfCarriedAnnotation[] = [],
+  ): { elements: number; pages: number; annotations: number } {
     const root = safeDictDict(this.source.catalog, 'StructTreeRoot')
-    if (!root) return { elements: 0, pages: 0 }
+    if (!root) return { elements: 0, pages: 0, annotations: 0 }
     const copy = copyPdfStructureTree(pdf, this.source, root, {
       pages,
       // The content of a page of the export is the form that holds the
       // original content of the page of the source.
       content: pageNumber => content.get(pageNumber) ?? null,
     })
-    if (!copy.elements.length) return { elements: 0, pages: 0 }
+    if (!copy.elements.length) return { elements: 0, pages: 0, annotations: 0 }
     const parentPages = new Map<number, PDFPage>()
     const parentTree = new Map<number, Map<number, PDFRef>>()
     let key = 0
@@ -1913,13 +1944,27 @@ export class PdfSourceIndex {
       parentTree.set(key, map)
       key++
     }
+    // The annotations that were carried over are put back into the structure.
+    const annotationTree = new Map<number, PDFRef>()
+    const parents = pdfStructureParents(this.source)
+    for (const annotation of carried) {
+      if (annotation.structParent === undefined) continue
+      const element = parents.get(annotation.structParent)
+      if (!element) continue
+      const copiedElement = copy.refs.get(element.toString())
+      if (!copiedElement) continue
+      annotationTree.set(key, copiedElement)
+      annotation.dict.set(PDFName.of('StructParent'), pdf.context.obj(key))
+      key++
+    }
     writePdfStructureTree(pdf, {
       elements: copy.elements,
       roles: copy.roles,
       ids: copy.ids,
       parentTree,
+      annotationTree,
     }, parentPages)
-    return { elements: copy.count, pages: copy.pages.size }
+    return { elements: copy.count, pages: copy.pages.size, annotations: annotationTree.size }
   }
 
   /**
