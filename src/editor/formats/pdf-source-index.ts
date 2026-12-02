@@ -44,7 +44,7 @@ import {
   copyPdfThreads, writePdfThreads, type PdfThreadPage,
 } from './pdf-threads'
 import { copyPdfBeads, type PdfBeadPage } from './pdf-beads'
-import { copyPdfPlainValue } from './pdf-plain-values'
+import { copyPdfPlainValue, resolvePdfValue } from './pdf-plain-values'
 
 /** Normalize a rectangle so the same annotation is found again. */
 function annotationRectKey(rect: readonly number[]): string {
@@ -1197,6 +1197,37 @@ export class PdfSourceIndex {
     }
     if (!list.length) return 0
     pdf.catalog.set(PDFName.of('OutputIntents'), pdf.context.obj(list))
+    return list.length
+  }
+
+  /**
+   * Copy the associated files of the source document into the export.
+   *
+   * A document may name the files that belong to it, such as the model behind
+   * a three-dimensional annotation or the sheet behind a table. They live in
+   * the catalog under `/AF`, and every file travels with its own content.
+   *
+   * A file that the document also lists among its attachments is the same
+   * object in the export, so it is never stored twice.
+   */
+  associatedFiles(pdf: PDFDocument): number {
+    const raw = this.source.catalog.get(PDFName.of('AF'))
+    if (!raw) return 0
+    const value = resolvePdfValue(this.source, raw)
+    const specs: PDFObject[] = []
+    if (value instanceof PDFArray) {
+      for (const entry of value.asArray()) {
+        if (specs.length >= 256) break
+        const spec = resolvePdfValue(this.source, entry)
+        if (spec instanceof PDFDict) specs.push(entry)
+      }
+    } else if (value instanceof PDFDict) {
+      specs.push(raw)
+    }
+    if (!specs.length) return 0
+    const copier = this.copier(pdf)
+    const list = specs.map(spec => copier.copy(spec))
+    pdf.catalog.set(PDFName.of('AF'), pdf.context.obj(list))
     return list.length
   }
 

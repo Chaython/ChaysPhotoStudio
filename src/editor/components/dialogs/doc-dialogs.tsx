@@ -439,6 +439,9 @@ export function ExportDialog({ onClose }: DialogProps) {
             ? 'the legal notice of the source'
             : 'the legal notice and the private data of the source')
         }
+        if (result.associatedFiles) {
+          parts.push(`${result.associatedFiles} associated file${result.associatedFiles === 1 ? '' : 's'}`)
+        }
         if (result.signatureFields) {
           parts.push(`${result.signatureFields} signature field${result.signatureFields === 1 ? '' : 's'}`)
         }

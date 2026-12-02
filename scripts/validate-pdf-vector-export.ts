@@ -3890,6 +3890,53 @@ assert.equal(detailPiece?.lookupMaybe(PDFName.of('Private'), PDFDict)
   ?.lookup(PDFName.of('Owner'), PDFString).decodeText(), 'Example studio',
   'the private data of the source is kept')
 
+// The files that belong to the document are kept, so the model behind a
+// three-dimensional annotation travels with the export.
+const associatedSource = await PDFDocument.create()
+const associatedPage = associatedSource.addPage([200, 100])
+const associatedFont = await associatedSource.embedFont(StandardFonts.Helvetica)
+associatedPage.drawText('Page with a model', { x: 20, y: 85, size: 10, font: associatedFont })
+const associatedFile = associatedSource.context.flateStream(
+  new TextEncoder().encode('the model of the source'), {
+    Type: 'EmbeddedFile', Subtype: 'application#2Foctet-stream', Params: { Size: 18 },
+  })
+const associatedSpec = associatedSource.context.register(associatedSource.context.obj({
+  Type: 'Filespec', F: PDFString.of('model.u3d'), UF: PDFString.of('model.u3d'),
+  EF: { F: associatedSource.context.register(associatedFile) },
+}))
+associatedSource.catalog.set(PDFName.of('AF'), associatedSource.context.obj([associatedSpec]))
+const associatedBytes = await associatedSource.save()
+const associatedResult = await documentToVectorPdf(makeDoc([makeLayer({
+  kind: 'raster',
+  name: 'PDF Page 1 · Visual reference',
+  visible: true,
+  canvas: fakeCanvas(200, 100),
+  pdfSource: {
+    sourceFormat: 'pdf', pageNumber: 1, visualReference: true, rasterScale: 1,
+    sourceUserUnit: 1,
+  },
+})], {
+  pdfSource: {
+    bytes: new Uint8Array(associatedBytes),
+    fileName: 'associated.pdf',
+    pageCount: 1,
+    importedPages: [0],
+  },
+}), options())
+assert.equal(associatedResult.associatedFiles, 1, 'the associated file of the source is kept')
+const associatedDoc = await loadPdf(associatedResult.blob)
+const associatedList = associatedDoc.catalog.lookupMaybe(PDFName.of('AF'), PDFArray)
+assert.equal(associatedList?.size(), 1, 'the export lists the associated file')
+const associatedCopy = associatedDoc.context.lookup(associatedList!.get(0))
+assert.ok(associatedCopy instanceof PDFDict, 'the associated file is a dictionary')
+assert.equal(associatedCopy.lookup(PDFName.of('UF'), PDFString).decodeText(), 'model.u3d',
+  'the associated file keeps its name')
+const associatedStream = associatedDoc.context.lookup(
+  associatedCopy.lookupMaybe(PDFName.of('EF'), PDFDict)?.get(PDFName.of('F')))
+assert.ok(associatedStream instanceof PDFRawStream, 'the file of the annotation is copied')
+assert.equal(new TextDecoder().decode(decodePDFRawStream(associatedStream).decode()),
+  'the model of the source', 'the associated file keeps its content')
+
 // The media of a multimedia annotation belongs to the document, so it is listed
 // with the embedded files and a reader finds it in the attachment panel.
 const mediaSource = await PDFDocument.create()

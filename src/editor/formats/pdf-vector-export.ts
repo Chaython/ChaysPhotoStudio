@@ -247,6 +247,8 @@ export interface VectorPdfResult {
   outputIntents: number
   /** Legal notice and private data of the imported document kept in the export. */
   documentDetails: number
+  /** Associated files of the imported document kept in the export. */
+  associatedFiles: number
   /** AcroForm signature widgets added to the page. */
   signatureFields: number
   /** True when the whole page had to be flattened. */
@@ -4616,6 +4618,7 @@ async function flattenedPdf(
   let carriedAnnotations = 0
   let outputIntents = 0
   let documentDetails = 0
+  let associatedFiles = 0
   const counters: PdfExportCounters = {
     vectorLayers: 0, textLayers: 0, textFields: 0, buttonFields: 0, choiceFields: 0,
     signatureFields: 0, linkAnnotations: 0, stampAnnotations: 0, noteAnnotations: 0,
@@ -4729,6 +4732,8 @@ async function flattenedPdf(
     outputIntents = sourceIndex?.outputIntents(pdf) ?? 0
     // The legal notice and the private data of the source are copied as well.
     documentDetails = sourceIndex?.documentDetails(pdf) ?? 0
+    // The files that belong to the source are copied as well.
+    associatedFiles = sourceIndex?.associatedFiles(pdf) ?? 0
     sourceIndex?.viewerSettings(
       pdf,
       new Map(pages.map((descriptor, index) => [descriptor.pageNumber, index])),
@@ -4796,6 +4801,7 @@ async function flattenedPdf(
     beads,
     outputIntents,
     documentDetails,
+    associatedFiles,
     signatureFields: signatureFields + counters.signatureFields,
     flattened: true, reason,
   }
@@ -5510,6 +5516,9 @@ export async function documentToVectorPdf(
   // The legal notice and the private data of an imported PDF are copied as
   // well, so the export says the same about itself as the source.
   const detailCount = sourceAnnotations?.documentDetails(pdf) ?? 0
+  // The files that belong to an imported PDF are copied as well, so the model
+  // behind a three-dimensional annotation travels with the export.
+  const associatedCount = sourceAnnotations?.associatedFiles(pdf) ?? 0
   // The layers of an imported PDF keep their visibility: the groups of the
   // source and the state that says which of them are shown are copied, so a
   // page that is written from the original content shows the same layers.
@@ -5617,6 +5626,7 @@ export async function documentToVectorPdf(
     beads: beadCount,
     outputIntents: outputIntentCount,
     documentDetails: detailCount,
+    associatedFiles: associatedCount,
     signatureFields: counters.signatureFields,
     flattened: false,
   }

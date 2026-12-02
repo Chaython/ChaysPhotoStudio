@@ -272,6 +272,16 @@ async function makeCatalogStructuresPdf(): Promise<Uint8Array> {
     Type: 'PieceInfo',
     Private: doc.context.obj({ Owner: PDFString.of('Example studio') }),
   }))
+  // The files that belong to the document, listed in the catalog.
+  const associated = doc.context.stream(new TextEncoder().encode('the model of the source'), {
+    Type: 'EmbeddedFile',
+  })
+  doc.catalog.set(PDFName.of('AF'), doc.context.obj([doc.context.register(doc.context.obj({
+    Type: 'Filespec',
+    F: PDFString.of('model.u3d'),
+    UF: PDFString.of('model.u3d'),
+    EF: doc.context.obj({ F: doc.context.register(associated) }),
+  }))]))
   const packet = doc.context.stream(new TextEncoder().encode('<x:xmpmeta/>'), {
     Type: 'Metadata',
     Subtype: 'XML',
@@ -853,6 +863,17 @@ assert.equal(structured.catalog.lookupMaybe(PDFName.of('PieceInfo'), PDFDict)
   ?.lookupMaybe(PDFName.of('Private'), PDFDict)
   ?.lookup(PDFName.of('Owner'), PDFString).decodeText(), 'Example studio',
   'the private data of the source is copied')
+const structuredAssociated = structured.catalog.lookupMaybe(PDFName.of('AF'), PDFArray)
+assert.equal(structuredAssociated?.size(), 1, 'the associated file of the source is copied')
+const structuredAssociatedSpec = structured.context.lookup(structuredAssociated!.get(0))
+assert.ok(structuredAssociatedSpec instanceof PDFDict, 'the associated file is a dictionary')
+assert.equal(structuredAssociatedSpec.lookup(PDFName.of('UF'), PDFString).decodeText(),
+  'model.u3d', 'the associated file keeps its name')
+const structuredAssociatedStream = structured.context.lookup(
+  structuredAssociatedSpec.lookupMaybe(PDFName.of('EF'), PDFDict)?.get(PDFName.of('F')))
+assert.ok(structuredAssociatedStream instanceof PDFRawStream, 'the file of the annotation is copied')
+assert.equal(new TextDecoder().decode(decodePDFRawStream(structuredAssociatedStream).decode()),
+  'the model of the source', 'the associated file keeps its content')
 const structuredLabels = structured.catalog.lookupMaybe(PDFName.of('PageLabels'), PDFDict)
   ?.lookupMaybe(PDFName.of('Nums'), PDFArray)
 assert.equal(structuredLabels?.size(), 4, 'the page labels are written for the pages')

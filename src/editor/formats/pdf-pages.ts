@@ -37,7 +37,7 @@ import {
   type PdfThreadPage,
 } from './pdf-threads'
 import { copyPdfBeads, type PdfBeadPage } from './pdf-beads'
-import { copyPdfPlainValue } from './pdf-plain-values'
+import { copyPdfPlainValue, resolvePdfValue } from './pdf-plain-values'
 
 export const MAX_PDF_OPERATION_PAGES = 512
 export const MAX_PDF_PAGE_POINTS = 14_400
@@ -1357,6 +1357,69 @@ function copyPdfDocumentDetails(out: PDFDocument, maps: readonly PdfCopiedPageMa
 }
 
 /**
+ * Copy the associated files of the sources into the output document.
+ *
+ * A document may name the files that belong to it, such as the model behind a
+ * three-dimensional annotation. They live in the catalog under `/AF`, and every
+ * file travels with its own content.
+ *
+ * The files of every source are listed in the output, because the output holds
+ * the pages of all of them.
+ */
+function copyPdfAssociatedFiles(out: PDFDocument, maps: readonly PdfCopiedPageMap[]): number {
+  const list: PDFObject[] = []
+  const names = new Set<string>()
+  for (const map of maps) {
+    const raw = map.source.catalog.get(PDFName.of('AF'))
+    if (!raw) continue
+    const value = resolvePdfValue(map.source, raw)
+    const specs: PDFObject[] = []
+    if (value instanceof PDFArray) {
+      for (const entry of value.asArray()) {
+        if (specs.length >= 256) break
+        const spec = resolvePdfValue(map.source, entry)
+        if (spec instanceof PDFDict) specs.push(entry)
+      }
+    } else if (value instanceof PDFDict) {
+      specs.push(raw)
+    }
+    for (const spec of specs) {
+      const key = fileSpecKey(map.source, spec)
+      if (key) {
+        if (names.has(key)) continue
+        names.add(key)
+      }
+      list.push(map.copier.copy(spec))
+    }
+  }
+  if (!list.length) return 0
+  out.catalog.set(PDFName.of('AF'), out.context.obj(list))
+  return list.length
+}
+
+/**
+ * The name of a file specification, so the same file is not listed twice.
+ *
+ * Two sources may name the same file. The name of the file tells them apart
+ * when they have one.
+ */
+function fileSpecKey(source: PDFDocument, value: PDFObject): string | null {
+  const spec = resolvePdfValue(source, value)
+  if (!(spec instanceof PDFDict)) return null
+  for (const key of ['UF', 'F', 'DOS', 'Mac', 'Unix']) {
+    const name = spec.lookupMaybe(PDFName.of(key), PDFString, PDFHexString)
+    if (!name) continue
+    try {
+      const text = name.decodeText().trim()
+      if (text) return text
+    } catch {
+      // A name that cannot be read tells nothing, so the next one is tried.
+    }
+  }
+  return null
+}
+
+/**
  * Copy the article threads of the sources into the output document.
  *
  * A thread is an article that runs through the pages of a document. Every bead
@@ -1433,6 +1496,7 @@ function copyPdfDocumentStructures(
   copyPdfThreadsFromSources(out, maps)
   copyPdfBeadsFromSources(out, maps)
   copyPdfDocumentDetails(out, maps)
+  copyPdfAssociatedFiles(out, maps)
   return { attachments, destinations, settings }
 }
 
