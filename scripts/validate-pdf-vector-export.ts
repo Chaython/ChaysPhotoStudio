@@ -1295,6 +1295,92 @@ assert.equal(hiddenFieldFlags, 2 | 4, 'the hidden flag of the widget is kept')
 assert.equal((await extractedText(hiddenFieldResult.blob)).includes('s3cret'), false,
   'the value of a hidden field is not painted on the page')
 
+// The action of a field of an imported PDF survives the export: a web address
+// and a jump to another page both work on the field of the export.
+const fieldActionSource = await PDFDocument.create()
+const fieldActionPageOne = fieldActionSource.addPage([240, 120])
+const fieldActionPageTwo = fieldActionSource.addPage([240, 120])
+const fieldActionLinkWidget = fieldActionSource.context.register(fieldActionSource.context.obj({
+  Type: 'Annot', Subtype: 'Widget', FT: 'Tx', T: PDFString.of('Link'),
+  Rect: [20, 70, 120, 90], V: PDFString.of('open'),
+  F: 4,
+  DA: PDFString.of('/Helv 10 Tf 0 g'),
+  A: { S: 'URI', URI: PDFString.of('https://example.com/help') },
+}))
+const fieldActionJumpWidget = fieldActionSource.context.register(fieldActionSource.context.obj({
+  Type: 'Annot', Subtype: 'Widget', FT: 'Tx', T: PDFString.of('Jump'),
+  Rect: [20, 40, 120, 60], V: PDFString.of('go'),
+  F: 4,
+  DA: PDFString.of('/Helv 10 Tf 0 g'),
+  A: { S: 'GoTo', D: [fieldActionPageTwo.ref, PDFName.of('XYZ'), 100, 200, null] },
+}))
+fieldActionPageOne.node.set(PDFName.of('Annots'),
+  fieldActionSource.context.obj([fieldActionLinkWidget, fieldActionJumpWidget]))
+fieldActionSource.catalog.set(PDFName.of('AcroForm'), fieldActionSource.context.register(
+  fieldActionSource.context.obj({
+    Fields: fieldActionSource.context.obj([fieldActionLinkWidget, fieldActionJumpWidget]),
+    DA: PDFString.of('/Helv 0 Tf 0 g'),
+  })))
+const fieldActionBytes = await fieldActionSource.save()
+const fieldActionBlob = new Blob(
+  [fieldActionBytes.buffer as ArrayBuffer], { type: 'application/pdf' })
+const fieldActionAnnotations = await pdfjsAnnotations(fieldActionBlob)
+const fieldActionRecovered = pdfEditableTextWidgets(
+  fieldActionAnnotations as never, [1, 0, 0, -1, 0, 120], 240, 120, 1)
+assert.equal(fieldActionRecovered.length, 2, 'the fields of the source are recovered')
+const fieldActionResult = await documentToVectorPdf(makeDoc([
+  makeLayer({
+    kind: 'text',
+    name: 'PDF P1 · Field: Link',
+    text: makeText({ content: 'open', x: 22, y: 72, fontSize: 14 }),
+    pdfSource: {
+      ...(fieldActionRecovered[0]?.metadata ?? {}),
+      sourceFormat: 'pdf',
+      editableObject: 'formText',
+      defaultHidden: true,
+    },
+  }),
+  makeLayer({
+    kind: 'text',
+    name: 'PDF P1 · Field: Jump',
+    text: makeText({ content: 'go', x: 22, y: 42, fontSize: 14 }),
+    pdfSource: {
+      ...(fieldActionRecovered[1]?.metadata ?? {}),
+      sourceFormat: 'pdf',
+      editableObject: 'formText',
+      defaultHidden: true,
+    },
+  }),
+  makeLayer({
+    kind: 'shape', name: 'Page 2 shape', shape: makeShape(),
+    pdfSource: { sourceFormat: 'pdf', pageNumber: 2 },
+  }),
+], {
+  pdfSource: {
+    bytes: new Uint8Array(fieldActionBytes),
+    fileName: 'actions.pdf',
+    pageCount: 2,
+    importedPages: [0, 1],
+  },
+}), { ...options(), textFields: true })
+const fieldActionDoc = await loadPdf(fieldActionResult.blob)
+const fieldActionLinkField = fieldActionDoc.getForm().getTextField('Link')
+const fieldActionLink = fieldActionLinkField.acroField.dict.lookupMaybe(PDFName.of('A'), PDFDict)
+assert.ok(fieldActionLink, 'the field of the export keeps the action of the source')
+assert.equal(fieldActionLink?.lookupMaybe(PDFName.of('S'), PDFName)?.decodeText(), 'URI',
+  'the action of the field is still a web address')
+assert.equal(fieldActionLink?.lookupMaybe(PDFName.of('URI'), PDFString)?.decodeText(),
+  'https://example.com/help', 'the web address of the field is kept')
+const fieldActionJumpField = fieldActionDoc.getForm().getTextField('Jump')
+const fieldActionJump = fieldActionJumpField.acroField.dict.lookupMaybe(PDFName.of('A'), PDFDict)
+assert.ok(fieldActionJump, 'the jump of the source field is kept')
+assert.equal(fieldActionJump?.lookupMaybe(PDFName.of('S'), PDFName)?.decodeText(), 'GoTo',
+  'the action of the field is still a jump')
+const fieldActionDest = fieldActionJump?.lookupMaybe(PDFName.of('D'), PDFArray)
+assert.ok(fieldActionDest, 'the jump names a destination')
+assert.equal(fieldActionDest?.get(0)?.toString(), fieldActionDoc.getPage(1).ref.toString(),
+  'the jump points at the second page of the export')
+
 // The annotation flags of a widget decide whether it is shown, printed or
 // locked, so they are kept in the export.
 const flaggedSource = await PDFDocument.create()

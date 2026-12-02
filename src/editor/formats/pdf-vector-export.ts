@@ -1381,6 +1381,62 @@ interface PdfFormFieldRegistry {
    * carried over to the fields the export registers again.
    */
   calculation: Map<string, PDFRef>
+  /**
+   * The fields of the export that wait for the action of the source.
+   *
+   * The action of a field may jump to another page, so it is copied when every
+   * page of the export exists.
+   */
+  pendingActions: PendingPdfFieldAction[]
+}
+
+/** A field of the export that waits for the action of its source field. */
+interface PendingPdfFieldAction {
+  /** The dictionary of the field of the export. */
+  dict: PDFDict
+  /** The fully qualified name of the field of the source. */
+  fieldName: string
+}
+
+/**
+ * Copy the action of the source field into the fields of the export.
+ *
+ * A field of an imported PDF may run an action when the reader activates it: a
+ * web address, a jump to another page or a named action. The action is copied
+ * when every page of the export exists, so a jump points at a page of the
+ * export. A script is only copied when the export keeps scripts.
+ */
+function resolveFieldActions(
+  pdf: PDFDocument,
+  source: PdfSourceIndex | null,
+  pages: ReadonlyMap<number, PDFPage>,
+  pending: readonly PendingPdfFieldAction[],
+  keepScripts: boolean,
+): number {
+  if (!source || !pending.length) return 0
+  let written = 0
+  for (const entry of pending) {
+    const action = source.fieldAction(pdf, entry.fieldName, pages, keepScripts)
+    if (!action) continue
+    entry.dict.set(PDFName.of('A'), action)
+    written++
+  }
+  return written
+}
+
+/**
+ * Remember that a field of the export waits for the action of its source.
+ *
+ * The action is only known when the source document is read, so a field that
+ * has no source field keeps no action.
+ */
+function registerFieldAction(
+  registry: PdfFormFieldRegistry,
+  dict: PDFDict,
+  fieldName: string | undefined,
+): void {
+  if (!fieldName) return
+  registry.pendingActions.push({ dict, fieldName })
 }
 
 /**
@@ -3756,6 +3812,9 @@ function drawTextFormField(
       registry.text.set(recoveredKey, field)
       registry.calculation.set(recoveredKey, field.ref)
     }
+    // The action of the source field is copied when every page of the export
+    // exists, because it may jump to another page.
+    registerFieldAction(registry, field.acroField.dict, source.fieldName)
     const maxLength = source.maxLength
     const appliedMaxLength = maxLength !== undefined &&
       (!layout.content || layout.content.length <= maxLength)
@@ -3978,6 +4037,9 @@ function drawChoiceFormField(
       registry.choice.set(recoveredKey, { field, combo: source.combo })
       registry.calculation.set(recoveredKey, field.ref)
     }
+    // The action of the source field is copied when every page of the export
+    // exists, because it may jump to another page.
+    registerFieldAction(registry, field.acroField.dict, source.fieldName)
     if (source.readOnly) field.enableReadOnly()
     if (source.required) field.enableRequired()
     if (!source.exportable) field.disableExporting()
@@ -5504,7 +5566,7 @@ async function flattenedPdf(
     }
     const fonts = new PdfFontProvider(pdf, options.fontLoader)
     const formFieldRegistry: PdfFormFieldRegistry = {
-      text: new Map(), choice: new Map(), calculation: new Map(),
+      text: new Map(), choice: new Map(), calculation: new Map(), pendingActions: [],
     }
     const markupComments = new Set<string>()
     for (const [index, page] of pdfPages.entries()) {
@@ -5557,6 +5619,10 @@ async function flattenedPdf(
       }
     }
     resolvePendingLinks(pdf, pendingLinks, linkTargets)
+    // The action of a field of the source may jump to another page. Every page
+    // exists now, so the jump points at a page of the export.
+    resolveFieldActions(pdf, sourceIndex, pageMap, formFieldRegistry.pendingActions,
+      !!options.formActions)
     // A reply points at the annotation it answers. Every page exists now, so
     // the replies that waited find their parent.
     sourceIndex?.resolveReplies(pdf)
@@ -5928,6 +5994,10 @@ async function writePageLayers(context: PdfPageLayerContext): Promise<boolean> {
           if (buttonPlan.fieldName) {
             formFieldRegistry.calculation.set(buttonPlan.fieldName, buttonPlan.field.ref)
           }
+          // The action of the source field is copied when every page of the
+          // export exists, because it may jump to another page.
+          registerFieldAction(formFieldRegistry, buttonPlan.field.acroField.dict,
+            buttonPlan.fieldName)
         }
         addButtonWidget(page, buttonPlan, layer, group.ref, height, pointsPerPixel,
           unitFactor, sourceAnnotations)
@@ -5954,6 +6024,10 @@ async function writePageLayers(context: PdfPageLayerContext): Promise<boolean> {
           if (pushSource?.fieldName) {
             formFieldRegistry.calculation.set(pushSource.fieldName, added)
           }
+          // The action of the source field is copied when every page of the
+          // export exists, because it may jump to another page.
+          const pushDict = pdf.context.lookupMaybe(added, PDFDict)
+          if (pushDict) registerFieldAction(formFieldRegistry, pushDict, pushSource?.fieldName)
           // A button keeps its own appearance: a reader needs it to show the
           // face of the button.
           ownAppearance = true
@@ -5982,6 +6056,10 @@ async function writePageLayers(context: PdfPageLayerContext): Promise<boolean> {
         if (signature.fieldName) {
           formFieldRegistry.calculation.set(signature.fieldName, widgetRef)
         }
+        // The action of the source field is copied when every page of the
+        // export exists, because it may jump to another page.
+        const signatureDict = pdf.context.lookupMaybe(widgetRef, PDFDict)
+        if (signatureDict) registerFieldAction(formFieldRegistry, signatureDict, signature.fieldName)
         endLayerGroup(page)
         signatureFields++
         // A signature field keeps its own appearance, so a reader shows the
@@ -6421,7 +6499,7 @@ export async function documentToVectorPdf(
   const pdf = await PDFDocument.create()
   const fonts = new PdfFontProvider(pdf, options.fontLoader)
   const formFieldRegistry: PdfFormFieldRegistry = {
-    text: new Map(), choice: new Map(), calculation: new Map(),
+    text: new Map(), choice: new Map(), calculation: new Map(), pendingActions: [],
   }
   const markupComments = new Set<string>()
   const counters: PdfExportCounters = {
@@ -6539,6 +6617,10 @@ export async function documentToVectorPdf(
   }
   // A link that points at another page is completed once every page exists.
   resolvePendingLinks(pdf, pendingLinks, pageTargets)
+  // The action of a field of the source may jump to another page. Every page
+  // exists now, so the jump points at a page of the export.
+  resolveFieldActions(pdf, sourceAnnotations, pageMap, formFieldRegistry.pendingActions,
+    !!options.formActions)
   // A reply points at the annotation it answers. Every page exists now, so
   // the replies that waited find their parent.
   sourceAnnotations?.resolveReplies(pdf)

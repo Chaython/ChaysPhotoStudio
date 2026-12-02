@@ -509,6 +509,66 @@ export class PdfSourceIndex {
   }
 
   /**
+   * The action of a field of the source.
+   *
+   * A field runs an action when the reader activates it: a web address, a jump
+   * to another page or a named action. The action is copied into the export, so
+   * the control of the export behaves like the control of the source. A script
+   * is only copied when the export is allowed to keep scripts, and a jump to a
+   * page that is not part of the export is left out.
+   *
+   * The field is found by its fully qualified name, which is the name the
+   * import recovered for the widget.
+   */
+  fieldAction(
+    pdf: PDFDocument,
+    fieldName: string,
+    pages: ReadonlyMap<number, PDFPage>,
+    keepScripts: boolean,
+  ): PDFObject | null {
+    const field = this.fieldByName(fieldName)
+    if (!field) return null
+    const action = field.get(PDFName.of('A'))
+    if (!action) return null
+    return this.copyAction(pdf, action, pages, keepScripts)
+  }
+
+  /**
+   * The field of the source with a fully qualified name.
+   *
+   * The name of a field is built from the partial names (`/T`) of the field and
+   * of its parents, joined with a dot, which is the name PDF.js reports and the
+   * import keeps in the metadata of the layer.
+   */
+  private fieldByName(fieldName: string): PDFDict | null {
+    const wanted = fieldName.trim()
+    if (!wanted) return null
+    const form = this.source.catalog.lookupMaybe(PDFName.of('AcroForm'), PDFDict)
+    const fields = form?.lookupMaybe(PDFName.of('Fields'), PDFArray)
+    if (!fields) return null
+    let found: PDFDict | null = null
+    const walk = (entries: PDFArray, prefix: string, depth: number): void => {
+      if (found || depth > 16) return
+      for (let index = 0; index < entries.size() && !found; index++) {
+        const dict = this.source.context.lookupMaybe(entries.get(index), PDFDict)
+        if (!dict) continue
+        const partial = dict.lookupMaybe(PDFName.of('T'), PDFString, PDFHexString)
+        let text = ''
+        try { text = partial?.decodeText() ?? '' } catch { text = '' }
+        const full = prefix ? (text ? `${prefix}.${text}` : prefix) : text
+        const kids = dict.lookupMaybe(PDFName.of('Kids'), PDFArray)
+        if (kids && kids.size() > 0) {
+          walk(kids, full, depth + 1)
+          if (found) return
+        }
+        if (full === wanted) found = dict
+      }
+    }
+    walk(fields, '', 0)
+    return found
+  }
+
+  /**
    * The appearances of an annotation of the source.
    *
    * An annotation may show a different face while the reader presses it or
