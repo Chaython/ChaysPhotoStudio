@@ -67,6 +67,16 @@ export interface PdfSourceAnnotationDetails {
   appearanceState: string | null
 }
 
+/**
+ * The pop-up window of an annotation of the source.
+ */
+export interface PdfSourcePopup {
+  /** The copied dictionary of the window. */
+  dict: PDFDict
+  /** The reference of the window in the output document. */
+  ref: PDFRef
+}
+
 /** The color spaces a group may name without a resource of the page. */
 const DEVICE_COLOR_SPACES = new Set(['DeviceGray', 'DeviceRGB', 'DeviceCMYK'])
 
@@ -496,6 +506,88 @@ export class PdfSourceIndex {
       flags: flags ? pdfAnnotationFlags(flags.asNumber()) : null,
       appearanceState,
     }
+  }
+
+  /**
+   * The pop-up window that belongs to an annotation of the source.
+   *
+   * A note names its window in its own `/Popup` entry. Some writers only let
+   * the window point at the note, so the annotations of the page are searched
+   * as well.
+   */
+  private popupOf(annotation: PDFDict, pageNumber: number): PDFDict | null {
+    const raw = annotation.get(PDFName.of('Popup'))
+    if (raw) {
+      const popup = resolvePdfDict(this.source, raw)
+      if (popup) return popup
+    }
+    for (const candidate of this.annotationsByPage.get(pageNumber) ?? []) {
+      if (candidate === annotation) continue
+      const subtype = candidate.lookupMaybe(PDFName.of('Subtype'), PDFName)?.decodeText()
+      if (subtype !== 'Popup') continue
+      const parent = candidate.get(PDFName.of('Parent'))
+      if (!parent) continue
+      if (resolvePdfDict(this.source, parent) === annotation) return candidate
+    }
+    return null
+  }
+
+  /**
+   * The pop-up window of an annotation of the source.
+   *
+   * A note keeps its comment in a pop-up window. The window is an annotation of
+   * its own, so it is copied into the export with the note it belongs to. The
+   * window keeps its own appearance, so the comment of the source looks the
+   * way the reader showed it.
+   */
+  popup(
+    pdf: PDFDocument,
+    pageNumber: number,
+    subtype: string,
+    rect: readonly number[] | null,
+    width: number,
+    height: number,
+  ): PdfSourcePopup | null {
+    if (!rect || !Number.isFinite(pageNumber) || pageNumber < 1) return null
+    const annotation = this.annotations.get(annotationKey(pageNumber, subtype, rect))
+    if (!annotation) return null
+    const popup = this.popupOf(annotation, pageNumber)
+    if (!popup) return null
+    const transform = this.pageTransform(pageNumber, width, height)
+    if (!transform) return null
+    const sourceRect = pdfRectNumbers(popup.lookupMaybe(PDFName.of('Rect'), PDFArray))
+    const target = sourceRect ? mappedRect(transform.matrix, sourceRect) : null
+    if (!target) return null
+    const copier = this.copier(pdf)
+    const copied = pdf.context.obj({})
+    for (const [key, value] of popup.entries()) {
+      const name = key.toString()
+      // The page and the note of the source are not copied: the window belongs
+      // to the note and the page of the export now. The number of the marked
+      // content of the source is not copied either, because the structure tree
+      // of the export does not know it.
+      if (name === '/P' || name === '/Parent' || name === '/StructParent' ||
+          name === '/IRT') continue
+      copied.set(key, copier.copy(value))
+    }
+    copied.set(PDFName.of('Rect'), pdf.context.obj(target))
+    // A window without resources draws nothing. The page of the source usually
+    // carries them, so the missing entry is filled in.
+    const appearance = copied.lookupMaybe(PDFName.of('AP'), PDFDict)
+    const normal = appearance?.get(PDFName.of('N'))
+    const stream = normal ? pdf.context.lookup(normal) : null
+    if (stream instanceof PDFStream && !stream.dict.get(PDFName.of('Resources'))) {
+      const resources = this.pageResources.get(pageNumber) ?? null
+      if (resources) {
+        const copiedResources = copier.copy(resources)
+        if (copiedResources instanceof PDFDict) {
+          const merged = pdf.context.obj({})
+          for (const [key, value] of copiedResources.entries()) merged.set(key, value)
+          stream.dict.set(PDFName.of('Resources'), merged)
+        }
+      }
+    }
+    return { dict: copied, ref: pdf.context.register(copied) }
   }
 
   /**

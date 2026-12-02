@@ -2571,7 +2571,18 @@ function addNoteAnnotation(
   }
   if (opacity < 1) annotation.set(PDFName.of('CA'), pdf.context.obj(opacity))
   if (groupRef) annotation.set(PDFName.of('OC'), groupRef)
-  page.node.addAnnot(pdf.context.register(annotation))
+  const ref = pdf.context.register(annotation)
+  page.node.addAnnot(ref)
+  // The comment of a note lives in a pop-up window. The window is copied from
+  // the source, so the note opens the same way it did in the imported
+  // document.
+  const popup = sourceAnnotations?.popup(pdf, note.pageNumber, 'Text', note.pdfRect,
+    page.getWidth(), page.getHeight()) ?? null
+  if (popup) {
+    popup.dict.set(PDFName.of('Parent'), ref)
+    popup.dict.set(PDFName.of('P'), page.ref)
+    page.node.addAnnot(popup.ref)
+  }
   return true
 }
 
@@ -4610,7 +4621,13 @@ function blankPdfAppearancesSince(pdf: PDFDocument, page: PDFPage, mark: number)
   for (let index = mark; index < annotations.size(); index++) {
     const raw = annotations.get(index)
     const annotation = raw instanceof PDFDict ? raw : pdf.context.lookup(raw)
-    if (annotation instanceof PDFDict) blankPdfAppearance(pdf, annotation)
+    if (!(annotation instanceof PDFDict)) continue
+    // The window of a note opens beside the page, so it is not part of the
+    // picture of the page and keeps its own appearance.
+    if (annotation.lookupMaybe(PDFName.of('Subtype'), PDFName)?.decodeText() === 'Popup') {
+      continue
+    }
+    blankPdfAppearance(pdf, annotation)
   }
 }
 
@@ -5458,6 +5475,10 @@ async function writePageLayers(context: PdfPageLayerContext): Promise<boolean> {
  * The structure tree of the source names its annotations by their reference,
  * so the export points at the annotation it really wrote. The annotation is
  * found by its kind and by the rectangle it had in the source.
+ *
+ * The first annotation written after the mark is the one that stands for the
+ * annotation of the source. A note writes its pop-up window as well, and the
+ * window belongs to the note, not to the source.
  */
 function linkSourceAnnotation(
   source: PdfSourceIndex | null,
@@ -5471,7 +5492,7 @@ function linkSourceAnnotation(
   if (!source) return
   const annots = page.node.Annots()
   if (!annots || annots.size() <= before) return
-  const raw = annots.get(annots.size() - 1)
+  const raw = annots.get(before)
   if (!(raw instanceof PDFRef)) return
   source.writtenAnnotation(pdf, pageNumber, subtype, rect, raw)
 }

@@ -6248,6 +6248,88 @@ for (let index = 0; index < detailsChangedAnnots.size(); index++) {
     'the mark of the source does not show through the changed annotation')
 }
 
+// ---------- the window of a note survives ----------
+// The comment of a note lives in a pop-up window. The window is copied from
+// the source, so the note opens the same way it did in the imported document.
+const windowSource = await PDFDocument.create()
+const windowPage = windowSource.addPage([200, 100])
+const windowFont = await windowSource.embedFont(StandardFonts.Helvetica)
+windowPage.drawText('Page with a note', { x: 20, y: 85, size: 10, font: windowFont })
+const windowDict = windowSource.context.obj({
+  Type: 'Annot', Subtype: 'Popup', Rect: [60, 40, 160, 80],
+  Contents: PDFHexString.fromText('Check the crop'),
+  AP: { N: windowSource.context.register(windowSource.context.stream(
+    '0.9 0.9 0.9 rg 0 0 100 40 re f',
+    { Type: 'XObject', Subtype: 'Form', BBox: [0, 0, 100, 40], Resources: {} })) },
+})
+const windowRef = windowSource.context.register(windowDict)
+const windowNote = windowSource.context.obj({
+  Type: 'Annot', Subtype: 'Text', Rect: [20, 40, 52, 72],
+  Name: PDFName.of('Comment'),
+  Contents: PDFHexString.fromText('Check the crop'),
+  T: PDFHexString.fromText('Reviewer'),
+  Popup: windowRef,
+})
+windowPage.node.addAnnot(windowSource.context.register(windowNote))
+windowPage.node.addAnnot(windowRef)
+const windowBytes = await windowSource.save()
+
+const windowLayer = makeLayer({
+  id: 'note-with-window',
+  kind: 'shape',
+  name: 'PDF P1 · Note: Check the crop',
+  visible: false,
+  shape: makeShape({
+    shape: 'rect', x: 20, y: 28, w: 32, h: 32,
+    fill: '#ffff00', fillOpacity: 100, stroke: '#000000', strokeWidth: 1,
+  }),
+  pdfSource: {
+    sourceFormat: 'pdf', pageNumber: 1, editableObject: 'annotationNote',
+    sourceAnnotationSubtype: 'Text',
+    sourcePdfRect: [20, 40, 52, 72],
+    sourceColor: '#ffff00', sourceIcon: 'Comment',
+    sourceContents: 'Check the crop', sourceTitle: 'Reviewer',
+    defaultHidden: true,
+    sourceShapeKey: pdfLayerKey(makeLayer({
+      kind: 'shape',
+      shape: makeShape({
+        shape: 'rect', x: 20, y: 28, w: 32, h: 32,
+        fill: '#ffff00', fillOpacity: 100, stroke: '#000000', strokeWidth: 1,
+      }),
+    })),
+  },
+})
+const windowResult = await documentToVectorPdf(makeDoc(
+  detailsLayers([windowLayer]), {
+    pdfSource: {
+      bytes: new Uint8Array(windowBytes),
+      fileName: 'noted.pdf',
+      pageCount: 1,
+      importedPages: [0],
+    },
+  }), appearanceOptions)
+assert.equal(windowResult.flattened, false, 'the page keeps its original content')
+assert.equal(windowResult.noteAnnotations, 1, 'the note is written as an annotation')
+const windowDoc = await loadPdf(windowResult.blob)
+const windowAnnots = windowDoc.getPage(0).node.Annots()!
+assert.equal(windowAnnots.size(), 2, 'the note brings its window with it')
+const windowNoteDict = windowDoc.context.lookup(windowAnnots.get(0), PDFDict)!
+assert.equal(windowNoteDict.get(PDFName.of('Subtype'))?.toString(), '/Text',
+  'the note is the first annotation of the page')
+const windowPopupDict = windowDoc.context.lookup(windowAnnots.get(1), PDFDict)!
+assert.equal(windowPopupDict.get(PDFName.of('Subtype'))?.toString(), '/Popup',
+  'the window of the note is written as a pop-up')
+assert.equal(windowPopupDict.get(PDFName.of('Parent'))?.toString(),
+  windowAnnots.get(0).toString(), 'the window belongs to the note of the export')
+assert.equal(windowPopupDict.get(PDFName.of('P'))?.toString(),
+  windowDoc.getPage(0).ref.toString(), 'the window belongs to the page of the export')
+assert.ok(windowPopupDict.lookup(PDFName.of('AP'), PDFDict)?.get(PDFName.of('N')),
+  'the window keeps the appearance of the source')
+const windowRect = windowPopupDict.lookup(PDFName.of('Rect'), PDFArray)!.asArray()
+  .map(value => Math.round(Number(value.toString()) * 100) / 100)
+assert.deepEqual(windowRect, [60, 40, 160, 80],
+  'the window keeps its place on the page')
+
 // ---------- validation ----------
 await assert.rejects(
   documentToVectorPdf(makeDoc([shapeLayer]), { ...options(), scale: 0 }),
