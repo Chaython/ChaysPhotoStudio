@@ -875,13 +875,14 @@ assert.equal(mappingFieldOut.acroField.dict.lookup(PDFName.of('TM'), PDFHexStrin
 assert.equal(mappingDoc.catalog.lookupMaybe(PDFName.of('Version'), PDFString)?.decodeText(),
   '2.0', 'a document with a mapping name names the version of PDF 2.0')
 
-// The partial field name and the mapping name belong to every kind of field,
-// so a choice field keeps them as well.
+// The partial field name, the mapping name and the default style belong to
+// every kind of field with variable text, so a choice field keeps them as well.
 const namedChoiceSource = await PDFDocument.create()
 const namedChoicePage = namedChoiceSource.addPage([200, 100])
 const namedChoiceWidget = namedChoiceSource.context.register(namedChoiceSource.context.obj({
   Type: 'Annot', Subtype: 'Widget', FT: 'Ch', T: PDFString.of('Plan'),
   TI: PDFString.of('Plan part 1'), TM: PDFString.of('plan'),
+  DS: PDFString.of('font-family:Arial;font-size:10pt'),
   Rect: [20, 40, 120, 60], Opt: [PDFString.of('basic')],
   V: PDFString.of('basic'),
 }))
@@ -921,6 +922,8 @@ assert.equal(namedChoiceField.acroField.dict.lookup(PDFName.of('TI'), PDFHexStri
   'Plan part 1', 'the partial field name of a choice field is written back')
 assert.equal(namedChoiceField.acroField.dict.lookup(PDFName.of('TM'), PDFHexString)?.decodeText(),
   'plan', 'the mapping name of a choice field is written back')
+assert.equal(namedChoiceField.acroField.dict.lookup(PDFName.of('DS'), PDFHexString)?.decodeText(),
+  'font-family:Arial;font-size:10pt', 'the default style of a choice field is written back')
 
 
 // Widgets recovered from one source field become widgets of one field so a
@@ -1108,8 +1111,8 @@ assert.equal(scriptedRoundTripActions?.lookup(PDFName.of('K'), PDFDict)
   'AFNumber_Format(2, 0, 0, 0, "", false);',
   'recovered scripts survive a full import and export round trip')
 
-// The rich-text value and the partial field name are read from the source PDF,
-// because PDF.js does not report them.
+// The rich-text value, the default style and the partial field name are read
+// from the source PDF, because PDF.js does not report them.
 const richSource = await PDFDocument.create()
 const richPage = richSource.addPage([240, 120])
 const richSourceField = richSource.getForm().createTextField('Bio')
@@ -1117,6 +1120,8 @@ richSourceField.addToPage(richPage, { x: 20, y: 70, width: 100, height: 20 })
 richSourceField.acroField.dict.set(PDFName.of('RV'),
   PDFHexString.fromText('<body><p>Hello <b>rich</b> text</p></body>'))
 richSourceField.acroField.dict.set(PDFName.of('TI'), PDFHexString.fromText('Bio part 1'))
+richSourceField.acroField.dict.set(PDFName.of('DS'),
+  PDFHexString.fromText('font-family:Arial;font-size:12pt;color:#112233'))
 const richBytes = await richSource.save()
 const richLayer = makeLayer({
   kind: 'text',
@@ -1145,6 +1150,9 @@ assert.equal(richField.acroField.dict.lookup(PDFName.of('TI'), PDFHexString)?.de
 assert.equal(richField.acroField.dict.lookup(PDFName.of('RV'), PDFHexString)?.decodeText(),
   '<body><p>Hello <b>rich</b> text</p></body>',
   'the rich-text value keeps its formatting')
+assert.equal(richField.acroField.dict.lookup(PDFName.of('DS'), PDFHexString)?.decodeText(),
+  'font-family:Arial;font-size:12pt;color:#112233',
+  'the default style of the source field is written back')
 assert.equal(richField.acroField.hasFlag(0x2000000), true,
   'the rich-text flag is written back')
 

@@ -711,8 +711,9 @@ function canWriteSourcePage(
 /**
  * Merge the form entries recovered from the original PDF bytes into the
  * imported layers. PDF.js does not expose the rich-text value (`/RV`), the
- * partial field name (`/TI`), the mapping name (`/TM`), the quadding (`/Q`) of
- * a choice field or the action (`/A`) of a field, so they are read from the
+ * default style (`/DS`), the partial field name (`/TI`), the mapping name
+ * (`/TM`), the quadding (`/Q`) of a choice field or the action (`/A`) of a
+ * field, so they are read from the
  * retained source document and matched by the fully qualified field name. A
  * rich-text value also fills an empty recovered text widget, so the field keeps
  * its content even though its formatting cannot be reproduced.
@@ -732,6 +733,7 @@ function applySourceFieldInfo(
     const pdfSource: Record<string, unknown> = { ...source }
     if (info.richText) pdfSource.sourceRichText = info.richText
     if (info.richTextXml) pdfSource.sourceRichTextXml = info.richTextXml
+    if (info.defaultStyle) pdfSource.sourceDefaultStyle = info.defaultStyle
     if (info.partialName) pdfSource.sourcePartialName = info.partialName
     if (info.mappingName) pdfSource.sourceMappingName = info.mappingName
     if (info.quadding !== undefined) pdfSource.sourceQuadding = info.quadding
@@ -1152,6 +1154,8 @@ interface PdfTextFieldSource {
   richTextXml?: string
   /** Plain text of the source `/RV` value, used to detect an edited value. */
   richText?: string
+  /** Source `/DS` default style, used when a reader draws the text again. */
+  defaultStyle?: string
   doNotScroll: boolean
   doNotSpellCheck: boolean
   fileSelect: boolean
@@ -1530,6 +1534,11 @@ function pdfTextFieldSource(layer: Layer): PdfTextFieldSource {
     source.sourceRichText.length <= 10000
     ? source.sourceRichText
     : undefined
+  const defaultStyle = typeof source.sourceDefaultStyle === 'string' &&
+    source.sourceDefaultStyle.length > 0 &&
+    source.sourceDefaultStyle.length <= 100000
+    ? source.sourceDefaultStyle
+    : undefined
   const flags = Number.isInteger(source.sourceFieldFlags)
     ? Number(source.sourceFieldFlags)
     : 0
@@ -1549,6 +1558,7 @@ function pdfTextFieldSource(layer: Layer): PdfTextFieldSource {
     defaultValue,
     richTextXml,
     richText,
+    defaultStyle,
     doNotScroll: source.sourceDoNotScroll === true ||
       (flags & PDF_FIELD_FLAG_DO_NOT_SCROLL) !== 0,
     doNotSpellCheck: (flags & PDF_FIELD_FLAG_DO_NOT_SPELL_CHECK) !== 0,
@@ -1583,6 +1593,8 @@ interface PdfChoiceSource {
   partialName?: string
   /** Source `/TM` mapping name of the field. */
   mappingName?: string
+  /** Source `/DS` default style, used when a reader draws the text again. */
+  defaultStyle?: string
   options: PdfChoiceOption[]
   selected: string[]
   /** Source `/DV` default selection, used by viewers when resetting the form. */
@@ -1674,6 +1686,11 @@ function pdfChoiceFieldSource(layer: Layer): PdfChoiceSource | null {
   const partialName = typeof source.sourcePartialName === 'string' && source.sourcePartialName.trim()
     ? source.sourcePartialName.slice(0, 2000)
     : undefined
+  const defaultStyle = typeof source.sourceDefaultStyle === 'string' &&
+    source.sourceDefaultStyle.length > 0 &&
+    source.sourceDefaultStyle.length <= 100000
+    ? source.sourceDefaultStyle
+    : undefined
   return {
     fieldName, bounds,
     combo: source.sourceChoiceCombo === true,
@@ -1685,6 +1702,7 @@ function pdfChoiceFieldSource(layer: Layer): PdfChoiceSource | null {
     tooltip,
     partialName,
     mappingName,
+    defaultStyle,
     options, selected, displayText, defaultValue,
     sort: (flags & PDF_FIELD_FLAG_SORT) !== 0,
     commitOnSelect: (flags & PDF_FIELD_FLAG_COMMIT_ON_SEL_CHANGE) !== 0,
@@ -3918,6 +3936,11 @@ function drawTextFormField(
       field.acroField.dict.set(PDFName.of('RV'), PDFHexString.fromText(source.richTextXml))
       richTextValue = source.richTextXml
     }
+    if (source.defaultStyle) {
+      // The default style tells a reader which style to use when it draws the
+      // text of the field again.
+      field.acroField.dict.set(PDFName.of('DS'), PDFHexString.fromText(source.defaultStyle))
+    }
     if (formActions && source.actions.length) {
       writeFieldActions(pdf, field.acroField.dict, source.actions)
     }
@@ -4114,6 +4137,11 @@ function drawChoiceFormField(
     // The action of the source field is copied when every page of the export
     // exists, because it may jump to another page.
     registerFieldAction(registry, field.acroField.dict, source.fieldName)
+    if (source.defaultStyle) {
+      // The default style tells a reader which style to use when it draws the
+      // text of the field again.
+      field.acroField.dict.set(PDFName.of('DS'), PDFHexString.fromText(source.defaultStyle))
+    }
     if (source.readOnly) field.enableReadOnly()
     if (source.required) field.enableRequired()
     if (!source.exportable) field.disableExporting()

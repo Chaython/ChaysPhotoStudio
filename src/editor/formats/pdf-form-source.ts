@@ -3,8 +3,9 @@
  *
  * PDF.js reports the field name, value, default value, flags, tooltip (`/TU`)
  * and additional actions of a widget, but it drops the rich-text value
- * (`/RV`), the partial field name (`/TI`), the mapping name (`/TM`), the
- * quadding (`/Q`) of a choice field and the action (`/A`) of a field. All of
+ * (`/RV`), the default style (`/DS`), the partial field name (`/TI`), the
+ * mapping name (`/TM`), the quadding (`/Q`) of a choice field and the action
+ * (`/A`) of a field. All of
  * them live in the source document, which the editor keeps in memory after an
  * import, so the missing entries are read back from the original bytes with
  * pdf-lib and matched to the recovered widgets by their fully qualified field
@@ -29,6 +30,11 @@ export interface PdfSourceFieldInfo {
    * the exported field, so a rich text keeps its bold, italic and color runs.
    */
   richTextXml?: string
+  /**
+   * The default style string (`/DS`) of a field with variable text. It tells a
+   * reader which style to use when it draws the text of the field.
+   */
+  defaultStyle?: string
   /** Partial field name (`/TI`) of a field split across pages. */
   partialName?: string
   /**
@@ -205,12 +211,18 @@ export async function pdfSourceFieldInfo(
       if (partialName) info.partialName = partialName.slice(0, 2000)
       const mappingName = inheritedText(dict, 'TM')
       if (mappingName) info.mappingName = mappingName.slice(0, 2000)
+      const defaultStyle = inheritedText(dict, 'DS')
+      if (defaultStyle && defaultStyle.length <= MAX_RICH_TEXT_XML) {
+        info.defaultStyle = defaultStyle
+      }
       const quadding = inheritedNumber(dict, 'Q') ?? formQuadding
       if (quadding === 0 || quadding === 1 || quadding === 2) info.quadding = quadding
       const actionScripts = fieldActionScripts(dict)
       if (actionScripts.length) info.actionScripts = actionScripts
-      if (info.richText || info.richTextXml || info.partialName || info.mappingName ||
-          info.quadding !== undefined || info.actionScripts) fields.set(name, info)
+      if (info.richText || info.richTextXml || info.defaultStyle || info.partialName ||
+          info.mappingName || info.quadding !== undefined || info.actionScripts) {
+        fields.set(name, info)
+      }
     }
   } catch {
     // A malformed form dictionary must not break the export.

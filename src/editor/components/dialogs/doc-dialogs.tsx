@@ -754,10 +754,10 @@ export function ExportDialog({ onClose }: DialogProps) {
               fields as well, so the export stays a fillable form. Widgets recovered from one source field stay linked,
               so an edit updates every copy. The name of an imported field is kept, so a tool that fills the form finds
               it under the same name, and the action of the field or of the widget - a web address or a jump to another
-              page - works on the control of the export. The rich-text value, the partial field name and the mapping
-              name of an imported field are read back from the original document, so their content, their page mapping
-              and their binding to an external dataset survive. Decorated text, translucent layers and flattened pages
-              stay static.
+              page - works on the control of the export. The rich-text value, the default style, the partial field
+              name and the mapping name of an imported field are read back from the original document, so their
+              content, their page mapping and their binding to an external dataset survive. Decorated text,
+              translucent layers and flattened pages stay static.
             </div>
             <label className={`flex items-center gap-2 text-[11px] pt-1 ${keepVectors
               ? 'cursor-pointer'
