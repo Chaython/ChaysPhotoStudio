@@ -4485,6 +4485,18 @@ function rasterizedShowsMark(layers: readonly Layer[], layer: Layer): boolean {
   return layer.visible && layer.pdfSource?.defaultHidden !== true
 }
 
+/**
+ * True when the picture of a rasterized page already shows the mark of the
+ * source.
+ *
+ * The page image of the import shows every mark of the source, so an
+ * annotation that is written onto such a page must not paint its mark a
+ * second time.
+ */
+function rasterizedShowsSourceMarks(layers: readonly Layer[]): boolean {
+  return layers.some(layer => layer.pdfSource?.visualReference === true && layer.visible)
+}
+
 /** One flattened PDF page: the layers it renders and its size in document pixels. */interface FlattenedPage {
   layers: Layer[]
   /** Page width in document pixels. */
@@ -4689,7 +4701,7 @@ async function flattenedPdf(
         pageMap, !!options.formActions) ?? []
       for (const annotation of carried) {
         annotation.dict.set(PDFName.of('P'), page.ref)
-        blankPdfAppearance(pdf, annotation.dict)
+        if (rasterizedShowsSourceMarks(descriptor.layers)) blankPdfAppearance(pdf, annotation.dict)
         page.node.addAnnot(pdf.context.register(annotation.dict))
         carriedAnnotations++
       }
@@ -5345,7 +5357,12 @@ export async function documentToVectorPdf(
   const allGroups: PdfLayerGroup[] = []
   const pendingLinks: PendingPdfLink[] = []
   const targetPages = new Set(pages.map(page => page.group.pageNumber))
-  const writtenPages: Array<{ page: PDFPage; group: PdfPageGroup; sourceContent: boolean }> = []
+  const writtenPages: Array<{
+    page: PDFPage
+    group: PdfPageGroup
+    sourceContent: boolean
+    rasterized: boolean
+  }> = []
   /** The copied content of the pages, by the number of the page of the source. */
   const sourceContentRefs = new Map<number, PDFRef>()
   let sourcePages = 0
@@ -5390,7 +5407,12 @@ export async function documentToVectorPdf(
     // keeps its action, its dates and the media it points at. The pages are
     // written below, when every page of the export is known, so a jump of an
     // annotation can point at a page of the export.
-    writtenPages.push({ page: written.page, group: page.group, sourceContent: !!sourceContent })
+    writtenPages.push({
+      page: written.page,
+      group: page.group,
+      sourceContent: !!sourceContent,
+      rasterized: !!pageReasons[pageIndex],
+    })
     // The transition, the display duration and the thumbnail of the source
     // page are copied into the page of the export.
     const extras = sourceAnnotations?.pageExtras(pdf, page.group.pageNumber, written.page)
@@ -5411,12 +5433,16 @@ export async function documentToVectorPdf(
   // export and the pages of the source never travel into it.
   const pageMap = new Map(writtenPages.map(entry => [entry.group.pageNumber, entry.page]))
   for (const [index, entry] of writtenPages.entries()) {
-    if (!entry.sourceContent) continue
     const carried = sourceAnnotations?.carriedAnnotations(pdf, entry.group.pageNumber,
       recoveredByPage[index], entry.page.getWidth(), entry.page.getHeight(),
       pageMap, !!options.formActions) ?? []
     for (const annotation of carried) {
       annotation.dict.set(PDFName.of('P'), entry.page.ref)
+      // A page that is written as a picture already shows the mark of the
+      // source, so the annotation must not paint it a second time.
+      if (entry.rasterized && rasterizedShowsSourceMarks(entry.group.layers)) {
+        blankPdfAppearance(pdf, annotation.dict)
+      }
       entry.page.node.addAnnot(pdf.context.register(annotation.dict))
       carriedAnnotations++
     }

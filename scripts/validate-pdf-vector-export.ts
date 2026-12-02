@@ -4272,6 +4272,14 @@ const objectHighlight = objectSource.context.obj({
   C: [1, 1, 0],
 })
 objectFirst.node.addAnnot(objectSource.context.register(objectHighlight))
+// A multimedia annotation has no editable form in the editor, so it is carried
+// into the export as an annotation of its own.
+objectFirst.node.addAnnot(objectSource.context.register(objectSource.context.obj({
+  Type: 'Annot', Subtype: 'RichMedia', Rect: [20, 20, 60, 36], F: 4,
+  AP: { N: objectSource.context.register(objectSource.context.flateStream(
+    new TextEncoder().encode('1 0 0 rg 0 0 40 16 re f'),
+    { Type: 'XObject', Subtype: 'Form', FormType: 1, BBox: [0, 0, 40, 16], Resources: {} })) },
+})))
 const objectBytes = await objectSource.save()
 // The import keeps the rectangle of the widget in the points of the source and
 // in the pixels of the rendered page.
@@ -4358,6 +4366,8 @@ assert.equal(objectResult.markupAnnotations, 1,
   'the comment of the page stays a real annotation')
 assert.equal(objectResult.textFields, 1,
   'the control of the page stays a real field')
+assert.equal(objectResult.carriedAnnotations, 1,
+  'the annotation the editor cannot edit stays an annotation of the page')
 const objectDoc = await loadPdf(objectResult.blob)
 const objectAnnots = objectDoc.getPage(0).node.Annots()
 assert.ok(objectAnnots, 'the page carries its annotations')
@@ -4395,6 +4405,20 @@ assert.match(objectText, /Ada Lovelace/,
   'the words of the control stay searchable')
 assert.equal(objectText.match(/Ada Lovelace/g)?.length, 1,
   'the words of the control are written once')
+// The annotation the editor cannot edit is written onto the picture of the
+// page as well. The picture shows its mark already, so its appearance is
+// emptied and the mark is not painted a second time.
+const objectMediaDict = objectDicts.find(dict =>
+  dict instanceof PDFDict && dict.get(PDFName.of('Subtype'))?.toString() === '/RichMedia')
+assert.ok(objectMediaDict instanceof PDFDict,
+  'the multimedia annotation is an annotation of the page')
+const objectMediaNormal = objectMediaDict
+  .lookupMaybe(PDFName.of('AP'), PDFDict)?.get(PDFName.of('N'))
+const objectMediaStream = objectMediaNormal ? objectDoc.context.lookup(objectMediaNormal) : null
+assert.ok(objectMediaStream instanceof PDFRawStream, 'the annotation keeps an appearance')
+assert.equal(Buffer.from(
+  decodePDFRawStream(objectMediaStream as PDFRawStream).decode()).toString('latin1').trim(), '',
+  'the annotation does not paint its mark a second time')
 
 // The words of the editor stay copyable when a page has to be written as a
 // picture: the picture carries them as pixels, so they are written again as
