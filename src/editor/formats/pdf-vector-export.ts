@@ -5305,11 +5305,13 @@ function sourceWidgetPlace(layer: Layer): { pageNumber: number; rect: number[] |
 }
 
 /**
- * Keep the annotation flags (`/F`) of a widget of the source.
+ * Keep the annotation flags (`/F`) and the highlighting mode (`/H`) of a widget
+ * of the source.
  *
  * The flags decide whether a widget is shown, printed or locked. An invisible
  * widget of the source stays invisible in the export and a locked widget stays
- * locked. The print flag is always set, so a control stays on the paper.
+ * locked. The print flag is always set, so a control stays on the paper. The
+ * highlighting mode is the effect a reader shows while the control is pressed.
  */
 function writeWidgetFlags(
   pdf: PDFDocument,
@@ -5319,8 +5321,11 @@ function writeWidgetFlags(
   rect: readonly number[] | null,
 ): void {
   const flags = source?.annotationFlags(pageNumber, 'Widget', rect)
-  if (flags === null || flags === undefined) return
-  widget.set(PDFName.of('F'), pdf.context.obj(flags | PDF_ANNOTATION_PRINT))
+  if (flags !== null && flags !== undefined) {
+    widget.set(PDFName.of('F'), pdf.context.obj(flags | PDF_ANNOTATION_PRINT))
+  }
+  const highlighting = source?.widgetHighlightingMode(pageNumber, rect)
+  if (highlighting) widget.set(PDFName.of('H'), PDFName.of(highlighting))
 }
 
 /** The rectangle of a recovered widget, in the pixels of the rendered page. */

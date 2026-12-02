@@ -1521,13 +1521,15 @@ assert.ok(hierarchyField, 'the field of the export keeps the name of the source'
 assert.equal(hierarchyField.getText(), 'Berlin', 'the field keeps its value')
 
 // The annotation flags of a widget decide whether it is shown, printed or
-// locked, so they are kept in the export.
+// locked, and its highlighting mode decides how it looks while it is pressed,
+// so both are kept in the export.
 const flaggedSource = await PDFDocument.create()
 const flaggedPage = flaggedSource.addPage([240, 120])
 const flaggedWidget = flaggedSource.context.register(flaggedSource.context.obj({
   Type: 'Annot', Subtype: 'Widget', FT: 'Tx', T: PDFString.of('Hidden'),
   Rect: [20, 70, 120, 90], V: PDFString.of('value'),
   F: 1 | 128, // invisible and locked
+  H: 'N',
   DA: PDFString.of('/Helv 10 Tf 0 g'),
 }))
 flaggedPage.node.set(PDFName.of('Annots'), flaggedSource.context.obj([flaggedWidget]))
@@ -1567,6 +1569,9 @@ const flaggedFlags = flaggedOut.acroField.getWidgets()[0]?.dict
   .lookup(PDFName.of('F'), PDFNumber)?.asNumber()
 assert.equal(flaggedFlags, 1 | 128 | 4,
   'the annotation flags of an imported widget are kept, with the print flag')
+assert.equal(flaggedOut.acroField.getWidgets()[0]?.dict
+  .lookupMaybe(PDFName.of('H'), PDFName)?.decodeText(), 'N',
+  'the highlighting mode of an imported widget is kept')
 
 // The border style and the appearance characteristics of a widget are recovered
 // from the imported document and written back into the exported field.

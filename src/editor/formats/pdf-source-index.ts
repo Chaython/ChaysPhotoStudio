@@ -477,6 +477,23 @@ export class PdfSourceIndex {
   }
 
   /**
+   * The highlighting mode (`/H`) of a widget of the source.
+   *
+   * The mode is the visual effect a reader uses while the widget is pressed:
+   * none, inverted, outlined, pushed or toggled. It is read from the retained
+   * bytes because PDF.js does not report it.
+   */
+  widgetHighlightingMode(pageNumber: number, rect: readonly number[] | null): string | null {
+    if (!rect || !Number.isFinite(pageNumber) || pageNumber < 1) return null
+    const annotation = this.annotations.get(annotationKey(pageNumber, 'Widget', rect))
+    if (!annotation) return null
+    const mode = annotation.lookupMaybe(PDFName.of('H'), PDFName)?.decodeText()
+    return mode === 'N' || mode === 'I' || mode === 'O' || mode === 'P' || mode === 'T'
+      ? mode
+      : null
+  }
+
+  /**
    * The action of a widget of the source, copied into the export.
    *
    * A widget may run an action of its own when the reader clicks it, even when
