@@ -369,7 +369,7 @@ export function ExportDialog({ onClose }: DialogProps) {
           parts.push(`${result.textFields} PDF text field${result.textFields === 1 ? '' : 's'}`)
         }
         if (result.buttonFields) {
-          parts.push(`${result.buttonFields} PDF checkbox/radio field${result.buttonFields === 1 ? '' : 's'}`)
+          parts.push(`${result.buttonFields} PDF button field${result.buttonFields === 1 ? '' : 's'}`)
         }
         if (result.choiceFields) {
           parts.push(`${result.choiceFields} PDF dropdown/list field${result.choiceFields === 1 ? '' : 's'}`)
@@ -746,13 +746,13 @@ export function ExportDialog({ onClose }: DialogProps) {
             </label>
             <div className="text-[9px] text-muted-foreground pl-5">
               Eligible horizontal text becomes an AcroForm text field with the same embedded font, so recipients can
-              click and type. Revealed imported checkboxes, radio buttons, dropdowns, list boxes and unsigned
-              signature fields become real form controls with their source names, values, defaults, option lists,
-              editing flags and rectangles. The controls of an untouched imported form are re-registered as fields as
-              well, so the export stays a fillable form. Widgets recovered from one source field stay linked, so an
-              edit updates every copy. The rich-text value and the partial field name of an imported field are read
-              back from the original document, so their content and page mapping survive. Decorated text, translucent
-              layers and flattened pages stay static.
+              click and type. Revealed imported checkboxes, radio buttons, push buttons, dropdowns, list boxes and
+              unsigned signature fields become real form controls with their source names, values, defaults, option
+              lists, editing flags and rectangles. The controls of an untouched imported form are re-registered as
+              fields as well, so the export stays a fillable form. Widgets recovered from one source field stay linked,
+              so an edit updates every copy. The rich-text value and the partial field name of an imported field are
+              read back from the original document, so their content and page mapping survive. Decorated text,
+              translucent layers and flattened pages stay static.
             </div>
             <label className={`flex items-center gap-2 text-[11px] pt-1 ${keepVectors
               ? 'cursor-pointer'

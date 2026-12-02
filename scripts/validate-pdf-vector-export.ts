@@ -1466,6 +1466,98 @@ assert.equal(staticButtonResult.vectorLayers, 1)
 assert.equal((await loadPdf(staticButtonResult.blob)).catalog.get(PDFName.of('AcroForm')),
   undefined, 'static button placeholders do not create an AcroForm')
 
+// A revealed imported push button becomes a real AcroForm button, so the
+// reader can click it and the action of the source runs.
+const pushSource = await PDFDocument.create()
+const pushPage = pushSource.addPage([200, 100])
+const pushFont = await pushSource.embedFont(StandardFonts.Helvetica)
+pushPage.drawText('Form with a button', { x: 20, y: 85, size: 10, font: pushFont })
+const pushWidget = pushSource.context.obj({
+  Type: 'Annot', Subtype: 'Widget', FT: 'Btn', T: PDFString.of('Send'),
+  Rect: [20, 40, 120, 60], F: 4, Ff: 32768,
+  A: pushSource.context.obj({ S: 'URI', URI: PDFString.of('https://example.com/send') }),
+  AP: { N: pushSource.context.register(pushSource.context.stream(
+    '0.9 0.9 0.9 rg 0 0 100 20 re f',
+    { Type: 'XObject', Subtype: 'Form', BBox: [0, 0, 100, 20], Resources: {} })) },
+})
+const pushWidgetRef = pushSource.context.register(pushWidget)
+pushPage.node.addAnnot(pushWidgetRef)
+pushSource.catalog.set(PDFName.of('AcroForm'), pushSource.context.register(
+  pushSource.context.obj({ Fields: pushSource.context.obj([pushWidgetRef]) })))
+const pushBytes = await pushSource.save()
+
+const importedPushLayer = makeLayer({
+  kind: 'shape',
+  name: 'PDF P1 · Push button: Send',
+  shape: makeShape({
+    shape: 'rect', x: 20, y: 40, w: 100, h: 20,
+    fill: '#e6e6e6', stroke: '#333333', strokeWidth: 1,
+  }),
+  pdfSource: {
+    sourceFormat: 'pdf',
+    pageNumber: 1,
+    editableObject: 'formPushButton',
+    sourceFieldName: 'Send',
+    sourceButtonLabel: 'Send',
+    sourceWidgetRect: [20, 40, 100, 20],
+    sourcePdfRect: [20, 40, 120, 60],
+    sourceTooltip: 'Send the form',
+    sourceFieldFlags: 0,
+  },
+})
+const importedPushResult = await documentToVectorPdf(makeDoc([
+  makeLayer({
+    kind: 'raster',
+    name: 'PDF Page 1 · Visual reference',
+    visible: true,
+    canvas: fakeCanvas(200, 100),
+    pdfSource: {
+      sourceFormat: 'pdf', pageNumber: 1, visualReference: true, rasterScale: 1,
+      sourceUserUnit: 1,
+    },
+  }),
+  importedPushLayer,
+], {
+  pdfSource: {
+    bytes: new Uint8Array(pushBytes),
+    fileName: 'push-button.pdf',
+    pageCount: 1,
+    importedPages: [0],
+  },
+}), { ...options(), textFields: true })
+assert.equal(importedPushResult.buttonFields, 1, 'the push button becomes a form field')
+assert.equal(importedPushResult.vectorLayers, 0, 'the button is not drawn as a shape')
+const importedPushDoc = await loadPdf(importedPushResult.blob)
+const importedPushFields = importedPushDoc.getForm().getFields()
+assert.equal(importedPushFields.length, 1, 'the export holds one field')
+assert.equal(importedPushFields[0].getName(), 'Send', 'the button keeps the name of the source')
+const importedPushWidget = importedPushFields[0].acroField.getWidgets()[0]
+assert.equal(importedPushWidget.dict.get(PDFName.of('FT'))?.toString(), '/Btn',
+  'the button is a button field')
+assert.equal(importedPushWidget.dict.get(PDFName.of('Ff'))?.toString(), '32768',
+  'the button is a push button')
+assert.equal(importedPushWidget.dict.lookup(PDFName.of('TU'), PDFHexString)?.decodeText(),
+  'Send the form', 'the tooltip of the button survives the export')
+assert.equal(importedPushWidget.dict.lookup(PDFName.of('A'), PDFDict)
+  ?.lookup(PDFName.of('URI'), PDFString)?.decodeText(), 'https://example.com/send',
+  'the action of the button survives the export')
+assert.ok(importedPushWidget.dict.get(PDFName.of('AP')),
+  'the button keeps the appearance of the source')
+assert.ok(importedPushWidget.dict.get(PDFName.of('OC')),
+  'button visibility follows the layer group')
+const importedPushRect = importedPushWidget.getRectangle()
+// The page of the export is the page of the source, so one pixel of the
+// placeholder is one point of the export.
+assert.ok(Math.abs(importedPushRect.x - 20) < 0.01, 'push button x matches the placeholder')
+assert.ok(Math.abs(importedPushRect.y - 40) < 0.01, 'push button y matches the placeholder')
+assert.ok(Math.abs(importedPushRect.width - 100) < 0.01, 'push button width matches the placeholder')
+assert.ok(Math.abs(importedPushRect.height - 20) < 0.01, 'push button height matches the placeholder')
+
+// Without the opt-in, the push button stays an ordinary vector placeholder.
+const staticPushResult = await documentToVectorPdf(makeDoc([importedPushLayer]), options())
+assert.equal(staticPushResult.buttonFields, 0)
+assert.equal(staticPushResult.vectorLayers, 1)
+
 // Revealed imported dropdown/list widgets become real AcroForm choice fields.
 const importedDropdownLayer = makeLayer({
   kind: 'text',
@@ -6247,6 +6339,108 @@ for (let index = 0; index < detailsChangedAnnots.size(); index++) {
   assert.doesNotMatch(content, /0 0 1 rg/,
     'the mark of the source does not show through the changed annotation')
 }
+
+// ---------- the border and the extra faces of an annotation survive ----------
+// A reader draws the border of an annotation around its appearance, and it
+// shows another face while the annotation is pressed. Both belong to the mark
+// of the source, so they are kept while the mark is unchanged.
+const borderSource = await PDFDocument.create()
+const borderPage = borderSource.addPage([200, 100])
+const borderFont = await borderSource.embedFont(StandardFonts.Helvetica)
+borderPage.drawText('Reviewed text', { x: 20, y: 60, size: 10, font: borderFont })
+const borderHighlight = borderSource.context.obj({
+  Type: 'Annot', Subtype: 'Highlight', Rect: [20, 40, 120, 52],
+  QuadPoints: [20, 52, 120, 52, 20, 40, 120, 40],
+  C: [0, 0, 1],
+  Border: [0, 0, 1],
+  BS: { Type: 'Border', W: 1, S: 'D' },
+  AP: {
+    N: borderSource.context.register(borderSource.context.stream(
+      '0 0 1 rg 0 0 100 12 re f',
+      { Type: 'XObject', Subtype: 'Form', BBox: [0, 0, 100, 12], Resources: {} })),
+    D: borderSource.context.register(borderSource.context.stream(
+      '1 0 0 rg 0 0 100 12 re f',
+      { Type: 'XObject', Subtype: 'Form', BBox: [0, 0, 100, 12], Resources: {} })),
+  },
+})
+borderPage.node.addAnnot(borderSource.context.register(borderHighlight))
+const borderBytes = await borderSource.save()
+
+const borderQuad = (fill: string, id: string): Layer => makeLayer({
+  id,
+  kind: 'shape',
+  name: 'PDF P1 · Highlight',
+  visible: false,
+  shape: makeShape({
+    shape: 'rect', x: 20, y: 48, w: 100, h: 12,
+    fill, fillOpacity: 100, stroke: null, strokeWidth: 0, strokeOpacity: 0,
+  }),
+  pdfSource: {
+    sourceFormat: 'pdf', pageNumber: 1, editableObject: 'annotationMarkup',
+    sourceAnnotationSubtype: 'Highlight',
+    sourcePdfRect: [20, 40, 120, 52],
+    sourceColor: '#ffff00', defaultHidden: true,
+  },
+})
+const borderLayer = (fill: string, id: string): Layer => {
+  const layer = borderQuad(fill, id)
+  const imported = borderQuad('#ffff00', id)
+  return {
+    ...layer,
+    pdfSource: { ...layer.pdfSource, sourceShapeKey: pdfLayerKey(imported) },
+  }
+}
+const borderDocument = {
+  pdfSource: {
+    bytes: new Uint8Array(borderBytes),
+    fileName: 'bordered.pdf',
+    pageCount: 1,
+    importedPages: [0],
+  },
+}
+const borderLayers = (markup: Layer[]): Layer[] => [
+  makeLayer({
+    kind: 'raster',
+    name: 'PDF Page 1 · Visual reference',
+    visible: true,
+    canvas: fakeCanvas(200, 100),
+    pdfSource: {
+      sourceFormat: 'pdf', pageNumber: 1, visualReference: true, rasterScale: 1,
+      sourceUserUnit: 1,
+    },
+  }),
+  ...markup,
+]
+const borderResult = await documentToVectorPdf(makeDoc(
+  borderLayers([borderLayer('#ffff00', 'border-quad')]), borderDocument), appearanceOptions)
+assert.equal(borderResult.markupAnnotations, 1, 'the highlight is written as an annotation')
+const borderDoc = await loadPdf(borderResult.blob)
+const borderAnnot = borderDoc.context.lookup(
+  borderDoc.getPage(0).node.Annots()!.get(0), PDFDict)!
+assert.equal(borderAnnot.lookup(PDFName.of('Border'), PDFArray)?.asArray()
+  .map(value => Number(value.toString())).join(','), '0,0,1',
+  'the width of the border of the source survives the export')
+assert.equal(borderAnnot.lookup(PDFName.of('BS'), PDFDict)
+  ?.lookup(PDFName.of('W'), PDFNumber)?.asNumber(), 1,
+  'the style of the border of the source survives the export')
+const borderAppearance = borderAnnot.lookup(PDFName.of('AP'), PDFDict)!
+assert.ok(borderAppearance.get(PDFName.of('D')), 'the pressed face of the source survives')
+const borderDown = borderDoc.context.lookup(borderAppearance.get(PDFName.of('D')))
+assert.ok(borderDown instanceof PDFRawStream, 'the pressed face is a stream')
+assert.match(new TextDecoder('latin1').decode(decodePDFRawStream(borderDown).decode()),
+  /1 0 0 rg/, 'the pressed face of the source is the face of the export')
+
+// The border belongs to the mark, so a mark the user changed does not keep the
+// border of the source.
+const borderChanged = await documentToVectorPdf(makeDoc(
+  borderLayers([borderLayer('#00ff00', 'border-quad')]), borderDocument), appearanceOptions)
+const borderChangedDoc = await loadPdf(borderChanged.blob)
+const borderChangedAnnot = borderChangedDoc.context.lookup(
+  borderChangedDoc.getPage(0).node.Annots()!.get(0), PDFDict)!
+assert.equal(borderChangedAnnot.lookupMaybe(PDFName.of('BS'), PDFDict), undefined,
+  'the changed mark does not keep the border of the source')
+assert.equal(borderChangedAnnot.lookup(PDFName.of('AP'), PDFDict)?.get(PDFName.of('D')),
+  undefined, 'the changed mark does not keep the pressed face of the source')
 
 // ---------- the window of a note survives ----------
 // The comment of a note lives in a pop-up window. The window is copied from

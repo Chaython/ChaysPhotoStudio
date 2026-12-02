@@ -2065,7 +2065,9 @@ export function pdfWidgetBorderInfo(annotation: PdfTextWidget): PdfWidgetBorder 
 }
 
 /** Push buttons cannot be re-created by pdf-lib. Recover their box, colors and
- * label as a hidden native placeholder so the control is not silently lost. */
+ * label as a hidden native placeholder so the control is not silently lost.
+ * The name, the flags and the actions of the field are kept as well, so the
+ * export can register the button as a real form control. */
 export function pdfEditablePushButtonWidgets(
   annotations: readonly PdfTextWidget[], viewport: PdfMatrix,
   width: number, height: number, pageNumber: number,
@@ -2080,6 +2082,8 @@ export function pdfEditablePushButtonWidgets(
         !bounded(rect.x + rect.w, rect.y + rect.h, width, height) ||
         rect.w < 3 || rect.h < 3 || rect.w > 2048 || rect.h > 2048) continue
     const label = (annotation.alternativeText || annotation.fieldName || '').slice(0, 200)
+    const actions = pdfFieldActions(annotation)
+    const border = pdfWidgetBorderInfo(annotation)
     layers.push({
       kind: 'shape',
       name: `PDF P${pageNumber} · Push button: ${(label || 'Button').slice(0, 50)}`,
@@ -2102,6 +2106,19 @@ export function pdfEditablePushButtonWidgets(
         // The rectangle in the points of the source document finds the widget
         // in the retained bytes, so its original appearance can be copied.
         sourcePdfRect: pdfAnnotationPdfRect(annotation),
+        sourceFieldActions: actions,
+        sourceRequired: annotation.required === true,
+        sourceTooltip: typeof annotation.alternativeText === 'string'
+          ? annotation.alternativeText.slice(0, 2000)
+          : undefined,
+        sourceFieldFlags: Number.isInteger(annotation.fieldFlags) ? annotation.fieldFlags : 0,
+        sourceBorderWidth: border?.width,
+        sourceBorderStyle: border?.style,
+        sourceBorderDash: border?.dashArray,
+        sourceBorderColor: border?.borderColor,
+        sourceBackgroundColor: border?.backgroundColor,
+        sourceWidgetRotation: border?.rotation,
+        readOnlyField: annotation.readOnly === true,
         approximateAppearance: true,
       },
     })

@@ -23,6 +23,19 @@ export const PDF_ANNOTATION_SOURCE_ENTRIES = new Set([
   'BE',       // border effect
 ])
 
+/**
+ * The entries that describe the border of an annotation.
+ *
+ * A reader draws the border of an annotation around its appearance, so it
+ * belongs to the mark and not to the comment. The border is copied while the
+ * mark of the source is unchanged; a mark the user changed is drawn by the
+ * export, and the border of the source would not fit it anymore.
+ */
+export const PDF_ANNOTATION_SOURCE_BORDER_ENTRIES = new Set([
+  'BS',       // style of the border: width, style and dash array
+  'Border',   // radius and width of the border
+])
+
 /** The annotation is printed. */
 const PDF_ANNOTATION_PRINT = 4
 /** The annotation cannot be zoomed. */

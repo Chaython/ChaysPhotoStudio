@@ -1136,6 +1136,8 @@ interface PdfTextFieldSource {
 }
 
 const PDF_FIELD_FLAG_NO_EXPORT = 4
+/** The push-button flag of a button field (bit 16 of the field flags). */
+const PDF_FIELD_FLAG_PUSH_BUTTON = 0x8000
 // Text/choice flag bits from the PDF specification. `/DV` and these flags make
 // reset-form and editing behavior match the imported source document.
 const PDF_FIELD_FLAG_SORT = 0x80000
@@ -2053,7 +2055,7 @@ async function addStampAnnotation(
   // stamp the user changed is drawn by the export instead, so the stamp of the
   // source does not show through the new one.
   const original = unchanged
-    ? sourceAnnotationAppearance(
+    ? sourceAnnotationAppearances(
         sourceAnnotations, pdf, stamp.pageNumber, 'Stamp', stamp.pdfRect)
     : null
   const annotation = pdf.context.obj({
@@ -2064,7 +2066,7 @@ async function addStampAnnotation(
     F: 4,
     C: [stamp.color.red, stamp.color.green, stamp.color.blue],
     Contents: PDFHexString.fromText(stamp.contents),
-    AP: { N: original ?? pdf.context.register(appearance) },
+    AP: original ?? { N: pdf.context.register(appearance) },
   })
   copySourceAnnotationDetails(annotation, sourceAnnotations, pdf,
     stamp.pageNumber, 'Stamp', stamp.pdfRect, unchanged)
@@ -2347,7 +2349,7 @@ function addDrawingAnnotation(
   // export instead, so the mark of the source does not show through the
   // new one.
   const original = unchanged
-    ? sourceAnnotationAppearance(
+    ? sourceAnnotationAppearances(
         sourceAnnotations, pdf, drawing.pageNumber, drawing.subtype, drawing.pdfRect)
     : null
   const annotation = pdf.context.obj({
@@ -2357,7 +2359,7 @@ function addDrawingAnnotation(
     Border: [0, 0, 0],
     F: 4,
     C: [strokeColor.red, strokeColor.green, strokeColor.blue],
-    AP: { N: original ?? pdf.context.register(appearance) },
+    AP: original ?? { N: pdf.context.register(appearance) },
   })
   copySourceAnnotationDetails(annotation, sourceAnnotations, pdf,
     drawing.pageNumber, drawing.subtype, drawing.pdfRect, unchanged)
@@ -2542,7 +2544,7 @@ function addNoteAnnotation(
   // user changed is drawn by the export instead, so the icon of the source
   // does not show through the new one.
   const original = unchanged
-    ? sourceAnnotationAppearance(
+    ? sourceAnnotationAppearances(
         sourceAnnotations, pdf, note.pageNumber, 'Text', note.pdfRect)
     : null
   const annotation = pdf.context.obj({
@@ -2553,7 +2555,7 @@ function addNoteAnnotation(
     Border: [0, 0, 0],
     F: 4,
     C: [note.color.red, note.color.green, note.color.blue],
-    AP: { N: original ?? pdf.context.register(appearance) },
+    AP: original ?? { N: pdf.context.register(appearance) },
   })
   copySourceAnnotationDetails(annotation, sourceAnnotations, pdf,
     note.pageNumber, 'Text', note.pdfRect, unchanged)
@@ -2822,7 +2824,7 @@ function addMarkupAnnotation(
   // drawn by the export instead, so the mark of the source does not show
   // through the new one.
   const original = unchanged
-    ? sourceAnnotationAppearance(
+    ? sourceAnnotationAppearances(
         sourceAnnotations, pdf, markup.pageNumber, markup.subtype, markup.pdfRect)
     : null
   const annotation = pdf.context.obj({
@@ -2837,7 +2839,7 @@ function addMarkupAnnotation(
     Border: [0, 0, 0],
     F: 4,
     C: [markup.color.red, markup.color.green, markup.color.blue],
-    AP: { N: original ?? pdf.context.register(appearance) },
+    AP: original ?? { N: pdf.context.register(appearance) },
   })
   copySourceAnnotationDetails(annotation, sourceAnnotations, pdf,
     markup.pageNumber, markup.subtype, markup.pdfRect, unchanged)
@@ -2947,6 +2949,85 @@ function canBecomeButtonField(layer: Layer): layer is Layer & { shape: ShapeSpec
   const strokeVisible = !!spec.stroke && !isNoColor(spec.stroke) &&
     (spec.strokeWidth ?? 0) > 0 && (spec.strokeOpacity ?? 100) > 0
   return fillVisible || strokeVisible
+}
+
+/** A push button of an imported PDF. */
+interface PdfPushButtonSource {
+  bounds: TextFieldBounds
+  fieldName?: string
+  label: string
+  readOnly: boolean
+  required: boolean
+  exportable: boolean
+  tooltip?: string
+  /** Recovered JavaScript additional actions, re-emitted as `/AA`. */
+  actions: PdfFieldAction[]
+  /** Rectangle of the widget in the user space of the source PDF. */
+  pdfRect: number[] | null
+}
+
+/**
+ * The push button of an imported PDF.
+ *
+ * A push button is a field of its own, so it can be clicked in the export. The
+ * import keeps its name, its label and its flags, so the button of the export
+ * answers like the button of the source.
+ */
+function pdfPushButtonSource(layer: Layer): PdfPushButtonSource | null {
+  const source = layer.pdfSource
+  const spec = layer.shape
+  if (!source || source.sourceFormat !== 'pdf' || !spec) return null
+  if (source.editableObject !== 'formPushButton') return null
+  const x = Math.min(spec.x, spec.x + spec.w)
+  const top = Math.min(spec.y, spec.y + spec.h)
+  const width = Math.abs(spec.w)
+  const height = Math.abs(spec.h)
+  if (![x, top, width, height].every(Number.isFinite) ||
+      width < 3 || height < 3) return null
+  const fieldName = typeof source.sourceFieldName === 'string' && source.sourceFieldName.trim()
+    ? source.sourceFieldName.trim()
+    : undefined
+  const label = typeof source.sourceButtonLabel === 'string' && source.sourceButtonLabel.trim()
+    ? source.sourceButtonLabel.trim().slice(0, 200)
+    : fieldName ?? 'Button'
+  const tooltip = typeof source.sourceTooltip === 'string' && source.sourceTooltip.trim()
+    ? source.sourceTooltip.slice(0, 2000)
+    : undefined
+  return {
+    fieldName,
+    label,
+    readOnly: source.readOnlyField === true,
+    required: source.sourceRequired === true,
+    exportable: (Number(source.sourceFieldFlags) & PDF_FIELD_FLAG_NO_EXPORT) === 0,
+    tooltip,
+    actions: pdfFieldActionsFromSource(source),
+    bounds: { x, top, width, height },
+    pdfRect: Array.isArray(source.sourcePdfRect) &&
+      source.sourcePdfRect.length === 4 &&
+      source.sourcePdfRect.every(value => typeof value === 'number' && Number.isFinite(value))
+      ? (source.sourcePdfRect as number[]).slice()
+      : null,
+  }
+}
+
+/**
+ * A push button can be re-registered as a real AcroForm button field.
+ *
+ * The button keeps its own appearance, so the export draws the button of the
+ * source instead of a generated one. A button that is decorated, translucent
+ * or blends in another way stays a picture, because a field cannot show that.
+ */
+function canBecomePushButtonField(layer: Layer): layer is Layer & { shape: ShapeSpec } {
+  if (layer.kind !== 'shape' || !layer.shape) return false
+  if (!pdfPushButtonSource(layer)) return false
+  if ((layer.opacity ?? 100) < 100) return false
+  if ((layer.blendMode ?? 'normal') !== 'normal') return false
+  if (layer.maskEnabled && layer.mask) return false
+  if (layer.vectorMask && layer.vectorMask.enabled !== false) return false
+  if (layer.fx) return false
+  if (layer.smartFilters?.length) return false
+  if (layer.shape.shape === 'line') return false
+  return true
 }
 
 interface PdfButtonFieldPlan {
@@ -3151,8 +3232,73 @@ function finalizeButtonField(plan: PdfButtonFieldPlan, formActions: boolean): vo
   field.doc.getForm().markFieldAsClean(field.ref)
 }
 
-function sanitizedFieldBase(name: string, fallback: string): string {
-  const cleaned = (name || '')
+/**
+ * Write a push button of an imported PDF as a real AcroForm button.
+ *
+ * pdf-lib cannot create a push button, so the widget is written by hand. It
+ * keeps the name of the field of the source, the flags of the field and the
+ * action the button runs, so the button of the export answers like the button
+ * of the source.
+ */
+function addPushButtonWidget(
+  pdf: PDFDocument,
+  page: PDFPage,
+  layer: Layer,
+  groupRef: PDFRef,
+  pageHeight: number,
+  pointsPerPixel: number,
+  sourceAnnotations: PdfSourceIndex | null,
+  formActions: boolean,
+): PDFRef | null {
+  const source = pdfPushButtonSource(layer)
+  if (!source) return null
+  const bounds = source.bounds
+  const rectX = bounds.x * pointsPerPixel
+  const rectY = pageHeight - (bounds.top + bounds.height) * pointsPerPixel
+  const rectWidth = bounds.width * pointsPerPixel
+  const rectHeight = bounds.height * pointsPerPixel
+  if (!(rectWidth > 0 && rectHeight > 0)) return null
+  const name = uniqueFieldName(pdf, source.fieldName ?? layer.name, 'Button')
+  let flags = PDF_FIELD_FLAG_PUSH_BUTTON
+  if (source.readOnly) flags |= 1
+  if (source.required) flags |= 2
+  if (!source.exportable) flags |= PDF_FIELD_FLAG_NO_EXPORT
+  // The button keeps the face of the source, so the export looks like the
+  // imported document.
+  const appearance = sourceWidgetAppearance(sourceAnnotations, pdf, layer)
+  const widget = pdf.context.obj({
+    Type: 'Annot',
+    Subtype: 'Widget',
+    FT: 'Btn',
+    T: PDFString.of(name),
+    Rect: [rectX, rectY, rectX + rectWidth, rectY + rectHeight],
+    F: 4,
+    Ff: flags,
+    P: page.ref,
+    DA: PDFString.of('/Helv 0 Tf 0 g'),
+    ...(appearance ? { AP: { N: appearance } } : {}),
+  })
+  if (source.tooltip) {
+    widget.set(PDFName.of('TU'), PDFHexString.fromText(source.tooltip))
+  }
+  // The action of the button is copied when it is safe to run: a web address
+  // with an ordinary scheme, or a script when the export keeps scripts.
+  const action = sourceAnnotations?.widgetAction(
+    pdf, Number(layer.pdfSource?.pageNumber) || 0, source.pdfRect, formActions) ?? null
+  if (action) widget.set(PDFName.of('A'), action)
+  if (formActions && source.actions.length) {
+    writeFieldActions(pdf, widget, source.actions)
+  }
+  // Annotation visibility follows the same optional-content group as the layer.
+  if (groupRef) widget.set(PDFName.of('OC'), groupRef)
+  const ref = pdf.context.register(widget)
+  page.node.addAnnot(ref)
+  const form = pdf.getForm()
+  form.acroForm.addField(ref)
+  return ref
+}
+
+function sanitizedFieldBase(name: string, fallback: string): string {  const cleaned = (name || '')
     .replace(/[\u0000-\u001f.]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
@@ -4321,21 +4467,30 @@ async function drawLayerSurface(
 }
 
 /**
- * The original appearance of an annotation in the imported PDF.
+ * The original appearances of an annotation in the imported PDF.
  *
  * A stamp, a note or a markup often carries a custom appearance. The original
- * stream is copied from the retained source bytes, so the exported annotation
- * looks exactly like the imported one instead of a generated placeholder.
+ * streams are copied from the retained source bytes, so the exported annotation
+ * looks exactly like the imported one instead of a generated placeholder. The
+ * face the reader shows while the annotation is pressed or hovered is copied
+ * as well.
  */
-function sourceAnnotationAppearance(
+function sourceAnnotationAppearances(
   source: PdfSourceIndex | null,
   pdf: PDFDocument,
   pageNumber: number,
   subtype: string,
   rect: number[] | null,
-): PDFRef | null {
+): PDFDict | null {
   if (!source || !rect) return null
-  return source.appearance(pdf, pageNumber, subtype, rect)
+  const appearances = source.appearances(pdf, pageNumber, subtype, rect)
+  if (!appearances) return null
+  const dict = pdf.context.obj({})
+  if (appearances.normal) dict.set(PDFName.of('N'), appearances.normal)
+  if (appearances.down) dict.set(PDFName.of('D'), appearances.down)
+  if (appearances.rollover) dict.set(PDFName.of('R'), appearances.rollover)
+  if (dict.keys().length === 0) return null
+  return dict
 }
 
 /**
@@ -4419,6 +4574,10 @@ function keepsSourceAppearance(layer: Layer, changed: ReadonlySet<string>): bool
  * subject, the state, the reply information and the rich content of the source
  * are copied, so an imported comment keeps its details. The entries the export
  * writes itself are not touched.
+ *
+ * The border of the source belongs to its mark, so it is only copied while the
+ * mark is unchanged. A mark the user changed is drawn by the export, and the
+ * border of the source would not fit it anymore.
  */
 function copySourceAnnotationDetails(
   annotation: PDFDict,
@@ -4433,12 +4592,21 @@ function copySourceAnnotationDetails(
   const details = source.annotationDetails(pdf, pageNumber, subtype, rect)
   if (!details) return
   for (const [key, value] of details.entries) annotation.set(key, value)
+  if (unchanged) {
+    for (const [key, value] of details.border) annotation.set(key, value)
+  }
   if (details.flags !== null) {
     annotation.set(PDFName.of('F'), PDFNumber.of(details.flags))
   }
   // The appearance state only exists when the appearance of the source is used.
+  // A state belongs to a dictionary of states, so it is only written when the
+  // export kept that dictionary.
   if (unchanged && details.appearanceState) {
-    annotation.set(PDFName.of('AS'), PDFName.of(details.appearanceState))
+    const appearance = annotation.lookupMaybe(PDFName.of('AP'), PDFDict)
+    const normal = appearance?.lookup(PDFName.of('N'))
+    if (normal instanceof PDFDict) {
+      annotation.set(PDFName.of('AS'), PDFName.of(details.appearanceState))
+    }
   }
   // A reply points at the annotation it answers. The pointer of the source
   // names an annotation of the source, so the export points at the annotation
@@ -5298,6 +5466,29 @@ async function writePageLayers(context: PdfPageLayerContext): Promise<boolean> {
         // and a reader needs it to show the box and the mark of the button.
         ownAppearance = true
         continue
+      }
+
+      // A push button of an imported PDF becomes a real button field, so the
+      // reader can click it and the action of the source runs.
+      if (options.textFields && opacity >= 1 && drawBlend === undefined &&
+          canBecomePushButtonField(layer)) {
+        const pushSource = pdfPushButtonSource(layer)
+        const group = createLayerGroup(pdf, layerGroupName(layer, layerIndex), layerGroups.length)
+        layerGroups.push(group)
+        beginLayerGroup(page, group)
+        const added = addPushButtonWidget(pdf, page, layer, group.ref, height,
+          pointsPerPixel, sourceAnnotations, !!options.formActions)
+        endLayerGroup(page)
+        if (added) {
+          buttonFields++
+          if (pushSource?.fieldName) {
+            formFieldRegistry.calculation.set(pushSource.fieldName, added)
+          }
+          // A button keeps its own appearance: a reader needs it to show the
+          // face of the button.
+          ownAppearance = true
+          continue
+        }
       }
 
       const signature = pdfSignatureFieldSource(layer)

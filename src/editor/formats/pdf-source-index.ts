@@ -51,8 +51,10 @@ import { copyPdfPlainValue, resolvePdfValue } from './pdf-plain-values'
 import { raisePdfVersion } from './pdf-version'
 import { copyPdfPortfolio } from './pdf-portfolio'
 import { pdfCalculationOrder } from './pdf-form-order'
+import { safePdfLinkUrl } from './pdf-native'
 import {
-  PDF_ANNOTATION_SOURCE_ENTRIES, pdfAnnotationFlags,
+  PDF_ANNOTATION_SOURCE_BORDER_ENTRIES, PDF_ANNOTATION_SOURCE_ENTRIES,
+  pdfAnnotationFlags,
 } from './pdf-annotation-entries'
 
 /**
@@ -62,6 +64,13 @@ import {
 export interface PdfSourceAnnotationDetails {
   /** The entries of the source that the export keeps. */
   entries: Array<[PDFName, PDFObject]>
+  /**
+   * The entries that describe the border of the source.
+   *
+   * The border belongs to the mark of the annotation, so it is only copied
+   * while the mark is unchanged.
+   */
+  border: Array<[PDFName, PDFObject]>
   /** The flags of the source, or null when the source has none. */
   flags: number | null
   /** The appearance state of the source, when its appearance holds states. */
@@ -84,6 +93,18 @@ export interface PdfSourcePopup {
   dict: PDFDict
   /** The reference of the window in the output document. */
   ref: PDFRef
+}
+
+/**
+ * The faces of an annotation of the source.
+ */
+export interface PdfSourceAppearances {
+  /** The face the reader shows. */
+  normal: PDFRef | null
+  /** The face the reader shows while the annotation is pressed. */
+  down: PDFRef | null
+  /** The face the reader shows while the pointer is over the annotation. */
+  rollover: PDFRef | null
 }
 
 /** The color spaces a group may name without a resource of the page. */
@@ -432,6 +453,68 @@ export class PdfSourceIndex {
   }
 
   /**
+   * The action of a widget of the source.
+   *
+   * A push button runs an action when the reader clicks it. Only the actions
+   * that are safe to run are copied: a web address with an ordinary scheme, or
+   * a script when the export is allowed to keep scripts. The other actions of
+   * the source are left out, because they can reach outside the document.
+   */
+  widgetAction(
+    pdf: PDFDocument,
+    pageNumber: number,
+    rect: readonly number[] | null,
+    allowScript: boolean,
+  ): PDFObject | null {
+    if (!rect || !Number.isFinite(pageNumber) || pageNumber < 1) return null
+    const annotation = this.annotations.get(annotationKey(pageNumber, 'Widget', rect))
+    if (!annotation) return null
+    const action = annotation.lookupMaybe(PDFName.of('A'), PDFDict)
+    if (!action) return null
+    const type = action.lookupMaybe(PDFName.of('S'), PDFName)?.decodeText()
+    if (type === 'URI') {
+      const uri = action.lookupMaybe(PDFName.of('URI'), PDFString)
+      const safe = safePdfLinkUrl(uri?.decodeText() ?? '')
+      if (!safe) return null
+      return pdf.context.obj({ S: 'URI', URI: PDFString.of(safe) })
+    }
+    if (type === 'JavaScript' && allowScript) {
+      return this.copier(pdf).copy(action)
+    }
+    return null
+  }
+
+  /**
+   * The appearances of an annotation of the source.
+   *
+   * An annotation may show a different face while the reader presses it or
+   * holds the pointer over it. Those faces are copied as well, so the
+   * annotation of the export reacts like the annotation of the source.
+   */
+  appearances(
+    pdf: PDFDocument,
+    pageNumber: number,
+    subtype: string,
+    rect: readonly number[] | null,
+  ): PdfSourceAppearances | null {
+    if (!rect || !Number.isFinite(pageNumber) || pageNumber < 1) return null
+    const annotation = this.annotations.get(annotationKey(pageNumber, subtype, rect))
+    if (!annotation) return null
+    const appearance = annotation.lookupMaybe(PDFName.of('AP'), PDFDict)
+    if (!appearance) return null
+    const copy = (name: string): PDFRef | null => {
+      const stream = appearance.lookup(PDFName.of(name))
+      if (!stream) return null
+      return this.copyAppearanceStream(pdf, annotation, pageNumber, stream)
+    }
+    const normal = copy('N')
+    const down = copy('D')
+    const rollover = copy('R')
+    if (!normal && !down && !rollover) return null
+    return { normal, down, rollover }
+  }
+
+  /**
    * The reference of the annotation of the source that an annotation of the
    * export stands for.
    *
@@ -506,9 +589,14 @@ export class PdfSourceIndex {
     if (!annotation) return null
     const copier = this.copier(pdf)
     const entries: Array<[PDFName, PDFObject]> = []
+    const border: Array<[PDFName, PDFObject]> = []
     for (const [key, value] of annotation.entries()) {
-      if (!PDF_ANNOTATION_SOURCE_ENTRIES.has(key.decodeText())) continue
-      entries.push([key, copier.copy(value)])
+      const name = key.decodeText()
+      if (PDF_ANNOTATION_SOURCE_ENTRIES.has(name)) {
+        entries.push([key, copier.copy(value)])
+      } else if (PDF_ANNOTATION_SOURCE_BORDER_ENTRIES.has(name)) {
+        border.push([key, copier.copy(value)])
+      }
     }
     // The flags of the source are kept when they change how the annotation
     // behaves, not when they decide whether it is shown.
@@ -524,6 +612,7 @@ export class PdfSourceIndex {
     }
     return {
       entries,
+      border,
       flags: flags ? pdfAnnotationFlags(flags.asNumber()) : null,
       appearanceState,
       reply: this.replyOf(annotation),
@@ -682,8 +771,25 @@ export class PdfSourceIndex {
     const appearance = annotation.lookupMaybe(PDFName.of('AP'), PDFDict)
     const normal = appearance?.lookup(PDFName.of('N'))
     if (!normal) return null
+    return this.copyAppearanceStream(pdf, annotation, pageNumber, normal)
+  }
+
+  /**
+   * Copy one appearance stream of an annotation into the exported document.
+   *
+   * The stream keeps its own resources, so a custom stamp, note icon or markup
+   * survives the export. A stream without resources draws nothing, so the
+   * resources of the annotation, of its page or of the form of the source are
+   * added to it.
+   */
+  private copyAppearanceStream(
+    pdf: PDFDocument,
+    annotation: PDFDict,
+    pageNumber: number,
+    stream: PDFObject,
+  ): PDFRef | null {
     const copier = this.copier(pdf)
-    const copied = copier.copy(normal)
+    const copied = copier.copy(stream)
     let ref: PDFRef | null = null
     if (copied instanceof PDFRef) ref = copied
     else if (copied instanceof PDFStream) ref = pdf.context.register(copied)
