@@ -1525,7 +1525,7 @@ const pushFont = await pushSource.embedFont(StandardFonts.Helvetica)
 pushPage.drawText('Form with a button', { x: 20, y: 85, size: 10, font: pushFont })
 const pushWidget = pushSource.context.obj({
   Type: 'Annot', Subtype: 'Widget', FT: 'Btn', T: PDFString.of('Send'),
-  Rect: [20, 40, 120, 60], F: 4, Ff: 32768,
+  Rect: [20, 40, 120, 60], F: 4, Ff: 65536,
   A: pushSource.context.obj({ S: 'URI', URI: PDFString.of('https://example.com/send') }),
   AP: { N: pushSource.context.register(pushSource.context.stream(
     '0.9 0.9 0.9 rg 0 0 100 20 re f',
@@ -1585,7 +1585,7 @@ assert.equal(importedPushFields[0].getName(), 'Send', 'the button keeps the name
 const importedPushWidget = importedPushFields[0].acroField.getWidgets()[0]
 assert.equal(importedPushWidget.dict.get(PDFName.of('FT'))?.toString(), '/Btn',
   'the button is a button field')
-assert.equal(importedPushWidget.dict.get(PDFName.of('Ff'))?.toString(), '32768',
+assert.equal(importedPushWidget.dict.get(PDFName.of('Ff'))?.toString(), '65536',
   'the button is a push button')
 assert.equal(importedPushWidget.dict.lookup(PDFName.of('TU'), PDFHexString)?.decodeText(),
   'Send the form', 'the tooltip of the button survives the export')

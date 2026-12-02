@@ -1152,8 +1152,13 @@ interface PdfTextFieldSource {
 }
 
 const PDF_FIELD_FLAG_NO_EXPORT = 4
-/** The push-button flag of a button field (bit 16 of the field flags). */
-const PDF_FIELD_FLAG_PUSH_BUTTON = 0x8000
+/**
+ * The push-button flag of a button field (bit 17 of the field flags).
+ *
+ * Bit 16 marks a radio group, so a push button that carries it would behave
+ * like one of the options of a radio group instead of running its action.
+ */
+const PDF_FIELD_FLAG_PUSH_BUTTON = 0x10000
 // Text/choice flag bits from the PDF specification. `/DV` and these flags make
 // reset-form and editing behavior match the imported source document.
 const PDF_FIELD_FLAG_SORT = 0x80000
