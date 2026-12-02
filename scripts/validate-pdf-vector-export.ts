@@ -4186,11 +4186,11 @@ assert.ok(objectAnnots, 'the page carries its annotations')
 const objectDicts = objectAnnots!.asArray().map(entry =>
   entry instanceof PDFDict ? entry : objectDoc.context.lookup(entry))
 const objectHighlightDict = objectDicts.find(dict =>
-  dict.get(PDFName.of('Subtype'))?.toString() === '/Highlight')
-assert.ok(objectHighlightDict, 'the highlight is an annotation of the page')
-assert.equal(objectHighlightDict!.lookupMaybe(PDFName.of('Contents'), PDFHexString)?.decodeText(),
+  dict instanceof PDFDict && dict.get(PDFName.of('Subtype'))?.toString() === '/Highlight')
+assert.ok(objectHighlightDict instanceof PDFDict, 'the highlight is an annotation of the page')
+assert.equal(objectHighlightDict.lookupMaybe(PDFName.of('Contents'), PDFHexString)?.decodeText(),
   'Important', 'the comment of the highlight survives')
-const objectHighlightNormal = objectHighlightDict!
+const objectHighlightNormal = objectHighlightDict
   .lookupMaybe(PDFName.of('AP'), PDFDict)?.get(PDFName.of('N'))
 const objectHighlightStream = objectHighlightNormal
   ? objectDoc.context.lookup(objectHighlightNormal) : null
@@ -4217,6 +4217,65 @@ assert.match(objectText, /Ada Lovelace/,
   'the words of the control stay searchable')
 assert.equal(objectText.match(/Ada Lovelace/g)?.length, 1,
   'the words of the control are written once')
+
+// The words of the editor stay copyable when a page has to be written as a
+// picture: the picture carries them as pixels, so they are written again as
+// invisible text.
+const editorTextResult = await documentToVectorPdf(makeDoc([
+  makeLayer({ kind: 'raster', name: 'Background', canvas: fakeCanvas(200, 100) }),
+  makeLayer({
+    kind: 'text', name: 'Caption',
+    text: makeText({ content: 'Editor words', x: 10, y: 20, fontSize: 12 }),
+  }),
+  makeLayer({ kind: 'adjustment', name: 'Curves 1' }),
+]), {
+  ...options(),
+  flattenPage: (layers, width, height) => fakeCanvas(width, height),
+})
+assert.equal(editorTextResult.flattened, true, 'the page is written as a picture')
+assert.match(await extractedText(editorTextResult.blob), /Editor words/,
+  'the words of the editor stay copyable in a picture')
+
+// The same holds for a page that is rasterized on its own: the other pages of
+// the document keep their structure.
+const editorPageResult = await documentToVectorPdf(makeDoc([
+  makeLayer({
+    kind: 'raster', name: 'PDF Page 1 · Visual reference', visible: true,
+    canvas: fakeCanvas(200, 100),
+    pdfSource: {
+      sourceFormat: 'pdf', pageNumber: 1, visualReference: true,
+      rasterScale: 1, sourceUserUnit: 1,
+    },
+  }),
+  makeLayer({
+    kind: 'text', name: 'Caption',
+    text: makeText({ content: 'Editor words', x: 10, y: 20, fontSize: 12 }),
+  }),
+  makeLayer({
+    kind: 'adjustment', name: 'Curves 1', visible: true,
+    pdfSource: { sourceFormat: 'pdf', pageNumber: 1 },
+  }),
+  makeLayer({
+    kind: 'shape', name: 'PDF Page 2 · Shape',
+    shape: makeShape(),
+    pdfSource: { sourceFormat: 'pdf', pageNumber: 2 },
+  }),
+], {
+  pdfSource: {
+    bytes: new Uint8Array(objectBytes),
+    fileName: 'objects.pdf',
+    pageCount: 2,
+    importedPages: [0, 1],
+  },
+}), {
+  ...options(),
+  flattenPage: (layers, width, height) => fakeCanvas(width, height),
+})
+assert.equal(editorPageResult.flattened, false,
+  'one page that cannot be written does not flatten the document')
+assert.equal(editorPageResult.rasterLayers, 1, 'only the changed page is a picture')
+assert.match(await extractedText(editorPageResult.blob, 1), /Editor words/,
+  'the words of the editor stay copyable in the picture of a page')
 
 // The non-separable PDF blend modes stay structured instead of flattening.
 for (const mode of ['hue', 'saturation', 'color', 'luminosity'] as const) {

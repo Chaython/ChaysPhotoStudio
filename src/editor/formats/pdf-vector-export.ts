@@ -852,6 +852,10 @@ function pageExportLayers(group: PdfPageGroup, preferStructure: boolean): Layer[
  *
  * A flattened page paints every text layer into the page image, so it asks for
  * the visible runs as well: nothing else in the file carries their words.
+ *
+ * A layer the user hid after the import stays out of the export: the import
+ * hid it behind the page image, but the user decided that it should not be
+ * part of the document anymore.
  */
 function pdfInvisibleTextLayers(
   layers: readonly Layer[],
@@ -870,8 +874,24 @@ function pdfInvisibleTextLayers(
     (layer.opacity ?? 100) > 0 &&
     layer.pdfSource?.sourceFormat === 'pdf' &&
     layer.pdfSource?.editableObject === 'text' && !!layer.text &&
+    (layer.visible || layer.pdfSource?.defaultHidden !== false) &&
     !visibleKeys.has(typeof layer.pdfSource?.sourceObjectKey === 'string'
       ? layer.pdfSource.sourceObjectKey : ''))
+}
+
+/**
+ * The text layers of the editor whose words a page that is written as a picture
+ * needs.
+ *
+ * A picture carries the words as pixels, so they are written again as invisible
+ * text and the page stays selectable, searchable and copyable. The text of an
+ * imported PDF has its own path: it is either painted as real text or written
+ * as invisible text with the recovered runs and the controls of the source.
+ */
+function pdfEditorTextLayers(layers: readonly Layer[]): Array<Layer & { text: TextSpec }> {
+  return layers.filter((layer): layer is Layer & { text: TextSpec } =>
+    layer.kind === 'text' && layer.visible && (layer.opacity ?? 100) > 0 &&
+    layer.pdfSource?.sourceFormat !== 'pdf' && !!layer.text)
 }
 
 /**
@@ -954,6 +974,30 @@ async function drawInvisibleTextLayers(
 ): Promise<number> {
   let count = 0
   for (const layer of pdfInvisibleTextLayers(layers, includeVisible)) {
+    if (await drawInvisibleTextLayer(pdf, page, layer, provider, pageHeight, pointsPerPixel)) {
+      count++
+    }
+  }
+  return count
+}
+
+/**
+ * Write the words of the given layers as invisible text.
+ *
+ * A page that is written as a picture carries its words as pixels, so they are
+ * written again as invisible text and the page stays selectable, searchable and
+ * copyable.
+ */
+async function drawInvisibleTextList(
+  pdf: PDFDocument,
+  page: PDFPage,
+  layers: readonly (Layer & { text: TextSpec })[],
+  provider: PdfFontProvider,
+  pageHeight: number,
+  pointsPerPixel: number,
+): Promise<number> {
+  let count = 0
+  for (const layer of layers) {
     if (await drawInvisibleTextLayer(pdf, page, layer, provider, pageHeight, pointsPerPixel)) {
       count++
     }
@@ -4563,9 +4607,13 @@ async function flattenedPdf(
     // a link stays clickable, a comment keeps its text and a form control
     // stays fillable.
     const objects = page.layers.some(layer => pdfLayerHasObject(layer))
-    return { invisibleText, objects }
+    // The words of the editor are pixels in the picture, so they are written
+    // again as invisible text.
+    const editorText = pdfEditorTextLayers(page.layers)
+    return { invisibleText, objects, editorText }
   })
-  const hasWork = pageWork.some(work => work.invisibleText.length || work.objects)
+  const hasWork = pageWork.some(work =>
+    work.invisibleText.length || work.objects || work.editorText.length)
   if (options.signatureField || hasWork || outline?.length || sourceIndex) {
     const pdf = await PDFDocument.load(
       new Uint8Array(await blob.arrayBuffer()), { updateMetadata: false })
@@ -4617,10 +4665,11 @@ async function flattenedPdf(
           page.getHeight(), pointsPerPixel, true)
       }
       // The words of a control the picture does not show are added as well.
-      for (const layer of controlText) {
-        await drawInvisibleTextLayer(pdf, page, layer, fonts,
-          page.getHeight(), pointsPerPixel)
-      }
+      await drawInvisibleTextList(pdf, page, controlText, fonts,
+        page.getHeight(), pointsPerPixel)
+      // The words of the editor are pixels in the picture, so they are added too.
+      await drawInvisibleTextList(pdf, page, work.editorText, fonts,
+        page.getHeight(), pointsPerPixel)
     }
     resolvePendingLinks(pdf, pendingLinks, linkTargets)
     // The layers of the export are listed in the catalog, so a reader shows
@@ -5146,9 +5195,10 @@ async function writeStructuredPage(
     // that is written as a picture stays selectable, searchable and copyable.
     await drawInvisibleTextLayers(pdf, page, pageLayers, fonts, height, pointsPerPixel, true)
     // The words of a control the picture does not show are added as well.
-    for (const layer of controlText) {
-      await drawInvisibleTextLayer(pdf, page, layer, fonts, height, pointsPerPixel)
-    }
+    await drawInvisibleTextList(pdf, page, controlText, fonts, height, pointsPerPixel)
+    // The words of the editor are pixels in the picture, so they are added too.
+    await drawInvisibleTextList(pdf, page, pdfEditorTextLayers(pageLayers),
+      fonts, height, pointsPerPixel)
   } else if (!sourceContent && pdfKeepsPageImage(pageLayers)) {
     await drawInvisibleTextLayers(pdf, page, pageLayers, fonts, height, pointsPerPixel)
   }
