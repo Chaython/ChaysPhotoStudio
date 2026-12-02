@@ -823,6 +823,57 @@ const orderNames = orderList?.asArray().map(entry => {
 })
 assert.deepEqual(orderNames, ['Second', 'First'], 'the calculation order keeps its order')
 
+// The mapping name (`/TM`) of a field binds it to a named entry of the data
+// model of the document. PDF.js does not report it, so the export reads it
+// back from the retained source bytes and writes it again.
+const mappingSource = await PDFDocument.create()
+const mappingPage = mappingSource.addPage([200, 100])
+const mappingFont = await mappingSource.embedFont(StandardFonts.Helvetica)
+mappingPage.drawText('Mapped', { x: 20, y: 85, size: 10, font: mappingFont })
+// The field inherits the mapping name from its parent.
+const mappingParent = mappingSource.context.register(mappingSource.context.obj({
+  T: PDFString.of('Contact'),
+  TM: PDFString.of('contact'),
+}))
+const mappingField = mappingSource.context.register(mappingSource.context.obj({
+  Type: 'Annot', Subtype: 'Widget', FT: 'Tx', T: PDFString.of('Name'),
+  Parent: mappingParent,
+  Rect: [20, 40, 120, 60], V: PDFString.of('Ada'),
+}))
+mappingPage.node.set(PDFName.of('Annots'), mappingSource.context.obj([mappingField]))
+mappingSource.catalog.set(PDFName.of('AcroForm'), mappingSource.context.register(
+  mappingSource.context.obj({
+    Fields: mappingSource.context.obj([mappingField]),
+    DA: PDFString.of('/Helv 0 Tf 0 g'),
+  })))
+const mappingBytes = await mappingSource.save()
+const mappingResult = await documentToVectorPdf(makeDoc([
+  makeLayer({
+    kind: 'text',
+    name: 'PDF P1 · Field: Contact.Name',
+    text: makeText({ content: 'Ada', x: 22, y: 42, fontSize: 14 }),
+    pdfSource: {
+      sourceFormat: 'pdf',
+      editableObject: 'formText',
+      sourceFieldName: 'Contact.Name',
+      sourceWidgetRect: [20, 40, 100, 20],
+    },
+  }),
+], {
+  pdfSource: {
+    bytes: new Uint8Array(mappingBytes),
+    fileName: 'mapping.pdf',
+    pageCount: 1,
+    importedPages: [0],
+  },
+}), { ...options(), textFields: true })
+const mappingDoc = await loadPdf(mappingResult.blob)
+const mappingFieldOut = mappingDoc.getForm().getTextField('Contact Name')
+assert.equal(mappingFieldOut.acroField.dict.lookup(PDFName.of('TM'), PDFHexString)?.decodeText(),
+  'contact', 'the mapping name of the source field survives the export')
+assert.equal(mappingDoc.catalog.lookupMaybe(PDFName.of('Version'), PDFString)?.decodeText(),
+  '2.0', 'a document with a mapping name names the version of PDF 2.0')
+
 
 // Widgets recovered from one source field become widgets of one field so a
 // viewer edit updates every occurrence instead of creating detached fields.

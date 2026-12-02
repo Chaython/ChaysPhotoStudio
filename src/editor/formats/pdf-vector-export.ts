@@ -107,6 +107,7 @@ import { safePdfLinkUrl, pdfStandardStampName } from './pdf-native'
 import { pdfLayerKey } from './pdf-layer-key'
 import { pdfSourceFieldInfo, type PdfSourceFieldInfo } from './pdf-form-source'
 import { pdfCalculationRefs, writePdfCalculationOrder } from './pdf-form-order'
+import { raisePdfVersion } from './pdf-version'
 import { pdfXmpPacket } from './pdf-metadata'
 import {
   PdfSourceIndex,
@@ -704,11 +705,11 @@ function canWriteSourcePage(
 /**
  * Merge the form entries recovered from the original PDF bytes into the
  * imported layers. PDF.js does not expose the rich-text value (`/RV`), the
- * partial field name (`/TI`), the quadding (`/Q`) of a choice field or the
- * action (`/A`) of a field, so they are read from the retained source
- * document and matched by the fully qualified field name. A rich-text value
- * also fills an empty recovered text widget, so the field keeps its content
- * even though its formatting cannot be reproduced.
+ * partial field name (`/TI`), the mapping name (`/TM`), the quadding (`/Q`) of
+ * a choice field or the action (`/A`) of a field, so they are read from the
+ * retained source document and matched by the fully qualified field name. A
+ * rich-text value also fills an empty recovered text widget, so the field keeps
+ * its content even though its formatting cannot be reproduced.
  */
 function applySourceFieldInfo(
   layers: readonly Layer[],
@@ -726,6 +727,7 @@ function applySourceFieldInfo(
     if (info.richText) pdfSource.sourceRichText = info.richText
     if (info.richTextXml) pdfSource.sourceRichTextXml = info.richTextXml
     if (info.partialName) pdfSource.sourcePartialName = info.partialName
+    if (info.mappingName) pdfSource.sourceMappingName = info.mappingName
     if (info.quadding !== undefined) pdfSource.sourceQuadding = info.quadding
     if (info.actionScripts?.length) pdfSource.sourceActionScripts = info.actionScripts
     const text = layer.kind === 'text' && layer.text &&
@@ -1124,6 +1126,8 @@ interface PdfTextFieldSource {
   tooltip?: string
   /** Source `/TI` partial field name of a field split across pages. */
   partialName?: string
+  /** Source `/TM` mapping name of the field. */
+  mappingName?: string
   /** Source `/DV` default text, used by viewers when resetting the form. */
   defaultValue?: string
   /** Source `/RV` rich-text value, written back with its formatting. */
@@ -1260,6 +1264,18 @@ function writeFieldAction(
 }
 
 /**
+ * Write the mapping name (`/TM`) of a field.
+ *
+ * The entry binds a field to a named entry of the data model of the document.
+ * It belongs to PDF 2.0, so the document names that version when it carries one.
+ */
+function writeMappingName(pdf: PDFDocument, dict: PDFDict, mappingName: string): void {
+  if (!mappingName) return
+  dict.set(PDFName.of('TM'), PDFHexString.fromText(mappingName))
+  raisePdfVersion(pdf, '2.0')
+}
+
+/**
  * Write the recovered border style (`/BS`) and appearance characteristics
  * (`/MK`) of a widget, so a reader that regenerates the field appearance keeps
  * the border and the colors of the imported control. The border width is kept
@@ -1354,6 +1370,9 @@ function pdfTextFieldSource(layer: Layer): PdfTextFieldSource {
   const partialName = typeof source.sourcePartialName === 'string' && source.sourcePartialName.trim()
     ? source.sourcePartialName.slice(0, 2000)
     : undefined
+  const mappingName = typeof source.sourceMappingName === 'string' && source.sourceMappingName.trim()
+    ? source.sourceMappingName.slice(0, 2000)
+    : undefined
   const defaultValue = typeof source.sourceDefaultValue === 'string' &&
     source.sourceDefaultValue.length <= 2000
     ? source.sourceDefaultValue
@@ -1382,6 +1401,7 @@ function pdfTextFieldSource(layer: Layer): PdfTextFieldSource {
     comb: source.sourceComb === true && maxLength !== undefined,
     tooltip,
     partialName,
+    mappingName,
     defaultValue,
     richTextXml,
     richText,
@@ -1413,6 +1433,8 @@ interface PdfChoiceSource {
   required: boolean
   exportable: boolean
   tooltip?: string
+  /** Source `/TM` mapping name of the field. */
+  mappingName?: string
   options: PdfChoiceOption[]
   selected: string[]
   /** Source `/DV` default selection, used by viewers when resetting the form. */
@@ -1498,6 +1520,9 @@ function pdfChoiceFieldSource(layer: Layer): PdfChoiceSource | null {
   const tooltip = typeof source.sourceTooltip === 'string' && source.sourceTooltip.trim()
     ? source.sourceTooltip.slice(0, 2000)
     : undefined
+  const mappingName = typeof source.sourceMappingName === 'string' && source.sourceMappingName.trim()
+    ? source.sourceMappingName.slice(0, 2000)
+    : undefined
   return {
     fieldName, bounds,
     combo: source.sourceChoiceCombo === true,
@@ -1507,6 +1532,7 @@ function pdfChoiceFieldSource(layer: Layer): PdfChoiceSource | null {
     required: source.sourceRequired === true,
     exportable: (flags & PDF_FIELD_FLAG_NO_EXPORT) === 0,
     tooltip,
+    mappingName,
     options, selected, displayText, defaultValue,
     sort: (flags & PDF_FIELD_FLAG_SORT) !== 0,
     commitOnSelect: (flags & PDF_FIELD_FLAG_COMMIT_ON_SEL_CHANGE) !== 0,
@@ -1528,6 +1554,8 @@ interface PdfSignatureSource {
   fieldName?: string
   bounds: TextFieldBounds
   tooltip?: string
+  /** Source `/TM` mapping name of the field. */
+  mappingName?: string
   required: boolean
   readOnly: boolean
   exportable: boolean
@@ -1562,6 +1590,9 @@ function pdfSignatureFieldSource(layer: Layer): PdfSignatureSource | null {
   const tooltip = typeof source.sourceTooltip === 'string' && source.sourceTooltip.trim()
     ? source.sourceTooltip.slice(0, 2000)
     : undefined
+  const mappingName = typeof source.sourceMappingName === 'string' && source.sourceMappingName.trim()
+    ? source.sourceMappingName.slice(0, 2000)
+    : undefined
   const pageNumber = Number(source.pageNumber)
   const pdfRect = Array.isArray(source.sourcePdfRect) && source.sourcePdfRect.length === 4 &&
     source.sourcePdfRect.every(value => typeof value === 'number' && Number.isFinite(value))
@@ -1571,6 +1602,7 @@ function pdfSignatureFieldSource(layer: Layer): PdfSignatureSource | null {
     fieldName,
     bounds: { x, top: y, width, height },
     tooltip,
+    mappingName,
     required: source.sourceRequired === true,
     readOnly: source.readOnlyField === true,
     exportable: (Number(source.sourceFieldFlags) & PDF_FIELD_FLAG_NO_EXPORT) === 0,
@@ -2983,6 +3015,8 @@ interface PdfButtonSource {
   required: boolean
   exportable: boolean
   tooltip?: string
+  /** Source `/TM` mapping name of the field. */
+  mappingName?: string
   /** Recovered JavaScript additional actions, re-emitted as `/AA`. */
   actions: PdfFieldAction[]
   /** Recovered border and appearance characteristics of the widget. */
@@ -3018,6 +3052,9 @@ function pdfButtonSource(layer: Layer): PdfButtonSource | null {
   const tooltip = typeof source.sourceTooltip === 'string' && source.sourceTooltip.trim()
     ? source.sourceTooltip.slice(0, 2000)
     : undefined
+  const mappingName = typeof source.sourceMappingName === 'string' && source.sourceMappingName.trim()
+    ? source.sourceMappingName.slice(0, 2000)
+    : undefined
   const defaultValue = typeof source.sourceDefaultValue === 'string'
     ? source.sourceDefaultValue.slice(0, 2000)
     : undefined
@@ -3034,6 +3071,7 @@ function pdfButtonSource(layer: Layer): PdfButtonSource | null {
     required: source.sourceRequired === true,
     exportable: (Number(source.sourceFieldFlags) & PDF_FIELD_FLAG_NO_EXPORT) === 0,
     tooltip,
+    mappingName,
     actions: pdfFieldActionsFromSource(source),
     appearance: pdfWidgetAppearance(source),
     bounds: { x, top, width, height },
@@ -3072,6 +3110,8 @@ interface PdfPushButtonSource {
   required: boolean
   exportable: boolean
   tooltip?: string
+  /** Source `/TM` mapping name of the field. */
+  mappingName?: string
   /** Recovered JavaScript additional actions, re-emitted as `/AA`. */
   actions: PdfFieldAction[]
   /** Rectangle of the widget in the user space of the source PDF. */
@@ -3105,6 +3145,9 @@ function pdfPushButtonSource(layer: Layer): PdfPushButtonSource | null {
   const tooltip = typeof source.sourceTooltip === 'string' && source.sourceTooltip.trim()
     ? source.sourceTooltip.slice(0, 2000)
     : undefined
+  const mappingName = typeof source.sourceMappingName === 'string' && source.sourceMappingName.trim()
+    ? source.sourceMappingName.slice(0, 2000)
+    : undefined
   return {
     fieldName,
     label,
@@ -3112,6 +3155,7 @@ function pdfPushButtonSource(layer: Layer): PdfPushButtonSource | null {
     required: source.sourceRequired === true,
     exportable: (Number(source.sourceFieldFlags) & PDF_FIELD_FLAG_NO_EXPORT) === 0,
     tooltip,
+    mappingName,
     actions: pdfFieldActionsFromSource(source),
     bounds: { x, top, width, height },
     pdfRect: Array.isArray(source.sourcePdfRect) &&
@@ -3149,6 +3193,8 @@ interface PdfButtonFieldPlan {
   required: boolean
   exportable: boolean
   tooltip?: string
+  /** Source `/TM` mapping name of the field. */
+  mappingName?: string
   /** Recovered JavaScript additional actions, re-emitted as `/AA`. */
   actions: PdfFieldAction[]
   field?: PDFCheckBox | PDFRadioGroup
@@ -3187,6 +3233,7 @@ function planButtonFields(layers: readonly Layer[]): {
         required: source.required,
         exportable: source.exportable,
         tooltip: source.tooltip,
+        mappingName: source.mappingName,
         actions: source.actions,
         optionByLayer: new Map(),
         usedOptions: new Set(),
@@ -3200,6 +3247,7 @@ function planButtonFields(layers: readonly Layer[]): {
     plan.required ||= source.required
     plan.exportable &&= source.exportable
     plan.tooltip ??= source.tooltip
+    plan.mappingName ??= source.mappingName
     if (!plan.actions.length) plan.actions = source.actions
     plan.defaultChecked ||= source.defaultChecked
     if (source.defaultChecked && !plan.defaultLayer) plan.defaultLayer = layer
@@ -3242,6 +3290,11 @@ function createButtonField(
   if (!plan.exportable) field.disableExporting()
   if (plan.tooltip) {
     field.acroField.dict.set(PDFName.of('TU'), PDFHexString.fromText(plan.tooltip))
+  }
+  if (plan.mappingName) {
+    // `/TM` binds the field to a named entry of the data model of the
+    // document. PDF 2.0 uses it to fill the field from an external dataset.
+    writeMappingName(pdf, field.acroField.dict, plan.mappingName)
   }
   return field
 }
@@ -3393,6 +3446,11 @@ function addPushButtonWidget(
   })
   if (source.tooltip) {
     widget.set(PDFName.of('TU'), PDFHexString.fromText(source.tooltip))
+  }
+  if (source.mappingName) {
+    // `/TM` binds the field to a named entry of the data model of the
+    // document. PDF 2.0 uses it to fill the field from an external dataset.
+    writeMappingName(pdf, widget, source.mappingName)
   }
   // The action of the button is copied when it is safe to run: a web address
   // with an ordinary scheme, or a script when the export keeps scripts.
@@ -3628,6 +3686,11 @@ function drawTextFormField(
     // `/TI` names one part of a field that is split across several pages.
     field.acroField.dict.set(PDFName.of('TI'), PDFHexString.fromText(source.partialName))
   }
+  if (source.mappingName) {
+    // `/TM` binds the field to a named entry of the data model of the
+    // document. PDF 2.0 uses it to fill the field from an external dataset.
+    writeMappingName(pdf, field.acroField.dict, source.mappingName)
+  }
   if (source.appearance) {
     writeWidgetAppearance(pdf, widget, source.appearance, unitFactor)
   }
@@ -3860,6 +3923,11 @@ function drawChoiceFormField(
     // `/TU` is inheritable, but some readers only read the widget dictionary.
     field.acroField.dict.set(PDFName.of('TU'), PDFHexString.fromText(source.tooltip))
     widget.dict.set(PDFName.of('TU'), PDFHexString.fromText(source.tooltip))
+  }
+  if (source.mappingName) {
+    // `/TM` binds the field to a named entry of the data model of the
+    // document. PDF 2.0 uses it to fill the field from an external dataset.
+    writeMappingName(pdf, field.acroField.dict, source.mappingName)
   }
   if (source.appearance) {
     writeWidgetAppearance(pdf, widget, source.appearance, unitFactor)
@@ -4516,6 +4584,11 @@ function addSignatureWidget(
   if (fieldFlags) widget.set(PDFName.of('Ff'), pdf.context.obj(fieldFlags))
   if (source?.tooltip) {
     widget.set(PDFName.of('TU'), PDFHexString.fromText(source.tooltip))
+  }
+  if (source?.mappingName) {
+    // `/TM` binds the field to a named entry of the data model of the
+    // document. PDF 2.0 uses it to fill the field from an external dataset.
+    writeMappingName(pdf, widget, source.mappingName)
   }
   // Annotation visibility follows the same optional-content group as the layer.
   if (groupRef) widget.set(PDFName.of('OC'), groupRef)

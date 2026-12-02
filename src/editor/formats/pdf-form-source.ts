@@ -3,11 +3,12 @@
  *
  * PDF.js reports the field name, value, default value, flags, tooltip (`/TU`)
  * and additional actions of a widget, but it drops the rich-text value
- * (`/RV`), the partial field name (`/TI`), the quadding (`/Q`) of a choice
- * field and the action (`/A`) of a field. All of them live in the source
- * document, which the editor keeps in memory after an import, so the missing
- * entries are read back from the original bytes with pdf-lib and matched to
- * the recovered widgets by their fully qualified field name.
+ * (`/RV`), the partial field name (`/TI`), the mapping name (`/TM`), the
+ * quadding (`/Q`) of a choice field and the action (`/A`) of a field. All of
+ * them live in the source document, which the editor keeps in memory after an
+ * import, so the missing entries are read back from the original bytes with
+ * pdf-lib and matched to the recovered widgets by their fully qualified field
+ * name.
  */
 import {
   PDFArray,
@@ -30,6 +31,11 @@ export interface PdfSourceFieldInfo {
   richTextXml?: string
   /** Partial field name (`/TI`) of a field split across pages. */
   partialName?: string
+  /**
+   * Mapping name (`/TM`) of the field. PDF 2.0 uses it to bind a field to a
+   * named entry of the data model of the document.
+   */
+  mappingName?: string
   /** Quadding (`/Q`): 0 left, 1 center, 2 right. */
   quadding?: number
   /** JavaScript of the field action (`/A`). */
@@ -77,11 +83,11 @@ export function pdfRichTextPlainText(value: string): string {
   return text.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim()
 }
 
-/** Read `/TI` from a field dictionary or one of its parents. */
-function inheritedPartialName(dict: PDFDict): string | null {
+/** Read an inheritable text entry from a field dictionary chain. */
+function inheritedText(dict: PDFDict, key: string): string | null {
   let current: PDFDict | undefined = dict
   for (let depth = 0; current && depth < 16; depth++) {
-    const value = current.lookupMaybe(PDFName.of('TI'), PDFString, PDFHexString)
+    const value = current.lookupMaybe(PDFName.of(key), PDFString, PDFHexString)
     if (value) {
       try { return value.decodeText() } catch { return null }
     }
@@ -195,14 +201,16 @@ export async function pdfSourceFieldInfo(
         if (plain) info.richText = plain.slice(0, 10000)
         if (richText.length <= MAX_RICH_TEXT_XML) info.richTextXml = richText
       }
-      const partialName = inheritedPartialName(dict)
+      const partialName = inheritedText(dict, 'TI')
       if (partialName) info.partialName = partialName.slice(0, 2000)
+      const mappingName = inheritedText(dict, 'TM')
+      if (mappingName) info.mappingName = mappingName.slice(0, 2000)
       const quadding = inheritedNumber(dict, 'Q') ?? formQuadding
       if (quadding === 0 || quadding === 1 || quadding === 2) info.quadding = quadding
       const actionScripts = fieldActionScripts(dict)
       if (actionScripts.length) info.actionScripts = actionScripts
-      if (info.richText || info.richTextXml || info.partialName || info.quadding !== undefined ||
-          info.actionScripts) fields.set(name, info)
+      if (info.richText || info.richTextXml || info.partialName || info.mappingName ||
+          info.quadding !== undefined || info.actionScripts) fields.set(name, info)
     }
   } catch {
     // A malformed form dictionary must not break the export.
