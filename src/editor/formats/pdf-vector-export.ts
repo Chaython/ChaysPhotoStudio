@@ -239,6 +239,8 @@ export interface VectorPdfResult {
   structureElements: number
   /** Pages of the imported document that kept their structure. */
   structurePages: number
+  /** Article threads of the imported document written back into the export. */
+  threads: number
   /** AcroForm signature widgets added to the page. */
   signatureFields: number
   /** True when the whole page had to be flattened. */
@@ -4591,6 +4593,7 @@ async function flattenedPdf(
   let openAction = false
   let pageTransitions = 0
   let pageThumbnails = 0
+  let threads = 0
   const counters: PdfExportCounters = {
     vectorLayers: 0, textLayers: 0, textFields: 0, buttonFields: 0, choiceFields: 0,
     signatureFields: 0, linkAnnotations: 0, stampAnnotations: 0, noteAnnotations: 0,
@@ -4697,6 +4700,12 @@ async function flattenedPdf(
       pageTransitions += extras?.transitions ?? 0
       pageThumbnails += extras?.thumbnails ?? 0
     }
+    // The article threads of the source document are copied as well, so the
+    // reading order of the document survives the flattened export.
+    threads = sourceIndex?.threads(
+      pdf,
+      new Map(pages.map((descriptor, index) => [descriptor.pageNumber, pdfPages[index]])),
+    ) ?? 0
     const bytes = await pdf.save({
       useObjectStreams: true,
       addDefaultPage: false,
@@ -4729,6 +4738,7 @@ async function flattenedPdf(
     documentInfo,
     structureElements: 0,
     structurePages: 0,
+    threads,
     signatureFields: signatureFields + counters.signatureFields,
     flattened: true, reason,
   }
@@ -5396,6 +5406,12 @@ export async function documentToVectorPdf(
     new Map(writtenPages.map(entry => [entry.group.pageNumber, entry.page])),
     sourceContentRefs,
   ) ?? { elements: 0, pages: 0 }
+  // The article threads of the imported PDF are copied, so a reader that shows
+  // the reading order of a document finds the same articles.
+  const threadCount = sourceAnnotations?.threads(
+    pdf,
+    new Map(writtenPages.map(entry => [entry.group.pageNumber, entry.page])),
+  ) ?? 0
   // The embedded files of an imported PDF are copied into the export, so the
   // attachments of the document survive.
   const attachmentCount = sourceAnnotations?.embeddedFiles(pdf) ?? 0
@@ -5502,6 +5518,7 @@ export async function documentToVectorPdf(
       Object.keys(sourceAnnotations.documentInfo()).length > 0,
     structureElements: structure.elements,
     structurePages: structure.pages,
+    threads: threadCount,
     signatureFields: counters.signatureFields,
     flattened: false,
   }

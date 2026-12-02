@@ -39,6 +39,9 @@ import {
   keywordsOf, loadPdfDocument, mergePdfFormResources, type PdfMetadata,
 } from './pdf-pages'
 import { copyPdfStructureTree, writePdfStructureTree } from './pdf-structure'
+import {
+  copyPdfThreads, writePdfThreads, type PdfThreadPage,
+} from './pdf-threads'
 
 /** Normalize a rectangle so the same annotation is found again. */
 function annotationRectKey(rect: readonly number[]): string {
@@ -1326,5 +1329,25 @@ export class PdfSourceIndex {
       parentTree,
     }, parentPages)
     return { elements: copy.count, pages: copy.pages.size }
+  }
+
+  /**
+   * Copy the article threads of the document into the exported document.
+   *
+   * A thread is an article that runs through the pages of a document. Every
+   * bead of the thread points at the page and the place on the page it belongs
+   * to, so a bead whose page is not in the export is left out and the place of
+   * the other beads is moved onto the page of the export.
+   */
+  threads(pdf: PDFDocument, pages: ReadonlyMap<number, PDFPage>): number {
+    const entries = new Map<number, PdfThreadPage>()
+    for (const [number, page] of pages) {
+      // The page of the export shows the page of the source at the size of the
+      // export, so the place of a bead is moved with the page.
+      const transform = this.pageTransform(number, page.getWidth(), page.getHeight())
+      entries.set(number, { page, matrix: transform?.matrix ?? null })
+    }
+    const copy = copyPdfThreads(pdf, this.source, entries)
+    return writePdfThreads(pdf, copy.refs)
   }
 }

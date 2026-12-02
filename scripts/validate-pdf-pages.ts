@@ -386,6 +386,33 @@ async function makeTaggedPdf(pages = 2): Promise<Uint8Array> {
   return doc.save()
 }
 
+/** A PDF with an article thread that runs through its pages. */
+async function makeThreadedPdf(pages = 2): Promise<Uint8Array> {
+  const doc = await PDFDocument.create()
+  const context = doc.context
+  const font = await doc.embedFont(StandardFonts.Helvetica)
+  const beads: PDFRef[] = []
+  for (let index = 0; index < pages; index++) {
+    const page = doc.addPage([200, 200])
+    page.drawText(`Column ${index + 1}`, { x: 20, y: 100, size: 12, font })
+    beads.push(context.register(context.obj({
+      Type: 'Bead', P: page.ref, R: [20, 90, 180, 120],
+    })))
+  }
+  const infoRef = context.register(context.obj({ Title: PDFString.of('The article') }))
+  const threadRef = context.register(context.obj({ Type: 'Thread', F: beads[0], I: infoRef }))
+  // The beads of a thread form a ring.
+  beads.forEach((bead, index) => {
+    const dict = context.lookup(bead, PDFDict)
+    if (!dict) return
+    dict.set(PDFName.of('T'), threadRef)
+    dict.set(PDFName.of('N'), beads[(index + 1) % beads.length])
+    dict.set(PDFName.of('V'), beads[(index - 1 + beads.length) % beads.length])
+  })
+  doc.catalog.set(PDFName.of('Threads'), context.obj([threadRef]))
+  return doc.save()
+}
+
 function linkAnnotations(doc: PDFDocument, pageIndex: number): PDFDict[] {
   const annots = doc.getPage(pageIndex).node.Annots()
   const links: PDFDict[] = []
@@ -822,6 +849,46 @@ const mergedSecondHeading = mergedTagged.context.lookup(mergedSecondHeadings!.ge
 assert.ok(mergedSecondHeading instanceof PDFDict, 'the heading is a dictionary')
 assert.equal(mergedSecondHeading.get(PDFName.of('Pg'))?.toString(),
   mergedTagged.getPage(2).ref.toString(), 'the second document keeps its page')
+
+// ---------- The article threads of a PDF survive page operations ----------
+const threaded = await makeThreadedPdf(2)
+
+const extractedThreaded = await loadPdfDocument(await extractPdfPages(threaded, [1]))
+const extractedThreads = extractedThreaded.catalog.lookupMaybe(PDFName.of('Threads'), PDFArray)
+assert.equal(extractedThreads?.size(), 1, 'the thread survives extraction')
+const extractedThread = extractedThreaded.context.lookup(extractedThreads!.get(0))
+assert.ok(extractedThread instanceof PDFDict, 'the thread is a dictionary')
+const extractedInfo = extractedThread.lookupMaybe(PDFName.of('I'), PDFDict)
+assert.equal(extractedInfo?.lookup(PDFName.of('Title'))?.toString(), '(The article)',
+  'the thread keeps its title')
+const extractedBead = extractedThreaded.context.lookup(extractedThread.get(PDFName.of('F')))
+assert.ok(extractedBead instanceof PDFDict, 'the bead is a dictionary')
+assert.equal(extractedBead.get(PDFName.of('P'))?.toString(),
+  extractedThreaded.getPage(0).ref.toString(), 'the bead points at the copied page')
+// The bead of the page that was not copied is left out, so the ring is closed
+// around the bead that stayed.
+assert.equal(extractedBead.get(PDFName.of('N'))?.toString(),
+  extractedBead.get(PDFName.of('V'))?.toString(), 'the ring is closed around the bead that stayed')
+
+const reorderedThreaded = await loadPdfDocument(await reorderPdfPages(threaded, [1, 0]))
+const reorderedThreads = reorderedThreaded.catalog.lookupMaybe(PDFName.of('Threads'), PDFArray)
+assert.equal(reorderedThreads?.size(), 1, 'the thread survives a reordering')
+const reorderedThread = reorderedThreaded.context.lookup(reorderedThreads!.get(0))
+assert.ok(reorderedThread instanceof PDFDict, 'the thread is a dictionary')
+const reorderedBead = reorderedThreaded.context.lookup(reorderedThread.get(PDFName.of('F')))
+assert.ok(reorderedBead instanceof PDFDict, 'the bead is a dictionary')
+assert.equal(reorderedBead.get(PDFName.of('P'))?.toString(),
+  reorderedThreaded.getPage(1).ref.toString(), 'the bead follows its page through a reordering')
+
+const mergedThreaded = await loadPdfDocument(await mergePdfDocuments([threaded, threaded]))
+const mergedThreads = mergedThreaded.catalog.lookupMaybe(PDFName.of('Threads'), PDFArray)
+assert.equal(mergedThreads?.size(), 2, 'the threads of both documents are kept')
+const mergedThread = mergedThreaded.context.lookup(mergedThreads!.get(1))
+assert.ok(mergedThread instanceof PDFDict, 'the thread of the second document is a dictionary')
+const mergedBead = mergedThreaded.context.lookup(mergedThread.get(PDFName.of('F')))
+assert.ok(mergedBead instanceof PDFDict, 'the bead is a dictionary')
+assert.equal(mergedBead.get(PDFName.of('P'))?.toString(),
+  mergedThreaded.getPage(2).ref.toString(), 'the thread keeps the pages of its own document')
 
 // ---------- The layers of a PDF survive page operations ----------
 const layered = await makeLayeredPdf(2)

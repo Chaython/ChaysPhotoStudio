@@ -4430,6 +4430,137 @@ const taggedFormText = new TextDecoder('latin1').decode(
   decodePDFRawStream(taggedForms[0]).decode())
 assert.match(taggedFormText, /\/MCID 0/, 'the marked content of the source is kept')
 
+// ---------- the article threads of an imported PDF are copied into the export ----------
+const threadSource = await PDFDocument.create()
+const threadFirst = threadSource.addPage([200, 100])
+const threadSecond = threadSource.addPage([200, 100])
+const threadFont = await threadSource.embedFont(StandardFonts.Helvetica)
+threadFirst.drawText('First column', { x: 10, y: 40, size: 12, font: threadFont })
+threadSecond.drawText('Second column', { x: 10, y: 40, size: 12, font: threadFont })
+// A thread is an article that runs through the pages: every bead points at the
+// page and the place on the page the article is shown on.
+const threadInfoRef = threadSource.context.register(threadSource.context.obj({
+  Title: PDFString.of('The article'),
+  Author: PDFString.of('Ada Lovelace'),
+}))
+const firstBeadRef = threadSource.context.register(threadSource.context.obj({
+  Type: 'Bead', P: threadFirst.ref, R: [10, 40, 190, 60],
+}))
+const secondBeadRef = threadSource.context.register(threadSource.context.obj({
+  Type: 'Bead', P: threadSecond.ref, R: [10, 40, 190, 60],
+}))
+const threadRef = threadSource.context.register(threadSource.context.obj({
+  Type: 'Thread', F: firstBeadRef, I: threadInfoRef,
+}))
+// The beads of a thread form a ring.
+for (const [bead, next, previous] of [
+  [firstBeadRef, secondBeadRef, secondBeadRef],
+  [secondBeadRef, firstBeadRef, firstBeadRef],
+] as Array<[PDFRef, PDFRef, PDFRef]>) {
+  const dict = threadSource.context.lookup(bead, PDFDict)
+  assert.ok(dict, 'the bead of the thread is a dictionary')
+  dict.set(PDFName.of('T'), threadRef)
+  dict.set(PDFName.of('N'), next)
+  dict.set(PDFName.of('V'), previous)
+}
+threadSource.catalog.set(PDFName.of('Threads'), threadSource.context.obj([threadRef]))
+const threadBytes = await threadSource.save()
+
+const threadResult = await documentToVectorPdf(makeDoc([
+  makeLayer({
+    kind: 'raster',
+    name: 'PDF Page 1 · Visual reference',
+    visible: true,
+    canvas: fakeCanvas(200, 100),
+    pdfSource: {
+      sourceFormat: 'pdf', pageNumber: 1, visualReference: true, rasterScale: 1,
+      sourceUserUnit: 1,
+    },
+  }),
+  makeLayer({
+    kind: 'raster',
+    name: 'PDF Page 2 · Visual reference',
+    visible: true,
+    canvas: fakeCanvas(200, 100),
+    pdfSource: {
+      sourceFormat: 'pdf', pageNumber: 2, visualReference: true, rasterScale: 1,
+      sourceUserUnit: 1,
+    },
+  }),
+], {
+  pdfSource: {
+    bytes: new Uint8Array(threadBytes),
+    fileName: 'threads.pdf',
+    pageCount: 2,
+    importedPages: [0, 1],
+  },
+}), options())
+assert.equal(threadResult.flattened, false, 'the pages keep their original content')
+assert.equal(threadResult.threads, 1, 'the thread of the imported document is copied')
+
+const threadDoc = await loadPdf(threadResult.blob)
+const copiedThreads = threadDoc.catalog.lookupMaybe(PDFName.of('Threads'), PDFArray)
+assert.equal(copiedThreads?.size(), 1, 'the export carries the thread')
+const copiedThread = threadDoc.context.lookup(copiedThreads!.get(0))
+assert.ok(copiedThread instanceof PDFDict, 'the thread is a dictionary')
+const copiedInfo = copiedThread.lookupMaybe(PDFName.of('I'), PDFDict)
+assert.equal(copiedInfo?.lookup(PDFName.of('Title'))?.toString(), '(The article)',
+  'the thread keeps its title')
+const copiedFirst = threadDoc.context.lookup(copiedThread.get(PDFName.of('F')))
+assert.ok(copiedFirst instanceof PDFDict, 'the first bead is a dictionary')
+assert.equal(copiedFirst.get(PDFName.of('P'))?.toString(),
+  threadDoc.getPages()[0].ref.toString(), 'the bead points at the page of the export')
+assert.equal(copiedFirst.get(PDFName.of('T'))?.toString(), copiedThreads!.get(0).toString(),
+  'the bead points at its thread')
+const copiedNext = threadDoc.context.lookup(copiedFirst.get(PDFName.of('N')))
+assert.ok(copiedNext instanceof PDFDict, 'the next bead is a dictionary')
+assert.equal(copiedNext.get(PDFName.of('P'))?.toString(),
+  threadDoc.getPages()[1].ref.toString(), 'the next bead points at the second page')
+const copiedPrevious = threadDoc.context.lookup(copiedFirst.get(PDFName.of('V')))
+assert.ok(copiedPrevious instanceof PDFDict, 'the bead before it is a dictionary')
+assert.equal(copiedPrevious.get(PDFName.of('P'))?.toString(),
+  threadDoc.getPages()[1].ref.toString(), 'the bead before it is the last bead of the ring')
+const copiedRect = copiedFirst.lookupMaybe(PDFName.of('R'), PDFArray)
+assert.ok(copiedRect, 'the bead keeps its place on the page')
+const copiedRectValues = [0, 1, 2, 3].map(index =>
+  copiedRect.lookupMaybe(index, PDFNumber)?.asNumber() ?? NaN)
+assert.deepEqual(copiedRectValues, [10, 40, 190, 60],
+  'the place of the bead is moved onto the page of the export')
+
+// A page of the thread that is not in the export is left out, and the ring is
+// closed around the beads that stayed.
+const threadPartial = await documentToVectorPdf(makeDoc([
+  makeLayer({
+    kind: 'raster',
+    name: 'PDF Page 2 · Visual reference',
+    visible: true,
+    canvas: fakeCanvas(200, 100),
+    pdfSource: {
+      sourceFormat: 'pdf', pageNumber: 2, visualReference: true, rasterScale: 1,
+      sourceUserUnit: 1,
+    },
+  }),
+], {
+  pdfSource: {
+    bytes: new Uint8Array(threadBytes),
+    fileName: 'threads.pdf',
+    pageCount: 2,
+    importedPages: [1],
+  },
+}), options())
+assert.equal(threadPartial.threads, 1, 'the thread survives without its first page')
+const threadPartialDoc = await loadPdf(threadPartial.blob)
+const partialThreads = threadPartialDoc.catalog.lookupMaybe(PDFName.of('Threads'), PDFArray)
+assert.equal(partialThreads?.size(), 1, 'the export carries the thread')
+const partialThread = threadPartialDoc.context.lookup(partialThreads!.get(0))
+assert.ok(partialThread instanceof PDFDict, 'the thread is a dictionary')
+const partialBead = threadPartialDoc.context.lookup(partialThread.get(PDFName.of('F')))
+assert.ok(partialBead instanceof PDFDict, 'the first bead is a dictionary')
+assert.equal(partialBead.get(PDFName.of('P'))?.toString(),
+  threadPartialDoc.getPages()[0].ref.toString(), 'the bead points at the page of the export')
+assert.equal(partialBead.get(PDFName.of('N'))?.toString(), partialBead.get(PDFName.of('V'))?.toString(),
+  'the ring is closed around the bead that stayed')
+
 // ---------- the layers of an imported PDF keep their visibility ----------
 const layeredSource = await PDFDocument.create()
 const layeredPage = layeredSource.addPage([200, 100])

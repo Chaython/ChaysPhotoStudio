@@ -31,6 +31,11 @@ import {
   pdfStructureRoles,
   writePdfStructureTree,
 } from './pdf-structure'
+import {
+  copyPdfThreads,
+  writePdfThreads,
+  type PdfThreadPage,
+} from './pdf-threads'
 
 export const MAX_PDF_OPERATION_PAGES = 512
 export const MAX_PDF_PAGE_POINTS = 14_400
@@ -1247,6 +1252,31 @@ function copyPdfOptionalContent(out: PDFDocument, maps: readonly PdfCopiedPageMa
 }
 
 /**
+ * Copy the article threads of the sources into the output document.
+ *
+ * A thread is an article that runs through the pages of a document. Every bead
+ * of the thread points at the page it belongs to, so a thread of a source keeps
+ * the pages that were copied and loses the beads of the pages that were not.
+ */
+function copyPdfThreadsFromSources(
+  out: PDFDocument,
+  maps: readonly PdfCopiedPageMap[],
+): number {
+  const refs: PDFRef[] = []
+  for (const map of maps) {
+    const pages = new Map<number, PdfThreadPage>()
+    for (const [sourceIndex, page] of map.pages) {
+      // A copied page keeps its own size and its own rotation, so the place of
+      // a bead does not move.
+      pages.set(sourceIndex + 1, { page })
+    }
+    const copy = copyPdfThreads(out, map.source, pages)
+    refs.push(...copy.refs)
+  }
+  return writePdfThreads(out, refs)
+}
+
+/**
  * Copy the document structures of the sources into the output document.
  *
  * The attachments, the named destinations, the viewer settings, the page
@@ -1269,6 +1299,7 @@ function copyPdfDocumentStructures(
   copyPdfXmp(out, maps)
   copyPdfOpenAction(out, maps)
   copyPdfPageExtras(out, maps)
+  copyPdfThreadsFromSources(out, maps)
   return { attachments, destinations, settings }
 }
 
