@@ -393,8 +393,10 @@ const signatureWidgets = pdfEditableSignatureWidgets([
   { subtype: 'Widget', fieldType: 'Sig', fieldName: 'Hidden',
     rect: [10, 20, 210, 80], hidden: true },
 ], [1, 0, 0, -1, 0, 240], 400, 240, 4, new Set(['Signed']))
-check(signatureWidgets.length === 2,
-  'unsigned and signed signature widgets recover; hidden widgets do not')
+check(signatureWidgets.length === 3,
+  'unsigned, signed and hidden signature widgets recover')
+check(signatureWidgets[2].metadata?.sourceHidden === true,
+  'a hidden signature widget is marked as hidden')
 check(signatureWidgets[0].visible === false &&
   signatureWidgets[0].metadata?.editableObject === 'formSignature',
   'signature placeholder stays hidden and retains its editable-object type')
@@ -433,7 +435,9 @@ const choiceWidgets = pdfEditableButtonWidgets([
   { subtype: 'Widget', fieldType: 'Btn', checkBox: true, fieldValue: 'Yes',
     rect: [10, 10, 30, 30], hidden: true },
 ], [1, 0, 0, -1, 0, 240], 400, 240, 3)
-check(choiceWidgets.length === 2, 'checkbox/radio widgets recover; push and hidden buttons do not')
+check(choiceWidgets.length === 3, 'checkbox/radio widgets recover; push buttons do not')
+check(choiceWidgets[2].metadata?.sourceHidden === true,
+  'a hidden checkbox is marked as hidden')
 check(choiceWidgets[0].shape?.shape === 'rect' && choiceWidgets[1].shape?.shape === 'ellipse',
   'button widget geometry matches checkbox and radio categories')
 check(choiceWidgets[0].metadata?.checked === true && choiceWidgets[1].metadata?.checked === false,
@@ -474,7 +478,9 @@ const choiceFields = pdfEditableChoiceWidgets([
   { subtype: 'Widget', fieldType: 'Ch', fieldName: 'Empty', combo: true,
     fieldValue: [], id: 'ch-4', rect: [10, 140, 110, 160] },
 ], [1, 0, 0, -1, 0, 240], 400, 240, 5)
-check(choiceFields.length === 3, 'visible choice widgets recover; hidden ones do not')
+check(choiceFields.length === 4, 'choice widgets recover, hidden ones as well')
+check(choiceFields[2].metadata?.sourceHidden === true,
+  'a hidden choice widget is marked as hidden')
 check(choiceFields[0].kind === 'text' && choiceFields[0].text?.content === 'Pro',
   'dropdown displays its selected option display value')
 check(choiceFields[0].metadata?.sourceChoiceCombo === true &&
@@ -497,9 +503,9 @@ check(Array.isArray(choiceFields[0].metadata?.sourceBackgroundColor) &&
 check(choiceFields[1].text?.content === 'Alpha\nGamma' &&
   choiceFields[1].metadata?.sourceChoiceMultiSelect === true,
   'list box shows every selected display value and keeps multi-select')
-check(choiceFields[2].text?.content === ' ' &&
-  Array.isArray(choiceFields[2].metadata?.sourceFieldValue) &&
-  (choiceFields[2].metadata?.sourceFieldValue as string[]).length === 0,
+check(choiceFields[3].text?.content === ' ' &&
+  Array.isArray(choiceFields[3].metadata?.sourceFieldValue) &&
+  (choiceFields[3].metadata?.sourceFieldValue as string[]).length === 0,
   'empty choice widget keeps a blank editable placeholder')
 
 const linkLayers = pdfEditableLinkAnnotations([
@@ -740,8 +746,10 @@ const pushButtonLayers = pdfEditablePushButtonWidgets([
   { subtype: 'Widget', fieldType: 'Btn', pushButton: true,
     fieldName: 'degenerate', rect: [10, 10, 10, 10], id: 'pb-5' },
 ], [1, 0, 0, -1, 0, 240], 400, 240, 9)
-check(pushButtonLayers.length === 2,
-  'visible push buttons recover; hidden, checkbox and degenerate widgets do not')
+check(pushButtonLayers.length === 3,
+  'push buttons recover, hidden ones as well; checkbox and degenerate widgets do not')
+check(pushButtonLayers[2].metadata?.sourceHidden === true,
+  'a hidden push button is marked as hidden')
 check(pushButtonLayers[0].kind === 'shape' && pushButtonLayers[0].visible === false &&
   pushButtonLayers[0].shape?.x === 10 && pushButtonLayers[0].shape?.y === 10 &&
   pushButtonLayers[0].shape?.w === 100 && pushButtonLayers[0].shape?.h === 30 &&

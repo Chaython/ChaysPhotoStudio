@@ -44,6 +44,12 @@ export const PDF_ANNOTATION_SOURCE_LOOK_ENTRIES = new Set([
 
 /** The annotation is printed. */
 export const PDF_ANNOTATION_PRINT = 4
+/** The annotation is not displayed at all. */
+export const PDF_ANNOTATION_INVISIBLE = 1
+/** The annotation is neither displayed nor printed. */
+export const PDF_ANNOTATION_HIDDEN = 2
+/** The annotation is not displayed, but it may be printed. */
+export const PDF_ANNOTATION_NO_VIEW = 32
 /** The annotation cannot be zoomed. */
 const PDF_ANNOTATION_NO_ZOOM = 8
 /** The annotation does not rotate with the page. */

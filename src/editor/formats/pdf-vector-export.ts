@@ -116,7 +116,12 @@ import {
   type StaticPdfAppearance,
 } from './pdf-source-index'
 import { canvasPageSourcesToPdf, defaultPdfMetadata, type PdfPageSource } from './pdf-multipage-export'
-import { PDF_ANNOTATION_PRINT } from './pdf-annotation-entries'
+import {
+  PDF_ANNOTATION_HIDDEN,
+  PDF_ANNOTATION_INVISIBLE,
+  PDF_ANNOTATION_NO_VIEW,
+  PDF_ANNOTATION_PRINT,
+} from './pdf-annotation-entries'
 import {
   PdfFontProvider,
   pdfFontCanEncode,
@@ -5032,6 +5037,26 @@ function sourceWidgetAppearance(
 }
 
 /**
+ * True when the source keeps the control of the layer out of sight.
+ *
+ * A hidden, invisible or out-of-view widget is not displayed by a reader, so
+ * the export paints nothing for it. Its field is still written, so the form of
+ * the page keeps the control and its value.
+ */
+function isHiddenPdfControl(source: PdfSourceIndex | null, layer: Layer): boolean {
+  const info = layer.pdfSource
+  if (!info || info.sourceFormat !== 'pdf') return false
+  if (info.sourceHidden === true) return true
+  // PDF.js drops the invisible flag of a widget, so the flags of the source
+  // are read from the retained bytes.
+  const place = sourceWidgetPlace(layer)
+  const flags = source?.annotationFlags(place.pageNumber, 'Widget', place.rect)
+  if (flags === null || flags === undefined) return false
+  return (flags & (PDF_ANNOTATION_INVISIBLE | PDF_ANNOTATION_HIDDEN |
+    PDF_ANNOTATION_NO_VIEW)) !== 0
+}
+
+/**
  * The place of a recovered widget in the source document.
  *
  * The rectangle is the one of the source PDF, so the widget can be found in
@@ -5747,6 +5772,11 @@ async function writePageLayers(context: PdfPageLayerContext): Promise<boolean> {
       (isRecoveredPdfAnnotation(layer) || isRecoveredPdfForm(layer)) &&
       (sourceContent !== null || layer.pdfSource?.defaultHidden === true)
     if (!layer.visible && !hiddenObject) continue
+    // A control that the source keeps out of sight is not painted: the source
+    // does not show it either. Its field is still written, so the form of the
+    // page keeps the control and its value.
+    const hiddenControl = !layer.visible && isRecoveredPdfForm(layer) &&
+      isHiddenPdfControl(sourceAnnotations, layer)
     if (sourceContent && layer.pdfSource?.visualReference === true) continue
     // The picture of a page that is written as a picture already shows the
     // page image of the import, so it is not embedded a second time.
@@ -5998,6 +6028,11 @@ async function writePageLayers(context: PdfPageLayerContext): Promise<boolean> {
         const group = createLayerGroup(pdf, layerGroupName(layer, layerIndex), layerGroups.length)
         layerGroups.push(group)
         beginLayerGroup(page, group)
+        // A control that the source keeps out of sight is not painted.
+        if (hiddenControl) {
+          endLayerGroup(page)
+          continue
+        }
         // A recovered control that did not become a field keeps the appearance
         // of the imported widget, so the page does not lose the control.
         if (sourceContent && isRecoveredPdfForm(layer) &&
@@ -6026,8 +6061,10 @@ async function writePageLayers(context: PdfPageLayerContext): Promise<boolean> {
         beginLayerGroup(page, group)
         const asField = !!options.textFields && canBecomeFormField(layer)
         // A recovered control that is not written as a field keeps the
-        // appearance of the imported widget, so the page does not lose it.
-        if (!asField && sourceContent && isRecoveredPdfForm(layer) &&
+        // appearance of the imported widget, so the page does not lose it. A
+        // control that the source keeps out of sight keeps nothing: the source
+        // does not show it either.
+        if (!asField && sourceContent && isRecoveredPdfForm(layer) && !hiddenControl &&
             drawSourceWidgetAppearance(pdf, page, layer, height, pointsPerPixel,
               sourceAnnotations)) {
           endLayerGroup(page)
@@ -6036,7 +6073,7 @@ async function writePageLayers(context: PdfPageLayerContext): Promise<boolean> {
         const written = await drawStructuredText(
           page, layer, fonts, height, pointsPerPixel, opacity, drawBlend, asField,
           group.ref, formFieldRegistry, !!options.formActions, unitFactor,
-          sourceAnnotations, paint)
+          sourceAnnotations, paint && !hiddenControl)
         if (written) {
           endLayerGroup(page)
           // A page that is written as a picture paints no text of its own:
@@ -6049,6 +6086,12 @@ async function writePageLayers(context: PdfPageLayerContext): Promise<boolean> {
           // A control keeps its own appearance, so it shows its text itself.
           ownText = written === 'field' || written === 'fieldWidget' ||
             written === 'choice' || written === 'choiceWidget'
+          continue
+        }
+        // A control that the source keeps out of sight is not painted, even
+        // when its field could not be written.
+        if (hiddenControl) {
+          endLayerGroup(page)
           continue
         }
         // A recovered control whose text cannot be laid out with the bundled
@@ -6094,8 +6137,10 @@ async function writePageLayers(context: PdfPageLayerContext): Promise<boolean> {
         // the mark of the object. A page that is written from its layers shows
         // the page image of the import, so the picture holds the mark of the
         // source for every object the import hid. A layer the user showed is
-        // drawn by the export, so it keeps its own appearance.
-        const pictureShowsMark = sourceContent === null && (
+        // drawn by the export, so it keeps its own appearance. A control the
+        // source keeps out of sight is not in the picture at all, so it keeps
+        // its own appearance as well.
+        const pictureShowsMark = sourceContent === null && !hiddenControl && (
           !paint
             ? rasterizedShowsMark(pageLayers, layer)
             : !layer.visible && rasterizedShowsSourceMarks(pageLayers))
@@ -6104,9 +6149,11 @@ async function writePageLayers(context: PdfPageLayerContext): Promise<boolean> {
         // A page that is written as a picture paints no text of its own, so the
         // words of a control are written again as invisible text when the
         // control does not show them itself. The words of a password field stay
-        // out of the page text, because a reader masks them.
+        // out of the page text, because a reader masks them, and the words of a
+        // control the source keeps hidden stay out as well.
         if (!paint && (!ownText || emptied) && isRecoveredPdfForm(layer) &&
-            !isPdfPasswordField(layer) && isStructuredTextLayer(layer)) {
+            !isPdfPasswordField(layer) && !hiddenControl &&
+            isStructuredTextLayer(layer)) {
           controlText.push(layer as Layer & { text: TextSpec })
         }
       }

@@ -1241,6 +1241,60 @@ const passwordPicture = await documentToVectorPdf(makeDoc([
 assert.equal((await extractedText(passwordPicture.blob)).includes('hunter2'), false,
   'the words of a password field stay out of the text of the page')
 
+// A control that the source keeps hidden is still part of the form, so it is
+// written as an invisible field and nothing of it is painted.
+const hiddenFieldSource = await PDFDocument.create()
+const hiddenFieldPage = hiddenFieldSource.addPage([240, 120])
+const hiddenFieldWidget = hiddenFieldSource.context.register(hiddenFieldSource.context.obj({
+  Type: 'Annot', Subtype: 'Widget', FT: 'Tx', T: PDFString.of('Token'),
+  Rect: [20, 70, 120, 90], V: PDFString.of('s3cret'),
+  F: 2, // hidden
+  DA: PDFString.of('/Helv 10 Tf 0 g'),
+}))
+hiddenFieldPage.node.set(PDFName.of('Annots'),
+  hiddenFieldSource.context.obj([hiddenFieldWidget]))
+hiddenFieldSource.catalog.set(PDFName.of('AcroForm'), hiddenFieldSource.context.register(
+  hiddenFieldSource.context.obj({
+    Fields: hiddenFieldSource.context.obj([hiddenFieldWidget]),
+    DA: PDFString.of('/Helv 0 Tf 0 g'),
+  })))
+const hiddenFieldBytes = await hiddenFieldSource.save()
+const hiddenFieldBlob = new Blob(
+  [hiddenFieldBytes.buffer as ArrayBuffer], { type: 'application/pdf' })
+const hiddenFieldAnnotations = await pdfjsAnnotations(hiddenFieldBlob)
+const hiddenFieldRecovered = pdfEditableTextWidgets(
+  hiddenFieldAnnotations as never, [1, 0, 0, -1, 0, 120], 240, 120, 1)
+assert.equal(hiddenFieldRecovered.length, 1, 'a hidden widget is recovered')
+assert.equal(hiddenFieldRecovered[0]?.metadata?.sourceHidden, true,
+  'the recovered widget is marked as hidden')
+const hiddenFieldResult = await documentToVectorPdf(makeDoc([
+  makeLayer({
+    kind: 'text',
+    name: 'PDF P1 · Field: Token',
+    text: makeText({ content: 's3cret', x: 22, y: 72, fontSize: 14 }),
+    pdfSource: {
+      ...(hiddenFieldRecovered[0]?.metadata ?? {}),
+      sourceFormat: 'pdf',
+      editableObject: 'formText',
+      defaultHidden: true,
+    },
+  }),
+], {
+  pdfSource: {
+    bytes: new Uint8Array(hiddenFieldBytes),
+    fileName: 'hidden.pdf',
+    pageCount: 1,
+    importedPages: [0],
+  },
+}), { ...options(), textFields: true })
+const hiddenFieldOut = (await loadPdf(hiddenFieldResult.blob)).getForm().getTextField('Token')
+assert.equal(hiddenFieldOut.getText(), 's3cret', 'the hidden field keeps its value')
+const hiddenFieldFlags = hiddenFieldOut.acroField.getWidgets()[0]?.dict
+  .lookup(PDFName.of('F'), PDFNumber)?.asNumber()
+assert.equal(hiddenFieldFlags, 2 | 4, 'the hidden flag of the widget is kept')
+assert.equal((await extractedText(hiddenFieldResult.blob)).includes('s3cret'), false,
+  'the value of a hidden field is not painted on the page')
+
 // The annotation flags of a widget decide whether it is shown, printed or
 // locked, so they are kept in the export.
 const flaggedSource = await PDFDocument.create()

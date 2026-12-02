@@ -881,7 +881,6 @@ export function pdfEditableTextWidgets(
   for (const [index, annotation] of annotations.slice(0, 2000).entries()) {
     if (layers.length >= 100) break
     if (annotation.subtype !== 'Widget' || annotation.fieldType !== 'Tx' ||
-        annotation.hidden || annotation.noView ||
         (annotation.fieldValue !== undefined && annotation.fieldValue !== null &&
           typeof annotation.fieldValue !== 'string') ||
         !Array.isArray(annotation.rect) || annotation.rect.length !== 4 ||
@@ -928,6 +927,9 @@ export function pdfEditableTextWidgets(
         sourceTextAlignment: alignment,
         sourceComb: annotation.comb === true,
         sourceDoNotScroll: annotation.doNotScroll === true,
+        // A widget the source keeps out of sight is still part of the form, so
+        // it is recovered as a hidden layer and written as an invisible field.
+        sourceHidden: annotation.hidden === true || annotation.noView === true,
         // A password field stays a password field in the export, so a reader
         // masks its value the way it masks the value of the source.
         sourcePassword: annotation.password === true,
@@ -981,8 +983,7 @@ export function pdfEditableSignatureWidgets(
   const layers: ParsedDocumentLayer[] = []
   for (const [index, annotation] of annotations.slice(0, 2000).entries()) {
     if (layers.length >= 100) break
-    if (annotation.subtype !== 'Widget' || annotation.fieldType !== 'Sig' ||
-        annotation.hidden || annotation.noView) continue
+    if (annotation.subtype !== 'Widget' || annotation.fieldType !== 'Sig') continue
     const signed = pdfSignatureIsSigned(annotation, signedFields)
     const rect = widgetRect(annotation, viewport)
     if (!rect || !bounded(rect.x, rect.y, width, height) ||
@@ -1019,6 +1020,9 @@ export function pdfEditableSignatureWidgets(
         // itself cannot travel into a newly written document.
         sourceSignedSignature: signed,
         readOnlyField: annotation.readOnly === true, approximateAppearance: true,
+        // A widget the source keeps out of sight is still part of the form, so
+        // it is recovered as a hidden layer and written as an invisible field.
+        sourceHidden: annotation.hidden === true || annotation.noView === true,
       },
     })
   }
@@ -1037,7 +1041,6 @@ export function pdfEditableButtonWidgets(
     if (layers.length >= 100) break
     if (annotation.subtype !== 'Widget' || annotation.fieldType !== 'Btn' ||
         (!annotation.checkBox && !annotation.radioButton) ||
-        annotation.hidden || annotation.noView ||
         !Array.isArray(annotation.rect) || annotation.rect.length !== 4 ||
         !annotation.rect.every(v => typeof v === 'number' && Number.isFinite(v))) continue
     const [x0, y0, x1, y1] = annotation.rect
@@ -1095,6 +1098,9 @@ export function pdfEditableButtonWidgets(
         sourceBackgroundColor: border?.backgroundColor,
         sourceWidgetRotation: border?.rotation,
         readOnlyField: annotation.readOnly === true, approximateAppearance: true,
+        // A widget the source keeps out of sight is still part of the form, so
+        // it is recovered as a hidden layer and written as an invisible field.
+        sourceHidden: annotation.hidden === true || annotation.noView === true,
       },
     })
   }
@@ -2095,7 +2101,7 @@ export function pdfEditablePushButtonWidgets(
   for (const [index, annotation] of annotations.slice(0, 2000).entries()) {
     if (layers.length >= 100) break
     if (annotation.subtype !== 'Widget' || annotation.fieldType !== 'Btn' ||
-        annotation.pushButton !== true || annotation.hidden || annotation.noView) continue
+        annotation.pushButton !== true) continue
     const rect = widgetRect(annotation, viewport)
     if (!rect || !bounded(rect.x, rect.y, width, height) ||
         !bounded(rect.x + rect.w, rect.y + rect.h, width, height) ||
@@ -2139,6 +2145,9 @@ export function pdfEditablePushButtonWidgets(
         sourceWidgetRotation: border?.rotation,
         readOnlyField: annotation.readOnly === true,
         approximateAppearance: true,
+        // A widget the source keeps out of sight is still part of the form, so
+        // it is recovered as a hidden layer and written as an invisible field.
+        sourceHidden: annotation.hidden === true || annotation.noView === true,
       },
     })
   }
@@ -2156,7 +2165,6 @@ export function pdfEditableChoiceWidgets(
   for (const [index, annotation] of annotations.slice(0, 2000).entries()) {
     if (layers.length >= 100) break
     if (annotation.subtype !== 'Widget' || annotation.fieldType !== 'Ch' ||
-        annotation.hidden || annotation.noView ||
         !Array.isArray(annotation.rect) || annotation.rect.length !== 4 ||
         !annotation.rect.every(v => typeof v === 'number' && Number.isFinite(v))) continue
     const rect = widgetRect(annotation, viewport)
@@ -2215,6 +2223,9 @@ export function pdfEditableChoiceWidgets(
           : undefined,
         sourceFieldFlags: Number.isInteger(annotation.fieldFlags) ? annotation.fieldFlags : 0,
         readOnlyField: annotation.readOnly === true,
+        // A widget the source keeps out of sight is still part of the form, so
+        // it is recovered as a hidden layer and written as an invisible field.
+        sourceHidden: annotation.hidden === true || annotation.noView === true,
         sourceChoiceOptions: options,
         sourceChoiceDisplayText: content,
         sourceChoiceCombo: combo,
