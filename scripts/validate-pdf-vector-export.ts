@@ -4065,6 +4065,49 @@ assert.equal(settingsPageNode.lookupMaybe(PDFName.of('PresSteps'), PDFDict)
   ?.get(PDFName.of('Entry'))?.toString(), '/First',
   'the steps of the page are kept')
 
+// The boxes of a page tell a printer where the bleed, the trim and the art of
+// the page are. They are moved onto the page of the export.
+const boxSource = await PDFDocument.create()
+const boxPage = boxSource.addPage([200, 100])
+const boxFont = await boxSource.embedFont(StandardFonts.Helvetica)
+boxPage.drawText('Page with boxes', { x: 20, y: 85, size: 10, font: boxFont })
+boxPage.node.set(PDFName.of('CropBox'), boxSource.context.obj([10, 10, 190, 90]))
+boxPage.node.set(PDFName.of('BleedBox'), boxSource.context.obj([5, 5, 195, 95]))
+boxPage.node.set(PDFName.of('TrimBox'), boxSource.context.obj([12, 12, 188, 88]))
+boxPage.node.set(PDFName.of('ArtBox'), boxSource.context.obj([20, 20, 180, 80]))
+const boxBytes = await boxSource.save()
+const boxResult = await documentToVectorPdf(makeDoc([makeLayer({
+  kind: 'raster',
+  name: 'PDF Page 1 · Visual reference',
+  visible: true,
+  canvas: fakeCanvas(180, 80),
+  pdfSource: {
+    sourceFormat: 'pdf', pageNumber: 1, visualReference: true, rasterScale: 1,
+    sourceUserUnit: 1,
+  },
+})], {
+  pdfSource: {
+    bytes: new Uint8Array(boxBytes),
+    fileName: 'boxes.pdf',
+    pageCount: 1,
+    importedPages: [0],
+  },
+}), options())
+const boxDoc = await loadPdf(boxResult.blob)
+const boxPageNode = boxDoc.getPages()[0].node
+assert.equal(boxPageNode.get(PDFName.of('MediaBox'))?.toString(), '[ 0 0 180 80 ]',
+  'the page of the export shows the cut box of the source')
+const boxBleed = boxPageNode.lookupMaybe(PDFName.of('BleedBox'), PDFArray)
+assert.ok(boxBleed, 'the bleed box of the page is kept')
+assert.deepEqual(boxBleed!.asArray().map(value => Number(value.toString())), [-5, -5, 185, 85],
+  'the bleed box is moved onto the page of the export')
+const boxTrim = boxPageNode.lookupMaybe(PDFName.of('TrimBox'), PDFArray)
+assert.deepEqual(boxTrim?.asArray().map(value => Number(value.toString())), [2, 2, 178, 78],
+  'the trim box is moved onto the page of the export')
+const boxArt = boxPageNode.lookupMaybe(PDFName.of('ArtBox'), PDFArray)
+assert.deepEqual(boxArt?.asArray().map(value => Number(value.toString())), [10, 10, 170, 70],
+  'the art box is moved onto the page of the export')
+
 // The XMP packet of the document and the version it was written for are kept.
 const packetSource = await PDFDocument.create()
 const packetPage = packetSource.addPage([200, 100])

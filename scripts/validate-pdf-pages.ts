@@ -456,6 +456,7 @@ async function makeTaggedAnnotationPdf(): Promise<Uint8Array> {
   const font = await doc.embedFont(StandardFonts.Helvetica)
   const page = doc.addPage([200, 200])
   page.node.setFontDictionary(PDFName.of('F1'), font.ref)
+  page.node.set(PDFName.of('TrimBox'), context.obj([10, 20, 190, 180]))
   const stream = context.flateStream(new TextEncoder().encode(
     '/P <</MCID 0>> BDC\nBT /F1 12 Tf 20 150 Td (Marked) Tj ET\nEMC'), {})
   page.node.set(PDFName.of('Contents'), context.obj([context.register(stream)]))
@@ -1072,6 +1073,10 @@ assert.equal(taggedAnnotationObject.lookup(PDFName.of('Type'))?.toString(), '/OB
 assert.equal(taggedAnnotationObject.get(PDFName.of('Obj'))?.toString(),
   taggedAnnotationAnnots!.get(0).toString(),
   'the structure names the annotation that is on the page')
+// The boxes of a copied page stay with it: a printer needs the trim of the
+// page to cut it.
+assert.equal(taggedAnnotation.getPages()[0].node.get(PDFName.of('TrimBox'))?.toString(),
+  '[ 10 20 190 180 ]', 'the copied page keeps its trim box')
 
 const reorderedTagged = await loadPdfDocument(await reorderPdfPages(tagged, [1, 0]))
 const reorderedElements = reorderedTagged.catalog

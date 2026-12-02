@@ -1584,6 +1584,35 @@ export class PdfSourceIndex {
     copied += this.copyPageGroup(pdf, page, target)
     copied += this.copyPageMetadata(pdf, page, target)
     copied += this.copyPageAssociatedFiles(pdf, page, target)
+    copied += this.copyPageBoxes(pageNumber, target)
+    return copied
+  }
+
+  /**
+   * Copy the boxes of a source page into the exported page.
+   *
+   * The area a page shows is the cut box of the source, so the media box of
+   * the export is that area. The other boxes of the source say where the bleed,
+   * the trim and the art of the page are, and a printer needs them, so they are
+   * moved onto the page of the export with the matrix of the page.
+   */
+  private copyPageBoxes(pageNumber: number, target: PDFPage): number {
+    const page = this.source.getPages()[pageNumber - 1]
+    if (!page) return 0
+    const transform = this.pageTransform(pageNumber, target.getWidth(), target.getHeight())
+    if (!transform) return 0
+    let copied = 0
+    for (const name of ['BleedBox', 'TrimBox', 'ArtBox']) {
+      const raw = page.node.get(PDFName.of(name))
+      const value = raw instanceof PDFRef ? this.source.context.lookup(raw) : raw
+      if (!(value instanceof PDFArray)) continue
+      const rect = pdfRectNumbers(value)
+      if (!rect) continue
+      const mapped = mappedRect(transform.matrix, rect)
+      if (!mapped) continue
+      target.node.set(PDFName.of(name), target.doc.context.obj(mapped))
+      copied++
+    }
     return copied
   }
 
