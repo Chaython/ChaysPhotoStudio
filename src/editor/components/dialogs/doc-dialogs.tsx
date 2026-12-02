@@ -752,7 +752,9 @@ export function ExportDialog({ onClose }: DialogProps) {
               written empty, because the signature itself covers the bytes of the source document, so the field can
               be signed again. The controls of an untouched imported form are re-registered as
               fields as well, so the export stays a fillable form. Widgets recovered from one source field stay linked,
-              so an edit updates every copy. The rich-text value, the partial field name and the mapping name of an
+              so an edit updates every copy. The name of an imported field is kept, so a tool that fills the form finds
+              it under the same name, and the action of the field - a web address or a jump to another page - works on
+              the field of the export. The rich-text value, the partial field name and the mapping name of an
               imported field are read back from the original document, so their content, their page mapping and their
               binding to an external dataset survive. Decorated text, translucent layers and flattened pages stay
               static.

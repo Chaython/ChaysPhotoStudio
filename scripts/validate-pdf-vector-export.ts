@@ -746,7 +746,7 @@ const importedFieldResult = await documentToVectorPdf(makeDoc([
 ]), { ...options(), textFields: true })
 assert.equal(importedFieldResult.textFields, 1)
 const importedField = (await loadPdf(importedFieldResult.blob)).getForm()
-  .getTextField('Customer Name')
+  .getTextField('Customer.Name')
 assert.equal(importedField.getText(), 'Ada Lovelace')
 assert.equal(importedField.isMultiline(), true, 'source multiline flag is preserved')
 assert.equal(importedField.isReadOnly(), true, 'source read-only flag is preserved')
@@ -869,7 +869,7 @@ const mappingResult = await documentToVectorPdf(makeDoc([
   },
 }), { ...options(), textFields: true })
 const mappingDoc = await loadPdf(mappingResult.blob)
-const mappingFieldOut = mappingDoc.getForm().getTextField('Contact Name')
+const mappingFieldOut = mappingDoc.getForm().getTextField('Contact.Name')
 assert.equal(mappingFieldOut.acroField.dict.lookup(PDFName.of('TM'), PDFHexString)?.decodeText(),
   'contact', 'the mapping name of the source field survives the export')
 assert.equal(mappingDoc.catalog.lookupMaybe(PDFName.of('Version'), PDFString)?.decodeText(),
@@ -945,7 +945,7 @@ assert.equal(groupedTextFieldResult.textFields, 1,
 const groupedTextForm = (await loadPdf(groupedTextFieldResult.blob)).getForm()
 assert.equal(groupedTextForm.getFields().length, 1,
   'widgets of one source field share one AcroForm field')
-const groupedTextField = groupedTextForm.getTextField('Contact Name')
+const groupedTextField = groupedTextForm.getTextField('Contact.Name')
 assert.equal(groupedTextField.getText(), 'Ada Lovelace')
 assert.equal(groupedTextField.isRequired(), true, 'group flags are applied to the shared field')
 assert.equal(groupedTextField.acroField.dict.lookup(PDFName.of('TU'), PDFHexString)?.decodeText(),
@@ -972,7 +972,7 @@ const groupedTextAnnotations = await pdfjsAnnotations(groupedTextFieldResult.blo
 assert.equal(groupedTextAnnotations.length, 2,
   'readers see one annotation per grouped widget')
 assert.deepEqual(groupedTextAnnotations.map(annotation => annotation.fieldName),
-  ['Contact Name', 'Contact Name'],
+  ['Contact.Name', 'Contact.Name'],
   'both grouped annotations belong to the same field')
 assert.deepEqual(groupedTextAnnotations.map(annotation => annotation.fieldValue),
   ['Ada Lovelace', 'Ada Lovelace'],
@@ -1380,6 +1380,61 @@ const fieldActionDest = fieldActionJump?.lookupMaybe(PDFName.of('D'), PDFArray)
 assert.ok(fieldActionDest, 'the jump names a destination')
 assert.equal(fieldActionDest?.get(0)?.toString(), fieldActionDoc.getPage(1).ref.toString(),
   'the jump points at the second page of the export')
+
+// The name of an imported field may name a hierarchy: the partial names of the
+// field and of its parents, joined with a dot. A tool that fills a form uses
+// that name, so the export keeps it.
+const hierarchySource = await PDFDocument.create()
+const hierarchyPage = hierarchySource.addPage([240, 120])
+const hierarchyParentDict = hierarchySource.context.obj({
+  T: PDFString.of('Address'), Kids: [],
+})
+const hierarchyParent = hierarchySource.context.register(hierarchyParentDict)
+const hierarchyChild = hierarchySource.context.register(hierarchySource.context.obj({
+  Type: 'Annot', Subtype: 'Widget', FT: 'Tx', T: PDFString.of('City'),
+  Parent: hierarchyParent, Rect: [20, 70, 120, 90], V: PDFString.of('Berlin'),
+  F: 4, DA: PDFString.of('/Helv 10 Tf 0 g'),
+}))
+hierarchyParentDict.set(PDFName.of('Kids'), hierarchySource.context.obj([hierarchyChild]))
+hierarchyPage.node.set(PDFName.of('Annots'), hierarchySource.context.obj([hierarchyChild]))
+hierarchySource.catalog.set(PDFName.of('AcroForm'), hierarchySource.context.register(
+  hierarchySource.context.obj({
+    Fields: hierarchySource.context.obj([hierarchyParent]),
+    DA: PDFString.of('/Helv 0 Tf 0 g'),
+  })))
+const hierarchyBytes = await hierarchySource.save()
+const hierarchyBlob = new Blob(
+  [hierarchyBytes.buffer as ArrayBuffer], { type: 'application/pdf' })
+const hierarchyAnnotations = await pdfjsAnnotations(hierarchyBlob)
+const hierarchyRecovered = pdfEditableTextWidgets(
+  hierarchyAnnotations as never, [1, 0, 0, -1, 0, 120], 240, 120, 1)
+assert.equal(hierarchyRecovered.length, 1, 'the field of the source is recovered')
+assert.equal(hierarchyRecovered[0]?.metadata?.sourceFieldName, 'Address.City',
+  'the name of the field names the hierarchy of the source')
+const hierarchyResult = await documentToVectorPdf(makeDoc([
+  makeLayer({
+    kind: 'text',
+    name: 'PDF P1 · Field: Address.City',
+    text: makeText({ content: 'Berlin', x: 22, y: 72, fontSize: 14 }),
+    pdfSource: {
+      ...(hierarchyRecovered[0]?.metadata ?? {}),
+      sourceFormat: 'pdf',
+      editableObject: 'formText',
+      defaultHidden: true,
+    },
+  }),
+], {
+  pdfSource: {
+    bytes: new Uint8Array(hierarchyBytes),
+    fileName: 'named.pdf',
+    pageCount: 1,
+    importedPages: [0],
+  },
+}), { ...options(), textFields: true })
+const hierarchyDoc = await loadPdf(hierarchyResult.blob)
+const hierarchyField = hierarchyDoc.getForm().getTextField('Address.City')
+assert.ok(hierarchyField, 'the field of the export keeps the name of the source')
+assert.equal(hierarchyField.getText(), 'Berlin', 'the field keeps its value')
 
 // The annotation flags of a widget decide whether it is shown, printed or
 // locked, so they are kept in the export.

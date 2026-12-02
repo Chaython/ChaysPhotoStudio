@@ -3454,6 +3454,9 @@ function createButtonField(
   const field = plan.kind === 'radio'
     ? form.createRadioGroup(name)
     : form.createCheckBox(name)
+  // The name of the source field is kept, so a tool that fills the form finds
+  // the field under the name it has in the imported document.
+  writeSourceFieldName(pdf, field.acroField.dict, plan.fieldName ?? '')
   if (plan.readOnly) field.enableReadOnly()
   if (plan.required) field.enableRequired()
   if (!plan.exportable) field.disableExporting()
@@ -3637,6 +3640,9 @@ function addPushButtonWidget(
   if (source.tooltip) {
     widget.set(PDFName.of('TU'), PDFHexString.fromText(source.tooltip))
   }
+  // The name of the source field is kept, so a tool that fills the form finds
+  // the field under the name it has in the imported document.
+  writeSourceFieldName(pdf, widget, source.fieldName ?? '')
   if (source.mappingName) {
     // `/TM` binds the field to a named entry of the data model of the
     // document. PDF 2.0 uses it to fill the field from an external dataset.
@@ -3679,6 +3685,31 @@ function uniqueFieldName(pdf: PDFDocument, preferred: string, fallback: string):
   let suffix = 2
   while (used.has(name)) name = `${base} ${suffix++}`
   return name
+}
+
+/**
+ * Keep the name of an imported field on the field of the export.
+ *
+ * The name of a field is built from the partial names of the field and of its
+ * parents, joined with a dot, so a field of a form may be called
+ * `Address.City`. A tool that fills a form uses that name, so the export
+ * writes it on the field instead of a name of its own.
+ *
+ * A name that another field of the export already uses is left out, because two
+ * fields of a form cannot have the same name.
+ */
+function writeSourceFieldName(pdf: PDFDocument, dict: PDFDict, sourceName: string): void {
+  const name = (sourceName || '').replace(/[\u0000-\u001f\u007f]/g, '').trim()
+  if (!name) return
+  const current = dict.lookupMaybe(PDFName.of('T'), PDFString, PDFHexString)
+  try {
+    if (current?.decodeText() === name) return
+  } catch {
+    // A name that cannot be read is replaced by the name of the source.
+  }
+  const used = pdf.getForm().getFields().map(field => field.getName())
+  if (used.includes(name)) return
+  dict.set(PDFName.of('T'), PDFHexString.fromText(name))
 }
 
 /** Make an embedded face available to viewers that regenerate field text. */
@@ -3812,6 +3843,9 @@ function drawTextFormField(
       registry.text.set(recoveredKey, field)
       registry.calculation.set(recoveredKey, field.ref)
     }
+    // The name of the source field is kept, so a tool that fills the form finds
+    // the field under the name it has in the imported document.
+    if (source.recovered) writeSourceFieldName(pdf, field.acroField.dict, source.fieldName ?? '')
     // The action of the source field is copied when every page of the export
     // exists, because it may jump to another page.
     registerFieldAction(registry, field.acroField.dict, source.fieldName)
@@ -4037,6 +4071,9 @@ function drawChoiceFormField(
       registry.choice.set(recoveredKey, { field, combo: source.combo })
       registry.calculation.set(recoveredKey, field.ref)
     }
+    // The name of the source field is kept, so a tool that fills the form finds
+    // the field under the name it has in the imported document.
+    writeSourceFieldName(pdf, field.acroField.dict, source.fieldName ?? '')
     // The action of the source field is copied when every page of the export
     // exists, because it may jump to another page.
     registerFieldAction(registry, field.acroField.dict, source.fieldName)
@@ -4817,6 +4854,9 @@ function addSignatureWidget(
   if (source?.tooltip) {
     widget.set(PDFName.of('TU'), PDFHexString.fromText(source.tooltip))
   }
+  // The name of the source field is kept, so a tool that fills the form finds
+  // the field under the name it has in the imported document.
+  if (source) writeSourceFieldName(pdf, widget, source.fieldName ?? '')
   if (source?.mappingName) {
     // `/TM` binds the field to a named entry of the data model of the
     // document. PDF 2.0 uses it to fill the field from an external dataset.
