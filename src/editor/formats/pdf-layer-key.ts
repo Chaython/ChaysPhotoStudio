@@ -6,12 +6,15 @@
  * user changed the mark of the layer, so the export draws the layer itself
  * instead of copying the appearance of the source.
  *
- * The place of the layer is not part of the key: the appearance of an
+ * The place of a shape layer is not part of the key: the appearance of an
  * annotation is drawn inside the box of the annotation, so a mark that was only
  * moved still looks right. The points of a path are part of the key, because
  * the appearance of an ink stroke holds the points of the source.
+ *
+ * The place of a text layer is part of the key, because the text of a free-text
+ * annotation is drawn at that place inside the box of the annotation.
  */
-import type { ShapeSpec } from '../types'
+import type { ShapeSpec, TextSpec } from '../types'
 
 /** The parts of a layer that decide how it looks. */
 export interface PdfLayerLook {
@@ -21,6 +24,8 @@ export interface PdfLayerLook {
   opacity?: number
   /** The geometry and the colors of a shape layer. */
   shape?: Partial<ShapeSpec> | null
+  /** The text and its looks of a text layer. */
+  text?: Partial<TextSpec> | null
 }
 
 /** Round a number, so a tiny difference does not change the key. */
@@ -59,16 +64,40 @@ function shapeKey(shape: Partial<ShapeSpec>): string {
   return parts.join('|')
 }
 
+/** The key of a text: its words, its face and the place it stands. */
+function textKey(text: Partial<TextSpec>): string {
+  const parts = [
+    text.content ?? '',
+    keyNumber(text.x), keyNumber(text.y),
+    keyNumber(text.fontSize), text.fontFamily ?? '-',
+    keyColor(text.color),
+    text.bold ? 'b' : '-', text.italic ? 'i' : '-',
+    keyNumber(text.fontWeight),
+    text.align ?? '-',
+    keyNumber(text.lineHeight), keyNumber(text.tracking),
+    keyNumber(text.wordSpacing), keyNumber(text.baselineShift),
+    keyNumber(text.boxWidth), keyNumber(text.boxHeight),
+  ]
+  return parts.join('|')
+}
+
 /**
  * The key of a layer, or undefined when the layer has nothing to describe.
  *
- * Only a shape layer has a key: the text of a text layer and the pixels of a
- * raster layer are compared by the export itself.
+ * A shape layer and a text layer have a key: the geometry and the colors of a
+ * shape and the words and the face of a text decide how they look. A raster
+ * layer has no key: the pixels of a picture are compared by the export itself.
  */
 export function pdfLayerKey(layer: PdfLayerLook): string | undefined {
-  if (layer.kind !== 'shape' || !layer.shape) return undefined
-  const text = `${layer.kind}|${keyNumber(layer.opacity ?? 100)}|${shapeKey(layer.shape)}`
-  return hashText(text)
+  if (layer.kind === 'shape' && layer.shape) {
+    const text = `${layer.kind}|${keyNumber(layer.opacity ?? 100)}|${shapeKey(layer.shape)}`
+    return hashText(text)
+  }
+  if (layer.kind === 'text' && layer.text) {
+    const text = `${layer.kind}|${keyNumber(layer.opacity ?? 100)}|${textKey(layer.text)}`
+    return hashText(text)
+  }
+  return undefined
 }
 
 /** A short hash of a text, so the key stays small in the project file. */

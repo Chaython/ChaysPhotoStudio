@@ -624,6 +624,26 @@ export class PdfSourceIndex {
   }
 
   /**
+   * The justification of the text in a free-text annotation of the source.
+   *
+   * The number tells how the text stands in its box: 0 is left, 1 is centered
+   * and 2 is right.
+   */
+  justification(
+    pageNumber: number,
+    subtype: string,
+    rect: readonly number[] | null,
+  ): number | null {
+    if (!rect || !Number.isFinite(pageNumber) || pageNumber < 1) return null
+    const annotation = this.annotations.get(annotationKey(pageNumber, subtype, rect))
+    if (!annotation) return null
+    const value = annotation.lookupMaybe(PDFName.of('Q'), PDFNumber)
+    if (!value) return null
+    const number = value.asNumber()
+    return Number.isInteger(number) && number >= 0 && number <= 2 ? number : null
+  }
+
+  /**
    * The callout line of a free-text annotation, mapped onto the export page.
    *
    * The line points at a place on the page, so its points are mapped with the

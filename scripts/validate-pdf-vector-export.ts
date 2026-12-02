@@ -2749,6 +2749,83 @@ assert.match(
     decodePDFRawStream(freeTextAppearance as PDFRawStream).decode()),
   /Tj/, 'the free-text appearance draws the text')
 
+// A free text the user did not change keeps the appearance of the source, so
+// the exact face and the exact place of its words survive. A free text the user
+// wrote is drawn by the export instead.
+const keptFreeTextSource = await PDFDocument.create()
+const keptFreeTextPage = keptFreeTextSource.addPage([200, 100])
+const keptFreeTextAppearance = keptFreeTextSource.context.register(
+  keptFreeTextSource.context.stream(
+    '0 0 1 rg 0 0 100 20 re f',
+    { Type: 'XObject', Subtype: 'Form', BBox: [0, 0, 100, 20], Resources: {} }))
+keptFreeTextPage.node.addAnnot(keptFreeTextSource.context.register(
+  keptFreeTextSource.context.obj({
+    Type: 'Annot', Subtype: 'FreeText', Rect: [60, 40, 160, 60],
+    Contents: PDFHexString.fromText('Approved'),
+    T: PDFHexString.fromText('Reviewer'),
+    C: [0, 0, 1], Q: 2,
+    DA: PDFString.of('/Helv 12 Tf 0 g'),
+    AP: { N: keptFreeTextAppearance },
+  })))
+const keptFreeTextBytes = await keptFreeTextSource.save()
+const keptFreeTextLayer = (content: string): Layer => {
+  const layer = makeLayer({
+    kind: 'text',
+    name: 'PDF P1 · Free text: Approved',
+    text: makeText({ content, x: 62, y: 42, fontSize: 12, color: '#0000ff' }),
+    pdfSource: {
+      sourceFormat: 'pdf', pageNumber: 1, editableObject: 'annotationFreeText',
+      sourceAnnotationSubtype: 'FreeText',
+      sourceWidgetRect: [60, 40, 100, 20],
+      sourcePdfRect: [60, 40, 160, 60],
+      sourceColor: '#0000ff', sourceFontSize: 12,
+      sourceContents: 'Approved', sourceTitle: 'Reviewer',
+      sourceTextX: 62, sourceTextY: 42,
+      defaultHidden: true,
+    },
+  })
+  const imported = {
+    ...layer,
+    text: makeText({ content: 'Approved', x: 62, y: 42, fontSize: 12, color: '#0000ff' }),
+  }
+  return { ...layer, pdfSource: { ...layer.pdfSource, sourceShapeKey: pdfLayerKey(imported) } }
+}
+const keptFreeTextDocument = {
+  pdfSource: {
+    bytes: new Uint8Array(keptFreeTextBytes), fileName: 'freetext.pdf',
+    pageCount: 1, importedPages: [0],
+  },
+}
+const keptFreeTextResult = await documentToVectorPdf(makeDoc(
+  [keptFreeTextLayer('Approved')], keptFreeTextDocument), options())
+assert.equal(keptFreeTextResult.freeTextAnnotations, 1,
+  'the free text is written as an annotation')
+const keptFreeTextDoc = await loadPdf(keptFreeTextResult.blob)
+const keptFreeTextAnnot = keptFreeTextDoc.context.lookup(
+  keptFreeTextDoc.getPage(0).node.Annots()!.get(0), PDFDict)!
+const keptFreeTextStream = keptFreeTextDoc.context.lookup(
+  keptFreeTextAnnot.lookup(PDFName.of('AP'), PDFDict)!.lookup(PDFName.of('N')))
+assert.ok(keptFreeTextStream instanceof PDFRawStream, 'the appearance is a stream')
+assert.match(new TextDecoder('latin1').decode(
+  decodePDFRawStream(keptFreeTextStream).decode()), /0 0 1 rg/,
+  'the unchanged free text keeps the appearance of the source')
+assert.equal(keptFreeTextAnnot.lookup(PDFName.of('Q'), PDFNumber)?.asNumber(), 2,
+  'the justification of the source survives the export')
+assert.equal(keptFreeTextAnnot.lookup(PDFName.of('T'), PDFHexString)?.decodeText(), 'Reviewer',
+  'the author of the free text survives the export')
+// A free text the user wrote is drawn by the export instead.
+const changedFreeTextResult = await documentToVectorPdf(makeDoc(
+  [keptFreeTextLayer('Rejected')], keptFreeTextDocument), options())
+const changedFreeTextDoc = await loadPdf(changedFreeTextResult.blob)
+const changedFreeTextAnnot = changedFreeTextDoc.context.lookup(
+  changedFreeTextDoc.getPage(0).node.Annots()!.get(0), PDFDict)!
+const changedFreeTextStream = changedFreeTextDoc.context.lookup(
+  changedFreeTextAnnot.lookup(PDFName.of('AP'), PDFDict)!.lookup(PDFName.of('N')))
+assert.ok(changedFreeTextStream instanceof PDFRawStream, 'the appearance is a stream')
+assert.match(new TextDecoder('latin1').decode(
+  decodePDFRawStream(changedFreeTextStream).decode()), /Tj/,
+  'the changed free text is drawn by the export')
+
 // Recovered ink and geometric annotations are written back as real PDF
 // annotations instead of plain page graphics.
 const inkAnchors = [

@@ -1765,6 +1765,9 @@ export function pdfEditableFreeTextAnnotations(
         sourcePdfRect: pdfAnnotationPdfRect(annotation),
         sourceColor: color, sourceFontSize: fontSize,
         sourceContents: contents, sourceTitle: title,
+        // The place of the text in its box, so the export can tell whether the
+        // user moved the note.
+        sourceTextX: rect.x + 2, sourceTextY: rect.y + 2,
         approximateAppearance: true,
       },
     })

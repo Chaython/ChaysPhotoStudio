@@ -2113,6 +2113,12 @@ function pdfFreeTextSource(layer: Layer): PdfFreeTextSource | null {
       !rawRect.every(value => typeof value === 'number' && Number.isFinite(value))) return null
   const [x, y, width, height] = rawRect as number[]
   if (!(width >= 0.5 && height >= 0.5 && width <= 4096 && height <= 4096)) return null
+  // A note the user moved keeps its size and follows the text of the layer.
+  const spec = layer.text
+  const importedX = Number(source.sourceTextX)
+  const importedY = Number(source.sourceTextY)
+  const offsetX = spec && Number.isFinite(importedX) ? spec.x - importedX : 0
+  const offsetY = spec && Number.isFinite(importedY) ? spec.y - importedY : 0
   const contents = typeof source.sourceContents === 'string' ? source.sourceContents : ''
   if (!contents.trim()) return null
   const requested = typeof source.sourceColor === 'string' ? source.sourceColor : '#000000'
@@ -2122,7 +2128,7 @@ function pdfFreeTextSource(layer: Layer): PdfFreeTextSource | null {
     : undefined
   const pageNumber = Number(source.pageNumber)
   return {
-    bounds: { x, top: y, width, height },
+    bounds: { x: x + offsetX, top: y + offsetY, width, height },
     contents: contents.slice(0, 5000),
     author,
     color: parsed.color,
@@ -2144,6 +2150,7 @@ function addFreeTextAnnotation(
   opacity: number,
   sourceAnnotations: PdfSourceIndex | null,
   formActions: boolean,
+  unchanged: boolean,
 ): boolean {
   const { bounds } = freeText
   const x1 = bounds.x * pointsPerPixel
@@ -2160,6 +2167,13 @@ function addFreeTextAnnotation(
       Resources: { Font: fontResource },
     },
   )
+  // The appearance of the source is preferred, so the exact face and the exact
+  // place of the words of the imported note survive. A note the user changed is
+  // drawn by the export instead.
+  const original = unchanged
+    ? sourceAnnotationAppearances(
+        sourceAnnotations, pdf, freeText.pageNumber, 'FreeText', freeText.pdfRect)
+    : null
   const annotation = pdf.context.obj({
     Type: 'Annot',
     Subtype: 'FreeText',
@@ -2168,19 +2182,24 @@ function addFreeTextAnnotation(
     F: 4,
     C: [freeText.color.red, freeText.color.green, freeText.color.blue],
     DA: `${setFillingColor(layout.fill.color)} ${PDFName.of(layout.font.name).toString()} ${num(layout.sizePdf)} Tf`,
-    AP: { N: pdf.context.register(appearance) },
+    AP: original ?? { N: pdf.context.register(appearance) },
     Resources: { Font: fontResource },
   })
   annotation.set(PDFName.of('Contents'), PDFHexString.fromText(freeText.contents))
   if (freeText.author) {
     annotation.set(PDFName.of('T'), PDFHexString.fromText(freeText.author))
   }
-  // `/Q` names the justification of the text in the box of the annotation.
-  // The export draws the text itself, so the justification of the layer is
-  // written instead of the one of the source.
+  // `/Q` names the justification of the text in the box of the annotation. The
+  // appearance of the source holds the words where the source put them, so its
+  // justification is kept. Otherwise the export draws the text itself, and the
+  // justification of the layer is written instead.
+  const sourceJustification = sourceAnnotations?.justification(
+    freeText.pageNumber, 'FreeText', freeText.pdfRect) ?? null
   const align = layout.spec.align
-  annotation.set(PDFName.of('Q'), PDFNumber.of(
-    align === 'center' ? 1 : align === 'right' ? 2 : 0))
+  const justification = original && sourceJustification !== null
+    ? sourceJustification
+    : align === 'center' ? 1 : align === 'right' ? 2 : 0
+  annotation.set(PDFName.of('Q'), PDFNumber.of(justification))
   // A callout points at a place on the page. The line is copied from the
   // source and mapped onto the page of the export, so it keeps its place.
   const callout = sourceAnnotations?.callout(
@@ -2189,10 +2208,11 @@ function addFreeTextAnnotation(
   if (callout) {
     annotation.set(PDFName.of('CL'), pdf.context.obj(callout))
   }
-  // The free text is always drawn by the export, but the border, the opacity
-  // and the interior colour of the source still describe the annotation.
+  // The border, the opacity and the interior colour of the source still
+  // describe the annotation, so they are kept. The appearance state only
+  // exists when the appearance of the source is used.
   copySourceAnnotationDetails(annotation, sourceAnnotations, pdf,
-    freeText.pageNumber, 'FreeText', freeText.pdfRect, false, true, formActions)
+    freeText.pageNumber, 'FreeText', freeText.pdfRect, unchanged, true, formActions)
   // A callout without a line would confuse a reader, so the intent of the
   // source is only kept when its line could be mapped onto the page.
   if (!callout) {
@@ -4624,8 +4644,20 @@ function changedSourceAnnotations(layers: readonly Layer[]): Set<string> {
  *
  * The appearance belongs to the whole annotation of the source, so it is only
  * kept when no layer of that annotation changed.
+ *
+ * A layer whose mark the import described with a key is compared with that key.
+ * A layer without a key comes from a document that was imported before the key
+ * existed, so its appearance is kept as it was. The text of a free-text
+ * annotation is an exception: the key of its text tells whether the user wrote
+ * something else, so the appearance of the source is only kept when the key is
+ * known.
  */
-function keepsSourceAppearance(layer: Layer, changed: ReadonlySet<string>): boolean {
+function keepsSourceAppearance(
+  layer: Layer,
+  changed: ReadonlySet<string>,
+  needsKey = false,
+): boolean {
+  if (needsKey && typeof layer.pdfSource?.sourceShapeKey !== 'string') return false
   if (!annotationMatchesSource(layer)) return false
   const key = sourceAnnotationKey(layer)
   return key ? !changed.has(key) : true
@@ -5603,7 +5635,8 @@ async function writePageLayers(context: PdfPageLayerContext): Promise<boolean> {
           const before = page.node.Annots()?.size() ?? 0
           const added = addFreeTextAnnotation(
             pdf, page, freeText, layout, height, pointsPerPixel, group.ref,
-            opacity * freeText.colorAlpha, sourceAnnotations, !!options.formActions)
+            opacity * freeText.colorAlpha, sourceAnnotations, !!options.formActions,
+            keepsSourceAppearance(layer, changedAnnotations, true))
           if (added) {
             freeTextAnnotations++
             linkSourceAnnotation(sourceAnnotations, pdf, page, before,
