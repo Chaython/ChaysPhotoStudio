@@ -4,6 +4,7 @@ import { normalizeCountMarkers } from '../count-markers'
 import { useEditorStore } from '../store'
 import { fileToCanvas, createCanvas, ctx2d, downloadBlob, uid, canvasProfile, canvasPixelCapabilities, getFloat16ImageData, putFloat16Pixels, setCanvasWorkingProfile, hdrFloat32ToPreviewCanvas } from '../utils/canvas'
 import { newLayer } from './document'
+import { DEFAULT_SHAPE, DEFAULT_TEXT } from './defaults'
 import type { HistoryState, ImageMetadata, Layer, PsDocument, ShapeSpec, TextSpec } from '../types'
 import type { FrameRef } from '../tools/frame-tool'
 import { decodeFile, detectFormat, psdNativeObjectKind, psdPixelFingerprint } from '../formats'
@@ -275,17 +276,6 @@ export async function openFiles(files: File[], asLayer = false) {
     'Applied shared RAW development to '+batchApplied+' additional photo'+(batchApplied===1?'':'s'),
     'success',
   )
-}
-
-const DEFAULT_TEXT: TextSpec = {
-  content: 'Type here', fontFamily: 'Arial', fontSize: 48, color: '#000000',
-  bold: false, italic: false, align: 'left', lineHeight: 1.2, tracking: 0, x: 0, y: 48,
-}
-
-const DEFAULT_SHAPE: ShapeSpec = {
-  shape: 'rect', x: 0, y: 0, w: 100, h: 100, radius: 0,
-  fill: '#000000', fillOpacity: 100, stroke: null, strokeWidth: 0, strokeOpacity: 100,
-  sides: 5, starInset: 50,
 }
 
 function layerFromParsed(parsed: ParsedDocumentLayer, width: number, height: number): Layer | null {

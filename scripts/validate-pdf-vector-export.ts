@@ -16,6 +16,8 @@ import {
   pdfEditableChoiceWidgets, pdfEditableLinkAnnotations, pdfEditableMarkupAnnotations,
   pdfEditableText, pdfEditableTextWidgets, pdfInvisibleTextIndexes, type PdfTextItem,
 } from '../src/editor/formats/pdf-native'
+import { pdfLayerKey } from '../src/editor/formats/pdf-layer-key'
+import { DEFAULT_SHAPE } from '../src/editor/engine/defaults'
 import type { BlendIfSettings, Layer, PsDocument, ShapeSpec, TextSpec } from '../src/editor/types'
 
 // Real 1x1 payloads: pdf-lib validates the JPEG SOI/EOI and PNG signature.
@@ -3036,6 +3038,24 @@ const recoveredMarkupContent = contentStream(recoveredMarkupDoc.getPage(0))
 assert.doesNotMatch(recoveredMarkupContent, /1 1 0 rg/,
   'highlight is not duplicated as page paint')
 
+// The import remembers how a recovered mark looked, so the export knows whether
+// the user changed it. The engine fills the parts a parser left out with its
+// defaults, so the key of the recovered layer is the key of the layer the
+// editor works with.
+const recoveredKey = pdfLayerKey({
+  kind: recoveredMarkup.kind,
+  opacity: recoveredMarkup.opacity,
+  shape: recoveredMarkup.shape,
+})
+const recoveredEngineKey = pdfLayerKey({
+  kind: 'shape',
+  opacity: Math.max(0, Math.min(100, Math.round(Number(recoveredMarkup.opacity ?? 100)))),
+  shape: { ...DEFAULT_SHAPE, ...recoveredMarkup.shape },
+})
+assert.ok(recoveredKey, 'a recovered mark has a key')
+assert.equal(recoveredEngineKey, recoveredKey,
+  'the key of a recovered mark survives the defaults of the engine')
+
 // Decorated or translucent text is not editable; it stays static real text.
 const ineligibleFieldResult = await documentToVectorPdf(makeDoc([
   makeLayer({ kind: 'text', text: makeText({ underline: true }) }),
@@ -6016,6 +6036,101 @@ assert.deepEqual(multimediaAnnot.lookupMaybe(PDFName.of('Rect'), PDFArray)?.asAr
   'the rectangle of the annotation follows the page of the export')
 assert.ok(multimediaAnnot.lookupMaybe(PDFName.of('AP'), PDFDict),
   'the annotation keeps its appearance')
+
+// ---------- a changed annotation does not keep the appearance of the source ----------
+// The appearance of an imported annotation is copied into the export, so the
+// exact look of the source survives. When the user changes the mark in the
+// editor, the export draws the annotation itself, so the mark of the source
+// does not show through the new one.
+const changedMarkSource = await PDFDocument.create()
+const changedMarkPage = changedMarkSource.addPage([200, 100])
+const changedMarkFont = await changedMarkSource.embedFont(StandardFonts.Helvetica)
+changedMarkPage.drawText('Marked text', { x: 20, y: 60, size: 10, font: changedMarkFont })
+const sourceHighlight = changedMarkSource.context.obj({
+  Type: 'Annot', Subtype: 'Highlight', Rect: [20, 40, 120, 52],
+  QuadPoints: [20, 52, 120, 52, 20, 40, 120, 40],
+  C: [0, 0, 1],
+  AP: { N: changedMarkSource.context.register(changedMarkSource.context.stream(
+    '0 0 1 rg 0 0 100 12 re f',
+    { Type: 'XObject', Subtype: 'Form', BBox: [0, 0, 100, 12], Resources: {} })) },
+})
+changedMarkPage.node.addAnnot(changedMarkSource.context.register(sourceHighlight))
+const changedMarkBytes = await changedMarkSource.save()
+
+const highlightLayer = makeLayer({
+  kind: 'shape',
+  name: 'PDF P1 · Highlight',
+  visible: false,
+  shape: makeShape({
+    shape: 'rect', x: 20, y: 48, w: 100, h: 12,
+    fill: '#ffff00', fillOpacity: 100, stroke: null, strokeWidth: 0, strokeOpacity: 0,
+  }),
+  pdfSource: {
+    sourceFormat: 'pdf', pageNumber: 1, editableObject: 'annotationMarkup',
+    sourceObjectKey: 'pdf:p1:annot:0:0', sourceAnnotationSubtype: 'Highlight',
+    sourceWidgetRect: [20, 48, 100, 12], sourcePdfRect: [20, 40, 120, 52],
+    sourceColor: '#ffff00', defaultHidden: true,
+  },
+})
+// The import remembers how the mark looked, so the export knows whether the
+// user changed it.
+const highlightKey = pdfLayerKey(highlightLayer)
+assert.ok(highlightKey, 'the mark of a recovered layer has a key')
+const markedHighlight = {
+  ...highlightLayer,
+  pdfSource: { ...highlightLayer.pdfSource, sourceShapeKey: highlightKey },
+}
+const appearanceLayers = (markup: Layer): Layer[] => [
+  makeLayer({
+    kind: 'raster',
+    name: 'PDF Page 1 · Visual reference',
+    visible: true,
+    canvas: fakeCanvas(200, 100),
+    pdfSource: {
+      sourceFormat: 'pdf', pageNumber: 1, visualReference: true, rasterScale: 1,
+      sourceUserUnit: 1,
+    },
+  }),
+  markup,
+]
+const appearanceOptions = { ...options() }
+const appearanceDocument = {
+  pdfSource: {
+    bytes: new Uint8Array(changedMarkBytes),
+    fileName: 'highlight.pdf',
+    pageCount: 1,
+    importedPages: [0],
+  },
+}
+const appearanceText = async (result: { blob: Blob }): Promise<string> => {
+  const doc = await loadPdf(result.blob)
+  const annot = doc.context.lookup(doc.getPage(0).node.Annots()!.get(0), PDFDict)!
+  const stream = doc.context.lookup(annot.lookup(PDFName.of('AP'), PDFDict)!.get(PDFName.of('N')))
+  assert.ok(stream instanceof PDFRawStream, 'the annotation has an appearance stream')
+  return new TextDecoder('latin1').decode(decodePDFRawStream(stream).decode())
+}
+const keptResult = await documentToVectorPdf(
+  makeDoc(appearanceLayers(markedHighlight), appearanceDocument), appearanceOptions)
+assert.equal(keptResult.flattened, false, 'the page keeps its original content')
+assert.equal(keptResult.markupAnnotations, 1, 'the highlight is written as an annotation')
+assert.match(await appearanceText(keptResult), /0 0 1 rg/,
+  'the mark of the source is kept while the annotation is unchanged')
+// The user changes the color of the highlight: the export draws the annotation
+// itself, so the blue mark of the source does not show through the new one.
+const recoloredHighlight = {
+  ...markedHighlight,
+  shape: makeShape({
+    shape: 'rect', x: 20, y: 48, w: 100, h: 12,
+    fill: '#00ff00', fillOpacity: 100, stroke: null, strokeWidth: 0, strokeOpacity: 0,
+  }),
+}
+const changedResult = await documentToVectorPdf(
+  makeDoc(appearanceLayers(recoloredHighlight), appearanceDocument), appearanceOptions)
+assert.equal(changedResult.markupAnnotations, 1, 'the changed highlight is written as an annotation')
+const changedAppearance = await appearanceText(changedResult)
+assert.doesNotMatch(changedAppearance, /0 0 1 rg/,
+  'the mark of the source does not show through the changed one')
+assert.match(changedAppearance, /0 1 0 rg/, 'the annotation shows the new color of the mark')
 
 // ---------- validation ----------
 await assert.rejects(

@@ -103,6 +103,7 @@ import {
   type PdfMetadata,
 } from './pdf-pages'
 import { safePdfLinkUrl, pdfStandardStampName } from './pdf-native'
+import { pdfLayerKey } from './pdf-layer-key'
 import { pdfSourceFieldInfo, type PdfSourceFieldInfo } from './pdf-form-source'
 import { pdfCalculationRefs, writePdfCalculationOrder } from './pdf-form-order'
 import { pdfXmpPacket } from './pdf-metadata'
@@ -2005,6 +2006,7 @@ async function addStampAnnotation(
   groupRef: PDFRef | undefined,
   fonts: PdfFontProvider,
   sourceAnnotations: PdfSourceIndex | null,
+  unchanged: boolean,
 ): Promise<boolean> {
   const { bounds } = stamp
   const x1 = bounds.x * pointsPerPixel
@@ -2047,9 +2049,13 @@ async function addStampAnnotation(
     Matrix: [1, 0, 0, 1, 0, 0],
     Resources: { Font: { [font.name]: font.ref } },
   })
-  // The original stamp appearance is preferred, so a custom stamp survives.
-  const original = sourceAnnotationAppearance(
-    sourceAnnotations, pdf, stamp.pageNumber, 'Stamp', stamp.pdfRect)
+  // The original stamp appearance is preferred, so a custom stamp survives. A
+  // stamp the user changed is drawn by the export instead, so the stamp of the
+  // source does not show through the new one.
+  const original = unchanged
+    ? sourceAnnotationAppearance(
+        sourceAnnotations, pdf, stamp.pageNumber, 'Stamp', stamp.pdfRect)
+    : null
   const annotation = pdf.context.obj({
     Type: 'Annot',
     Subtype: 'Stamp',
@@ -2263,6 +2269,7 @@ function addDrawingAnnotation(
   groupRef: PDFRef | undefined,
   opacity: number,
   sourceAnnotations: PdfSourceIndex | null,
+  unchanged: boolean,
 ): boolean {
   const { points, controls } = drawing
   if (points.length < 2) return false
@@ -2331,9 +2338,13 @@ function addDrawingAnnotation(
   })
   const strokeColor = drawing.stroke?.color ?? rgb(0, 0, 0)
   // The original mark is preferred, so the exact strokes of the imported
-  // document survive the export.
-  const original = sourceAnnotationAppearance(
-    sourceAnnotations, pdf, drawing.pageNumber, drawing.subtype, drawing.pdfRect)
+  // document survive the export. A stroke the user changed is drawn by the
+  // export instead, so the mark of the source does not show through the
+  // new one.
+  const original = unchanged
+    ? sourceAnnotationAppearance(
+        sourceAnnotations, pdf, drawing.pageNumber, drawing.subtype, drawing.pdfRect)
+    : null
   const annotation = pdf.context.obj({
     Type: 'Annot',
     Subtype: drawing.subtype,
@@ -2508,6 +2519,7 @@ function addNoteAnnotation(
   groupRef: PDFRef | undefined,
   opacity: number,
   sourceAnnotations: PdfSourceIndex | null,
+  unchanged: boolean,
 ): boolean {
   const { bounds } = note
   const x1 = bounds.x * pointsPerPixel
@@ -2519,9 +2531,13 @@ function addNoteAnnotation(
     noteAppearanceOperators(width, height, note.color),
     { BBox: [0, 0, width, height], Matrix: [1, 0, 0, 1, 0, 0] },
   )
-  // The original note icon is preferred, so a custom icon survives.
-  const original = sourceAnnotationAppearance(
-    sourceAnnotations, pdf, note.pageNumber, 'Text', note.pdfRect)
+  // The original note icon is preferred, so a custom icon survives. A note the
+  // user changed is drawn by the export instead, so the icon of the source
+  // does not show through the new one.
+  const original = unchanged
+    ? sourceAnnotationAppearance(
+        sourceAnnotations, pdf, note.pageNumber, 'Text', note.pdfRect)
+    : null
   const annotation = pdf.context.obj({
     Type: 'Annot',
     Subtype: 'Text',
@@ -2753,6 +2769,7 @@ function addMarkupAnnotation(
   blend: PdfBlendModeName | undefined,
   includeComment: boolean,
   sourceAnnotations: PdfSourceIndex | null,
+  unchanged: boolean,
 ): boolean {
   const { bounds } = markup
   const x1 = bounds.x * pointsPerPixel
@@ -2779,9 +2796,13 @@ function addMarkupAnnotation(
     ...(graphicsState ? { Resources: { ExtGState: { GS0: graphicsState } } } : {}),
   })
   // The original markup appearance is preferred, so the exact highlight of
-  // the imported document survives the export.
-  const original = sourceAnnotationAppearance(
-    sourceAnnotations, pdf, markup.pageNumber, markup.subtype, markup.pdfRect)
+  // the imported document survives the export. A markup the user changed is
+  // drawn by the export instead, so the mark of the source does not show
+  // through the new one.
+  const original = unchanged
+    ? sourceAnnotationAppearance(
+        sourceAnnotations, pdf, markup.pageNumber, markup.subtype, markup.pdfRect)
+    : null
   const annotation = pdf.context.obj({
     Type: 'Annot',
     Subtype: markup.subtype,
@@ -4294,6 +4315,24 @@ function sourceAnnotationAppearance(
 }
 
 /**
+ * True when the annotation of the export still shows what the source showed.
+ *
+ * The appearance of an imported annotation is copied into the export, so the
+ * exact look of the source survives. The copy belongs to the mark of the
+ * source: when the user changes the color, the size or the points of the
+ * annotation in the editor, the copy would show the old mark, so the export
+ * draws the annotation itself instead.
+ *
+ * A layer without a key comes from a document that was imported before the key
+ * existed, so its appearance is kept as it was.
+ */
+function annotationMatchesSource(layer: Layer): boolean {
+  const key = layer.pdfSource?.sourceShapeKey
+  if (typeof key !== 'string' || !key) return true
+  return pdfLayerKey(layer) === key
+}
+
+/**
  * The original appearance of an imported form control.
  *
  * A recovered field keeps the look of the imported control: the original
@@ -5017,7 +5056,7 @@ async function writePageLayers(context: PdfPageLayerContext): Promise<boolean> {
         const added = addMarkupAnnotation(
           pdf, page, markup, height, pointsPerPixel, group.ref,
           opacity * fillOpacity * markup.colorAlpha, drawBlend, includeComment,
-          sourceAnnotations)
+          sourceAnnotations, annotationMatchesSource(layer))
         if (added) {
           linkSourceAnnotation(sourceAnnotations, pdf, page, before,
             markup.pageNumber, markup.subtype, markup.pdfRect)
@@ -5041,7 +5080,7 @@ async function writePageLayers(context: PdfPageLayerContext): Promise<boolean> {
         const before = page.node.Annots()?.size() ?? 0
         const added = addNoteAnnotation(
           pdf, page, note, height, pointsPerPixel, group.ref, opacity * note.colorAlpha,
-          sourceAnnotations)
+          sourceAnnotations, annotationMatchesSource(layer))
         if (added) {
           linkSourceAnnotation(sourceAnnotations, pdf, page, before,
             note.pageNumber, 'Text', note.pdfRect)
@@ -5064,7 +5103,8 @@ async function writePageLayers(context: PdfPageLayerContext): Promise<boolean> {
         const before = page.node.Annots()?.size() ?? 0
         const added = await addStampAnnotation(
           pdf, page, { ...stamp, opacity: opacity * stamp.colorAlpha },
-          height, pointsPerPixel, group.ref, fonts, sourceAnnotations)
+          height, pointsPerPixel, group.ref, fonts, sourceAnnotations,
+          annotationMatchesSource(layer))
         if (added) {
           linkSourceAnnotation(sourceAnnotations, pdf, page, before,
             stamp.pageNumber, 'Stamp', stamp.pdfRect)
@@ -5175,7 +5215,8 @@ async function writePageLayers(context: PdfPageLayerContext): Promise<boolean> {
         beginLayerGroup(page, group)
         const before = page.node.Annots()?.size() ?? 0
         const added = addDrawingAnnotation(
-          pdf, page, drawing, height, pointsPerPixel, group.ref, opacity, sourceAnnotations)
+          pdf, page, drawing, height, pointsPerPixel, group.ref, opacity, sourceAnnotations,
+          annotationMatchesSource(layer))
         if (added) {
           drawingAnnotations++
           linkSourceAnnotation(sourceAnnotations, pdf, page, before,

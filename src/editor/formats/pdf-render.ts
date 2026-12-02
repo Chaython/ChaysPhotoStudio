@@ -16,6 +16,7 @@ import {
 } from './pdf-native'
 import { pdfImageCanvas, pdfImageCropCanvas, pdfImagePixelSize } from './pdf-image-data'
 import { pdfDocumentInfo } from './pdf-metadata'
+import { pdfLayerKey } from './pdf-layer-key'
 
 const MAX_RECOVERED_IMAGES = 48
 const MAX_RECOVERED_IMAGE_PIXELS = 32_000_000
@@ -29,9 +30,16 @@ const MAX_RECOVERED_IMAGE_PIXELS = 32_000_000
  * marker as soon as the user toggles a layer's visibility.
  */
 function markRecoveredStructure(layers: ParsedDocumentLayer[]): ParsedDocumentLayer[] {
-  return layers.map(layer => layer.visible === false
-    ? { ...layer, metadata: { ...(layer.metadata ?? {}), defaultHidden: true } }
-    : layer)
+  return layers.map(layer => {
+    const metadata = { ...(layer.metadata ?? {}) }
+    if (layer.visible === false) metadata.defaultHidden = true
+    // The key tells the export whether the layer still looks the way the
+    // import found it, so a layer the user changed is drawn by the export
+    // itself instead of keeping the appearance of the source.
+    const key = pdfLayerKey(layer)
+    if (key) metadata.sourceShapeKey = key
+    return { ...layer, metadata }
+  })
 }
 
 type PdfImageObjects = {
