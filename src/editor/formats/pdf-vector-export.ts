@@ -241,6 +241,8 @@ export interface VectorPdfResult {
   structurePages: number
   /** Article threads of the imported document written back into the export. */
   threads: number
+  /** Output intents (color profiles) of the imported document kept in the export. */
+  outputIntents: number
   /** AcroForm signature widgets added to the page. */
   signatureFields: number
   /** True when the whole page had to be flattened. */
@@ -4607,6 +4609,7 @@ async function flattenedPdf(
   let pageThumbnails = 0
   let threads = 0
   let carriedAnnotations = 0
+  let outputIntents = 0
   const counters: PdfExportCounters = {
     vectorLayers: 0, textLayers: 0, textFields: 0, buttonFields: 0, choiceFields: 0,
     signatureFields: 0, linkAnnotations: 0, stampAnnotations: 0, noteAnnotations: 0,
@@ -4715,6 +4718,9 @@ async function flattenedPdf(
     const namedDestinationCount = writePdfNamedDestinations(
       pdf, doc.pdfSource?.namedDestinations, linkTargets)
     const attachmentCount = sourceIndex?.embeddedFiles(pdf) ?? 0
+    // The color profile of the source is copied as well, so the fallback shows
+    // the colors of the source the way the author intended.
+    outputIntents = sourceIndex?.outputIntents(pdf) ?? 0
     sourceIndex?.viewerSettings(
       pdf,
       new Map(pages.map((descriptor, index) => [descriptor.pageNumber, index])),
@@ -4771,6 +4777,7 @@ async function flattenedPdf(
     structureElements: 0,
     structurePages: 0,
     threads,
+    outputIntents,
     signatureFields: signatureFields + counters.signatureFields,
     flattened: true, reason,
   }
@@ -5471,6 +5478,9 @@ export async function documentToVectorPdf(
   // The embedded files of an imported PDF are copied into the export, so the
   // attachments of the document survive.
   const attachmentCount = sourceAnnotations?.embeddedFiles(pdf) ?? 0
+  // The color profile of an imported PDF is copied as well, so the export shows
+  // the colors of the source the way the author intended.
+  const outputIntentCount = sourceAnnotations?.outputIntents(pdf) ?? 0
   // The layers of an imported PDF keep their visibility: the groups of the
   // source and the state that says which of them are shown are copied, so a
   // page that is written from the original content shows the same layers.
@@ -5575,6 +5585,7 @@ export async function documentToVectorPdf(
     structureElements: structure.elements,
     structurePages: structure.pages,
     threads: threadCount,
+    outputIntents: outputIntentCount,
     signatureFields: counters.signatureFields,
     flattened: false,
   }

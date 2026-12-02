@@ -428,6 +428,9 @@ export function ExportDialog({ onClose }: DialogProps) {
         if (result.threads) {
           parts.push(`${result.threads} article thread${result.threads === 1 ? '' : 's'}`)
         }
+        if (result.outputIntents) {
+          parts.push('the color profile of the source')
+        }
         if (result.signatureFields) {
           parts.push(`${result.signatureFields} signature field${result.signatureFields === 1 ? '' : 's'}`)
         }

@@ -1140,6 +1140,27 @@ export class PdfSourceIndex {
   }
 
   /**
+   * Copy the output intents of the source document into the export.
+   *
+   * An output intent names the color profile a document was prepared for, so a
+   * reader shows the colors of the source the way the author intended. A PDF/A
+   * file needs one, so the export keeps it as well.
+   */
+  outputIntents(pdf: PDFDocument): number {
+    const intents = this.source.catalog.lookupMaybe(PDFName.of('OutputIntents'), PDFArray)
+    if (!intents || intents.size() === 0) return 0
+    const copier = this.copier(pdf)
+    const list: PDFObject[] = []
+    for (let index = 0; index < intents.size(); index++) {
+      const copied = copier.copy(intents.get(index))
+      if (copied) list.push(copied)
+    }
+    if (!list.length) return 0
+    pdf.catalog.set(PDFName.of('OutputIntents'), pdf.context.obj(list))
+    return list.length
+  }
+
+  /**
    * Copy the open action of the source document into the export.
    *
    * The open action tells a viewer where the document opens. Only a jump to a

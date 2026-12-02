@@ -1,7 +1,7 @@
 import { strict as assert } from 'node:assert'
 import {
   PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFNumber, PDFRawStream,
-  PDFSignature, PDFStream, PDFString, PDFTextField, StandardFonts,
+  PDFSignature, PDFStream, PDFString, PDFTextField, StandardFonts, decodePDFRawStream,
 } from 'pdf-lib'
 import type { PDFObject } from 'pdf-lib'
 import { PDFRef } from 'pdf-lib'
@@ -383,6 +383,27 @@ async function makeTaggedPdf(pages = 2): Promise<Uint8Array> {
     ParentTree: context.register(context.obj({ Nums: context.obj(nums) })),
   })))
   doc.catalog.set(PDFName.of('MarkInfo'), context.obj({ Marked: true }))
+  return doc.save()
+}
+
+/** A PDF with an output intent, the color profile of the document. */
+async function makeIntentPdf(): Promise<Uint8Array> {
+  const doc = await PDFDocument.create()
+  const context = doc.context
+  const font = await doc.embedFont(StandardFonts.Helvetica)
+  const page = doc.addPage([200, 200])
+  page.drawText('A page with a color profile', { x: 20, y: 100, size: 12, font })
+  const profile = context.flateStream(
+    new TextEncoder().encode('the color profile of the source'), { N: 4 })
+  doc.catalog.set(PDFName.of('OutputIntents'), context.obj([
+    context.register(context.obj({
+      Type: 'OutputIntent',
+      S: 'GTS_PDFA1',
+      OutputConditionIdentifier: PDFString.of('sRGB IEC61966-2.1'),
+      Info: PDFString.of('sRGB IEC61966-2.1'),
+      DestOutputProfile: context.register(profile),
+    })),
+  ]))
   return doc.save()
 }
 
@@ -849,6 +870,30 @@ const mergedSecondHeading = mergedTagged.context.lookup(mergedSecondHeadings!.ge
 assert.ok(mergedSecondHeading instanceof PDFDict, 'the heading is a dictionary')
 assert.equal(mergedSecondHeading.get(PDFName.of('Pg'))?.toString(),
   mergedTagged.getPage(2).ref.toString(), 'the second document keeps its page')
+
+// ---------- The color profile of a PDF survives page operations ----------
+const intent = await makeIntentPdf()
+
+const extractedIntent = await loadPdfDocument(await extractPdfPages(intent, [0]))
+const extractedIntents = extractedIntent.catalog.lookupMaybe(PDFName.of('OutputIntents'), PDFArray)
+assert.equal(extractedIntents?.size(), 1, 'the color profile survives extraction')
+const extractedIntentEntry = extractedIntent.context.lookup(extractedIntents!.get(0))
+assert.ok(extractedIntentEntry instanceof PDFDict, 'the output intent is a dictionary')
+assert.equal(extractedIntentEntry.get(PDFName.of('S'))?.toString(), '/GTS_PDFA1',
+  'the output intent keeps its kind')
+const extractedProfile = extractedIntent.context.lookup(
+  extractedIntentEntry.get(PDFName.of('DestOutputProfile')))
+assert.ok(extractedProfile instanceof PDFRawStream, 'the color profile is a stream')
+assert.equal(Buffer.from(
+  decodePDFRawStream(extractedProfile as PDFRawStream).decode()).toString('latin1'),
+  'the color profile of the source',
+  'the color profile travels into the output document')
+
+// A merged document shows one profile for all of its pages, so the profile of
+// the first document that has one is used.
+const mergedIntent = await loadPdfDocument(await mergePdfDocuments([intent, base]))
+const mergedIntents = mergedIntent.catalog.lookupMaybe(PDFName.of('OutputIntents'), PDFArray)
+assert.equal(mergedIntents?.size(), 1, 'the merged document holds one color profile')
 
 // ---------- The article threads of a PDF survive page operations ----------
 const threaded = await makeThreadedPdf(2)

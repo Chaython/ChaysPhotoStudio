@@ -3765,6 +3765,56 @@ const jumpOnePageObjects = [...jumpOneDoc.context.enumerateIndirectObjects()]
     object.lookupMaybe(PDFName.of('Type'), PDFName)?.decodeText() === 'Page')
 assert.equal(jumpOnePageObjects.length, 1, 'the export holds no page of the source')
 
+// The color profile of an imported PDF is kept, so a reader shows the colors of
+// the source the way the author intended.
+const intentSource = await PDFDocument.create()
+const intentPage = intentSource.addPage([200, 100])
+const intentFont = await intentSource.embedFont(StandardFonts.Helvetica)
+intentPage.drawText('Page with a color profile', { x: 20, y: 85, size: 10, font: intentFont })
+const intentProfile = intentSource.context.flateStream(
+  new TextEncoder().encode('the color profile of the source'), { N: 4 })
+intentSource.catalog.set(PDFName.of('OutputIntents'), intentSource.context.obj([
+  intentSource.context.register(intentSource.context.obj({
+    Type: 'OutputIntent',
+    S: 'GTS_PDFA1',
+    OutputConditionIdentifier: PDFString.of('sRGB IEC61966-2.1'),
+    Info: PDFString.of('sRGB IEC61966-2.1'),
+    DestOutputProfile: intentSource.context.register(intentProfile),
+  })),
+]))
+const intentBytes = await intentSource.save()
+const intentResult = await documentToVectorPdf(makeDoc([makeLayer({
+  kind: 'raster',
+  name: 'PDF Page 1 · Visual reference',
+  visible: true,
+  canvas: fakeCanvas(200, 100),
+  pdfSource: {
+    sourceFormat: 'pdf', pageNumber: 1, visualReference: true, rasterScale: 1,
+    sourceUserUnit: 1,
+  },
+})], {
+  pdfSource: {
+    bytes: new Uint8Array(intentBytes),
+    fileName: 'intent.pdf',
+    pageCount: 1,
+    importedPages: [0],
+  },
+}), options())
+assert.equal(intentResult.outputIntents, 1, 'the color profile of the source is kept')
+const intentDoc = await loadPdf(intentResult.blob)
+const intentList = intentDoc.catalog.lookupMaybe(PDFName.of('OutputIntents'), PDFArray)
+assert.equal(intentList?.size() ?? 0, 1, 'the export holds the output intent')
+const intentEntry = intentDoc.context.lookupMaybe(intentList?.get(0), PDFDict)
+assert.equal(intentEntry?.get(PDFName.of('S'))?.toString(), '/GTS_PDFA1',
+  'the output intent keeps its kind')
+const intentProfileRef = intentEntry?.get(PDFName.of('DestOutputProfile'))
+const intentProfileStream = intentProfileRef ? intentDoc.context.lookup(intentProfileRef) : null
+assert.ok(intentProfileStream instanceof PDFRawStream, 'the color profile is a stream')
+assert.equal(Buffer.from(
+  decodePDFRawStream(intentProfileStream as PDFRawStream).decode()).toString('latin1'),
+  'the color profile of the source',
+  'the color profile of the source travels into the export')
+
 // An annotation that the import did not recover and that has no appearance
 // cannot be drawn, so the page keeps its image.
 const caretSource = await PDFDocument.create()

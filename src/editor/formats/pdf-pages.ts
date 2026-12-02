@@ -1168,6 +1168,31 @@ function copyPdfXmp(out: PDFDocument, maps: readonly PdfCopiedPageMap[]): number
 }
 
 /**
+ * Copy the output intents of the source document into the output document.
+ *
+ * An output intent names the color profile a document was prepared for, so a
+ * reader shows the colors of the source the way the author intended. A PDF/A
+ * file needs one, so a page operation keeps it as well. The intents of the
+ * first source that has one are used, because a merged document shows one
+ * profile for all of its pages.
+ */
+function copyPdfOutputIntents(out: PDFDocument, maps: readonly PdfCopiedPageMap[]): number {
+  for (const map of maps) {
+    const intents = map.source.catalog.lookupMaybe(PDFName.of('OutputIntents'), PDFArray)
+    if (!intents || intents.size() === 0) continue
+    const list: PDFObject[] = []
+    for (let index = 0; index < intents.size(); index++) {
+      const copied = map.copier.copy(intents.get(index))
+      if (copied) list.push(copied)
+    }
+    if (!list.length) continue
+    out.catalog.set(PDFName.of('OutputIntents'), out.context.obj(list))
+    return list.length
+  }
+  return 0
+}
+
+/**
  * Copy pages with a shared copier.
  *
  * pdf-lib copies the pages of a document with a copier of its own. A page
@@ -1297,6 +1322,7 @@ function copyPdfDocumentStructures(
   copyPdfStructureTrees(out, maps)
   copyPdfOptionalContent(out, maps)
   copyPdfXmp(out, maps)
+  copyPdfOutputIntents(out, maps)
   copyPdfOpenAction(out, maps)
   copyPdfPageExtras(out, maps)
   copyPdfThreadsFromSources(out, maps)
