@@ -267,6 +267,11 @@ async function makeCatalogStructuresPdf(): Promise<Uint8Array> {
   doc.catalog.set(PDFName.of('PageLabels'), doc.context.obj({
     Nums: [PDFNumber.of(0), doc.context.obj({ S: PDFName.of('r'), St: 1 })],
   }))
+  doc.catalog.set(PDFName.of('Legal'), PDFString.of('Copyright the example studio'))
+  doc.catalog.set(PDFName.of('PieceInfo'), doc.context.obj({
+    Type: 'PieceInfo',
+    Private: doc.context.obj({ Owner: PDFString.of('Example studio') }),
+  }))
   const packet = doc.context.stream(new TextEncoder().encode('<x:xmpmeta/>'), {
     Type: 'Metadata',
     Subtype: 'XML',
@@ -842,6 +847,12 @@ assert.equal(structured.catalog.lookup(PDFName.of('PageLayout'), PDFName).decode
   'TwoColumnLeft', 'the page layout of the source is copied')
 assert.equal(structured.catalog.lookup(PDFName.of('PageMode'), PDFName).decodeText(),
   'UseAttachments', 'the page mode of the source is copied when the export has the files')
+assert.equal(structured.catalog.lookup(PDFName.of('Legal'), PDFString).decodeText(),
+  'Copyright the example studio', 'the legal notice of the source is copied')
+assert.equal(structured.catalog.lookupMaybe(PDFName.of('PieceInfo'), PDFDict)
+  ?.lookupMaybe(PDFName.of('Private'), PDFDict)
+  ?.lookup(PDFName.of('Owner'), PDFString).decodeText(), 'Example studio',
+  'the private data of the source is copied')
 const structuredLabels = structured.catalog.lookupMaybe(PDFName.of('PageLabels'), PDFDict)
   ?.lookupMaybe(PDFName.of('Nums'), PDFArray)
 assert.equal(structuredLabels?.size(), 4, 'the page labels are written for the pages')

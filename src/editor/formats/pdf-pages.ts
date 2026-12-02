@@ -37,6 +37,7 @@ import {
   type PdfThreadPage,
 } from './pdf-threads'
 import { copyPdfBeads, type PdfBeadPage } from './pdf-beads'
+import { copyPdfPlainValue } from './pdf-plain-values'
 
 export const MAX_PDF_OPERATION_PAGES = 512
 export const MAX_PDF_PAGE_POINTS = 14_400
@@ -1327,6 +1328,35 @@ function copyPdfOptionalContent(out: PDFDocument, maps: readonly PdfCopiedPageMa
 }
 
 /**
+ * Copy the legal notice and the private data of the sources into the output
+ * document.
+ *
+ * A document may say who owns it in its legal notice, and it may carry data
+ * for the program that wrote it. Both are part of the document, so they are
+ * copied into the output.
+ *
+ * The private data is application specific, so only the plain values of it
+ * are copied: a value that points at a page of a source is left out, because
+ * copying it would bring the source into the output. The first source that has
+ * the data wins, because the output is one document and cannot carry two
+ * notices.
+ */
+function copyPdfDocumentDetails(out: PDFDocument, maps: readonly PdfCopiedPageMap[]): number {
+  const first = maps[0]
+  if (!first) return 0
+  const legal = first.source.catalog.lookupMaybe(PDFName.of('Legal'), PDFString, PDFHexString)
+  if (legal) {
+    out.catalog.set(PDFName.of('Legal'), first.copier.copy(legal))
+  }
+  const piece = first.source.catalog.lookupMaybe(PDFName.of('PieceInfo'), PDFDict)
+  if (piece) {
+    const value = copyPdfPlainValue(out, first.source, piece)
+    if (value) out.catalog.set(PDFName.of('PieceInfo'), value)
+  }
+  return (legal ? 1 : 0) + (piece ? 1 : 0)
+}
+
+/**
  * Copy the article threads of the sources into the output document.
  *
  * A thread is an article that runs through the pages of a document. Every bead
@@ -1402,6 +1432,7 @@ function copyPdfDocumentStructures(
   copyPdfPageExtras(out, maps)
   copyPdfThreadsFromSources(out, maps)
   copyPdfBeadsFromSources(out, maps)
+  copyPdfDocumentDetails(out, maps)
   return { attachments, destinations, settings }
 }
 

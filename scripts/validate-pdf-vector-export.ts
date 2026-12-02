@@ -3848,6 +3848,48 @@ assert.ok(baseUri, 'the export carries the base URI of the document')
 assert.equal(baseUri?.lookup(PDFName.of('Base'), PDFString).decodeText(),
   'https://example.com/handbook/', 'the base URI of the source is kept')
 
+// The legal notice and the private data of the document are kept, so the
+// export says the same about itself as the source.
+const detailSource = await PDFDocument.create()
+const detailPage = detailSource.addPage([200, 100])
+const detailFont = await detailSource.embedFont(StandardFonts.Helvetica)
+detailPage.drawText('Page with a notice', { x: 20, y: 85, size: 10, font: detailFont })
+detailSource.catalog.set(PDFName.of('Legal'), PDFString.of('Copyright the example studio'))
+detailSource.catalog.set(PDFName.of('PieceInfo'), detailSource.context.obj({
+  Type: 'PieceInfo',
+  LastModified: PDFString.of("D:20260101120000Z"),
+  Private: detailSource.context.obj({ Owner: PDFString.of('Example studio') }),
+}))
+const detailBytes = await detailSource.save()
+const detailResult = await documentToVectorPdf(makeDoc([makeLayer({
+  kind: 'raster',
+  name: 'PDF Page 1 · Visual reference',
+  visible: true,
+  canvas: fakeCanvas(200, 100),
+  pdfSource: {
+    sourceFormat: 'pdf', pageNumber: 1, visualReference: true, rasterScale: 1,
+    sourceUserUnit: 1,
+  },
+})], {
+  pdfSource: {
+    bytes: new Uint8Array(detailBytes),
+    fileName: 'details.pdf',
+    pageCount: 1,
+    importedPages: [0],
+  },
+}), options())
+assert.equal(detailResult.documentDetails, 2, 'the notice and the private data are kept')
+const detailDoc = await loadPdf(detailResult.blob)
+assert.equal(detailDoc.catalog.lookup(PDFName.of('Legal'), PDFString).decodeText(),
+  'Copyright the example studio', 'the legal notice of the source is kept')
+const detailPiece = detailDoc.catalog.lookupMaybe(PDFName.of('PieceInfo'), PDFDict)
+assert.ok(detailPiece, 'the export carries the private data of the document')
+assert.equal(detailPiece?.lookup(PDFName.of('LastModified'), PDFString).decodeText(),
+  'D:20260101120000Z', 'the private data keeps its date')
+assert.equal(detailPiece?.lookupMaybe(PDFName.of('Private'), PDFDict)
+  ?.lookup(PDFName.of('Owner'), PDFString).decodeText(), 'Example studio',
+  'the private data of the source is kept')
+
 // The media of a multimedia annotation belongs to the document, so it is listed
 // with the embedded files and a reader finds it in the attachment panel.
 const mediaSource = await PDFDocument.create()

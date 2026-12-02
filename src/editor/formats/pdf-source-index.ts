@@ -44,6 +44,7 @@ import {
   copyPdfThreads, writePdfThreads, type PdfThreadPage,
 } from './pdf-threads'
 import { copyPdfBeads, type PdfBeadPage } from './pdf-beads'
+import { copyPdfPlainValue } from './pdf-plain-values'
 
 /** Normalize a rectangle so the same annotation is found again. */
 function annotationRectKey(rect: readonly number[]): string {
@@ -1430,6 +1431,36 @@ export class PdfSourceIndex {
     const created = read(() => this.source.getCreationDate())
     if (created) info.creationDate = created
     return info
+  }
+
+  /**
+   * Copy the legal notice and the private data of the source document into the
+   * export.
+   *
+   * A document may say who owns it in its legal notice, and it may carry data
+   * for the program that wrote it. Both are part of the document, so they are
+   * copied into the export.
+   *
+   * The private data is application specific, so only the plain values of it
+   * are copied: a value that points at a page of the source is left out,
+   * because copying it would bring the source into the export.
+   */
+  documentDetails(pdf: PDFDocument): number {
+    let copied = 0
+    const legal = this.source.catalog.lookupMaybe(PDFName.of('Legal'), PDFString, PDFHexString)
+    if (legal) {
+      pdf.catalog.set(PDFName.of('Legal'), this.copier(pdf).copy(legal))
+      copied++
+    }
+    const piece = this.source.catalog.lookupMaybe(PDFName.of('PieceInfo'), PDFDict)
+    if (piece) {
+      const value = copyPdfPlainValue(pdf, this.source, piece)
+      if (value) {
+        pdf.catalog.set(PDFName.of('PieceInfo'), value)
+        copied++
+      }
+    }
+    return copied
   }
 
   /**

@@ -434,6 +434,11 @@ export function ExportDialog({ onClose }: DialogProps) {
         if (result.outputIntents) {
           parts.push('the color profile of the source')
         }
+        if (result.documentDetails) {
+          parts.push(result.documentDetails === 1
+            ? 'the legal notice of the source'
+            : 'the legal notice and the private data of the source')
+        }
         if (result.signatureFields) {
           parts.push(`${result.signatureFields} signature field${result.signatureFields === 1 ? '' : 's'}`)
         }

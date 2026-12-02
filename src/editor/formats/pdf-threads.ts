@@ -15,9 +15,7 @@
  */
 import {
   PDFArray,
-  PDFBool,
   PDFDict,
-  PDFHexString,
   PDFName,
   PDFNull,
   PDFNumber,
@@ -29,6 +27,7 @@ import {
   type PDFObject,
   type PDFPage,
 } from 'pdf-lib'
+import { copyPdfPlainValue, resolvePdfValue } from './pdf-plain-values'
 
 /** The largest number of threads that are copied from one document. */
 const MAX_THREADS = 64
@@ -347,87 +346,12 @@ function copyThreadValue(
   out: PDFDocument,
   source: PDFDocument,
   value: PDFObject,
-  depth = 0,
 ): PDFObject | null {
-  if (depth > 8) return null
-  if (value instanceof PDFString || value instanceof PDFHexString || value instanceof PDFName ||
-      value instanceof PDFNumber || value instanceof PDFBool || value === PDFNull) {
-    return value.clone()
-  }
-  if (value instanceof PDFArray) {
-    const list: PDFObject[] = []
-    for (const entry of value.asArray()) {
-      const copied = copyThreadValue(out, source, entry, depth + 1)
-      if (copied) list.push(copied)
-    }
-    return list.length ? out.context.obj(list) : null
-  }
-  if (value instanceof PDFDict) {
-    if (!isPlainThreadValue(source, value, depth)) return null
-    const dest = out.context.obj({})
-    for (const [key, entry] of value.entries()) {
-      const copied = copyThreadValue(out, source, entry, depth + 1)
-      if (copied) dest.set(key, copied)
-    }
-    return dest
-  }
-  if (value instanceof PDFRef) {
-    const resolved = source.context.lookup(value)
-    if (!resolved) return null
-    if (resolved instanceof PDFStream) return null
-    if (!isPlainThreadValue(source, resolved, depth + 1)) return null
-    return copyThreadValue(out, source, resolved, depth + 1)
-  }
-  return null
-}
-
-/**
- * True when a value holds nothing but text, names and numbers.
- *
- * The pages of the source and the beads of a thread are not simple: they point
- * at other objects, and copying them would bring the source into the output.
- */
-function isPlainThreadValue(
-  source: PDFDocument,
-  value: PDFObject,
-  depth: number,
-): boolean {
-  if (depth > 8) return false
-  if (value instanceof PDFString || value instanceof PDFHexString || value instanceof PDFName ||
-      value instanceof PDFNumber || value instanceof PDFBool || value === PDFNull) {
-    return true
-  }
-  if (value instanceof PDFArray) {
-    for (const entry of value.asArray()) {
-      const resolved = resolveValue(source, entry)
-      if (!resolved || !isPlainThreadValue(source, resolved, depth + 1)) return false
-    }
-    return true
-  }
-  if (value instanceof PDFDict) {
-    const type = safeName(value, 'Type')
-    if (type === 'Page' || type === 'Pages' || type === 'Bead' || type === 'Thread') return false
-    for (const [, entry] of value.entries()) {
-      const resolved = resolveValue(source, entry)
-      if (!resolved || !isPlainThreadValue(source, resolved, depth + 1)) return false
-    }
-    return true
-  }
-  return false
-}
-
-/** The object a value names, whether it is given directly or by a reference. */
-function resolveValue(source: PDFDocument, value: PDFObject): PDFObject | null {
-  try {
-    if (value instanceof PDFRef) return source.context.lookup(value) ?? null
-    return value
-  } catch {
-    return null
-  }
+  return copyPdfPlainValue(out, source, value)
 }
 
 /** The dictionary a value names, whether it is given directly or by a reference. */
 function resolveDict(source: PDFDocument, value: PDFObject): PDFDict | null {
-  const resolved = resolveValue(source, value)
+  const resolved = resolvePdfValue(source, value)
   return resolved instanceof PDFDict ? resolved : null
 }

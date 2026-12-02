@@ -16,19 +16,16 @@
  */
 import {
   PDFArray,
-  PDFBool,
   PDFDict,
-  PDFHexString,
   PDFName,
   PDFNull,
   PDFNumber,
   PDFRef,
-  PDFStream,
-  PDFString,
   type PDFDocument,
   type PDFObject,
   type PDFPage,
 } from 'pdf-lib'
+import { copyPdfPlainValue } from './pdf-plain-values'
 
 /** The largest number of beads that are copied from one document. */
 const MAX_BEADS = 4096
@@ -231,80 +228,6 @@ function copyBeadValue(
   out: PDFDocument,
   source: PDFDocument,
   value: PDFObject,
-  depth = 0,
 ): PDFObject | null {
-  if (depth > 8) return null
-  if (value instanceof PDFString || value instanceof PDFHexString || value instanceof PDFName ||
-      value instanceof PDFNumber || value instanceof PDFBool || value === PDFNull) {
-    return value.clone()
-  }
-  if (value instanceof PDFArray) {
-    const list: PDFObject[] = []
-    for (const entry of value.asArray()) {
-      const copied = copyBeadValue(out, source, entry, depth + 1)
-      if (copied) list.push(copied)
-    }
-    return list.length ? out.context.obj(list) : null
-  }
-  if (value instanceof PDFDict) {
-    if (!isPlainBeadValue(source, value, depth)) return null
-    const dest = out.context.obj({})
-    for (const [key, entry] of value.entries()) {
-      const copied = copyBeadValue(out, source, entry, depth + 1)
-      if (copied) dest.set(key, copied)
-    }
-    return dest
-  }
-  if (value instanceof PDFRef) {
-    const resolved = source.context.lookup(value)
-    if (!resolved || resolved instanceof PDFStream) return null
-    if (!isPlainBeadValue(source, resolved, depth + 1)) return null
-    return copyBeadValue(out, source, resolved, depth + 1)
-  }
-  return null
-}
-
-/**
- * True when a value holds nothing but text, names and numbers.
- *
- * The pages of the source and the beads of a document are not simple: they
- * point at other objects, and copying them would bring the source into the
- * output.
- */
-function isPlainBeadValue(
-  source: PDFDocument,
-  value: PDFObject,
-  depth: number,
-): boolean {
-  if (depth > 8) return false
-  if (value instanceof PDFString || value instanceof PDFHexString || value instanceof PDFName ||
-      value instanceof PDFNumber || value instanceof PDFBool || value === PDFNull) {
-    return true
-  }
-  if (value instanceof PDFArray) {
-    for (const entry of value.asArray()) {
-      const resolved = resolveBeadValue(source, entry)
-      if (!resolved || !isPlainBeadValue(source, resolved, depth + 1)) return false
-    }
-    return true
-  }
-  if (value instanceof PDFDict) {
-    const type = value.lookupMaybe(PDFName.of('Type'), PDFName)?.decodeText()
-    if (type === 'Page' || type === 'Pages' || type === 'Bead' || type === 'Thread') return false
-    for (const [, entry] of value.entries()) {
-      const resolved = resolveBeadValue(source, entry)
-      if (!resolved || !isPlainBeadValue(source, resolved, depth + 1)) return false
-    }
-    return true
-  }
-  return false
-}
-
-/** The value a reference names, or the value itself. */
-function resolveBeadValue(source: PDFDocument, value: PDFObject): PDFObject | null {
-  try {
-    return source.context.lookup(value) ?? null
-  } catch {
-    return null
-  }
+  return copyPdfPlainValue(out, source, value)
 }
