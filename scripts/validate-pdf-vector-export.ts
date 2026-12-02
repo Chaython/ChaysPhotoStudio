@@ -2,10 +2,11 @@ import { strict as assert } from 'node:assert'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
-  PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFNumber, PDFRawStream,
-  PDFRef, PDFStream, PDFString, StandardFonts, TextAlignment, TextRenderingMode,
-  beginText, decodePDFRawStream, degrees, endText, rgb, rotateAndSkewTextRadiansAndTranslate,
-  setFontAndSize, setTextRenderingMode, showText, type PDFPage,
+  PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFNumber, PDFPageLeaf,
+  PDFRawStream, PDFRef, PDFStream, PDFString, StandardFonts, TextAlignment,
+  TextRenderingMode, beginText, decodePDFRawStream, degrees, endText, rgb,
+  rotateAndSkewTextRadiansAndTranslate, setFontAndSize, setTextRenderingMode,
+  showText, type PDFPage,
 } from 'pdf-lib'
 import {
   documentToVectorPdf, isStructuredTextLayer, pdfBlendModeFor, shapePathData,
@@ -5242,7 +5243,6 @@ markedPage.node.set(PDFName.of('Contents'),
   markedSource.context.obj([markedSource.context.register(markedContentStream)]))
 const markedElement = markedSource.context.obj({
   Type: 'StructElem', S: 'Figure', T: PDFString.of('The mark'), Pg: markedPage.ref,
-  K: markedSource.context.obj([0]),
 })
 const markedElementRef = markedSource.context.register(markedElement)
 // A printer mark has no editable form in the editor, so it is carried over as
@@ -5252,9 +5252,15 @@ const markedAppearance = markedSource.context.flateStream(
   { Type: 'XObject', Subtype: 'Form', BBox: [0, 0, 10, 10] })
 const markedAnnot = markedSource.context.register(markedSource.context.obj({
   Type: 'Annot', Subtype: 'PrinterMark', Rect: [20, 40, 60, 60],
+  P: markedPage.ref,
   StructParent: 1,
   AP: { N: markedSource.context.register(markedAppearance) },
 }))
+// The element names the annotation as an object of its page.
+markedElement.set(PDFName.of('K'), markedSource.context.obj([
+  0,
+  markedSource.context.obj({ Type: 'OBJR', Obj: markedAnnot, Pg: markedPage.ref }),
+]))
 markedPage.node.set(PDFName.of('Annots'), markedSource.context.obj([markedAnnot]))
 markedSource.catalog.set(PDFName.of('StructTreeRoot'), markedSource.context.register(
   markedSource.context.obj({
@@ -5306,6 +5312,31 @@ const markedEntry = markedDoc.context.lookup(markedNums!.get(3))
 assert.ok(markedEntry instanceof PDFDict, 'the entry of the annotation is an element')
 assert.equal(markedEntry.lookup(PDFName.of('S'))?.toString(), '/Figure',
   'the annotation belongs to the element of the source')
+// The element names the annotation as an object of its page. The export wrote
+// its own annotation, so the reference has to point at that one and not at a
+// copy of the annotation of the source.
+const markedElementOut = markedDoc.context.lookup(
+  markedDoc.catalog.lookupMaybe(PDFName.of('StructTreeRoot'), PDFDict)!
+    .lookupMaybe(PDFName.of('K'), PDFArray)!.get(0))
+assert.ok(markedElementOut instanceof PDFDict, 'the element of the export is a dictionary')
+const markedKids = markedElementOut.lookupMaybe(PDFName.of('K'), PDFArray)
+assert.equal(markedKids?.size(), 2, 'the element keeps its marked content and its object')
+const markedObject = markedDoc.context.lookup(markedKids!.get(1))
+assert.ok(markedObject instanceof PDFDict, 'the object of the element is a dictionary')
+assert.equal(markedObject.lookup(PDFName.of('Type'))?.toString(), '/OBJR',
+  'the element names an object of its page')
+assert.equal(markedObject.get(PDFName.of('Obj'))?.toString(), markedAnnots!.get(0).toString(),
+  'the structure names the annotation that is on the page')
+assert.equal(markedObject.get(PDFName.of('Pg'))?.toString(), markedDoc.getPages()[0].ref.toString(),
+  'the object of the element points at the page of the export')
+// A copy of the page of the source would travel into the export with the
+// annotation of the source.
+const markedPages = new Set(markedDoc.getPages().map(page => page.ref.toString()))
+let markedOrphans = 0
+for (const [ref, object] of markedDoc.context.enumerateIndirectObjects()) {
+  if (object instanceof PDFPageLeaf && !markedPages.has(ref.toString())) markedOrphans++
+}
+assert.equal(markedOrphans, 0, 'the export holds no page of the source')
 
 // ---------- the article threads of an imported PDF are copied into the export ----------
 const threadSource = await PDFDocument.create()

@@ -77,6 +77,24 @@ export interface PdfStructureCopyOptions {
   content: PdfStructureContent
   /** The name of a role of the source in the output. */
   role?: (role: string) => string
+  /**
+   * The copier of the objects of the source into the output.
+   *
+   * The same copier is used for the pages and for the resources of the pages,
+   * so an object that is named twice in the document is one object in the
+   * output as well.
+   */
+  copier?: PDFObjectCopier
+  /**
+   * The objects of the source that are written by other means.
+   *
+   * An annotation that is written back into the output is a new object: its
+   * rectangle moved onto the page of the output and its page points at that
+   * page. The map holds the object of the output for the reference of the
+   * source, so a reference of the structure tree points at the annotation that
+   * is really on the page.
+   */
+  objects?: ReadonlyMap<string, PDFRef>
 }
 
 /** The result of a copy of a structure tree. */
@@ -163,6 +181,7 @@ interface StructureCopyState {
   structuredPages: Set<number>
   ids: Array<[string, PDFObject]>
   roles: Map<string, string>
+  objects: ReadonlyMap<string, PDFRef>
   count: number
   overflow: boolean
 }
@@ -185,7 +204,7 @@ export function copyPdfStructureTree(
     pages: options.pages,
     content: options.content,
     role: options.role ?? ((role: string) => role),
-    copier: PDFObjectCopier.for(source.context, out.context),
+    copier: options.copier ?? PDFObjectCopier.for(source.context, out.context),
     pageNumbers: new Map(),
     pageObjects: new Map(),
     contentStreams: new Map(),
@@ -194,6 +213,7 @@ export function copyPdfStructureTree(
     structuredPages: new Set(),
     ids: [],
     roles: new Map(),
+    objects: options.objects ?? new Map(),
     count: 0,
     overflow: false,
   }
@@ -498,6 +518,10 @@ function copyStructureKid(
  * the page of the output, and the object is copied from the source: the
  * resources of the page travel with the content, so the copy is the same
  * object that the page shows.
+ *
+ * An annotation that was written back into the output is a new object, so the
+ * map of the objects of the output names it: the reference of the structure
+ * tree then points at the annotation that is really on the page.
  */
 function copyStructureObject(
   out: PDFDocument,
@@ -516,7 +540,10 @@ function copyStructureObject(
   const target = number === null ? undefined : state.pages.get(number)
   if (target) dest.set(PDFName.of('Pg'), target.ref)
   const object = dict.get(PDFName.of('Obj'))
-  if (object) dest.set(PDFName.of('Obj'), copier.copy(object))
+  if (object) {
+    const known = state.objects.get(object.toString())
+    dest.set(PDFName.of('Obj'), known ?? copier.copy(object))
+  }
   return dest
 }
 

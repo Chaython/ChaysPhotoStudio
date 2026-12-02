@@ -461,12 +461,18 @@ async function makeTaggedAnnotationPdf(): Promise<Uint8Array> {
   page.node.set(PDFName.of('Contents'), context.obj([context.register(stream)]))
   const element = context.obj({
     Type: 'StructElem', S: 'Figure', T: PDFString.of('The mark'), Pg: page.ref,
-    K: context.obj([0]),
   })
   const elementRef = context.register(element)
-  page.node.addAnnot(context.register(context.obj({
+  const annotRef = context.register(context.obj({
     Type: 'Annot', Subtype: 'PrinterMark', Rect: [20, 40, 60, 60], StructParent: 1,
-  })))
+    P: page.ref,
+  }))
+  page.node.addAnnot(annotRef)
+  // The element names the annotation as an object of its page.
+  element.set(PDFName.of('K'), context.obj([
+    0,
+    context.obj({ Type: 'OBJR', Obj: annotRef, Pg: page.ref }),
+  ]))
   doc.catalog.set(PDFName.of('StructTreeRoot'), context.register(context.obj({
     Type: 'StructTreeRoot',
     K: context.obj([elementRef]),
@@ -1050,6 +1056,22 @@ const taggedAnnotationEntry = taggedAnnotation.context.lookup(
 assert.ok(taggedAnnotationEntry instanceof PDFDict, 'the entry of the annotation is an element')
 assert.equal(taggedAnnotationEntry.lookup(PDFName.of('S'))?.toString(), '/Figure',
   'the annotation belongs to the element of the source')
+// The element names the annotation as an object of its page. The copied page
+// keeps its annotation, so the reference has to point at that one.
+const taggedAnnotationElement = taggedAnnotation.context.lookup(
+  taggedAnnotation.catalog.lookupMaybe(PDFName.of('StructTreeRoot'), PDFDict)!
+    .lookupMaybe(PDFName.of('K'), PDFArray)!.get(0))
+assert.ok(taggedAnnotationElement instanceof PDFDict, 'the element of the output is a dictionary')
+const taggedAnnotationKids = taggedAnnotationElement.lookupMaybe(PDFName.of('K'), PDFArray)
+assert.equal(taggedAnnotationKids?.size(), 2,
+  'the element keeps its marked content and its object')
+const taggedAnnotationObject = taggedAnnotation.context.lookup(taggedAnnotationKids!.get(1))
+assert.ok(taggedAnnotationObject instanceof PDFDict, 'the object of the element is a dictionary')
+assert.equal(taggedAnnotationObject.lookup(PDFName.of('Type'))?.toString(), '/OBJR',
+  'the element names an object of its page')
+assert.equal(taggedAnnotationObject.get(PDFName.of('Obj'))?.toString(),
+  taggedAnnotationAnnots!.get(0).toString(),
+  'the structure names the annotation that is on the page')
 
 const reorderedTagged = await loadPdfDocument(await reorderPdfPages(tagged, [1, 0]))
 const reorderedElements = reorderedTagged.catalog

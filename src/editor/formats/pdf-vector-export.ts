@@ -46,6 +46,7 @@ import {
   PDFNumber,
   PDFOperator,
   PDFOperatorNames,
+  PDFRef,
   PDFStream,
   PDFString,
   TextAlignment,
@@ -87,7 +88,6 @@ import {
   type PDFOptionList,
   type PDFPage,
   type PDFRadioGroup,
-  type PDFRef,
   type PDFTextField,
   type PDFWidgetAnnotation,
 } from 'pdf-lib'
@@ -1564,6 +1564,8 @@ interface PdfLinkSource {
   bounds: TextFieldBounds
   /** Source page number (1-based) of the page that carries the link. */
   pageNumber: number
+  /** Rectangle of the annotation in the user space of the source PDF. */
+  pdfRect: number[] | null
 }
 
 const PDF_INTERNAL_LINK_DEST_ARGS: Record<string, readonly [number, number]> = {
@@ -1630,8 +1632,17 @@ function pdfLinkSource(layer: Layer): PdfLinkSource | null {
       ...(url ? { url } : { dest: dest! }),
       bounds,
       pageNumber: Number.isFinite(pageNumber) && pageNumber > 0 ? Math.round(pageNumber) : 0,
+      pdfRect: pdfSourceRect(source),
     }
     : null
+}
+
+/** The rectangle of an annotation of the source, in the points of the source. */
+function pdfSourceRect(source: Record<string, unknown>): number[] | null {
+  const rect = source.sourcePdfRect
+  if (!Array.isArray(rect) || rect.length !== 4 ||
+      !rect.every(value => typeof value === 'number' && Number.isFinite(value))) return null
+  return (rect as number[]).slice()
 }
 
 interface PdfStampSource {
@@ -2068,6 +2079,10 @@ interface PdfFreeTextSource {
   contents: string
   color: ReturnType<typeof rgb>
   colorAlpha: number
+  /** Source page number (1-based), used to find the original annotation. */
+  pageNumber: number
+  /** Rectangle of the annotation in the user space of the source PDF. */
+  pdfRect: number[] | null
 }
 
 /**
@@ -2088,11 +2103,14 @@ function pdfFreeTextSource(layer: Layer): PdfFreeTextSource | null {
   if (!contents.trim()) return null
   const requested = typeof source.sourceColor === 'string' ? source.sourceColor : '#000000'
   const parsed = parsePdfColor(requested) ?? { color: rgb(0, 0, 0), alpha: 1 }
+  const pageNumber = Number(source.pageNumber)
   return {
     bounds: { x, top: y, width, height },
     contents: contents.slice(0, 5000),
     color: parsed.color,
     colorAlpha: parsed.alpha,
+    pageNumber: Number.isFinite(pageNumber) && pageNumber > 0 ? Math.round(pageNumber) : 0,
+    pdfRect: pdfSourceRect(source),
   }
 }
 
@@ -3011,6 +3029,7 @@ function addButtonWidget(
   // border; compensate so the widget occupies the exact canvas placeholder.
   const borderWidth = Math.min(1, Math.min(rectWidth, rectHeight) / 4)
   if (!(rectWidth > borderWidth && rectHeight > borderWidth) || borderWidth <= 0) return
+  const before = page.node.Annots()?.size() ?? 0
   const paint = parsePdfColor(shape.stroke || shape.fill || '')
   const color = paint && paint.alpha > 0 ? paint.color : rgb(0, 0, 0)
   const options = {
@@ -3034,6 +3053,7 @@ function addButtonWidget(
   if (!widget) return
   // Annotation visibility follows the same optional-content group as the layer.
   widget.dict.set(PDFName.of('OC'), groupRef)
+  linkSourceWidget(sourceAnnotations, page.doc, page, before, layer)
   if (source.tooltip) {
     widget.dict.set(PDFName.of('TU'), PDFHexString.fromText(source.tooltip))
   }
@@ -3277,6 +3297,7 @@ function drawTextFormField(
   // appearance below replaces it, and the value is restored immediately.
   const savedText = field.getText()
   if (savedText !== undefined) field.setText(undefined)
+  const before = page.node.Annots()?.size() ?? 0
   field.addToPage(page, {
     x: rectX,
     y: rectY,
@@ -3327,6 +3348,7 @@ function drawTextFormField(
   // Annotation visibility follows the same optional-content group as the layer.
   widget.dict.set(PDFName.of('OC'), groupRef)
   registerFormFont(pdf, layout.font)
+  linkSourceWidget(sourceAnnotations, pdf, page, before, layer)
   // setText marked the field dirty. Keep the exact canvas-layout appearance
   // instead of letting save regenerate a default-font appearance stream.
   form.markFieldAsClean(field.ref)
@@ -3466,6 +3488,7 @@ function drawChoiceFormField(
     dict.delete(PDFName.of('I'))
   }
   const widgetCount = field.acroField.getWidgets().length
+  const before = page.node.Annots()?.size() ?? 0
   field.addToPage(page, {
     x: rectX + borderWidth / 2,
     y: rectY + borderWidth / 2,
@@ -3555,6 +3578,7 @@ function drawChoiceFormField(
   // Annotation visibility follows the same optional-content group as the layer.
   widget.dict.set(PDFName.of('OC'), groupRef)
   registerFormFont(pdf, layout.font)
+  linkSourceWidget(sourceAnnotations, pdf, page, before, layer)
   // The widget appearance was replaced after addToPage; prevent save from
   // regenerating it with the default font.
   form.markFieldAsClean(field.ref)
@@ -4735,7 +4759,7 @@ async function flattenedPdf(
       for (const annotation of carried) {
         annotation.dict.set(PDFName.of('P'), page.ref)
         if (rasterizedShowsSourceMarks(descriptor.layers)) blankPdfAppearance(pdf, annotation.dict)
-        page.node.addAnnot(pdf.context.register(annotation.dict))
+        page.node.addAnnot(annotation.ref)
         carriedAnnotations++
       }
     }
@@ -4970,8 +4994,11 @@ async function writePageLayers(context: PdfPageLayerContext): Promise<boolean> {
 
       const link = pdfLinkSource(layer)
       if (link) {
+        const before = page.node.Annots()?.size() ?? 0
         if (addLinkAnnotation(page, link, height, pointsPerPixel, pendingLinks, targetPages)) {
           linkAnnotations++
+          linkSourceAnnotation(sourceAnnotations, pdf, page, before,
+            link.pageNumber, 'Link', link.pdfRect)
         }
         continue
       }
@@ -4983,10 +5010,15 @@ async function writePageLayers(context: PdfPageLayerContext): Promise<boolean> {
         beginLayerGroup(page, group)
         const includeComment = !markupComments.has(markup.commentKey)
         const fillOpacity = clamp01((layer.shape?.fillOpacity ?? 100) / 100)
+        const before = page.node.Annots()?.size() ?? 0
         const added = addMarkupAnnotation(
           pdf, page, markup, height, pointsPerPixel, group.ref,
           opacity * fillOpacity * markup.colorAlpha, drawBlend, includeComment,
           sourceAnnotations)
+        if (added) {
+          linkSourceAnnotation(sourceAnnotations, pdf, page, before,
+            markup.pageNumber, markup.subtype, markup.pdfRect)
+        }
         if (!added && layer.shape && paint) {
           drawVectorShape(page, layer.shape, opacity, drawBlend, height, pointsPerPixel)
           vectorLayers++
@@ -5003,9 +5035,14 @@ async function writePageLayers(context: PdfPageLayerContext): Promise<boolean> {
         const group = createLayerGroup(pdf, layerGroupName(layer, layerIndex), layerGroups.length)
         layerGroups.push(group)
         beginLayerGroup(page, group)
+        const before = page.node.Annots()?.size() ?? 0
         const added = addNoteAnnotation(
           pdf, page, note, height, pointsPerPixel, group.ref, opacity * note.colorAlpha,
           sourceAnnotations)
+        if (added) {
+          linkSourceAnnotation(sourceAnnotations, pdf, page, before,
+            note.pageNumber, 'Text', note.pdfRect)
+        }
         if (!added && layer.shape && paint) {
           drawVectorShape(page, layer.shape, opacity, drawBlend, height, pointsPerPixel)
           vectorLayers++
@@ -5021,9 +5058,14 @@ async function writePageLayers(context: PdfPageLayerContext): Promise<boolean> {
         const group = createLayerGroup(pdf, layerGroupName(layer, layerIndex), layerGroups.length)
         layerGroups.push(group)
         beginLayerGroup(page, group)
+        const before = page.node.Annots()?.size() ?? 0
         const added = await addStampAnnotation(
           pdf, page, { ...stamp, opacity: opacity * stamp.colorAlpha },
           height, pointsPerPixel, group.ref, fonts, sourceAnnotations)
+        if (added) {
+          linkSourceAnnotation(sourceAnnotations, pdf, page, before,
+            stamp.pageNumber, 'Stamp', stamp.pdfRect)
+        }
         if (!added && layer.shape && paint) {
           drawVectorShape(page, layer.shape, opacity, drawBlend, height, pointsPerPixel)
           vectorLayers++
@@ -5039,8 +5081,13 @@ async function writePageLayers(context: PdfPageLayerContext): Promise<boolean> {
         const group = createLayerGroup(pdf, layerGroupName(layer, layerIndex), layerGroups.length)
         layerGroups.push(group)
         beginLayerGroup(page, group)
+        const before = page.node.Annots()?.size() ?? 0
         const added = addFileAttachmentAnnotation(
           pdf, page, attachment, height, pointsPerPixel, group.ref, sourceAnnotations)
+        if (added) {
+          linkSourceAnnotation(sourceAnnotations, pdf, page, before,
+            attachment.pageNumber, 'FileAttachment', attachment.pdfRect)
+        }
         if (!added && layer.shape && paint) {
           drawVectorShape(page, layer.shape, opacity, drawBlend, height, pointsPerPixel)
           vectorLayers++
@@ -5104,10 +5151,15 @@ async function writePageLayers(context: PdfPageLayerContext): Promise<boolean> {
           const group = createLayerGroup(pdf, layerGroupName(layer, layerIndex), layerGroups.length)
           layerGroups.push(group)
           beginLayerGroup(page, group)
+          const before = page.node.Annots()?.size() ?? 0
           const added = addFreeTextAnnotation(
             pdf, page, freeText, layout, height, pointsPerPixel, group.ref,
             opacity * freeText.colorAlpha)
-          if (added) freeTextAnnotations++
+          if (added) {
+            freeTextAnnotations++
+            linkSourceAnnotation(sourceAnnotations, pdf, page, before,
+              freeText.pageNumber, 'FreeText', freeText.pdfRect)
+          }
           endLayerGroup(page)
           if (added) continue
         }
@@ -5118,9 +5170,14 @@ async function writePageLayers(context: PdfPageLayerContext): Promise<boolean> {
         const group = createLayerGroup(pdf, layerGroupName(layer, layerIndex), layerGroups.length)
         layerGroups.push(group)
         beginLayerGroup(page, group)
+        const before = page.node.Annots()?.size() ?? 0
         const added = addDrawingAnnotation(
           pdf, page, drawing, height, pointsPerPixel, group.ref, opacity, sourceAnnotations)
-        if (added) drawingAnnotations++
+        if (added) {
+          drawingAnnotations++
+          linkSourceAnnotation(sourceAnnotations, pdf, page, before,
+            drawing.pageNumber, drawing.subtype, drawing.pdfRect)
+        }
         endLayerGroup(page)
         if (added) continue
       }
@@ -5246,6 +5303,53 @@ async function writePageLayers(context: PdfPageLayerContext): Promise<boolean> {
   counters.attachmentAnnotations += attachmentAnnotations
   counters.rasterLayers += rasterLayers
   return true
+}
+
+/**
+ * Remember the annotation of the export that stands for an annotation of the
+ * source.
+ *
+ * The structure tree of the source names its annotations by their reference,
+ * so the export points at the annotation it really wrote. The annotation is
+ * found by its kind and by the rectangle it had in the source.
+ */
+function linkSourceAnnotation(
+  source: PdfSourceIndex | null,
+  pdf: PDFDocument,
+  page: PDFPage,
+  before: number,
+  pageNumber: number,
+  subtype: string,
+  rect: number[] | null,
+): void {
+  if (!source) return
+  const annots = page.node.Annots()
+  if (!annots || annots.size() <= before) return
+  const raw = annots.get(annots.size() - 1)
+  if (!(raw instanceof PDFRef)) return
+  source.writtenAnnotation(pdf, pageNumber, subtype, rect, raw)
+}
+
+/**
+ * Remember the widget of the export that stands for a widget of the source.
+ *
+ * The structure tree of the source names its controls by their reference, so
+ * the export points at the widget it really wrote.
+ */
+function linkSourceWidget(
+  source: PdfSourceIndex | null,
+  pdf: PDFDocument,
+  page: PDFPage,
+  before: number,
+  layer: Layer,
+): void {
+  if (!source) return
+  const info = layer.pdfSource
+  if (!info || info.sourceFormat !== 'pdf') return
+  const pageNumber = Number(info.pageNumber)
+  if (!Number.isFinite(pageNumber) || pageNumber < 1) return
+  linkSourceAnnotation(source, pdf, page, before, Math.round(pageNumber), 'Widget',
+    pdfSourceRect(info))
 }
 
 /**
@@ -5536,7 +5640,7 @@ export async function documentToVectorPdf(
       if (entry.rasterized && rasterizedShowsSourceMarks(entry.group.layers)) {
         blankPdfAppearance(pdf, annotation.dict)
       }
-      entry.page.node.addAnnot(pdf.context.register(annotation.dict))
+      entry.page.node.addAnnot(annotation.ref)
       carriedAnnotationsInStructure.push(annotation)
       carriedAnnotations++
     }

@@ -137,8 +137,17 @@ export interface StaticPdfAppearance {
 export interface PdfCarriedAnnotation {
   /** The copied dictionary of the annotation. */
   dict: PDFDict
+  /** The reference of the annotation in the output document. */
+  ref: PDFRef
   /** The rectangle of the annotation in the points of the exported page. */
   rect: number[]
+  /**
+   * The reference of the annotation in the source document.
+   *
+   * The structure tree of the source names the annotation by this reference,
+   * so the export can point at the annotation it really wrote.
+   */
+  sourceRef: string | null
   /**
    * The number the annotation uses to name its place in the structure.
    *
@@ -288,17 +297,23 @@ export class PdfSourceIndex {
   private readonly annotations: Map<string, PDFDict>
   private readonly annotationsByPage: Map<number, PDFDict[]>
   private readonly pageResources: Map<number, PDFDict | null>
+  /** The reference of every annotation of the source. */
+  private readonly annotationRefs: WeakMap<PDFDict, PDFRef>
+  /** The annotations of the export, by the reference of the source. */
+  private readonly written = new WeakMap<PDFDocument, Map<string, PDFRef>>()
 
   private constructor(
     source: PDFDocument,
     annotations: Map<string, PDFDict>,
     annotationsByPage: Map<number, PDFDict[]>,
     pageResources: Map<number, PDFDict | null>,
+    annotationRefs: WeakMap<PDFDict, PDFRef>,
   ) {
     this.source = source
     this.annotations = annotations
     this.annotationsByPage = annotationsByPage
     this.pageResources = pageResources
+    this.annotationRefs = annotationRefs
   }
 
   /** Read the annotations of the retained source bytes. */
@@ -314,6 +329,7 @@ export class PdfSourceIndex {
     const annotations = new Map<string, PDFDict>()
     const annotationsByPage = new Map<number, PDFDict[]>()
     const pageResources = new Map<number, PDFDict | null>()
+    const annotationRefs = new WeakMap<PDFDict, PDFRef>()
     try {
       const pages = source.getPages()
       for (const [index, page] of pages.entries()) {
@@ -328,6 +344,7 @@ export class PdfSourceIndex {
             const dict = raw instanceof PDFDict ? raw : source.context.lookup(raw)
             if (!(dict instanceof PDFDict)) continue
             list.push(dict)
+            if (raw instanceof PDFRef) annotationRefs.set(dict, raw)
             const subtype = dict.lookupMaybe(PDFName.of('Subtype'), PDFName)
             const rect = dict.lookupMaybe(PDFName.of('Rect'), PDFArray)
             if (!subtype || !rect) continue
@@ -344,7 +361,7 @@ export class PdfSourceIndex {
     } catch {
       // A malformed annotation list must not break the export.
     }
-    return new PdfSourceIndex(source, annotations, annotationsByPage, pageResources)
+    return new PdfSourceIndex(source, annotations, annotationsByPage, pageResources, annotationRefs)
   }
 
   private copier(pdf: PDFDocument): PDFObjectCopier {
@@ -373,6 +390,52 @@ export class PdfSourceIndex {
     const annotation = this.annotations.get(annotationKey(pageNumber, subtype, rect))
     if (!annotation) return null
     return this.copyAppearance(pdf, annotation, pageNumber)
+  }
+
+  /**
+   * The reference of the annotation of the source that an annotation of the
+   * export stands for.
+   *
+   * The structure tree of the source names its annotations by their
+   * reference, so the export needs to know which annotation of the source an
+   * annotation of the export belongs to.
+   */
+  annotationRef(
+    pageNumber: number,
+    subtype: string,
+    rect: readonly number[] | null,
+  ): string | null {
+    if (!rect || !Number.isFinite(pageNumber) || pageNumber < 1) return null
+    const annotation = this.annotations.get(annotationKey(pageNumber, subtype, rect))
+    if (!annotation) return null
+    return this.annotationRefs.get(annotation)?.toString() ?? null
+  }
+
+  /**
+   * Remember the annotation of the export that stands for an annotation of the
+   * source.
+   *
+   * The export writes its own annotation for every annotation the import
+   * recovered, so the structure tree of the source would name a copy of the
+   * annotation of the source instead of the annotation that is really on the
+   * page. The map holds the annotation of the export for the reference of the
+   * source.
+   */
+  writtenAnnotation(
+    pdf: PDFDocument,
+    pageNumber: number,
+    subtype: string,
+    rect: readonly number[] | null,
+    ref: PDFRef,
+  ): void {
+    const key = this.annotationRef(pageNumber, subtype, rect)
+    if (!key) return
+    let written = this.written.get(pdf)
+    if (!written) {
+      written = new Map()
+      this.written.set(pdf, written)
+    }
+    written.set(key, ref)
   }
 
   /**
@@ -947,7 +1010,13 @@ export class PdfSourceIndex {
         copied.set(key, copier.copy(value))
       }
       copied.set(PDFName.of('Rect'), pdf.context.obj(target))
-      carried.push({ dict: copied, rect: target, structParent: annotationStructParent(annotation) })
+      carried.push({
+        dict: copied,
+        ref: pdf.context.register(copied),
+        rect: target,
+        sourceRef: this.annotationRefs.get(annotation)?.toString() ?? null,
+        structParent: annotationStructParent(annotation),
+      })
     }
     return carried
   }
@@ -1926,11 +1995,25 @@ export class PdfSourceIndex {
   ): { elements: number; pages: number; annotations: number } {
     const root = safeDictDict(this.source.catalog, 'StructTreeRoot')
     if (!root) return { elements: 0, pages: 0, annotations: 0 }
+    // An annotation that was carried over is a new object of the output, so
+    // the structure tree names it by the reference of the output.
+    const objects = new Map<string, PDFRef>()
+    for (const annotation of carried) {
+      if (!annotation.sourceRef) continue
+      objects.set(annotation.sourceRef, annotation.ref)
+    }
+    // The same holds for the annotations the export wrote for the annotations
+    // the import recovered.
+    for (const [key, ref] of this.written.get(pdf) ?? []) objects.set(key, ref)
     const copy = copyPdfStructureTree(pdf, this.source, root, {
       pages,
       // The content of a page of the export is the form that holds the
       // original content of the page of the source.
       content: pageNumber => content.get(pageNumber) ?? null,
+      // The same copier is used for the content of the pages, so an object
+      // that is named twice is one object in the output as well.
+      copier: this.copier(pdf),
+      objects,
     })
     if (!copy.elements.length) return { elements: 0, pages: 0, annotations: 0 }
     const parentPages = new Map<number, PDFPage>()

@@ -1179,6 +1179,9 @@ function copyPdfStructureTrees(out: PDFDocument, maps: readonly PdfCopiedPageMap
         return pdfContentStreamRefs(page)[0] ?? null
       },
       role: role => renames.get(role) ?? role,
+      // The same copier is used for the pages, so an object that is named
+      // twice in the source is one object in the output as well.
+      copier: map.copier,
     })
     elements.push(...copy.elements)
     for (const [key, value] of copy.ids) {
