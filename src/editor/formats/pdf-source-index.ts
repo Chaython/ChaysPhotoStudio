@@ -36,7 +36,8 @@ import {
   type PDFPage,
 } from 'pdf-lib'
 import {
-  keywordsOf, loadPdfDocument, mergePdfFormResources, type PdfMetadata,
+  keywordsOf, loadPdfDocument, mergePdfFormResources, pdfDestinationArray,
+  type PdfMetadata,
 } from './pdf-pages'
 import { copyPdfStructureTree, writePdfStructureTree } from './pdf-structure'
 import {
@@ -142,65 +143,6 @@ function isCarriedAnnotation(annotation: PDFDict): boolean {
   const subtype = annotation.lookupMaybe(PDFName.of('Subtype'), PDFName)?.decodeText()
   if (!subtype) return false
   return subtype !== 'Link' && subtype !== 'Popup' && subtype !== 'Widget'
-}
-
-/**
- * Copy the action of an annotation without its scripts.
- *
- * An action may chain other actions through `/Next`. A JavaScript action is
- * left out and the chain that follows it takes its place, so the action after
- * it still runs. The script itself never reaches the export.
- *
- * The additional actions of an annotation are a dictionary of events, and every
- * event holds an action.
- */
-function copyPdfAction(
-  pdf: PDFDocument,
-  source: PDFDocument,
-  value: PDFObject,
-  copier: PDFObjectCopier,
-  depth = 0,
-): PDFObject | null {
-  if (depth > 16) return null
-  // The additional actions of an annotation: a dictionary of events.
-  if (value instanceof PDFRef || value instanceof PDFDict) {
-    const dict = resolvePdfDict(source, value)
-    if (dict && !isPdfAction(source, dict)) {
-      const events = pdf.context.obj({})
-      for (const [key, entry] of dict.entries()) {
-        const copied = copyPdfAction(pdf, source, entry, copier, depth + 1)
-        if (copied) events.set(key, copied)
-      }
-      return events.keys().length ? events : null
-    }
-  }
-  if (value instanceof PDFArray) {
-    const list: PDFObject[] = []
-    for (const entry of value.asArray()) {
-      const copied = copyPdfAction(pdf, source, entry, copier, depth + 1)
-      if (copied) list.push(copied)
-    }
-    return list.length ? pdf.context.obj(list) : null
-  }
-  const dict = resolvePdfDict(source, value)
-  if (!dict) return null
-  // A script runs inside the reader, so it is only copied when the caller asks
-  // for the scripts of the document.
-  if (isPdfAction(source, dict) && pdfActionType(source, dict) === 'JavaScript') {
-    const next = dict.get(PDFName.of('Next'))
-    return next ? copyPdfAction(pdf, source, next, copier, depth + 1) : null
-  }
-  const dest = pdf.context.obj({})
-  for (const [key, entry] of dict.entries()) {
-    if (key.toString() === '/Next') continue
-    dest.set(key, copier.copy(entry))
-  }
-  const next = dict.get(PDFName.of('Next'))
-  if (next) {
-    const copiedNext = copyPdfAction(pdf, source, next, copier, depth + 1)
-    if (copiedNext) dest.set(PDFName.of('Next'), copiedNext)
-  }
-  return dest
 }
 
 /** The dictionary a value names, whether it is given directly or by a reference. */
@@ -931,6 +873,9 @@ export class PdfSourceIndex {
    *
    * The scripts of an annotation only run inside a reader, so they are written
    * back when the caller asks for the scripts of the document.
+   *
+   * A jump of the annotation is rebuilt against the pages of the export, so it
+   * points at a page of the export and not at a page of the source.
    */
   carriedAnnotations(
     pdf: PDFDocument,
@@ -938,6 +883,7 @@ export class PdfSourceIndex {
     recovered: readonly RecoveredPdfAnnotation[],
     width: number,
     height: number,
+    pages: ReadonlyMap<number, PDFPage>,
     keepScripts = false,
   ): PdfCarriedAnnotation[] {
     const transform = this.pageTransform(pageNumber, width, height)
@@ -961,9 +907,7 @@ export class PdfSourceIndex {
         if (name === '/A' || name === '/AA') {
           // The action of the annotation may run a script, so it is copied
           // without its scripts unless the caller asks for them.
-          const action = keepScripts
-            ? copier.copy(value)
-            : copyPdfAction(pdf, this.source, value, copier)
+          const action = this.copyAction(pdf, value, pages, keepScripts)
           if (action) copied.set(key, action)
           continue
         }
@@ -973,6 +917,106 @@ export class PdfSourceIndex {
       carried.push({ dict: copied, rect: target })
     }
     return carried
+  }
+
+  /**
+   * Copy the action of an annotation into the export.
+   *
+   * An action may chain other actions through `/Next`. A JavaScript action is
+   * left out and the chain that follows it takes its place, so the action after
+   * it still runs. The script itself never reaches the export.
+   *
+   * A jump to a page is rebuilt: the page of the source is replaced by the page
+   * of the export and the coordinates of the destination are moved with it. A
+   * jump to a page that is not part of the export is left out, so the export
+   * never points at a page it does not have and the page of the source never
+   * travels into the export.
+   *
+   * The additional actions of an annotation are a dictionary of events, and
+   * every event holds an action.
+   */
+  private copyAction(
+    pdf: PDFDocument,
+    value: PDFObject,
+    pages: ReadonlyMap<number, PDFPage>,
+    keepScripts: boolean,
+    depth = 0,
+  ): PDFObject | null {
+    if (depth > 16) return null
+    const copier = this.copier(pdf)
+    // The additional actions of an annotation: a dictionary of events.
+    if (value instanceof PDFRef || value instanceof PDFDict) {
+      const dict = resolvePdfDict(this.source, value)
+      if (dict && !isPdfAction(this.source, dict)) {
+        const events = pdf.context.obj({})
+        for (const [key, entry] of dict.entries()) {
+          const copied = this.copyAction(pdf, entry, pages, keepScripts, depth + 1)
+          if (copied) events.set(key, copied)
+        }
+        return events.keys().length ? pdf.context.register(events) : null
+      }
+    }
+    if (value instanceof PDFArray) {
+      const list: PDFObject[] = []
+      for (const entry of value.asArray()) {
+        const copied = this.copyAction(pdf, entry, pages, keepScripts, depth + 1)
+        if (copied) list.push(copied)
+      }
+      return list.length ? pdf.context.obj(list) : null
+    }
+    const dict = resolvePdfDict(this.source, value)
+    if (!dict) return null
+    const type = pdfActionType(this.source, dict)
+    const rawNext = dict.get(PDFName.of('Next'))
+    const next = rawNext
+      ? this.copyAction(pdf, rawNext, pages, keepScripts, depth + 1)
+      : null
+    // A script runs inside the reader, so it is only copied when the caller
+    // asks for the scripts of the document.
+    if (type === 'JavaScript' && !keepScripts) return next
+    const action = pdf.context.obj({})
+    for (const [key, entry] of dict.entries()) {
+      const name = key.toString()
+      if (name === '/Next') continue
+      // The destination of a jump is rebuilt below, so it is not copied here:
+      // it would drag the page of the source into the export.
+      if (name === '/D' && type === 'GoTo') continue
+      action.set(key, copier.copy(entry))
+    }
+    if (type === 'GoTo') {
+      const destination = this.remapActionDestination(pdf, dict, pages)
+      // A jump to a page that is not part of the export is left out.
+      if (!destination) return next
+      action.set(PDFName.of('D'), destination)
+    }
+    if (next) action.set(PDFName.of('Next'), next)
+    return pdf.context.register(action)
+  }
+
+  /**
+   * Rebuild the destination of a jump of an annotation.
+   *
+   * The destination names a page of the source, so the page of the export is
+   * written instead and the coordinates of the destination are moved with it.
+   * A named destination is resolved first, so the jump keeps working even when
+   * the name is not written back into the export.
+   */
+  private remapActionDestination(
+    pdf: PDFDocument,
+    action: PDFDict,
+    pages: ReadonlyMap<number, PDFPage>,
+  ): PDFObject | null {
+    const raw = action.get(PDFName.of('D'))
+    if (!raw) return null
+    const array = pdfDestinationArray(this.source, raw)
+    if (array) return this.remapDestination(pdf, array, pages)
+    // A destination that names no page keeps its name: the export writes the
+    // named destinations of the source back, so the name may still find its
+    // page.
+    const value = raw instanceof PDFRef ? this.source.context.lookup(raw) : raw
+    if (value instanceof PDFName) return PDFName.of(value.decodeText())
+    if (value instanceof PDFString) return PDFString.of(value.decodeText())
+    return null
   }
 
   /**
@@ -1171,23 +1215,68 @@ export class PdfSourceIndex {
     const copier = this.copier(pdf)
     const rest = array.asArray().slice(1)
     const transform = this.pageTransform(pageNumber, target.getWidth(), target.getHeight())
-    if (transform) {
-      // A destination of the form /XYZ names the point of the page that is put
-      // in the top left corner of the view.
-      const left = rest[1]
-      const top = rest[2]
-      if (left instanceof PDFNumber && top instanceof PDFNumber) {
-        const [a, b, c, d, e, f] = transform.matrix
-        const x = left.asNumber()
-        const y = top.asNumber()
-        rest[1] = pdf.context.obj(a * x + c * y + e)
-        rest[2] = pdf.context.obj(b * x + d * y + f)
-      }
-    }
+    if (transform) this.remapDestinationCoordinates(pdf, rest, transform.matrix)
     return pdf.context.obj([
       target.ref,
       ...rest.map(value => copier.copy(value)),
     ])
+  }
+
+  /**
+   * Move the coordinates of a destination onto the exported page.
+   *
+   * The coordinates live in the user space of the source page, so they are
+   * mapped with the matrix of the page. Every kind of destination has its own
+   * coordinates: `/XYZ` names a point of the page, `/FitH` and `/FitV` name
+   * one coordinate and `/FitR` names a rectangle.
+   */
+  private remapDestinationCoordinates(
+    pdf: PDFDocument,
+    rest: PDFObject[],
+    matrix: readonly number[],
+  ): void {
+    const type = rest[0] instanceof PDFName ? rest[0].decodeText() : null
+    if (!type) return
+    const [a, b, c, d, e, f] = matrix
+    const point = (x: number, y: number): [number, number] => [
+      a * x + c * y + e, b * x + d * y + f,
+    ]
+    const number = (value: PDFObject | undefined): number | null =>
+      value instanceof PDFNumber && Number.isFinite(value.asNumber()) ? value.asNumber() : null
+    if (type === 'XYZ') {
+      // A destination of the form /XYZ names the point of the page that is put
+      // in the top left corner of the view.
+      const x = number(rest[1])
+      const y = number(rest[2])
+      if (x === null || y === null) return
+      const [mappedX, mappedY] = point(x, y)
+      rest[1] = pdf.context.obj(mappedX)
+      rest[2] = pdf.context.obj(mappedY)
+      return
+    }
+    if (type === 'FitH') {
+      const y = number(rest[1])
+      if (y === null) return
+      rest[1] = pdf.context.obj(point(0, y)[1])
+      return
+    }
+    if (type === 'FitV') {
+      const x = number(rest[1])
+      if (x === null) return
+      rest[1] = pdf.context.obj(point(x, 0)[0])
+      return
+    }
+    if (type === 'FitR') {
+      const values = [rest[1], rest[2], rest[3], rest[4]].map(number)
+      if (values.some(value => value === null)) return
+      const [left, bottom, right, top] = values as number[]
+      const [x0, y0] = point(left, bottom)
+      const [x1, y1] = point(right, top)
+      rest[1] = pdf.context.obj(Math.min(x0, x1))
+      rest[2] = pdf.context.obj(Math.min(y0, y1))
+      rest[3] = pdf.context.obj(Math.max(x0, x1))
+      rest[4] = pdf.context.obj(Math.max(y0, y1))
+    }
   }
 
   /** The number of the page of the source document that a reference names. */

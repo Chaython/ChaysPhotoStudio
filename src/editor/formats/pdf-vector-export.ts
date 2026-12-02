@@ -4636,6 +4636,12 @@ async function flattenedPdf(
     })
     const pendingLinks: PendingPdfLink[] = []
     const targetPages = new Set(linkTargets.keys())
+    // The pages of the export, so a jump of an annotation can point at one.
+    const pageMap = new Map<number, PDFPage>()
+    for (const [index, page] of pdfPages.entries()) {
+      const descriptor = pages[index]
+      if (descriptor?.pageNumber) pageMap.set(descriptor.pageNumber, page)
+    }
     const fonts = new PdfFontProvider(pdf, options.fontLoader)
     const formFieldRegistry: PdfFormFieldRegistry = { text: new Map(), choice: new Map() }
     const markupComments = new Set<string>()
@@ -4680,7 +4686,7 @@ async function flattenedPdf(
       // so its appearance is emptied.
       const carried = sourceIndex?.carriedAnnotations(pdf, descriptor.pageNumber,
         recoveredSourceAnnotations(descriptor.layers), page.getWidth(), page.getHeight(),
-        !!options.formActions) ?? []
+        pageMap, !!options.formActions) ?? []
       for (const annotation of carried) {
         annotation.dict.set(PDFName.of('P'), page.ref)
         blankPdfAppearance(pdf, annotation.dict)
@@ -5339,7 +5345,7 @@ export async function documentToVectorPdf(
   const allGroups: PdfLayerGroup[] = []
   const pendingLinks: PendingPdfLink[] = []
   const targetPages = new Set(pages.map(page => page.group.pageNumber))
-  const writtenPages: Array<{ page: PDFPage; group: PdfPageGroup }> = []
+  const writtenPages: Array<{ page: PDFPage; group: PdfPageGroup; sourceContent: boolean }> = []
   /** The copied content of the pages, by the number of the page of the source. */
   const sourceContentRefs = new Map<number, PDFRef>()
   let sourcePages = 0
@@ -5377,21 +5383,14 @@ export async function documentToVectorPdf(
         `the "${page.group.pageNumber}" page could not be written as PDF`,
         width, height, ppi, quality, options, pages)
     }
-    // An annotation that the editor cannot edit is written back as an
-    // annotation of the export, so a multimedia annotation or a redaction
-    // keeps its action, its dates and the media it points at.
-    if (sourceContent) {
-      const carried = sourceAnnotations?.carriedAnnotations(pdf, page.group.pageNumber,
-        recoveredByPage[pageIndex], pageWidth, pageHeight, !!options.formActions) ?? []
-      for (const annotation of carried) {
-        annotation.dict.set(PDFName.of('P'), written.page.ref)
-        written.page.node.addAnnot(pdf.context.register(annotation.dict))
-        carriedAnnotations++
-      }
-    }
     registerLayerGroups(pdf, written.page, written.groups)
     allGroups.push(...written.groups)
-    writtenPages.push({ page: written.page, group: page.group })
+    // An annotation that the editor cannot edit is written back as an
+    // annotation of the export, so a multimedia annotation or a redaction
+    // keeps its action, its dates and the media it points at. The pages are
+    // written below, when every page of the export is known, so a jump of an
+    // annotation can point at a page of the export.
+    writtenPages.push({ page: written.page, group: page.group, sourceContent: !!sourceContent })
     // The transition, the display duration and the thumbnail of the source
     // page are copied into the page of the export.
     const extras = sourceAnnotations?.pageExtras(pdf, page.group.pageNumber, written.page)
@@ -5405,6 +5404,23 @@ export async function documentToVectorPdf(
     entry.group.pageNumber,
     { page: entry.page, pointsPerPixel: entry.group.pointsPerPixel },
   ]))
+  // The annotations that the editor cannot edit are written back as
+  // annotations of the export, so a multimedia annotation or a redaction
+  // keeps its action, its dates and the media it points at. Every page of the
+  // export exists now, so a jump of an annotation points at a page of the
+  // export and the pages of the source never travel into it.
+  const pageMap = new Map(writtenPages.map(entry => [entry.group.pageNumber, entry.page]))
+  for (const [index, entry] of writtenPages.entries()) {
+    if (!entry.sourceContent) continue
+    const carried = sourceAnnotations?.carriedAnnotations(pdf, entry.group.pageNumber,
+      recoveredByPage[index], entry.page.getWidth(), entry.page.getHeight(),
+      pageMap, !!options.formActions) ?? []
+    for (const annotation of carried) {
+      annotation.dict.set(PDFName.of('P'), entry.page.ref)
+      entry.page.node.addAnnot(pdf.context.register(annotation.dict))
+      carriedAnnotations++
+    }
+  }
   // A link that points at another page is completed once every page exists.
   resolvePendingLinks(pdf, pendingLinks, pageTargets)
   // The bookmarks of an imported PDF are written back with their destinations

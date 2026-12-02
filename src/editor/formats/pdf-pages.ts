@@ -359,7 +359,7 @@ function resolvePdfNamedDestination(doc: PDFDocument, name: string): PDFObject |
 
 /** Resolve an explicit destination array, a destination dictionary, or a
  * named destination. Returns null when the value cannot be resolved locally. */
-function pdfDestinationArray(
+export function pdfDestinationArray(
   doc: PDFDocument, value: PDFObject | undefined, depth = 0,
 ): PDFArray | null {
   if (!value || depth > 8) return null

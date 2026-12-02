@@ -3693,6 +3693,78 @@ assert.ok(actionKeptAnnot?.get(PDFName.of('A')),
   'the script of the annotation is kept when the user asks for it')
 assert.equal(javascriptActions(actionKeptDoc), 1, 'the export holds the script of the annotation')
 
+// A jump of an annotation the editor cannot edit points at a page of the
+// export and not at a page of the source, so the source pages never travel
+// into the export.
+const jumpSource = await PDFDocument.create()
+const jumpFirst = jumpSource.addPage([200, 100])
+const jumpSecond = jumpSource.addPage([200, 100])
+const jumpFont = await jumpSource.embedFont(StandardFonts.Helvetica)
+jumpFirst.drawText('First page', { x: 20, y: 85, size: 10, font: jumpFont })
+jumpSecond.drawText('Second page', { x: 20, y: 85, size: 10, font: jumpFont })
+jumpFirst.node.addAnnot(jumpSource.context.register(jumpSource.context.obj({
+  Type: 'Annot', Subtype: 'RichMedia', Rect: [20, 40, 80, 60], F: 4,
+  A: jumpSource.context.register(jumpSource.context.obj({
+    S: 'GoTo', D: jumpSource.context.obj([jumpSecond.ref, PDFName.of('Fit')]),
+  })),
+})))
+const jumpBytes = await jumpSource.save()
+const jumpLayers = [0, 1].map(index => makeLayer({
+  kind: 'raster',
+  name: `PDF Page ${index + 1} · Visual reference`,
+  visible: true,
+  canvas: fakeCanvas(200, 100),
+  pdfSource: {
+    sourceFormat: 'pdf', pageNumber: index + 1, visualReference: true, rasterScale: 1,
+    sourceUserUnit: 1,
+  },
+}))
+const jumpResult = await documentToVectorPdf(makeDoc(jumpLayers, {
+  pdfSource: {
+    bytes: new Uint8Array(jumpBytes),
+    fileName: 'jump.pdf',
+    pageCount: 2,
+    importedPages: [0, 1],
+  },
+}), options())
+assert.equal(jumpResult.carriedAnnotations, 1, 'the annotation is written back')
+const jumpDoc = await loadPdf(jumpResult.blob)
+const jumpAnnots = jumpDoc.getPages()[0].node.Annots()
+assert.equal(jumpAnnots?.size() ?? 0, 1, 'the annotation is an annotation of the page')
+const jumpAnnot = jumpDoc.context.lookup(jumpAnnots!.get(0), PDFDict)
+const jumpAction = jumpAnnot?.lookupMaybe(PDFName.of('A'), PDFDict)
+const jumpDestination = jumpAction?.lookupMaybe(PDFName.of('D'), PDFArray)
+assert.ok(jumpDestination, 'the jump of the annotation is kept')
+assert.equal(jumpDestination?.get(0).toString(), jumpDoc.getPage(1).ref.toString(),
+  'the jump points at the second page of the export')
+// A page of the source that is dragged into the export would show up as a page
+// object outside the page tree of the document.
+const jumpPageObjects = [...jumpDoc.context.enumerateIndirectObjects()]
+  .filter(([, object]) => object instanceof PDFDict &&
+    object.lookupMaybe(PDFName.of('Type'), PDFName)?.decodeText() === 'Page')
+assert.equal(jumpPageObjects.length, 2, 'the export holds no page of the source')
+
+// A jump to a page that is not part of the export is left out, so the export
+// never points at a page it does not have.
+const jumpOneResult = await documentToVectorPdf(makeDoc([jumpLayers[0]], {
+  pdfSource: {
+    bytes: new Uint8Array(jumpBytes),
+    fileName: 'jump.pdf',
+    pageCount: 2,
+    importedPages: [0],
+  },
+}), options())
+assert.equal(jumpOneResult.carriedAnnotations, 1, 'the annotation is written back')
+const jumpOneDoc = await loadPdf(jumpOneResult.blob)
+const jumpOneAnnots = jumpOneDoc.getPages()[0].node.Annots()
+const jumpOneAnnot = jumpOneDoc.context.lookup(jumpOneAnnots!.get(0), PDFDict)
+assert.equal(jumpOneAnnot?.get(PDFName.of('A')), undefined,
+  'the jump to a page outside the export is left out')
+const jumpOnePageObjects = [...jumpOneDoc.context.enumerateIndirectObjects()]
+  .filter(([, object]) => object instanceof PDFDict &&
+    object.lookupMaybe(PDFName.of('Type'), PDFName)?.decodeText() === 'Page')
+assert.equal(jumpOnePageObjects.length, 1, 'the export holds no page of the source')
+
 // An annotation that the import did not recover and that has no appearance
 // cannot be drawn, so the page keeps its image.
 const caretSource = await PDFDocument.create()
