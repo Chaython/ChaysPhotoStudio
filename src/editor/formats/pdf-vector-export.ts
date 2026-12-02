@@ -2023,6 +2023,16 @@ function writePdfOutlineItems(
       dict.set(PDFName.of('Count'),
         PDFNumber.of(item.closed ? -children.count : children.count))
     }
+    // The look of the title of the source is kept, so the panel of bookmarks
+    // of the export looks like the panel of the source.
+    if (item.color) {
+      dict.set(PDFName.of('C'), pdf.context.obj(item.color.map(value =>
+        PDFNumber.of(Number(value.toFixed(4))))))
+    }
+    let style = 0
+    if (item.italic) style |= 1
+    if (item.bold) style |= 2
+    if (style) dict.set(PDFName.of('F'), PDFNumber.of(style))
     written.push({ ref, count: children?.count ?? 0 })
   }
   if (!written.length) return null

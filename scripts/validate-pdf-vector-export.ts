@@ -2413,6 +2413,9 @@ const outlineResult = await documentToVectorPdf(makeDoc([
     outline: [
       {
         title: 'Cover',
+        color: [0.2, 0.4, 0.8],
+        bold: true,
+        italic: true,
         dest: {
           type: 'XYZ', args: [10, 20, null], scale: 2, originX: 0, originY: 0,
           targetPage: 1,
@@ -2457,6 +2460,13 @@ const outlineTitle = (item: PDFDict): string => {
 assert.equal(outlineTitle(outlineItems[0]), 'Cover')
 assert.equal(outlineTitle(outlineItems[1]), 'Chapter')
 assert.equal(outlineTitle(outlineItems[2]), 'Website')
+const outlineColor = outlineItems[0].lookupMaybe(PDFName.of('C'), PDFArray)
+assert.ok(outlineColor, 'a bookmark keeps the colour of its title')
+assert.equal(Number(outlineColor.get(0).toString()), 0.2)
+assert.equal(Number(outlineColor.get(1).toString()), 0.4)
+assert.equal(Number(outlineColor.get(2).toString()), 0.8)
+assert.equal(Number(outlineItems[0].lookup(PDFName.of('F'))?.toString()), 3,
+  'a bookmark keeps the bold and italic style of its title')
 const coverDest = outlineItems[0].lookupMaybe(PDFName.of('Dest'), PDFArray)
 assert.ok(coverDest, 'a bookmark keeps its destination')
 assert.equal(coverDest.get(0).toString(), outlineDoc.getPage(0).ref.toString(),

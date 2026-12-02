@@ -677,6 +677,12 @@ export interface PdfSourceOutline {
   url?: string
   /** The bookmark starts closed in the viewer. */
   closed?: boolean
+  /** Colour of the bookmark title, as three values between 0 and 1. */
+  color?: [number, number, number]
+  /** The title of the bookmark is written in bold. */
+  bold?: boolean
+  /** The title of the bookmark is written in italic. */
+  italic?: boolean
   /** Nested bookmarks. */
   items: PdfSourceOutline[]
 }

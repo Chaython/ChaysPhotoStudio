@@ -1374,7 +1374,29 @@ export interface PdfOutlineItem {
   unsafeUrl?: unknown
   dest?: unknown
   count?: unknown
+  /** Colour of the title, as three values between 0 and 1. */
+  color?: unknown
+  /** The title is written in bold. */
+  bold?: unknown
+  /** The title is written in italic. */
+  italic?: unknown
   items?: readonly PdfOutlineItem[]
+}
+
+/**
+ * The colour of a bookmark title.
+ *
+ * PDF.js reports the colour as three values between 0 and 1. A colour that is
+ * not usable is left out, so the bookmark keeps the colour of the viewer.
+ */
+function pdfOutlineColor(value: unknown): [number, number, number] | undefined {
+  if (!Array.isArray(value) || value.length < 3) return undefined
+  const parts: number[] = []
+  for (const entry of value.slice(0, 3)) {
+    if (typeof entry !== 'number' || !Number.isFinite(entry)) return undefined
+    parts.push(Math.max(0, Math.min(1, entry)))
+  }
+  return parts as [number, number, number]
 }
 
 /**
@@ -1422,11 +1444,15 @@ export function pdfEditableOutline(
       if (!title && !children.length) continue
       const url = safePdfLinkUrl(item.url ?? item.unsafeUrl)
       const dest = pdfOutlineDest(item.dest, options)
+      const color = pdfOutlineColor(item.color)
       entries.push({
         title: title || 'Untitled',
         ...(dest ? { dest } : {}),
         ...(url ? { url } : {}),
         ...(Number(item.count) < 0 ? { closed: true } : {}),
+        ...(color ? { color } : {}),
+        ...(item.bold === true ? { bold: true } : {}),
+        ...(item.italic === true ? { italic: true } : {}),
         items: children,
       })
     }
