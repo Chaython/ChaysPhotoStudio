@@ -1431,6 +1431,13 @@ function copyPdfDocumentDetails(out: PDFDocument, maps: readonly PdfCopiedPageMa
     const value = copyPdfPortfolio(out, first.source, collection, first.copier)
     if (value) out.catalog.set(PDFName.of('Collection'), value)
   }
+  // A document may name the extensions it uses. The list belongs to the
+  // document, so the first source that names them wins.
+  const extensions = first.source.catalog.lookupMaybe(PDFName.of('Extensions'), PDFArray)
+  if (extensions) {
+    const value = copyPdfPlainValue(out, first.source, extensions)
+    if (value) out.catalog.set(PDFName.of('Extensions'), value)
+  }
   return (legal ? 1 : 0) + (piece ? 1 : 0) + (spider ? 1 : 0) + (collection ? 1 : 0)
 }
 

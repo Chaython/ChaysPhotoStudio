@@ -6159,6 +6159,8 @@ export async function documentToVectorPdf(
   // The legal notice and the private data of an imported PDF are copied as
   // well, so the export says the same about itself as the source.
   const detailCount = sourceAnnotations?.documentDetails(pdf) ?? 0
+  // The extensions an imported PDF names are copied as well.
+  sourceAnnotations?.extensions(pdf)
   // The web-capture information of an imported PDF is copied as well.
   sourceAnnotations?.webCapture(pdf)
   // The portfolio of an imported PDF is copied as well.

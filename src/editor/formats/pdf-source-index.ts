@@ -2282,6 +2282,26 @@ export class PdfSourceIndex {
   }
 
   /**
+   * Copy the extensions of the source document into the export.
+   *
+   * A document may name the extensions it uses, for example the extension of a
+   * producer that stores its own data in the file. The list belongs to the
+   * document, so it is copied into the export.
+   *
+   * The entries are copied as plain values: a value that points at an object of
+   * the source is left out, because copying it would bring the source into the
+   * export.
+   */
+  extensions(pdf: PDFDocument): number {
+    const list = this.source.catalog.lookupMaybe(PDFName.of('Extensions'), PDFArray)
+    if (!list || list.size() < 1 || list.size() > 64) return 0
+    const value = copyPdfPlainValue(pdf, this.source, list)
+    if (!value) return 0
+    pdf.catalog.set(PDFName.of('Extensions'), value)
+    return 1
+  }
+
+  /**
    * Copy the legal notice and the private data of the source document into the
    * export.
    *
