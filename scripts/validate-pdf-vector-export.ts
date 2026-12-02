@@ -6822,9 +6822,10 @@ assert.equal(replyChildDict.get(PDFName.of('RT'))?.toString(), '/R',
   'the kind of the reply survives the export')
 
 // ---------- the flags of the form of the source survive ----------
-// The signature flags tell a reader that the document holds signatures, and
-// the need-appearance flag tells it to build the appearance of the fields
-// again. Both are copied into the export.
+// The signature flags tell a reader that the document holds signatures. The
+// need-appearance flag is not copied: the export writes the appearance of every
+// field itself, so a reader must not build them again and lose the look of the
+// imported controls.
 const flagsSource = await PDFDocument.create()
 const flagsPage = flagsSource.addPage([200, 100])
 const flagsFont = await flagsSource.embedFont(StandardFonts.Helvetica)
@@ -6865,8 +6866,8 @@ const flagsDoc = await loadPdf(flagsResult.blob)
 const flagsForm = flagsDoc.catalog.lookup(PDFName.of('AcroForm'), PDFDict)!
 assert.equal(flagsForm.get(PDFName.of('SigFlags'))?.toString(), '3',
   'the signature flags of the source survive the export')
-assert.equal(flagsForm.get(PDFName.of('NeedAppearances'))?.toString(), 'true',
-  'the need-appearance flag of the source survives the export')
+assert.equal(flagsForm.get(PDFName.of('NeedAppearances')), undefined,
+  'the export does not ask the reader to build the appearances again')
 
 // ---------- the action of a comment survives ----------
 // A comment can open a page or a file when it is clicked. The action belongs to

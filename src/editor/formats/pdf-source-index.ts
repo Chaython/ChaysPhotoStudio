@@ -21,7 +21,6 @@
  */
 import {
   PDFArray,
-  PDFBool,
   PDFDict,
   PDFHexString,
   PDFName,
@@ -1028,39 +1027,32 @@ export class PdfSourceIndex {
    * Copy the flags of the form of the source into the export.
    *
    * The signature flags tell a reader that the document holds signatures, and
-   * the need-appearance flag tells it to build the appearance of the fields
-   * again. The flags of the export are kept, so a signature field the export
-   * added itself still counts.
+   * the flags of the export are kept, so a signature field the export added
+   * itself still counts.
    *
-   * The need-appearance flag is only written when the export holds fields of
-   * its own, because there is nothing to build otherwise.
+   * The need-appearance flag is not copied. The export writes the appearance of
+   * every field itself, and a reader that builds the appearances again would
+   * replace the look of the imported controls with plain ones. It would also
+   * paint the mark of a control that already shows in the picture of a page a
+   * second time.
    */
   formFlags(pdf: PDFDocument): number {
     const source = safeDictDict(this.source.catalog, 'AcroForm')
-    if (!source) return 0
-    const flags = source.lookupMaybe(PDFName.of('SigFlags'), PDFNumber)
-    const needsAppearance =
-      source.lookupMaybe(PDFName.of('NeedAppearances'), PDFBool)?.asBoolean() === true
-    if (!flags && !needsAppearance) return 0
+    const flags = source?.lookupMaybe(PDFName.of('SigFlags'), PDFNumber) ?? null
+    const acroForm = safeDictDict(pdf.catalog, 'AcroForm')
+    // The export builds the appearances itself, so the reader must not be asked
+    // to build them again.
+    if (acroForm) acroForm.delete(PDFName.of('NeedAppearances'))
+    if (!flags) return 0
     let copied = 0
-    let acroForm = safeDictDict(pdf.catalog, 'AcroForm')
-    if (flags) {
-      const value = flags.asNumber()
-      if (Number.isFinite(value) && value >= 0) {
-        // The form of the export may not exist yet, but the flags of the
-        // source say that the document holds signatures.
-        if (!acroForm) acroForm = pdf.getForm().acroForm.dict
-        const current = acroForm.lookupMaybe(PDFName.of('SigFlags'), PDFNumber)?.asNumber() ?? 0
-        acroForm.set(PDFName.of('SigFlags'), PDFNumber.of(current | value))
-        copied++
-      }
-    }
-    if (needsAppearance && acroForm) {
-      const fields = acroForm.lookupMaybe(PDFName.of('Fields'), PDFArray)
-      if (fields && fields.size() > 0) {
-        acroForm.set(PDFName.of('NeedAppearances'), PDFBool.True)
-        copied++
-      }
+    const value = flags.asNumber()
+    if (Number.isFinite(value) && value >= 0) {
+      // The form of the export may not exist yet, but the flags of the source
+      // say that the document holds signatures.
+      const form = acroForm ?? pdf.getForm().acroForm.dict
+      const current = form.lookupMaybe(PDFName.of('SigFlags'), PDFNumber)?.asNumber() ?? 0
+      form.set(PDFName.of('SigFlags'), PDFNumber.of(current | value))
+      copied++
     }
     return copied
   }
