@@ -874,6 +874,53 @@ assert.equal(mappingFieldOut.acroField.dict.lookup(PDFName.of('TM'), PDFHexStrin
 assert.equal(mappingDoc.catalog.lookupMaybe(PDFName.of('Version'), PDFString)?.decodeText(),
   '2.0', 'a document with a mapping name names the version of PDF 2.0')
 
+// The partial field name and the mapping name belong to every kind of field,
+// so a choice field keeps them as well.
+const namedChoiceSource = await PDFDocument.create()
+const namedChoicePage = namedChoiceSource.addPage([200, 100])
+const namedChoiceWidget = namedChoiceSource.context.register(namedChoiceSource.context.obj({
+  Type: 'Annot', Subtype: 'Widget', FT: 'Ch', T: PDFString.of('Plan'),
+  TI: PDFString.of('Plan part 1'), TM: PDFString.of('plan'),
+  Rect: [20, 40, 120, 60], Opt: [PDFString.of('basic')],
+  V: PDFString.of('basic'),
+}))
+namedChoicePage.node.set(PDFName.of('Annots'), namedChoiceSource.context.obj([namedChoiceWidget]))
+namedChoiceSource.catalog.set(PDFName.of('AcroForm'), namedChoiceSource.context.register(
+  namedChoiceSource.context.obj({
+    Fields: namedChoiceSource.context.obj([namedChoiceWidget]),
+    DA: PDFString.of('/Helv 0 Tf 0 g'),
+  })))
+const namedChoiceBytes = await namedChoiceSource.save()
+const namedChoiceResult = await documentToVectorPdf(makeDoc([
+  makeLayer({
+    kind: 'text',
+    name: 'PDF P1 · Dropdown: Plan',
+    text: makeText({ content: 'basic', x: 22, y: 42, fontSize: 14 }),
+    pdfSource: {
+      sourceFormat: 'pdf',
+      editableObject: 'formChoice',
+      sourceFieldName: 'Plan',
+      sourceWidgetRect: [20, 40, 100, 20],
+      sourceChoiceCombo: true,
+      sourceChoiceOptions: [{ value: 'basic', display: 'basic' }],
+      sourceFieldValue: ['basic'],
+      sourceChoiceDisplayText: 'basic',
+    },
+  }),
+], {
+  pdfSource: {
+    bytes: new Uint8Array(namedChoiceBytes),
+    fileName: 'named-choice.pdf',
+    pageCount: 1,
+    importedPages: [0],
+  },
+}), { ...options(), textFields: true })
+const namedChoiceField = (await loadPdf(namedChoiceResult.blob)).getForm().getDropdown('Plan')
+assert.equal(namedChoiceField.acroField.dict.lookup(PDFName.of('TI'), PDFHexString)?.decodeText(),
+  'Plan part 1', 'the partial field name of a choice field is written back')
+assert.equal(namedChoiceField.acroField.dict.lookup(PDFName.of('TM'), PDFHexString)?.decodeText(),
+  'plan', 'the mapping name of a choice field is written back')
+
 
 // Widgets recovered from one source field become widgets of one field so a
 // viewer edit updates every occurrence instead of creating detached fields.

@@ -1284,6 +1284,16 @@ function writeFieldAction(
 }
 
 /**
+ * Write the partial field name (`/TI`) of a field.
+ *
+ * The entry names one part of a field that is split across several pages.
+ */
+function writePartialName(dict: PDFDict, partialName: string): void {
+  if (!partialName) return
+  dict.set(PDFName.of('TI'), PDFHexString.fromText(partialName))
+}
+
+/**
  * Write the mapping name (`/TM`) of a field.
  *
  * The entry binds a field to a named entry of the data model of the document.
@@ -1453,6 +1463,8 @@ interface PdfChoiceSource {
   required: boolean
   exportable: boolean
   tooltip?: string
+  /** Source `/TI` partial field name of a field split across pages. */
+  partialName?: string
   /** Source `/TM` mapping name of the field. */
   mappingName?: string
   options: PdfChoiceOption[]
@@ -1543,6 +1555,9 @@ function pdfChoiceFieldSource(layer: Layer): PdfChoiceSource | null {
   const mappingName = typeof source.sourceMappingName === 'string' && source.sourceMappingName.trim()
     ? source.sourceMappingName.slice(0, 2000)
     : undefined
+  const partialName = typeof source.sourcePartialName === 'string' && source.sourcePartialName.trim()
+    ? source.sourcePartialName.slice(0, 2000)
+    : undefined
   return {
     fieldName, bounds,
     combo: source.sourceChoiceCombo === true,
@@ -1552,6 +1567,7 @@ function pdfChoiceFieldSource(layer: Layer): PdfChoiceSource | null {
     required: source.sourceRequired === true,
     exportable: (flags & PDF_FIELD_FLAG_NO_EXPORT) === 0,
     tooltip,
+    partialName,
     mappingName,
     options, selected, displayText, defaultValue,
     sort: (flags & PDF_FIELD_FLAG_SORT) !== 0,
@@ -1574,6 +1590,8 @@ interface PdfSignatureSource {
   fieldName?: string
   bounds: TextFieldBounds
   tooltip?: string
+  /** Source `/TI` partial field name of a field split across pages. */
+  partialName?: string
   /** Source `/TM` mapping name of the field. */
   mappingName?: string
   required: boolean
@@ -1613,6 +1631,9 @@ function pdfSignatureFieldSource(layer: Layer): PdfSignatureSource | null {
   const mappingName = typeof source.sourceMappingName === 'string' && source.sourceMappingName.trim()
     ? source.sourceMappingName.slice(0, 2000)
     : undefined
+  const partialName = typeof source.sourcePartialName === 'string' && source.sourcePartialName.trim()
+    ? source.sourcePartialName.slice(0, 2000)
+    : undefined
   const pageNumber = Number(source.pageNumber)
   const pdfRect = Array.isArray(source.sourcePdfRect) && source.sourcePdfRect.length === 4 &&
     source.sourcePdfRect.every(value => typeof value === 'number' && Number.isFinite(value))
@@ -1622,6 +1643,7 @@ function pdfSignatureFieldSource(layer: Layer): PdfSignatureSource | null {
     fieldName,
     bounds: { x, top: y, width, height },
     tooltip,
+    partialName,
     mappingName,
     required: source.sourceRequired === true,
     readOnly: source.readOnlyField === true,
@@ -3035,6 +3057,8 @@ interface PdfButtonSource {
   required: boolean
   exportable: boolean
   tooltip?: string
+  /** Source `/TI` partial field name of a field split across pages. */
+  partialName?: string
   /** Source `/TM` mapping name of the field. */
   mappingName?: string
   /** The group keeps one of its buttons selected at all times. */
@@ -3079,6 +3103,9 @@ function pdfButtonSource(layer: Layer): PdfButtonSource | null {
   const mappingName = typeof source.sourceMappingName === 'string' && source.sourceMappingName.trim()
     ? source.sourceMappingName.slice(0, 2000)
     : undefined
+  const partialName = typeof source.sourcePartialName === 'string' && source.sourcePartialName.trim()
+    ? source.sourcePartialName.slice(0, 2000)
+    : undefined
   const defaultValue = typeof source.sourceDefaultValue === 'string'
     ? source.sourceDefaultValue.slice(0, 2000)
     : undefined
@@ -3096,6 +3123,7 @@ function pdfButtonSource(layer: Layer): PdfButtonSource | null {
     required: source.sourceRequired === true,
     exportable: (flags & PDF_FIELD_FLAG_NO_EXPORT) === 0,
     tooltip,
+    partialName,
     mappingName,
     noToggleToOff: kind === 'radio' &&
       (flags & PDF_FIELD_FLAG_NO_TOGGLE_TO_OFF) !== 0,
@@ -3139,6 +3167,8 @@ interface PdfPushButtonSource {
   required: boolean
   exportable: boolean
   tooltip?: string
+  /** Source `/TI` partial field name of a field split across pages. */
+  partialName?: string
   /** Source `/TM` mapping name of the field. */
   mappingName?: string
   /** Recovered JavaScript additional actions, re-emitted as `/AA`. */
@@ -3177,6 +3207,9 @@ function pdfPushButtonSource(layer: Layer): PdfPushButtonSource | null {
   const mappingName = typeof source.sourceMappingName === 'string' && source.sourceMappingName.trim()
     ? source.sourceMappingName.slice(0, 2000)
     : undefined
+  const partialName = typeof source.sourcePartialName === 'string' && source.sourcePartialName.trim()
+    ? source.sourcePartialName.slice(0, 2000)
+    : undefined
   return {
     fieldName,
     label,
@@ -3184,6 +3217,7 @@ function pdfPushButtonSource(layer: Layer): PdfPushButtonSource | null {
     required: source.sourceRequired === true,
     exportable: (Number(source.sourceFieldFlags) & PDF_FIELD_FLAG_NO_EXPORT) === 0,
     tooltip,
+    partialName,
     mappingName,
     actions: pdfFieldActionsFromSource(source),
     bounds: { x, top, width, height },
@@ -3222,6 +3256,8 @@ interface PdfButtonFieldPlan {
   required: boolean
   exportable: boolean
   tooltip?: string
+  /** Source `/TI` partial field name of a field split across pages. */
+  partialName?: string
   /** Source `/TM` mapping name of the field. */
   mappingName?: string
   /** The group keeps one of its buttons selected at all times. */
@@ -3266,6 +3302,7 @@ function planButtonFields(layers: readonly Layer[]): {
         required: source.required,
         exportable: source.exportable,
         tooltip: source.tooltip,
+        partialName: source.partialName,
         mappingName: source.mappingName,
         noToggleToOff: source.noToggleToOff,
         radiosInUnison: source.radiosInUnison,
@@ -3282,6 +3319,7 @@ function planButtonFields(layers: readonly Layer[]): {
     plan.required ||= source.required
     plan.exportable &&= source.exportable
     plan.tooltip ??= source.tooltip
+    plan.partialName ??= source.partialName
     plan.mappingName ??= source.mappingName
     plan.noToggleToOff ||= source.noToggleToOff
     plan.radiosInUnison ||= source.radiosInUnison
@@ -3332,6 +3370,10 @@ function createButtonField(
     // `/TM` binds the field to a named entry of the data model of the
     // document. PDF 2.0 uses it to fill the field from an external dataset.
     writeMappingName(pdf, field.acroField.dict, plan.mappingName)
+  }
+  if (plan.partialName) {
+    // `/TI` names one part of a field that is split across several pages.
+    writePartialName(field.acroField.dict, plan.partialName)
   }
   if (plan.kind === 'radio') {
     // The flags of a radio group decide whether a button of the group may be
@@ -3495,6 +3537,10 @@ function addPushButtonWidget(
     // `/TM` binds the field to a named entry of the data model of the
     // document. PDF 2.0 uses it to fill the field from an external dataset.
     writeMappingName(pdf, widget, source.mappingName)
+  }
+  if (source.partialName) {
+    // `/TI` names one part of a field that is split across several pages.
+    writePartialName(widget, source.partialName)
   }
   // The action of the button is copied when it is safe to run: a web address
   // with an ordinary scheme, or a script when the export keeps scripts.
@@ -3736,7 +3782,7 @@ function drawTextFormField(
   }
   if (source.partialName) {
     // `/TI` names one part of a field that is split across several pages.
-    field.acroField.dict.set(PDFName.of('TI'), PDFHexString.fromText(source.partialName))
+    writePartialName(field.acroField.dict, source.partialName)
   }
   if (source.mappingName) {
     // `/TM` binds the field to a named entry of the data model of the
@@ -3980,6 +4026,10 @@ function drawChoiceFormField(
     // `/TM` binds the field to a named entry of the data model of the
     // document. PDF 2.0 uses it to fill the field from an external dataset.
     writeMappingName(pdf, field.acroField.dict, source.mappingName)
+  }
+  if (source.partialName) {
+    // `/TI` names one part of a field that is split across several pages.
+    writePartialName(field.acroField.dict, source.partialName)
   }
   if (source.appearance) {
     writeWidgetAppearance(pdf, widget, source.appearance, unitFactor)
@@ -4641,6 +4691,10 @@ function addSignatureWidget(
     // `/TM` binds the field to a named entry of the data model of the
     // document. PDF 2.0 uses it to fill the field from an external dataset.
     writeMappingName(pdf, widget, source.mappingName)
+  }
+  if (source?.partialName) {
+    // `/TI` names one part of a field that is split across several pages.
+    writePartialName(widget, source.partialName)
   }
   // Annotation visibility follows the same optional-content group as the layer.
   if (groupRef) widget.set(PDFName.of('OC'), groupRef)
