@@ -2119,6 +2119,13 @@ function addLinkAnnotation(
     link.pageNumber, 'Link', link.pdfRect, 'T')
   if (contents) annotation.set(PDFName.of('Contents'), PDFHexString.fromText(contents))
   if (title) annotation.set(PDFName.of('T'), PDFHexString.fromText(title))
+  // The name, subject and other details of the annotation are copied as well.
+  // The action and the destination are written by the export itself.
+  const details = sourceAnnotations?.annotationDetails(
+    page.doc, link.pageNumber, 'Link', link.pdfRect)
+  for (const [key, value] of details?.entries ?? []) {
+    if (key.decodeText() !== 'H') annotation.set(key, value)
+  }
   // The highlighting mode only changes the effect while the link is pressed,
   // so keeping it does not paint anything on the page.
   const highlighting = sourceAnnotations?.annotationHighlightingMode(

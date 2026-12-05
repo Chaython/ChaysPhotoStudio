@@ -5290,6 +5290,7 @@ linkContentPage.drawText('Page with a link', {
 linkContentPage.node.addAnnot(linkContentSource.context.register(linkContentSource.context.obj({
   Type: 'Annot', Subtype: 'Link', Rect: [20, 60, 120, 80], F: 4, H: 'O',
   Contents: PDFString.of('Documentation link'), T: PDFString.of('Example'),
+  NM: PDFString.of('documentation-link'), Subj: PDFString.of('Documentation'),
   QuadPoints: [
     25, 75, 60, 75, 25, 65, 60, 65,
     65, 75, 115, 75, 65, 65, 115, 65,
@@ -5352,6 +5353,10 @@ assert.equal(linkContentAnnot?.lookupMaybe(PDFName.of('Contents'), PDFHexString)
   'Documentation link', 'the comment of the source link survives')
 assert.equal(linkContentAnnot?.lookupMaybe(PDFName.of('T'), PDFHexString)?.decodeText(),
   'Example', 'the title of the source link survives')
+assert.equal(linkContentAnnot?.lookupMaybe(PDFName.of('NM'), PDFString)?.decodeText(),
+  'documentation-link', 'the unique name of the source link survives')
+assert.equal(linkContentAnnot?.lookupMaybe(PDFName.of('Subj'), PDFString)?.decodeText(),
+  'Documentation', 'the subject of the source link survives')
 const linkContentQuads = linkContentAnnot?.lookupMaybe(PDFName.of('QuadPoints'), PDFArray)
 assert.deepEqual(linkContentQuads?.asArray().map(value => Number(value.toString())), [
   25, 75, 60, 75, 25, 65, 60, 65,
