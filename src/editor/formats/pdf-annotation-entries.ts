@@ -23,6 +23,7 @@ export const PDF_ANNOTATION_SOURCE_ENTRIES = new Set([
   'BE',       // border effect
   'IT',       // intent of the annotation, for example FreeTextCallout
   'DS',       // default style of the text of a free-text annotation
+  'H',        // visual effect while the annotation is pressed
   'Open',     // the pop-up of a note opens with the note
   'Lang',     // language of the comment
 ])

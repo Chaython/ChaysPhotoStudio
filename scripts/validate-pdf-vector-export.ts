@@ -4339,7 +4339,7 @@ const popupPage = popupSource.addPage([200, 100])
 const popupFont = await popupSource.embedFont(StandardFonts.Helvetica)
 popupPage.drawText('Page with a note', { x: 20, y: 85, size: 10, font: popupFont })
 const popupNote = popupSource.context.obj({
-  Type: 'Annot', Subtype: 'Text', Rect: [20, 60, 40, 80], F: 4,
+  Type: 'Annot', Subtype: 'Text', Rect: [20, 60, 40, 80], F: 4, H: 'N',
   Contents: PDFString.of('A note on the page'), T: PDFString.of('Reviewer'),
 })
 const popup = popupSource.context.obj({
@@ -4385,6 +4385,12 @@ assert.equal(popupResult.sourcePages, 1,
   'a page with a note keeps the original content')
 assert.equal(popupResult.noteAnnotations, 1,
   'the note is written back as a real annotation')
+const popupDoc = await loadPdf(popupResult.blob)
+const popupAnnots = popupDoc.getPage(0).node.Annots()
+const popupOut = popupAnnots?.asArray().map(ref => popupDoc.context.lookup(ref, PDFDict))
+  .find(dict => dict?.lookupMaybe(PDFName.of('Subtype'), PDFName)?.decodeText() === 'Text')
+assert.equal(popupOut?.lookupMaybe(PDFName.of('H'), PDFName)?.decodeText(), 'N',
+  'the highlighting mode of an imported note survives')
 
 // An annotation that the import did not recover is written back as an
 // annotation of the export, so it keeps its own appearance and its own place.
