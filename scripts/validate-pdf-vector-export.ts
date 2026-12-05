@@ -1797,6 +1797,73 @@ const formResourceExportDr = formResourceDoc.getForm().acroForm.dict
 assert.ok(formResourceExportDr?.get(PDFName.of('Helv')),
   'the default resources of the form travel with the export')
 
+// A copied appearance may carry only part of its resources. The missing face is
+// filled from the form it came from, even when the export uses the same
+// resource name for another face. The appearance's own resources win.
+const partialResourceSource = await PDFDocument.create()
+const partialResourcePage = partialResourceSource.addPage([240, 120])
+const partialResourceTimes = await partialResourceSource.embedFont(StandardFonts.TimesRoman)
+const partialResourceField = partialResourceSource.getForm().createTextField('Name')
+partialResourceField.setText('Ada')
+partialResourceField.addToPage(partialResourcePage, { x: 20, y: 70, width: 100, height: 20 })
+const partialResourceAppearance = partialResourceSource.context.stream(
+  'BT /Helvetica 12 Tf 2 4 Td (Ada) Tj ET',
+  {
+    Type: 'XObject', Subtype: 'Form', BBox: [0, 0, 100, 20],
+    // The font is deliberately missing from the appearance's own resources.
+    Resources: { Font: {} },
+  },
+)
+const partialResourceWidget = partialResourceField.acroField.getWidgets()[0]
+partialResourceWidget.setNormalAppearance(
+  partialResourceSource.context.register(partialResourceAppearance))
+partialResourceSource.getForm().acroForm.dict.set(PDFName.of('DR'),
+  partialResourceSource.context.obj({ Font: { Helvetica: partialResourceTimes.ref } }))
+const partialResourceRect = partialResourceWidget.getRectangle()
+const partialResourceBytes = await partialResourceSource.save({ updateFieldAppearances: false })
+const partialResourceResult = await documentToVectorPdf(makeDoc([
+  makeLayer({
+    kind: 'text',
+    name: 'PDF P1 · Field: Name',
+    text: makeText({ content: 'Ada', x: 22, y: 72, fontSize: 14 }),
+    pdfSource: {
+      sourceFormat: 'pdf', editableObject: 'formText', sourceFieldName: 'Name',
+      sourceWidgetRect: [20, 70, 100, 20],
+      sourcePdfRect: [
+        partialResourceRect.x, partialResourceRect.y,
+        partialResourceRect.x + partialResourceRect.width,
+        partialResourceRect.y + partialResourceRect.height,
+      ],
+      pageNumber: 1,
+    },
+  }),
+], {
+  pdfSource: {
+    bytes: new Uint8Array(partialResourceBytes),
+    fileName: 'partial-resources.pdf', pageCount: 1, importedPages: [0],
+  },
+}), { ...options(), textFields: true, fontLoader: async () => null })
+const partialResourceDoc = await loadPdf(partialResourceResult.blob)
+const partialResourceExport = partialResourceDoc.getForm().getTextField('Name')
+const [partialResourceExportWidget] = partialResourceExport.acroField.getWidgets()
+const partialResourceAppearanceRef = partialResourceExportWidget.dict
+  .lookup(PDFName.of('AP'), PDFDict)?.lookup(PDFName.of('N'))
+const partialResourceStream = partialResourceAppearanceRef instanceof PDFRef
+  ? partialResourceDoc.context.lookup(partialResourceAppearanceRef)
+  : partialResourceAppearanceRef
+assert.ok(partialResourceStream instanceof PDFStream,
+  'the appearance with incomplete resources is kept')
+const partialResourceFont = partialResourceStream.dict
+  .lookup(PDFName.of('Resources'), PDFDict)?.lookup(PDFName.of('Font'), PDFDict)
+  ?.lookup(PDFName.of('Helvetica'), PDFDict)
+assert.equal(partialResourceFont?.lookupMaybe(PDFName.of('BaseFont'), PDFName)?.decodeText(),
+  'Times-Roman', 'the appearance finds the face of its own form, not the export’s face')
+const partialResourceFormFont = partialResourceDoc.getForm().acroForm.dict
+  .lookup(PDFName.of('DR'), PDFDict)?.lookup(PDFName.of('Font'), PDFDict)
+  ?.lookup(PDFName.of('Helvetica'), PDFDict)
+assert.equal(partialResourceFormFont?.lookupMaybe(PDFName.of('BaseFont'), PDFName)?.decodeText(),
+  'Helvetica', 'the form-wide resource keeps the face of the export')
+
 // Revealed imported unsigned signature widgets become empty signature fields.
 const importedSignatureLayer = makeLayer({
   kind: 'shape',

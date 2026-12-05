@@ -1139,11 +1139,13 @@ export class PdfSourceIndex {
     if (copied instanceof PDFRef) ref = copied
     else if (copied instanceof PDFStream) ref = pdf.context.register(copied)
     if (!ref) return null
-    // An appearance stream without resources draws nothing. The annotation or
-    // its page usually carries them, so the missing entry is filled in.
+    // An appearance stream without resources draws nothing, and one with
+    // incomplete resources cannot find every face it uses. The annotation, its
+    // page and the form fill the gaps. Entries the appearance brings itself
+    // always win, so a resource name is never replaced by another document's
+    // resource with the same name.
     const copiedStream = pdf.context.lookup(ref)
-    if (copiedStream instanceof PDFStream &&
-        !copiedStream.dict.get(PDFName.of('Resources'))) {
+    if (copiedStream instanceof PDFStream) {
       const formResources = this.formDefaultResources()
       const annotationResources = annotation.lookupMaybe(PDFName.of('Resources'), PDFDict)
       const pageResources = annotationResources ??
@@ -1155,22 +1157,26 @@ export class PdfSourceIndex {
         ?.decodeText() === 'Widget'
       const first = widget ? formResources : pageResources
       const second = widget ? pageResources : formResources
-      let merged: PDFDict | null = null
-      if (first) {
-        const copied = copier.copy(first)
-        if (copied instanceof PDFDict) {
-          merged = pdf.context.obj({})
-          for (const [key, value] of copied.entries()) merged.set(key, value)
+      if (first || second) {
+        const existing = copiedStream.dict.lookupMaybe(PDFName.of('Resources'), PDFDict) ?? null
+        const merged = existing ?? pdf.context.obj({})
+        let added = 0
+        const merge = (resources: PDFDict | null): void => {
+          if (!resources) return
+          added += this.mergeFormResources(pdf, merged, resources)
+          // A category the shared merge does not know is copied as a whole.
+          for (const [key, value] of resources.entries()) {
+            if (merged.has(key)) continue
+            merged.set(key, copier.copy(value))
+            added++
+          }
+        }
+        merge(first)
+        merge(second)
+        if (added || merged.keys().length) {
+          copiedStream.dict.set(PDFName.of('Resources'), merged)
         }
       }
-      if (second) {
-        if (!merged) merged = pdf.context.obj({})
-        const added = this.mergeFormResources(pdf, merged, second)
-        // Without resources of its own an appearance inherits them from the
-        // page, so an empty dictionary is not written.
-        if (!first && !added) merged = null
-      }
-      if (merged) copiedStream.dict.set(PDFName.of('Resources'), merged)
     }
     return ref
   }

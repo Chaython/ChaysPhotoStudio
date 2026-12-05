@@ -70,6 +70,7 @@ async function makeBareAppearanceFormPdf(
   value: string,
   standardFont: StandardFonts,
   resourceName = 'Helv',
+  partialResources = false,
 ): Promise<Uint8Array> {
   const doc = await PDFDocument.create()
   const page = doc.addPage([200, 200])
@@ -94,7 +95,11 @@ async function makeBareAppearanceFormPdf(
   field.acroField.dict.set(PDFName.of('DA'), appearance)
   const stream = doc.context.stream(
     `BT /${resourceName} 12 Tf 2 6 Td (${value}) Tj ET`,
-    { Type: 'XObject', Subtype: 'Form', FormType: 1, BBox: [0, 0, 120, 24] },
+    {
+      Type: 'XObject', Subtype: 'Form', FormType: 1, BBox: [0, 0, 120, 24],
+      // Some writers leave only part of the resources on the appearance.
+      ...(partialResources ? { Resources: { Font: {} } } : {}),
+    },
   )
   field.acroField.getWidgets()[0].dict.set(PDFName.of('AP'), doc.context.obj({
     N: doc.context.register(stream),
@@ -786,7 +791,7 @@ assert.equal(secondFont, '/Times-Roman',
 // came from.
 const mergedResources = await loadPdfDocument(await mergePdfDocuments([
   await makeBareAppearanceFormPdf('First', 'Alice', StandardFonts.Helvetica, 'Helv'),
-  await makeBareAppearanceFormPdf('Second', 'Bob', StandardFonts.TimesRoman, 'Zeus'),
+  await makeBareAppearanceFormPdf('Second', 'Bob', StandardFonts.TimesRoman, 'Zeus', true),
 ]))
 const mergedDefaults = mergedResources.catalog.lookupMaybe(PDFName.of('AcroForm'), PDFDict)
   ?.lookupMaybe(PDFName.of('DR'), PDFDict)
@@ -810,7 +815,7 @@ const appearanceFont = (name: string, resourceName: string): string | undefined 
 assert.equal(appearanceFont('First', 'Helv'), '/Helvetica',
   'the appearance of the first widget finds the face of its own document')
 assert.equal(appearanceFont('Second', 'Zeus'), '/Times-Roman',
-  'the appearance of the second widget finds the face of its own document')
+  'an appearance with incomplete resources finds the face of its own document')
 
 // A field whose widgets span pages stays one field when pages are reordered or
 // when an inserted page splits the document.

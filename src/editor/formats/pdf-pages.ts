@@ -1827,7 +1827,7 @@ function copyPdfAction(
  * documents use the same names for different faces, so the appearance of every
  * widget receives the default resources of the form it came from, and the
  * resources of its page fill the gaps. An appearance that brings its own
- * resources is used as it is.
+ * resources keeps them; only the entries it does not have are added.
  */
 function attachWidgetAppearanceResources(
   out: PDFDocument,
@@ -1838,7 +1838,7 @@ function attachWidgetAppearanceResources(
   const appearance = safePdfDict(widget, 'AP')
   const normal = appearance?.lookupMaybe(PDFName.of('N'), PDFStream)
   if (!normal) return
-  if (normal.dict.get(PDFName.of('Resources'))) return
+  const existing = normal.dict.lookupMaybe(PDFName.of('Resources'), PDFDict) ?? null
   let pageResources: PDFDict | null = null
   try {
     pageResources = page.node.Resources() ?? null
@@ -1848,16 +1848,18 @@ function attachWidgetAppearanceResources(
   const sourceAcroForm = source ? safePdfDict(source.catalog, 'AcroForm') : null
   const formResources = sourceAcroForm ? safePdfDict(sourceAcroForm, 'DR') : null
   const copier = source ? PDFObjectCopier.for(source.context, out.context) : null
-  const merged = out.context.obj({})
+  const merged = existing ?? out.context.obj({})
   let added = false
   for (const category of PDF_FORM_RESOURCE_CATEGORIES) {
-    const entries = out.context.obj({})
+    const entries = merged.lookupMaybe(PDFName.of(category), PDFDict) ?? out.context.obj({})
     let count = 0
     // The default resources of the form come first: they belong to the widget
-    // and name the faces it draws with.
+    // and name the faces it draws with. Entries the appearance already has are
+    // never replaced, so a shared name cannot pick up another document's face.
     const formEntries = formResources ? safePdfDict(formResources, category) : null
     if (formEntries && copier) {
       for (const [key, value] of formEntries.entries()) {
+        if (entries.has(key)) continue
         entries.set(key, copier.copy(value))
         count++
       }
@@ -1872,11 +1874,12 @@ function attachWidgetAppearanceResources(
       }
     }
     if (!count) continue
-    merged.set(PDFName.of(category), entries)
+    if (!merged.has(PDFName.of(category))) merged.set(PDFName.of(category), entries)
     added = true
   }
-  if (!added) return
-  normal.dict.set(PDFName.of('Resources'), merged)
+  // An appearance that already had resources keeps them; only the missing
+  // entries were added.
+  if (added) normal.dict.set(PDFName.of('Resources'), merged)
 }
 
 /**
