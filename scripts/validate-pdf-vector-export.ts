@@ -5283,9 +5283,23 @@ linkContentPage.drawText('Page with a link', {
 })
 linkContentPage.node.addAnnot(linkContentSource.context.register(linkContentSource.context.obj({
   Type: 'Annot', Subtype: 'Link', Rect: [20, 60, 120, 80], F: 4, H: 'O',
+  QuadPoints: [
+    25, 75, 60, 75, 25, 65, 60, 65,
+    65, 75, 115, 75, 65, 65, 115, 65,
+  ],
   A: { S: 'URI', URI: PDFString.of('https://example.com/docs') },
 })))
 const linkContentBytes = await linkContentSource.save()
+const linkContentBlob = new Blob(
+  [linkContentBytes.buffer as ArrayBuffer], { type: 'application/pdf' })
+const linkContentAnnotations = await pdfjsAnnotations(linkContentBlob)
+const linkContentRecovered = pdfEditableLinkAnnotations(
+  linkContentAnnotations as never, [1, 0, 0, -1, 0, 100], 200, 100, 1)
+assert.equal(linkContentRecovered.length, 1, 'the link of the source is recovered')
+assert.deepEqual(linkContentRecovered[0]?.metadata?.sourceQuadPoints, [
+  25, 25, 60, 25, 25, 35, 60, 35,
+  65, 25, 115, 25, 65, 35, 115, 35,
+], 'the clickable quads of the link are recovered in page pixels')
 const linkContentResult = await documentToVectorPdf(makeDoc([
   makeLayer({
     kind: 'raster',
@@ -5299,17 +5313,10 @@ const linkContentResult = await documentToVectorPdf(makeDoc([
   }),
   makeLayer({
     kind: 'shape',
-    name: 'PDF P1 · Link: example.com',
+    name: linkContentRecovered[0].name,
     visible: true,
-    shape: makeShape({ shape: 'rect', x: 20, y: 20, w: 100, h: 20 }),
-    pdfSource: {
-      sourceFormat: 'pdf', pageNumber: 1, editableObject: 'link',
-      sourceObjectKey: 'pdf:p1:link:0',
-      sourceUrl: 'https://example.com/docs',
-      sourceWidgetRect: [20, 20, 100, 20],
-      sourcePdfRect: [20, 60, 120, 80],
-      sourceAnnotationSubtype: 'Link',
-    },
+    shape: makeShape(linkContentRecovered[0].shape ?? {}),
+    pdfSource: linkContentRecovered[0].metadata,
   }),
 ], {
   pdfSource: {
@@ -5330,6 +5337,11 @@ const linkContentAnnot = linkContentAnnots
   : undefined
 assert.equal(linkContentAnnot?.lookupMaybe(PDFName.of('H'), PDFName)?.decodeText(), 'O',
   'the highlighting mode of the source link survives without painting the page')
+const linkContentQuads = linkContentAnnot?.lookupMaybe(PDFName.of('QuadPoints'), PDFArray)
+assert.deepEqual(linkContentQuads?.asArray().map(value => Number(value.toString())), [
+  25, 75, 60, 75, 25, 65, 60, 65,
+  65, 75, 115, 75, 65, 65, 115, 65,
+], 'the clickable quads of the source link survive in the user space of the export')
 assert.match(await extractedText(linkContentResult.blob), /Page with a link/,
   'the text of a page with a link is selectable')
 

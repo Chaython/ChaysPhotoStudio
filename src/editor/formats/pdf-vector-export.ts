@@ -1849,6 +1849,8 @@ interface PdfLinkSource {
   pageNumber: number
   /** Rectangle of the annotation in the user space of the source PDF. */
   pdfRect: number[] | null
+  /** Clickable quadrilaterals in the pixels of the rendered page. */
+  quadPoints?: number[]
 }
 
 const PDF_INTERNAL_LINK_DEST_ARGS: Record<string, readonly [number, number]> = {
@@ -1910,12 +1912,19 @@ function pdfLinkSource(layer: Layer): PdfLinkSource | null {
     }
   }
   const pageNumber = Number(source.pageNumber)
+  const rawQuads = source.sourceQuadPoints
+  const quadPoints = Array.isArray(rawQuads) && rawQuads.length >= 8 &&
+    rawQuads.length % 8 === 0 && rawQuads.length <= 512 &&
+    rawQuads.every(value => typeof value === 'number' && Number.isFinite(value))
+    ? (rawQuads as number[]).slice()
+    : undefined
   return bounds
     ? {
       ...(url ? { url } : { dest: dest! }),
       bounds,
       pageNumber: Number.isFinite(pageNumber) && pageNumber > 0 ? Math.round(pageNumber) : 0,
       pdfRect: pdfSourceRect(source),
+      quadPoints,
     }
     : null
 }
@@ -2083,6 +2092,18 @@ function addLinkAnnotation(
     // Print flag keeps links usable when the PDF is printed to paper.
     F: 4,
   })
+  // A link that wraps over several lines is clickable on each line, not on the
+  // empty corners of its bounding rectangle.
+  if (link.quadPoints?.length) {
+    const quads: number[] = []
+    for (let index = 0; index < link.quadPoints.length; index += 2) {
+      quads.push(
+        link.quadPoints[index] * pointsPerPixel,
+        pageHeight - link.quadPoints[index + 1] * pointsPerPixel,
+      )
+    }
+    annotation.set(PDFName.of('QuadPoints'), page.doc.context.obj(quads))
+  }
   // The highlighting mode only changes the effect while the link is pressed,
   // so keeping it does not paint anything on the page.
   const highlighting = sourceAnnotations?.annotationHighlightingMode(

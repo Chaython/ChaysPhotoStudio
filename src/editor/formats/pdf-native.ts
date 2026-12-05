@@ -1306,6 +1306,31 @@ function pdfInternalLinkDest(
   return { type, args, scale, originX, originY, targetPage: target.pageNumber }
 }
 
+/**
+ * The clickable quadrilaterals of a link, in the pixels of the rendered page.
+ *
+ * A link whose text wraps over two lines may have one quadrilateral per line.
+ * PDF.js reports the quads in the user space of the source, so they are moved
+ * with the same viewport as the rectangle of the link.
+ */
+function pdfLinkQuadPoints(
+  annotation: PdfTextWidget, viewport: PdfMatrix,
+): number[] | null {
+  const quads = annotation.quadPoints as ArrayLike<number> | undefined
+  if (!quads || quads.length < 8) return null
+  const count = Math.min(Math.floor(quads.length / 8), 64)
+  const points: number[] = []
+  for (let index = 0; index < count * 8; index += 2) {
+    const x = Number(quads[index])
+    const y = Number(quads[index + 1])
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return null
+    const point = pt(viewport, x, y)
+    if (!Number.isFinite(point.x) || !Number.isFinite(point.y)) return null
+    points.push(point.x, point.y)
+  }
+  return points.length ? points : null
+}
+
 /** Recover external link annotations, URI push-button actions and same-page
  * internal links as transparent layers. The rectangle is retained so structured
  * export can write the same clickable annotation. */
@@ -1346,6 +1371,9 @@ export function pdfEditableLinkAnnotations(
         sourceObjectKey: `pdf:p${pageNumber}:link:${index}`,
         sourceWidgetIndex: index, sourceWidgetId: annotation.id ?? '',
         sourceWidgetRect: [rect.x, rect.y, rect.w, rect.h],
+        // The clickable quads keep the exact area of a link that wraps over
+        // several lines, rather than its bounding rectangle alone.
+        sourceQuadPoints: pdfLinkQuadPoints(annotation, viewport),
         // The rectangle in the points of the source document finds the
         // annotation in the retained bytes.
         sourcePdfRect: pdfAnnotationPdfRect(annotation),
