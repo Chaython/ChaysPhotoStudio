@@ -1851,6 +1851,9 @@ interface PdfLinkSource {
   pdfRect: number[] | null
   /** Clickable quadrilaterals in the pixels of the rendered page. */
   quadPoints?: number[]
+  /** Comment and title a reader shows for the link. */
+  contents?: string
+  title?: string
 }
 
 const PDF_INTERNAL_LINK_DEST_ARGS: Record<string, readonly [number, number]> = {
@@ -1925,6 +1928,10 @@ function pdfLinkSource(layer: Layer): PdfLinkSource | null {
       pageNumber: Number.isFinite(pageNumber) && pageNumber > 0 ? Math.round(pageNumber) : 0,
       pdfRect: pdfSourceRect(source),
       quadPoints,
+      contents: typeof source.sourceContents === 'string' && source.sourceContents.trim()
+        ? source.sourceContents.slice(0, 5000) : undefined,
+      title: typeof source.sourceTitle === 'string' && source.sourceTitle.trim()
+        ? source.sourceTitle.slice(0, 2000) : undefined,
     }
     : null
 }
@@ -2104,6 +2111,14 @@ function addLinkAnnotation(
     }
     annotation.set(PDFName.of('QuadPoints'), page.doc.context.obj(quads))
   }
+  // The comment and the title are the text a reader shows for the link. PDF.js
+  // does not report the title of every link, so the retained bytes fill it in.
+  const contents = link.contents ?? sourceAnnotations?.annotationText(
+    link.pageNumber, 'Link', link.pdfRect, 'Contents')
+  const title = link.title ?? sourceAnnotations?.annotationText(
+    link.pageNumber, 'Link', link.pdfRect, 'T')
+  if (contents) annotation.set(PDFName.of('Contents'), PDFHexString.fromText(contents))
+  if (title) annotation.set(PDFName.of('T'), PDFHexString.fromText(title))
   // The highlighting mode only changes the effect while the link is pressed,
   // so keeping it does not paint anything on the page.
   const highlighting = sourceAnnotations?.annotationHighlightingMode(

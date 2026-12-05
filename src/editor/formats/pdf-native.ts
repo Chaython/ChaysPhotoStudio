@@ -1380,6 +1380,9 @@ export function pdfEditableLinkAnnotations(
         // The subtype of the source annotation tells the export which
         // annotation of the retained bytes the layer stands for.
         sourceAnnotationSubtype: annotation.subtype ?? 'Link',
+        // The comment and the title are the text a reader shows for the link.
+        sourceContents: pdfAnnotationString(annotation, 'contents'),
+        sourceTitle: pdfAnnotationString(annotation, 'title'),
         ...(url ? { sourceUrl: url } : {
           sourceDest: {
             type: dest!.type, args: dest!.args, targetPage: dest!.targetPage,

@@ -477,6 +477,31 @@ export class PdfSourceIndex {
   }
 
   /**
+   * A text entry of an annotation of the source.
+   *
+   * PDF.js does not report the title of every annotation, so the title and the
+   * comment can be read from the retained bytes when they are missing.
+   */
+  annotationText(
+    pageNumber: number,
+    subtype: string,
+    rect: readonly number[] | null,
+    key: 'T' | 'Contents',
+  ): string | null {
+    if (!rect || !Number.isFinite(pageNumber) || pageNumber < 1) return null
+    const annotation = this.annotations.get(annotationKey(pageNumber, subtype, rect))
+    if (!annotation) return null
+    const value = annotation.lookupMaybe(PDFName.of(key), PDFString, PDFHexString)
+    if (!value) return null
+    try {
+      const text = value.decodeText()
+      return text.trim() ? text.slice(0, 5000) : null
+    } catch {
+      return null
+    }
+  }
+
+  /**
    * The highlighting mode (`/H`) of an annotation of the source.
    *
    * The mode is the visual effect a reader uses while the annotation is

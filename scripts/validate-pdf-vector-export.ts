@@ -5289,6 +5289,7 @@ linkContentPage.drawText('Page with a link', {
 })
 linkContentPage.node.addAnnot(linkContentSource.context.register(linkContentSource.context.obj({
   Type: 'Annot', Subtype: 'Link', Rect: [20, 60, 120, 80], F: 4, H: 'O',
+  Contents: PDFString.of('Documentation link'), T: PDFString.of('Example'),
   QuadPoints: [
     25, 75, 60, 75, 25, 65, 60, 65,
     65, 75, 115, 75, 65, 65, 115, 65,
@@ -5306,6 +5307,10 @@ assert.deepEqual(linkContentRecovered[0]?.metadata?.sourceQuadPoints, [
   25, 25, 60, 25, 25, 35, 60, 35,
   65, 25, 115, 25, 65, 35, 115, 35,
 ], 'the clickable quads of the link are recovered in page pixels')
+assert.equal(linkContentRecovered[0]?.metadata?.sourceContents, 'Documentation link',
+  'the comment of the link is recovered')
+// PDF.js does not report the title of this link; the export reads it from the
+// retained source bytes instead.
 const linkContentResult = await documentToVectorPdf(makeDoc([
   makeLayer({
     kind: 'raster',
@@ -5343,6 +5348,10 @@ const linkContentAnnot = linkContentAnnots
   : undefined
 assert.equal(linkContentAnnot?.lookupMaybe(PDFName.of('H'), PDFName)?.decodeText(), 'O',
   'the highlighting mode of the source link survives without painting the page')
+assert.equal(linkContentAnnot?.lookupMaybe(PDFName.of('Contents'), PDFHexString)?.decodeText(),
+  'Documentation link', 'the comment of the source link survives')
+assert.equal(linkContentAnnot?.lookupMaybe(PDFName.of('T'), PDFHexString)?.decodeText(),
+  'Example', 'the title of the source link survives')
 const linkContentQuads = linkContentAnnot?.lookupMaybe(PDFName.of('QuadPoints'), PDFArray)
 assert.deepEqual(linkContentQuads?.asArray().map(value => Number(value.toString())), [
   25, 75, 60, 75, 25, 65, 60, 65,
