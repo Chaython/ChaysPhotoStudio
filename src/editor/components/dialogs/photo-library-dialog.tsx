@@ -34,7 +34,7 @@ async function makeThumbnail(file:File):Promise<{blob:Blob|null;width:number;hei
       image=await decodePublishedFormatPreview(file,file.name)
     }else{
       try{image=await createImageBitmap(file)}
-      catch{image=(await (await import('../../formats')).decodeFile(file)).canvas}
+      catch{image=(await (await import('../../formats')).decodeFile(file,{firstFrameOnly:true})).canvas}
     }
     const width=image.width,height=image.height
     const ratio=Math.min(1,320/Math.max(width,height))

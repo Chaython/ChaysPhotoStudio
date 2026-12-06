@@ -97,7 +97,7 @@ async function decodeToCanvas(file: File, rawSettings?: RawDevelopSettings): Pro
     const canvas = await fileToCanvas(file)
     return { canvas, sourceBitDepth: 8, workingBitDepth: canvasProfile(canvas).bitDepth }
   } catch {
-    const decoded = await decodeFile(file)
+    const decoded = await decodeFile(file, { firstFrameOnly: true })
     return {
       canvas: decoded.canvas,
       sourceBitDepth: decoded.sourceBitDepth ?? 8,
@@ -212,6 +212,46 @@ export async function openFiles(files: File[], asLayer = false) {
           if ((decoded.warnings?.length ?? 0) > 3) store.pushToast(`${decoded.warnings!.length - 3} additional import warnings`, 'info')
           continue
         }
+      }
+      // Animated GIFs carry composited frames. Opening one offers the same
+      // choice as the video picker: one frame, or every frame as a layer.
+      if (!asLayer && format === 'gif') {
+        const decoded = await decodeFile(file)
+        const frameLayers = (decoded.documentLayers ?? []).filter(frame => !!frame.canvas)
+        if (frameLayers.length > 1) {
+          const { pickGifFrames } = await import('../formats/gif-frame-picker')
+          const choice = await pickGifFrames(file.name, frameLayers.map(frame => ({
+            name: frame.name,
+            canvas: frame.canvas ?? null,
+            delayMs: typeof frame.metadata?.delayMs === 'number' ? frame.metadata.delayMs : undefined,
+          })), { loopCount: decoded.gifLoopCount })
+          if (choice === null) continue
+          if (choice.index === null) {
+            addStructuredDocument(file.name, decoded, metadata)
+            store.pushToast(
+              `Imported ${frameLayers.length} GIF frames as separate layers — only the first is visible.`,
+              'info',
+            )
+          } else {
+            const chosen = frameLayers[choice.index]
+            if (!chosen?.canvas) throw new Error('Selected GIF frame has no image')
+            engine.addCanvasDocument(chosen.canvas, file.name + ' — ' + chosen.name, {
+              sourceBitDepth: decoded.sourceBitDepth ?? 8,
+              workingBitDepth: canvasProfile(chosen.canvas).bitDepth,
+              resolutionPpi: decoded.resolutionPpi ?? metadataResolutionPpi(metadata),
+              metadata,
+            })
+          }
+        } else {
+          engine.addCanvasDocument(decoded.canvas, file.name, {
+            sourceBitDepth: decoded.sourceBitDepth ?? 8,
+            workingBitDepth: canvasProfile(decoded.canvas).bitDepth,
+            resolutionPpi: decoded.resolutionPpi ?? metadataResolutionPpi(metadata),
+            metadata,
+          })
+        }
+        for (const warning of (decoded.warnings ?? []).slice(0, 3)) store.pushToast(warning, 'info')
+        continue
       }
       // Multi-page raster and scientific containers carry independent frames.
       // Represent these as independently selectable layers instead of silently discarding pages.

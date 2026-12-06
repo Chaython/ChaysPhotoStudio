@@ -21,6 +21,7 @@ import type { ExportFormatId } from './encoders'
 import { decodePublishedFormatPreview, fileExtension, isPhotopeaPublishedExtension, isVideoImport, publishedFormatKind, PHOTOPEA_IMPORT_ACCEPT } from './photopea-formats'
 import { hasDedicatedDocumentParser, parseStructuredDocument } from './structured'
 import { decodeDds, decodeIcns, decodeIff } from './legacy-raster'
+import { decodeGifFrames } from './gif-decoder'
 import { decodeSgi, decodeSunRaster } from './heritage-raster'
 import { decodeFits } from './scientific-fits'
 import { decodeDicom } from './scientific-dicom'
@@ -68,6 +69,8 @@ export interface DecodedImage {
   sourceColorSpace?: 'srgb' | 'linear-srgb'
   /** Semantic layers supplied by dedicated non-PSD document parsers. */
   documentLayers?: ParsedDocumentLayer[]
+  /** NETSCAPE2.0 loop count of an animated GIF; 0 means forever. */
+  gifLoopCount?: number | null
   /** Original PDF bytes for lossless page operations. */
   pdfSource?: PdfSourceFile
   /** The information dictionary of an imported PDF. */
@@ -218,13 +221,19 @@ function fromRaw(raw: RawImage, format: string): DecodedImage {
   }
 }
 
+export interface DecodeFileOptions {
+  rawSettings?: RawDevelopSettings
+  /** Keep only the first frame of an animated GIF (previews, Place, thumbnails). */
+  firstFrameOnly?: boolean
+}
+
 /** Decode any supported image file. Detects the format from magic
  *  bytes (falling back to the MIME type), routes to the right codec
  *  and returns a composite canvas — plus per-layer canvases for PSD.
  *  Native-decodable formats (png/jpeg/gif/webp/avif/svg) go through
  *  createImageBitmap/<img>; anything the browser can't do (16-bit
  *  TIFF, PSD, TGA, PNM, QOI, PCX, ICO-DIB) is decoded here. */
-export async function decodeFile(file: File | Blob, options?: { rawSettings?: RawDevelopSettings }): Promise<DecodedImage> {
+export async function decodeFile(file: File | Blob, options?: DecodeFileOptions): Promise<DecodedImage> {
   // Never read an entire movie into memory or silently import the first frame.
   // The video picker was orphaned when the Photopea fallback was introduced;
   // route video before generic image detection and always let users choose.
@@ -485,6 +494,41 @@ export async function decodeFile(file: File | Blob, options?: { rawSettings?: Ra
       }
     }
     default: {
+      // Animated GIFs keep every composited frame. The browser decoder only
+      // exposes the first frame, so the structural decoder runs first; an
+      // unusual file still falls back to the browser below.
+      if (format === 'gif' && !options?.firstFrameOnly) {
+        try {
+          const gif = await decodeGifFrames(bytes)
+          if (gif.frames.length > 1) {
+            const first = gif.frames[0]
+            return {
+              canvas: first.canvas, width: gif.width, height: gif.height,
+              hasAlpha: gif.hasTransparency, format, sourceBitDepth: 8,
+              gifLoopCount: gif.loopCount,
+              documentLayers: gif.frames.map((frame, index) => ({
+                kind: 'raster' as const,
+                name: 'GIF frame ' + (index + 1),
+                canvas: frame.canvas,
+                left: 0, top: 0, visible: index === 0,
+                metadata: { delayMs: frame.delayMs, disposal: frame.disposal },
+              })),
+              warnings: gif.warnings,
+            }
+          }
+          if (gif.frames.length === 1) {
+            return {
+              canvas: gif.frames[0].canvas, width: gif.width, height: gif.height,
+              hasAlpha: gif.hasTransparency, format, sourceBitDepth: 8,
+              gifLoopCount: gif.loopCount,
+              warnings: gif.warnings,
+            }
+          }
+        } catch {
+          // Fall back to the browser decoder for GIF variants the structural
+          // parser does not recognize.
+        }
+      }
       // png / jpeg / gif / webp / avif / svg — native
       try {
         const canvas = await decodeNativeCanvas(file, format)
