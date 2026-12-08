@@ -3776,6 +3776,14 @@ export class Engine {
     const doc = this.activeDoc
     const layer = this.layerById(layerId)
     if (!doc || !layer?.vectorMask) return
+    if (layer.vectorMask.paths?.length) {
+      const primary = layer.vectorMask.paths[0]
+      layer.vectorMask = {
+        ...layer.vectorMask,
+        anchors: primary.anchors.map(anchor => ({ ...anchor })),
+        closed: primary.closed,
+      }
+    }
     layer._mv++
     invalidateFlat(doc)
     if (historyLabel) {
