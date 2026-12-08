@@ -51,6 +51,31 @@ export function mapVectorMask(
   }
 }
 
+/**
+ * Conservative document-space bounds of every component, including Bézier
+ * control points. A curve always stays inside the convex hull of its control
+ * points, so this is an upper bound on the clipped region's extent.
+ */
+export function vectorMaskBounds(mask: VectorMask): { x: number; y: number; w: number; h: number } | null {
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity
+  const include = (anchor: PathAnchor) => {
+    for (const [x, y] of [
+      [anchor.x, anchor.y],
+      [anchor.x + anchor.inX, anchor.y + anchor.inY],
+      [anchor.x + anchor.outX, anchor.y + anchor.outY],
+    ]) {
+      if (!Number.isFinite(x) || !Number.isFinite(y)) continue
+      if (x < minX) minX = x
+      if (y < minY) minY = y
+      if (x > maxX) maxX = x
+      if (y > maxY) maxY = y
+    }
+  }
+  for (const component of vectorMaskComponents(mask)) component.anchors.forEach(include)
+  if (!(maxX > minX) || !(maxY > minY)) return null
+  return { x: minX, y: minY, w: maxX - minX, h: maxY - minY }
+}
+
 export function normalizeVectorMask(
   raw: any,
 ): Layer['vectorMask'] {

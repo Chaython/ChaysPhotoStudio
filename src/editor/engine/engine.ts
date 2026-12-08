@@ -37,7 +37,7 @@ import {
   cloneWarpMesh, mapNormalizedPointThroughWarp, mapRectPointToQuad, regularWarpMesh,
   validateWarpMesh, warpCanvasToMesh, warpCanvasToQuad, warpMeshDestinationPoints,
 } from '../image-ops/transform'
-import { mapVectorMask, type VectorMaskOp } from './vector-mask'
+import { mapVectorMask, vectorMaskBounds, type VectorMaskOp } from './vector-mask'
 import { buildCompoundVectorMask } from './compound-paths'
 import { shapeSpecToClosedAnchors } from './shape-path-anchors'
 import { extractShapeBuilderFaces } from './shape-builder-topology'
@@ -2312,7 +2312,22 @@ export class Engine {
     if (l.kind === 'shape' && l.shape) {
       const s = l.shape
       const x = Math.min(s.x, s.x + s.w), y = Math.min(s.y, s.y + s.h)
-      return { x, y, w: Math.abs(s.w), h: Math.abs(s.h) }
+      let rect = { x, y, w: Math.abs(s.w), h: Math.abs(s.h) }
+      // A vector mask clips the shape's fill, so Pathfinder/Divide results and
+      // masked shapes must be bounded by the visible mask, not the document-
+      // sized backing rectangle.
+      if (l.vectorMask && l.vectorMask.enabled !== false) {
+        const mask = vectorMaskBounds(l.vectorMask)
+        if (mask) {
+          const left = Math.max(rect.x, mask.x)
+          const top = Math.max(rect.y, mask.y)
+          const right = Math.min(rect.x + rect.w, mask.x + mask.w)
+          const bottom = Math.min(rect.y + rect.h, mask.y + mask.h)
+          if (right <= left || bottom <= top) return null
+          rect = { x: left, y: top, w: right - left, h: bottom - top }
+        }
+      }
+      return rect
     }
     if (l.kind === 'text' && l.text) {
       const t = l.text

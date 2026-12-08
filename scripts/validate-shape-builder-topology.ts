@@ -151,6 +151,8 @@ assert.equal(innermost.holes, undefined)
   assert.equal(maskLayer.vectorMask?.anchors[0].x, 7, 'the primary vector-mask contour moves')
   assert.equal(maskLayer.vectorMask?.paths?.[0].anchors[0].x, 7, 'compound add contours move')
   assert.equal(maskLayer.vectorMask?.paths?.[1].anchors[0].x, 12, 'compound subtract contours move')
+  assert.deepEqual(engine.layerContentRect(maskLayer.id), { x: 7, y: 3, w: 20, h: 20 },
+    'a compound shape is bounded by its visible mask, not its document-sized backing fill')
 
   doc.activeLayerId = pathLayer.id
   engine.nudgeActiveLayer(2, 4)
