@@ -22,8 +22,11 @@ function argument(name, fallback = '') {
   return index >= 0 && process.argv[index + 1] ? process.argv[index + 1] : fallback
 }
 
+// GitHub stores an uploaded asset's display label verbatim but normalizes the
+// asset name used in download URLs by replacing spaces with periods. Tauri
+// fetches the URL from this manifest, so it must target that normalized name.
 function encodeAssetName(name) {
-  return name.split('/').map(segment => encodeURIComponent(segment)).join('/')
+  return name.split('/').map(segment => encodeURIComponent(segment.replace(/ /g, '.'))).join('/')
 }
 
 export function buildTauriUpdateManifest({ files, version, tag, repository, pubDate, notes, baseDir = '.' }) {
