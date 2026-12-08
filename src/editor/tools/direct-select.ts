@@ -10,13 +10,25 @@ type Drag =
   | { kind: 'anchor'; index: number; original: PathAnchor[]; startX: number; startY: number }
   | { kind: 'handle'; index: number; which: 'in' | 'out'; original: PathAnchor[] }
 
-let selectedId: string | null = null
+type PathTarget =
+  | { kind: 'saved'; id: string }
+  | { kind: 'mask'; layerId: string; index: number }
+
+let selectedTarget: PathTarget | null = null
 let activeAnchor = -1
 let drag: Drag | null = null
 const HIT_PX = 8
 
-function selectedPath(): SavedPath | null {
-  return engine.activeDoc?.savedPaths?.find(p => p.id === selectedId) ?? null
+function selectedPath(): Pick<SavedPath, 'anchors' | 'closed'> | null {
+  if (!selectedTarget) return null
+  if (selectedTarget.kind === 'saved') {
+    return engine.activeDoc?.savedPaths?.find(p => p.id === selectedTarget!.id) ?? null
+  }
+  const layer = engine.layerById(selectedTarget.layerId)
+  const mask = layer?.vectorMask
+  if (!mask) return null
+  if (mask.paths?.[selectedTarget.index]) return mask.paths[selectedTarget.index]
+  return selectedTarget.index === 0 && mask.anchors.length >= 2 ? mask : null
 }
 
 function pointAt(a: PathAnchor, which: 'in' | 'out'): Pt {
@@ -89,23 +101,43 @@ function distanceToPath(path: SavedPath, x: number, y: number): number {
   return best
 }
 
-function hitPath(p: PointerInfo): SavedPath | null {
+function hitPath(p: PointerInfo): PathTarget | null {
   const doc = engine.activeDoc
   if (!doc) return null
   const tol = HIT_PX / Math.max(.02, doc.view.zoom)
-  let hit: SavedPath | null = null, best = tol
+  let hit: PathTarget | null = null, best = tol
+  // Prefer the active layer's vector-mask components so they can be edited
+  // even when their original saved paths are still visible underneath.
+  const layer = engine.activeLayer
+  const mask = layer?.vectorMask
+  if (layer && mask && mask.enabled !== false) {
+    const components = mask.paths?.length
+      ? mask.paths
+      : mask.anchors.length >= 2 ? [{ anchors: mask.anchors, closed: mask.closed, op: 'add' as const }] : []
+    for (let index = components.length - 1; index >= 0; index--) {
+      const component = components[index]
+      if (component.anchors.length < 2) continue
+      const d = distanceToPath({ anchors: component.anchors, closed: component.closed } as SavedPath, p.docX, p.docY)
+      if (d <= best) { best = d; hit = { kind: 'mask', layerId: layer.id, index } }
+    }
+  }
   for (const path of [...(doc.savedPaths ?? [])].reverse()) {
     if (!path.visible || path.anchors.length < 2) continue
     const d = distanceToPath(path, p.docX, p.docY)
-    if (d <= best) { best = d; hit = path }
+    if (d <= best && !hit) { best = d; hit = { kind: 'saved', id: path.id } }
   }
   return hit
 }
 
 function commit(label: string) {
+  const target = selectedTarget
   drag = null
-  engine.pushHistory(label)
-  engine.emit()
+  if (target?.kind === 'mask') engine.touchVectorMask(target.layerId, label)
+  else { engine.pushHistory(label); engine.emit() }
+}
+
+function refreshPreview() {
+  if (selectedTarget?.kind === 'mask') engine.touchVectorMask(selectedTarget.layerId)
 }
 
 export const directSelectTool: Tool = {
@@ -134,9 +166,9 @@ export const directSelectTool: Tool = {
       }
     }
 
-    path = hitPath(p)
-    selectedId = path?.id ?? null
-    activeAnchor = path ? hitAnchor(path, p) : -1
+    selectedTarget = hitPath(p)
+    path = selectedPath()
+    activeAnchor = path ? hitAnchor(path as SavedPath, p) : -1
     drag = null
     engine.pokeOverlay()
   },
@@ -171,6 +203,7 @@ export const directSelectTool: Tool = {
       path.anchors[drag.index] = next
     }
     engine.activeDoc!.dirty = true
+    refreshPreview()
     engine.pokeOverlay()
   },
 
@@ -188,9 +221,17 @@ export const directSelectTool: Tool = {
     const path = selectedPath()
     if ((e.key === 'Delete' || e.key === 'Backspace') && path && activeAnchor >= 0) {
       e.preventDefault()
-      if (path.anchors.length <= 2) {
-        engine.deleteSavedPath(path.id)
-        selectedId = null
+      if (selectedTarget?.kind === 'mask') {
+        if (path.anchors.length <= 3) {
+          engine.ui?.toast('Compound mask components must keep at least three anchors', 'error')
+          return true
+        }
+        path.anchors.splice(activeAnchor, 1)
+        activeAnchor = Math.min(activeAnchor, path.anchors.length - 1)
+        engine.touchVectorMask(selectedTarget.layerId, 'Delete Compound Path Anchor')
+      } else if (path.anchors.length <= 2) {
+        if (selectedTarget?.kind === 'saved') engine.deleteSavedPath(selectedTarget.id)
+        selectedTarget = null
         activeAnchor = -1
       } else {
         path.anchors.splice(activeAnchor, 1)
@@ -205,11 +246,12 @@ export const directSelectTool: Tool = {
         const path = selectedPath()
         if (path) path.anchors = drag.original.map(a => ({ ...a }))
         drag = null
+        refreshPreview()
         engine.pokeOverlay()
         return true
       }
-      if (selectedId) {
-        selectedId = null
+      if (selectedTarget) {
+        selectedTarget = null
         activeAnchor = -1
         engine.pokeOverlay()
         return true
