@@ -8,77 +8,77 @@ For technical parity details, see [TOOL_PARITY.md](../TOOL_PARITY.md). For devel
 
 ### Basics
 
-- [Getting started](#getting-started)
-- [Workspace and panels](#workspace-and-panels)
+- [Getting started](#gettingstarted)
+- [Workspace and panels](#workspaceandpanels)
 
 ### Selections
 
-- [Making and modifying selections](#making-and-modifying-selections)
-- [Grow and Similar colors](#grow-and-similar-colors)
-- [Stroke Selection](#stroke-selection)
-- [Select and Mask / Refine Edge](#select-and-mask-refine-edge)
+- [Making and modifying selections](#makingandmodifyingselections)
+- [Grow and Similar colors](#growandsimilarcolors)
+- [Stroke Selection](#strokeselection)
+- [Select and Mask / Refine Edge](#selectandmaskrefineedge)
 
 ### Layers
 
-- [Layers, masks and clipping](#layers-masks-and-clipping)
-- [Smart Objects and Smart Filters](#smart-objects-and-smart-filters)
-- [Layer Styles](#layer-styles)
-- [Remove Matte, Defringe and Trim Layer](#remove-matte-defringe-and-trim-layer)
-- [Layer Comps and alternate designs](#layer-comps-and-alternate-designs)
-- [Apply Image, Calculations and channels](#apply-image-calculations-and-channels)
+- [Layers, masks and clipping](#layersmasksandclipping)
+- [Smart Objects and Smart Filters](#smartobjectsandsmartfilters)
+- [Layer Styles](#layerstyles)
+- [Remove Matte, Defringe and Trim Layer](#removemattedefringeandtrimlayer)
+- [Layer Comps and alternate designs](#layercompsandalternatedesigns)
+- [Apply Image, Calculations and channels](#applyimagecalculationsandchannels)
 
 ### Filters
 
-- [Offset and seamless textures](#offset-and-seamless-textures)
-- [Filters and adjustments](#filters-and-adjustments)
+- [Offset and seamless textures](#offsetandseamlesstextures)
+- [Filters and adjustments](#filtersandadjustments)
 
 ### Tools
 
-- [Transform, Puppet Warp and Crop](#transform-puppet-warp-and-crop)
-- [Brushes, cloning and healing](#brushes-cloning-and-healing)
-- [Content-Aware editing](#content-aware-editing)
-- [Tool groups and choosing the right tool](#tool-groups-and-choosing-the-right-tool)
-- [Paths, text and shapes](#paths-text-and-shapes)
-- [Artboard and Count canvas tools](#artboard-and-count-canvas-tools)
-- [Slice and Hotspot canvas tools](#slice-and-hotspot-canvas-tools)
-- [Ruler measurements and persistent color sampler points](#ruler-measurements-and-persistent-color-sampler-points)
-- [High-precision 16-bit and 32-bit retouching](#high-precision-16-bit-and-32-bit-retouching)
+- [Transform, Puppet Warp and Crop](#transformpuppetwarpandcrop)
+- [Brushes, cloning and healing](#brushescloningandhealing)
+- [Content-Aware editing](#content-awareediting)
+- [Tool groups and choosing the right tool](#toolgroupsandchoosingtherighttool)
+- [Paths, text and shapes](#pathstextandshapes)
+- [Artboard and Count canvas tools](#artboardandcountcanvastools)
+- [Slice and Hotspot canvas tools](#sliceandhotspotcanvastools)
+- [Ruler measurements and persistent color sampler points](#rulermeasurementsandpersistentcolorsamplerpoints)
+- [High-precision 16-bit and 32-bit retouching](#high-precision16-bitand32-bitretouching)
 
 ### Color & files
 
-- [Color depth, HDR and proofing](#color-depth-hdr-and-proofing)
-- [Color Lookup, HDR Toning and Desaturate](#color-lookup-hdr-toning-and-desaturate)
-- [HDR Fill and feathered selections](#hdr-fill-and-feathered-selections)
-- [Match Color between documents](#match-color-between-documents)
-- [Saving, exporting and metadata](#saving-exporting-and-metadata)
-- [RAW, HDR, scientific and multi-page image files](#raw-hdr-scientific-and-multi-page-image-files)
-- [Photo Library: indexing, ratings and keywords](#photo-library-indexing-ratings-and-keywords)
-- [Proofing, print resolution and guides](#proofing-print-resolution-and-guides)
-- [Import formats and video frame extraction](#import-formats-and-video-frame-extraction)
-- [Layered exports, Save As and metadata](#layered-exports-save-as-and-metadata)
-- [High-depth workflows and guarded edits](#high-depth-workflows-and-guarded-edits)
-- [Artboards, page layers and export](#artboards-page-layers-and-export)
-- [Design templates and brand kits](#design-templates-and-brand-kits)
-- [Bulk Create designs from CSV](#bulk-create-designs-from-csv)
+- [Color depth, HDR and proofing](#colordepthhdrandproofing)
+- [Color Lookup, HDR Toning and Desaturate](#colorlookuphdrtoninganddesaturate)
+- [HDR Fill and feathered selections](#hdrfillandfeatheredselections)
+- [Match Color between documents](#matchcolorbetweendocuments)
+- [Saving, exporting and metadata](#savingexportingandmetadata)
+- [RAW, HDR, scientific and multi-page image files](#rawhdrscientificandmulti-pageimagefiles)
+- [Photo Library: indexing, ratings and keywords](#photolibraryindexingratingsandkeywords)
+- [Proofing, print resolution and guides](#proofingprintresolutionandguides)
+- [Import formats and video frame extraction](#importformatsandvideoframeextraction)
+- [Layered exports, Save As and metadata](#layeredexportssaveasandmetadata)
+- [High-depth workflows and guarded edits](#high-depthworkflowsandguardededits)
+- [Artboards, page layers and export](#artboardspagelayersandexport)
+- [Design templates and brand kits](#designtemplatesandbrandkits)
+- [Bulk Create designs from CSV](#bulkcreatedesignsfromcsv)
 
 ### Workspace
 
-- [Undo, snapshots and recovery](#undo-snapshots-and-recovery)
-- [Actions and Photoshop .atn files](#actions-and-photoshop-atn-files)
-- [Keyboard shortcuts and mobile](#keyboard-shortcuts-and-mobile)
-- [Shared canvas and Layers panel right-click menus](#shared-canvas-and-layers-panel-right-click-menus)
-- [Customize the canvas right-click menu](#customize-the-canvas-right-click-menu)
+- [Undo, snapshots and recovery](#undosnapshotsandrecovery)
+- [Actions and Photoshop .atn files](#actionsandphotoshopatnfiles)
+- [Keyboard shortcuts and mobile](#keyboardshortcutsandmobile)
+- [Shared canvas and Layers panel right-click menus](#sharedcanvasandlayerspanelright-clickmenus)
+- [Customize the canvas right-click menu](#customizethecanvasright-clickmenu)
 
 ### Advanced
 
-- [Plugins, automation and optional AI](#plugins-automation-and-optional-ai)
-- [Offline editing and desktop releases](#offline-editing-and-desktop-releases)
-- [GIMP plugins, PDB runtime and script interpreters](#gimp-plugins-pdb-runtime-and-script-interpreters)
+- [Plugins, automation and optional AI](#pluginsautomationandoptionalai)
+- [Offline editing and desktop releases](#offlineeditinganddesktopreleases)
+- [GIMP plugins, PDB runtime and script interpreters](#gimppluginspdbruntimeandscriptinterpreters)
 
 ### Support
 
-- [Troubleshooting and known limits](#troubleshooting-and-known-limits)
-- [Large documents, performance and memory](#large-documents-performance-and-memory)
+- [Troubleshooting and known limits](#troubleshootingandknownlimits)
+- [Large documents, performance and memory](#largedocumentsperformanceandmemory)
 
 ## Getting started
 
@@ -610,8 +610,7 @@ Create editable contours and typography rather than painting everything into ras
 1. Click or drag with Pen (P) to place corner/smooth Bézier anchors; edit handles for curved segments.
 2. Use Path/Direct Selection (A) to edit saved paths in Window → Paths.
 3. Turn supported paths into selections, strokes, fills or editable shape layers.
-4. In the Paths panel, Shift-click closed paths to multi-select them, then use Pathfinder Union, Subtract, Intersect or Exclude to create a compound vector-mask shape without changing the source paths.
-5. Use Type (T) for point/paragraph text and Shape (U) for rectangles, rounded rectangles, ellipses, stars or polygons.
+4. Use Type (T) for point/paragraph text and Shape (U) for rectangles, rounded rectangles, ellipses, stars or polygons.
 
 **Notes and tips:**
 
