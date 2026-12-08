@@ -153,6 +153,30 @@ export function LayersPanel() {
         <span className="font-mono w-9 text-right">{Math.round(activeLayer?.opacity ?? 100)}%</span>
       </div>
 
+      {activeLayer?.kind === 'shape' && activeLayer.shape?.vectorPaint && (
+        <div className="border-b px-2 py-2 space-y-1.5" aria-label="Live Paint regions">
+          <div className="flex items-center justify-between">
+            <span className="text-[10px] font-medium">Live Paint Regions</span>
+            <span className="text-[9px] text-muted-foreground">{activeLayer.shape.vectorPaint.regions.length} editable</span>
+          </div>
+          <div className="max-h-40 overflow-y-auto space-y-1">
+            {activeLayer.shape.vectorPaint.regions.map((region, index) => (
+              <label key={region.id} className="flex items-center gap-2 text-[10px]">
+                <span className="w-8 shrink-0 text-muted-foreground">#{index + 1}</span>
+                <span className="flex-1 truncate">{region.sourceIndices.length > 1 ? 'Intersection' : 'Face'}</span>
+                <Input
+                  type="color"
+                  value={region.fill}
+                  aria-label={`Live Paint region ${index + 1} color`}
+                  className="h-6 w-9 cursor-pointer p-0.5"
+                  onChange={event => engine.setVectorPaintRegionColor(activeLayer.id, region.id, event.target.value)}
+                />
+              </label>
+            ))}
+          </div>
+        </div>
+      )}
+
       {selectedLayers.length > 0 && selectedLayers.every(layer => layer.kind === 'shape' && !!layer.shape && !layer.locked) && (
         <div className="flex items-center gap-1 px-2 py-1.5 border-b" role="group" aria-label="Shape layer Pathfinder">
           <span className="text-[10px] text-muted-foreground shrink-0">Pathfinder</span>
@@ -178,6 +202,14 @@ export function LayersPanel() {
             title="Merge matching-appearance shapes into one editable union, removing internal seams. Original layers are retained but hidden."
           >
             Merge
+          </button>
+          <button
+            disabled={selectedLayers.length < 2}
+            className="flex-1 min-w-0 rounded border border-border px-1 py-1 text-[9px] hover:bg-accent disabled:opacity-40 disabled:pointer-events-none"
+            onClick={() => engine.createVectorLivePaint(selectedLayers.map(layer => layer.id))}
+            title="Create an editable Live Paint object with independently recolorable vector regions. Original layers are retained but hidden."
+          >
+            Live Paint
           </button>
 
           {([
