@@ -250,6 +250,7 @@ class FakeNode {
   drawing: unknown[] = []
   tag: string
   constructor(tag: string) { this.tag = tag }
+  get tagName() { return this.tag.toUpperCase() }
   addEventListener(name: string, listener: Listener) {
     const entries = this.listeners.get(name) ?? []
     entries.push(listener)
@@ -291,6 +292,7 @@ const documentFake = {
         name === 'timeline' ? 'input' : name === 'mode' ? 'select' : name === 'hint' || name === 'info' || name === 'counter' || name === 'name' ? 'span' : 'button',
       )
       if (name === 'mode') element.value = 'single'
+      if (name === 'play') element.textContent = 'Play'
       controls.set('[data-gif-' + name + ']', element)
     }
     controls.set('[data-gif-preview]', new FakePreview('canvas'))
@@ -337,6 +339,26 @@ try {
     'arrow keys step through frames without touching global shortcuts')
   keyboardOverlay.dispatch('keydown', { key: 'Escape' })
   assert.equal(await keyboard, null)
+
+  const nativeKeys = pickGifFrames('animation.gif', frameCanvases.map(canvas => ({ canvas })))
+  const nativeOverlay = modal()
+  nativeOverlay.dispatch('keydown', {
+    key: 'ArrowRight', target: controls.get('[data-gif-mode]'),
+  })
+  assert.equal(controls.get('[data-gif-timeline]')!.value, '0',
+    'arrow keys stay with a focused select instead of stepping frames')
+  nativeOverlay.dispatch('keydown', {
+    key: ' ', target: controls.get('[data-gif-mode]'),
+  })
+  assert.equal(controls.get('[data-gif-play]')!.textContent, 'Play',
+    'Space keeps the native behavior of a focused select')
+  nativeOverlay.dispatch('keydown', {
+    key: ' ', target: controls.get('[data-gif-import]'),
+  })
+  assert.equal(controls.get('[data-gif-play]')!.textContent, 'Play',
+    'Space activates a focused button instead of starting playback')
+  nativeOverlay.dispatch('keydown', { key: 'Escape' })
+  assert.equal(await nativeKeys, null)
 } finally {
   overlay = null
 }

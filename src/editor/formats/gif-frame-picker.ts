@@ -181,18 +181,23 @@ export function pickGifFrames(
     overlay.addEventListener('keydown', event => {
       // Block global editor hotkeys while choosing a frame.
       event.stopPropagation()
+      const target = event.target as HTMLElement | null
+      const tagName = target?.tagName?.toUpperCase()
+      const formControl = tagName === 'INPUT' || tagName === 'SELECT' ||
+        tagName === 'TEXTAREA' || target?.isContentEditable === true
+      const interactive = formControl || tagName === 'BUTTON' || tagName === 'A'
       if (event.key === 'Escape') {
         event.preventDefault()
         finish(null)
-      } else if (event.key === 'ArrowLeft') {
+      } else if (event.key === 'ArrowLeft' && !formControl) {
         event.preventDefault()
         stopPlayback()
         paint(index - 1)
-      } else if (event.key === 'ArrowRight') {
+      } else if (event.key === 'ArrowRight' && !formControl) {
         event.preventDefault()
         stopPlayback()
         paint(index + 1)
-      } else if (event.key === ' ') {
+      } else if (event.key === ' ' && !interactive) {
         event.preventDefault()
         if (playing) stopPlayback()
         else startPlayback()
