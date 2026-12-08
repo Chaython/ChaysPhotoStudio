@@ -3848,6 +3848,11 @@ export class Engine {
       this.ui?.toast('Trim currently requires visible filled shapes; stroke-only or transparent-fill shapes are not supported', 'error')
       return []
     }
+    const sourceIndices = sources.map(layer => doc.layers.indexOf(layer))
+    if (sourceIndices.some((index, i) => i > 0 && index !== sourceIndices[i - 1] + 1)) {
+      this.ui?.toast('Trim currently requires the selected Shape layers to be adjacent in the layer stack', 'error')
+      return []
+    }
     if (sources.some(layer => layer.vectorMask?.paths && layer.vectorMask.paths.length > 1)) {
       this.ui?.toast('Trim does not yet accept nested compound masks; simplify the source paths first', 'error')
       return []
@@ -3925,8 +3930,9 @@ export class Engine {
     if (!created.length) return []
     // Keep originals available for editing, but hide them so translucent fills,
     // strokes and effects are not composited a second time beneath the trimmed output.
+    const insertAt = sourceIndices[0]
     for (const source of sources) source.visible = false
-    doc.layers.push(...created)
+    doc.layers.splice(insertAt, 0, ...created)
     doc.activeLayerId = created[created.length - 1].id
     doc.selectedLayerIds = created.map(layer => layer.id)
     invalidateFlat(doc)
@@ -3951,6 +3957,11 @@ export class Engine {
     }
     if (sources.some(layer => !layer.shape?.fill || (layer.shape.fillOpacity ?? 100) <= 0)) {
       this.ui?.toast('Merge currently requires visible filled shapes; stroke-only or transparent-fill shapes are not supported', 'error')
+      return null
+    }
+    const sourceIndices = sources.map(layer => doc.layers.indexOf(layer))
+    if (sourceIndices.some((index, i) => i > 0 && index !== sourceIndices[i - 1] + 1)) {
+      this.ui?.toast('Merge currently requires the selected Shape layers to be adjacent in the layer stack', 'error')
       return null
     }
     const appearanceKey = (layer: Layer) => JSON.stringify({
@@ -4013,8 +4024,9 @@ export class Engine {
     layer.blendMode = top.blendMode
     layer.fx = top.fx ? structuredClone(top.fx) : null
     // Retain originals for recovery/editing without drawing them beneath the union.
+    const insertAt = sourceIndices[0]
     for (const source of sources) source.visible = false
-    doc.layers.push(layer)
+    doc.layers.splice(insertAt, 0, layer)
     doc.activeLayerId = layer.id
     doc.selectedLayerIds = [layer.id]
     invalidateFlat(doc)
