@@ -26,7 +26,7 @@ function encodeAssetName(name) {
   return name.split('/').map(segment => encodeURIComponent(segment)).join('/')
 }
 
-export function buildTauriUpdateManifest({ files, version, tag, repository, pubDate, notes }) {
+export function buildTauriUpdateManifest({ files, version, tag, repository, pubDate, notes, baseDir = '.' }) {
   if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error(`Invalid release version: ${version}`)
   if (!/^v?\S+$/.test(tag)) throw new Error(`Invalid release tag: ${tag}`)
   if (!/^[\w.-]+\/[\w.-]+$/.test(repository)) throw new Error(`Invalid GitHub repository: ${repository}`)
@@ -51,7 +51,7 @@ export function buildTauriUpdateManifest({ files, version, tag, repository, pubD
       missing.push(`${target.label} signature (${signatureFile})`)
       continue
     }
-    const signature = fs.readFileSync(signatureFile, 'utf8').trim()
+    const signature = fs.readFileSync(path.join(baseDir, signatureFile), 'utf8').trim()
     if (!signature) {
       missing.push(`${target.label} signature is empty (${signatureFile})`)
       continue
@@ -100,6 +100,7 @@ function main() {
     repository,
     pubDate: argument('--pub-date'),
     notes: argument('--notes'),
+    baseDir: releaseDir,
   })
   fs.writeFileSync(output, `${JSON.stringify(manifest, null, 2)}\n`)
   console.log(`generate-tauri-update-manifest: wrote ${path.relative(process.cwd(), output)} for ${Object.keys(manifest.platforms).length} platforms`)

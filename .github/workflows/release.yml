@@ -494,6 +494,15 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install locked JavaScript tooling
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: 1
+        run: bun install --frozen-lockfile
+
       - name: Compute release tag
         id: rel
         run: |

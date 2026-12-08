@@ -8,7 +8,6 @@ import path from 'node:path'
 import { buildTauriUpdateManifest } from './generate-tauri-update-manifest.mjs'
 
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'chays-tauri-update-'))
-const previousCwd = process.cwd()
 try {
   const assets = [
     'webview-windows-offline-x64--Chays.Photo.Studio_1.3.0_x64-setup.exe',
@@ -19,7 +18,6 @@ try {
   for (const asset of assets) fs.writeFileSync(path.join(temp, asset), 'artifact')
   for (const asset of assets) fs.writeFileSync(path.join(temp, `${asset}.sig`), `signature-for-${asset}\n`)
 
-  process.chdir(temp)
   const manifest = buildTauriUpdateManifest({
     files: [...assets, ...assets.map(asset => `${asset}.sig`)],
     version: '1.3.0',
@@ -27,6 +25,7 @@ try {
     repository: 'Chaython/ChaysPhotoStudio',
     pubDate: '2026-01-01T00:00:00.000Z',
     notes: 'Test release',
+    baseDir: temp,
   })
   assert.equal(manifest.version, '1.3.0')
   assert.deepEqual(Object.keys(manifest.platforms).sort(), [
@@ -39,9 +38,9 @@ try {
     version: '1.3.0',
     tag: 'v1.3.0',
     repository: 'Chaython/ChaysPhotoStudio',
+    baseDir: temp,
   }), /Missing Tauri update artifacts/)
 } finally {
-  process.chdir(previousCwd)
   fs.rmSync(temp, { recursive: true, force: true })
 }
 
