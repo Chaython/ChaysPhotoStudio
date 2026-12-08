@@ -1,20 +1,33 @@
-import type { Tool, PointerInfo, PathAnchor } from '../types'
+import type { Tool, PointerInfo, PathAnchor, Layer } from '../types'
 import { engine } from '../engine/engine'
 import { extractShapeBuilderFaces, type ShapeBuilderFace } from '../engine/shape-builder-topology'
 import { shapeSpecToClosedAnchors } from '../engine/shape-path-anchors'
 
 let sourceIds: string[] = []
+let sourceVersions: string[] = []
 let faces: ShapeBuilderFace[] = []
 let hovered = -1
+let readIssue = ''
 const selected = new Set<number>()
+
+function sourceVersion(layer: Layer) {
+  return `${layer._v}:${layer._mv}:${layer.vectorMask ? (layer.vectorMask.enabled === false ? 0 : 1) : -1}`
+}
 
 function readFaces() {
   const doc = engine.activeDoc
+  readIssue = ''
   if (!doc) return []
   const ids = doc.selectedLayerIds?.length ? doc.selectedLayerIds : (doc.activeLayerId ? [doc.activeLayerId] : [])
   const sources = doc.layers.filter(layer => ids.includes(layer.id) && layer.kind === 'shape' && layer.shape && !layer.locked)
-  if (!sources.length || sources.length !== ids.length) return []
-  if (sources.some(layer => layer.vectorMask?.paths && layer.vectorMask.paths.length > 1)) return []
+  if (!sources.length || sources.length !== ids.length) {
+    readIssue = 'Select only unlocked editable Shape layers to use Shape Builder'
+    return []
+  }
+  if (sources.some(layer => layer.vectorMask?.paths && layer.vectorMask.paths.length > 1)) {
+    readIssue = 'Shape Builder does not yet accept nested compound masks; simplify or divide the source paths first'
+    return []
+  }
   const contours = sources.map(layer => {
     const mask = layer.vectorMask?.enabled !== false && !!layer.vectorMask
     const anchors = mask
@@ -25,10 +38,33 @@ function readFaces() {
       : layer.shape!.shape === 'line' ? false : layer.shape!.shape === 'path' ? !!layer.shape!.pathClosed : true
     return anchors ? { anchors, closed } : null
   })
-  if (contours.some(c => !c || !c.closed || c.anchors.length < 3)) return []
+  if (contours.some(c => !c || !c.closed || c.anchors.length < 3)) {
+    readIssue = 'Shape Builder needs closed shapes with at least three anchors'
+    return []
+  }
   sourceIds = sources.map(layer => layer.id)
+  sourceVersions = sources.map(sourceVersion)
   const result = extractShapeBuilderFaces(contours as Array<{ anchors: PathAnchor[]; closed: boolean }>, { tolerance: 0.75 })
+  if (!result) readIssue = 'Could not build safe regions from these contours. Try simpler closed shapes.'
+  else if (!result.faces.length) readIssue = 'No bounded regions were found. Move the selected shapes so they overlap or align.'
   return result?.faces ?? []
+}
+
+/** True when the selection or any source's geometry changed after the faces
+ *  were built. Merely checking that old sources are still selected misses an
+ *  added layer and lets Enter commit stale regions. */
+function sourcesChanged() {
+  const doc = engine.activeDoc
+  if (!doc) return true
+  const ids = doc.selectedLayerIds?.length ? doc.selectedLayerIds : (doc.activeLayerId ? [doc.activeLayerId] : [])
+  if (ids.length !== sourceIds.length) return true
+  for (const id of ids) {
+    const index = sourceIds.indexOf(id)
+    if (index < 0) return true
+    const layer = doc.layers.find(item => item.id === id)
+    if (!layer || sourceVersion(layer) !== sourceVersions[index]) return true
+  }
+  return false
 }
 
 function pointInPolygon(points: ShapeBuilderFace['points'], x: number, y: number) {
@@ -63,7 +99,7 @@ export const shapeBuilderTool: Tool = {
   cursor: 'crosshair',
   onActivate() {
     refresh()
-    if (!faces.length) engine.ui?.toast('Select one or more unlocked closed Shape layers to use Shape Builder', 'info')
+    if (!faces.length) engine.ui?.toast(readIssue || 'Select one or more unlocked closed Shape layers to use Shape Builder', 'info')
   },
   onDeactivate() {
     hovered = -1
@@ -73,13 +109,13 @@ export const shapeBuilderTool: Tool = {
   onPointerMove(p: PointerInfo) {
     const doc = engine.activeDoc
     if (!doc) return
-    if (!faces.length || sourceIds.some(id => !doc.selectedLayerIds?.includes(id))) refresh()
+    if (!faces.length || sourcesChanged()) refresh()
     const next = faceAt(p.docX, p.docY)
     if (next !== hovered) { hovered = next; engine.pokeOverlay() }
   },
   onPointerDown(p: PointerInfo) {
     if (p.button !== 0) return
-    if (!faces.length) refresh()
+    if (!faces.length || sourcesChanged()) refresh()
     const index = faceAt(p.docX, p.docY)
     if (index < 0) return
     if (selected.has(index)) selected.delete(index)
@@ -93,6 +129,11 @@ export const shapeBuilderTool: Tool = {
       return false
     }
     if (e.key === 'Enter') {
+      if (sourcesChanged()) {
+        refresh()
+        engine.ui?.toast('The selected shapes changed; choose the regions again', 'info')
+        return true
+      }
       if (!selected.size) {
         engine.ui?.toast('Click one or more highlighted regions before committing', 'info')
         return true

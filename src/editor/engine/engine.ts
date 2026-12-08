@@ -3717,9 +3717,9 @@ export class Engine {
     return layer
   }
 
-  /** Combine independently selected editable shape layers into a new vector-mask shape.
-   *  The source layers remain untouched; the first selected shape supplies appearance. */
-  /** Divide selected editable Shape layers into independently editable planar face layers. */
+  /** Divide selected editable Shape layers into independently editable planar
+   *  face layers. The source layers remain untouched; the topmost selected
+   *  shape supplies the result appearance. */
   divideShapeLayers(layerIds: string[], faceIndices?: number[]): Layer[] {
     const doc = this.activeDoc
     if (!doc) return []
