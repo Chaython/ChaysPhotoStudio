@@ -325,8 +325,18 @@ export function renderShapeCanvas(doc: PsDocument, spec: ShapeSpec): HTMLCanvasE
       ctx.strokeStyle = boundary.stroke
       ctx.lineWidth = boundary.strokeWidth
       ctx.lineJoin = 'round'
+      ctx.lineCap = boundary.lineCap ?? 'round'
+      const dash = boundary.dash === 'dashed'
+        ? [boundary.dashLength ?? boundary.strokeWidth * 3, boundary.gapLength ?? boundary.strokeWidth * 2]
+        : boundary.dash === 'dotted'
+          ? [Math.max(1, boundary.strokeWidth * 0.25), boundary.gapLength ?? boundary.strokeWidth * 1.5]
+          : boundary.dash === 'custom'
+            ? [boundary.dashLength ?? boundary.strokeWidth * 3, boundary.gapLength ?? boundary.strokeWidth * 2]
+            : []
+      ctx.setLineDash(dash)
       tracePaintPath(boundary.anchors, boundary.closed)
       ctx.stroke()
+      ctx.setLineDash([])
       ctx.restore()
     }
     return c
