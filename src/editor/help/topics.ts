@@ -577,6 +577,7 @@ export const HELP_TOPICS: readonly HelpTopic[] =
       "Use Divide in the same row to split selected closed shapes into independently editable face layers. It creates one new vector Shape layer per bounded face and leaves source layers untouched.",
       "Use Shape Builder from the toolbar with one or more selected unlocked Shape layers: hover to preview a bounded region, click regions to add or remove them, press Enter to create editable vector layers, and press Escape to clear the current region selection.",
       "Shape-layer Pathfinder, Divide, Trim and Merge accept closed rectangles, rounded rectangles, ellipses, polygons, stars and closed custom paths. Trim assigns each region to its uppermost covering source; Merge requires matching appearance. Trim and Merge require adjacent selected layers to preserve compositing order. Open lines and nested compound operands are not supported.",
+      "For Illustrator-style Live Paint, select at least two adjacent unlocked closed filled Shape layers and click Live Paint in the Layers panel. Studio creates one editable vector object with independently recolorable bounded faces; use the color swatches in the Layers panel to recolor individual regions. Original source layers remain hidden but recoverable.",
       "Use Type (T) for point/paragraph text and Shape (U) for rectangles, rounded rectangles, ellipses, stars or polygons."
     ],
     "tips": [
@@ -586,6 +587,7 @@ export const HELP_TOPICS: readonly HelpTopic[] =
       "Layer Pathfinder, Divide and Shape Builder do not delete or rasterize source shapes. Trim and Merge retain their source layers but hide them for recovery; generated results are inserted at the selected stack position to preserve surrounding layer order. Toggle source visibility to recover the originals. Use Undo to remove the generated results.",
       "Divide and Trim flatten Bézier curves to a bounded approximation for intersection detection, then store extracted regions as editable closed vector paths. Trim assigns each atomic region to the uppermost selected source that covers it and carries that source's fill, stroke, opacity, blend mode and layer effects. Nested regions retain holes as compound vector masks. Extremely complex or ambiguous contours are rejected rather than approximated silently.",
       "Merge creates one editable union mask only when all selected shapes have matching fill, stroke, opacity, blend mode and effects; it rejects mixed-appearance selections rather than silently discarding styling. Crop, Outline and nested compound operands are not implemented yet. Trim and Merge reject non-adjacent layer selections rather than silently changing the order of unrelated layers.",
+      "Live Paint stores face geometry and fill colors in the vector ShapeSpec, not raster pixels. Region recoloring is undoable and persists in native projects. The first implementation requires adjacent closed filled shapes and does not yet support gap closure, open paths, nested compound operands, gradients or patterns per region.",
       "Advanced OpenType settings and Photoshop PSD text round-trips are not exact."
     ]
   },
