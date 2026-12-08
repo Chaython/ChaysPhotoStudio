@@ -20,6 +20,7 @@ import { artHistoryBrushTool } from './art-history-brush'
 import { penTool } from './pen'
 import { pathSelectTool } from './path-select'
 import { directSelectTool } from './direct-select'
+import { shapeBuilderTool } from './shape-builder'
 import { eraserTool } from './eraser'
 import { backgroundEraserTool } from './background-eraser'
 import { magicEraserTool } from './magic-eraser'
@@ -103,6 +104,7 @@ export const TOOLS: Record<ToolId, Tool> = {
   'pen-curvature': curvaturePenTool,
   'path-select': pathSelectTool,
   'direct-select': directSelectTool,
+  'shape-builder': shapeBuilderTool,
   'shape': shapeTool,
   'hand': handTool,
   'zoom': zoomTool,
