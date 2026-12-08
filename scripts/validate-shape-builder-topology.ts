@@ -135,6 +135,42 @@ assert.equal(innermost.holes, undefined)
     'the inner region stays a plain editable path')
 }
 
+// Pathfinder Intersect must bound the visible compound region by the
+// intersection of the source extents, not the union of every component.
+{
+  const doc = {
+    id: 'intersect-doc', name: 'Intersect', width: 100, height: 100, resolutionPpi: 72,
+    layers: [] as any[], activeLayerId: null as string | null, selectedLayerIds: [] as string[],
+    selection: null, savedChannels: [], savedPaths: [], history: { states: [], index: -1 },
+    channelView: 'rgb', channelTarget: 'composite',
+  } as unknown as PsDocument
+  const layer = newLayer('shape', 'Intersect shape', 100, 100)
+  layer.shape = {
+    shape: 'rect', x: 0, y: 0, w: 100, h: 100, radius: 0,
+    fill: '#e8a33d', fillOpacity: 100, stroke: null, strokeWidth: 0, strokeOpacity: 100,
+    strokeAlign: 'center', lineCap: 'round', dash: 'solid', sides: 5, starInset: 45,
+  }
+  layer.vectorMask = {
+    enabled: true, closed: true,
+    anchors: ring([[10, 10], [30, 10], [30, 30], [10, 30]]).anchors,
+    paths: [
+      { op: 'add', closed: true, anchors: ring([[10, 10], [30, 10], [30, 30], [10, 30]]).anchors },
+      { op: 'intersect', closed: true, anchors: ring([[15, 15], [25, 15], [25, 25], [15, 25]]).anchors },
+    ],
+  }
+  doc.layers.push(layer)
+  doc.activeLayerId = layer.id
+  doc.selectedLayerIds = [layer.id]
+  const engine = new Engine()
+  engine.docs.push(doc)
+  engine.setActiveDocument(doc.id)
+  assert.deepEqual(engine.layerContentRect(layer.id), { x: 15, y: 15, w: 10, h: 10 },
+    'an Intersect compound shape is bounded by the overlapping extents')
+  layer.vectorMask!.paths![1].anchors = ring([[50, 50], [60, 50], [60, 60], [50, 60]]).anchors
+  assert.equal(engine.layerContentRect(layer.id), null,
+    'an empty Intersect compound shape has no visible content bounds')
+}
+
 // Moving a generated region must carry its document-space geometry: custom
 // path anchors, the path box, and every compound vector-mask contour.
 {

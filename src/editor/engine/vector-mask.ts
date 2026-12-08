@@ -52,28 +52,54 @@ export function mapVectorMask(
 }
 
 /**
- * Conservative document-space bounds of every component, including Bézier
- * control points. A curve always stays inside the convex hull of its control
- * points, so this is an upper bound on the clipped region's extent.
+ * Conservative document-space bounds of the visible region. Bézier control
+ * points are included, so a curve is always inside the returned box. Compound
+ * operations are applied to the bounds: `intersect` tightens the box while
+ * `subtract` keeps the enclosing extent (a cut can leave either edge intact).
+ * The first component always behaves as `add`, matching the renderer.
  */
 export function vectorMaskBounds(mask: VectorMask): { x: number; y: number; w: number; h: number } | null {
-  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity
-  const include = (anchor: PathAnchor) => {
-    for (const [x, y] of [
-      [anchor.x, anchor.y],
-      [anchor.x + anchor.inX, anchor.y + anchor.inY],
-      [anchor.x + anchor.outX, anchor.y + anchor.outY],
-    ]) {
-      if (!Number.isFinite(x) || !Number.isFinite(y)) continue
-      if (x < minX) minX = x
-      if (y < minY) minY = y
-      if (x > maxX) maxX = x
-      if (y > maxY) maxY = y
+  let bounds: { x: number; y: number; w: number; h: number } | null = null
+  const components = vectorMaskComponents(mask)
+  for (let i = 0; i < components.length; i++) {
+    const anchors = components[i].anchors
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity
+    for (const anchor of anchors) {
+      for (const [x, y] of [
+        [anchor.x, anchor.y],
+        [anchor.x + anchor.inX, anchor.y + anchor.inY],
+        [anchor.x + anchor.outX, anchor.y + anchor.outY],
+      ]) {
+        if (!Number.isFinite(x) || !Number.isFinite(y)) continue
+        if (x < minX) minX = x
+        if (y < minY) minY = y
+        if (x > maxX) maxX = x
+        if (y > maxY) maxY = y
+      }
+    }
+    if (!(maxX > minX) || !(maxY > minY)) continue
+    const next = { x: minX, y: minY, w: maxX - minX, h: maxY - minY }
+    if (!bounds) {
+      bounds = next
+      continue
+    }
+    const op = i === 0 ? 'add' : components[i].op
+    if (op === 'intersect') {
+      const left = Math.max(bounds.x, next.x)
+      const top = Math.max(bounds.y, next.y)
+      const right = Math.min(bounds.x + bounds.w, next.x + next.w)
+      const bottom = Math.min(bounds.y + bounds.h, next.y + next.h)
+      if (right <= left || bottom <= top) return null
+      bounds = { x: left, y: top, w: right - left, h: bottom - top }
+    } else if (op !== 'subtract') {
+      const left = Math.min(bounds.x, next.x)
+      const top = Math.min(bounds.y, next.y)
+      const right = Math.max(bounds.x + bounds.w, next.x + next.w)
+      const bottom = Math.max(bounds.y + bounds.h, next.y + next.h)
+      bounds = { x: left, y: top, w: right - left, h: bottom - top }
     }
   }
-  for (const component of vectorMaskComponents(mask)) component.anchors.forEach(include)
-  if (!(maxX > minX) || !(maxY > minY)) return null
-  return { x: minX, y: minY, w: maxX - minX, h: maxY - minY }
+  return bounds
 }
 
 export function normalizeVectorMask(

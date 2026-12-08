@@ -37,7 +37,7 @@ import {
   cloneWarpMesh, mapNormalizedPointThroughWarp, mapRectPointToQuad, regularWarpMesh,
   validateWarpMesh, warpCanvasToMesh, warpCanvasToQuad, warpMeshDestinationPoints,
 } from '../image-ops/transform'
-import { mapVectorMask, vectorMaskBounds, type VectorMaskOp } from './vector-mask'
+import { mapVectorMask, vectorMaskBounds, vectorMaskComponents, type VectorMaskOp } from './vector-mask'
 import { buildCompoundVectorMask } from './compound-paths'
 import { shapeSpecToClosedAnchors } from './shape-path-anchors'
 import { extractShapeBuilderFaces } from './shape-builder-topology'
@@ -2317,8 +2317,10 @@ export class Engine {
       // masked shapes must be bounded by the visible mask, not the document-
       // sized backing rectangle.
       if (l.vectorMask && l.vectorMask.enabled !== false) {
-        const mask = vectorMaskBounds(l.vectorMask)
-        if (mask) {
+        if (vectorMaskComponents(l.vectorMask).length) {
+          const mask = vectorMaskBounds(l.vectorMask)
+          // No bounds means the compound operation clips everything away.
+          if (!mask) return null
           const left = Math.max(rect.x, mask.x)
           const top = Math.max(rect.y, mask.y)
           const right = Math.min(rect.x + rect.w, mask.x + mask.w)

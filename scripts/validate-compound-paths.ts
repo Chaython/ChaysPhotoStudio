@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { buildCompoundVectorMask } from '../src/editor/engine/compound-paths'
+import { vectorMaskBounds } from '../src/editor/engine/vector-mask'
 
 const rect = (x: number, y: number) => ({
   closed: true,
@@ -24,6 +25,13 @@ for (const [operation, expected] of [
   assert.equal(mask.paths?.[1].op, expected)
   assert.equal(mask.enabled, true)
 }
+assert.deepEqual(vectorMaskBounds(buildCompoundVectorMask(inputs, 'union')!), { x: 0, y: 0, w: 15, h: 15 })
+assert.deepEqual(vectorMaskBounds(buildCompoundVectorMask(inputs, 'intersect')!), { x: 5, y: 5, w: 5, h: 5 },
+  'Intersect bounds tighten to the overlapping region')
+assert.deepEqual(vectorMaskBounds(buildCompoundVectorMask(inputs, 'subtract')!), { x: 0, y: 0, w: 10, h: 10 },
+  'Subtract keeps the enclosing extent instead of growing to include the cut shape')
+assert.deepEqual(vectorMaskBounds(buildCompoundVectorMask(inputs, 'exclude')!), { x: 0, y: 0, w: 15, h: 15 },
+  'Exclude covers both source extents')
 assert.equal(buildCompoundVectorMask([rect(0, 0)], 'union'), null)
 assert.equal(buildCompoundVectorMask([rect(0, 0), { ...rect(1, 1), closed: false }], 'union'), null)
 const originalX = inputs[0].anchors[0].x
