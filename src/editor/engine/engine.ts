@@ -3829,6 +3829,99 @@ export class Engine {
     return created
   }
 
+
+  /** Trim selected shapes into non-overlapping editable pieces. Each atomic
+   * face is assigned to the uppermost selected source covering it; source
+   * layers are retained and the generated pieces inherit that source's style. */
+  trimShapeLayers(layerIds: string[]): Layer[] {
+    const doc = this.activeDoc
+    if (!doc) return []
+    const ids = new Set(layerIds)
+    const sources = doc.layers.filter(layer => ids.has(layer.id))
+    if (ids.size < 2 || sources.length !== ids.size || sources.some(layer =>
+      layer.kind !== 'shape' || !layer.shape || layer.locked,
+    )) {
+      this.ui?.toast('Trim requires at least two unlocked editable Shape layers', 'error')
+      return []
+    }
+    if (sources.some(layer => layer.vectorMask?.paths && layer.vectorMask.paths.length > 1)) {
+      this.ui?.toast('Trim does not yet accept nested compound masks; simplify the source paths first', 'error')
+      return []
+    }
+    const contours = sources.map(layer => {
+      const masked = layer.vectorMask?.enabled !== false && !!layer.vectorMask
+      const anchors = masked
+        ? (layer.vectorMask!.paths?.[0]?.anchors ?? layer.vectorMask!.anchors).map(anchor => ({ ...anchor }))
+        : shapeSpecToClosedAnchors(layer.shape!)
+      const closed = masked
+        ? (layer.vectorMask!.paths?.[0]?.closed ?? layer.vectorMask!.closed)
+        : layer.shape!.shape === 'line' ? false
+          : layer.shape!.shape === 'path' ? !!layer.shape!.pathClosed : true
+      return anchors ? { anchors, closed } : null
+    })
+    if (contours.some(contour => !contour || !contour.closed || contour.anchors.length < 3)) {
+      this.ui?.toast('Trim needs closed shapes with at least three anchors', 'error')
+      return []
+    }
+    const topology = extractShapeBuilderFaces(contours as Array<{ anchors: PathAnchor[]; closed: boolean }>, { tolerance: 0.75 })
+    if (!topology || !topology.faces.length) {
+      this.ui?.toast('Could not safely trim these contours. Try simpler geometry.', 'error')
+      return []
+    }
+    const toAnchors = (points: Array<{ x: number; y: number }>): PathAnchor[] =>
+      points.map(point => ({ x: point.x, y: point.y, inX: 0, inY: 0, outX: 0, outY: 0, pair: true }))
+    const created: Layer[] = []
+    for (const [index, face] of topology.faces.entries()) {
+      // doc.layers is bottom-to-top; the last covering source is visually topmost.
+      const ownerIndex = face.sourceIndices[face.sourceIndices.length - 1]
+      const owner = sources[ownerIndex]
+      if (!owner?.shape) continue
+      const appearance = owner.shape
+      const fill = appearance.fill ?? appearance.stroke ?? '#e8a33d'
+      const fillOpacity = appearance.fill
+        ? (appearance.fillOpacity ?? 100)
+        : appearance.stroke ? (appearance.strokeOpacity ?? 100) : 100
+      const anchors = toAnchors(face.points)
+      const xs = face.points.map(point => point.x), ys = face.points.map(point => point.y)
+      const layer = newLayer('shape', `Trim — ${owner.name} — ${index + 1}`, doc.width, doc.height)
+      if (face.holes?.length) {
+        layer.shape = {
+          shape: 'rect', x: 0, y: 0, w: doc.width, h: doc.height, radius: 0,
+          fill, fillOpacity, stroke: null, strokeWidth: 0, strokeOpacity: 100,
+          strokeAlign: 'center', lineCap: 'round', dash: 'solid', sides: 5, starInset: 45,
+        }
+        layer.vectorMask = {
+          anchors: anchors.map(anchor => ({ ...anchor })), closed: true, enabled: true,
+          paths: [
+            { anchors, closed: true, op: 'add' },
+            ...face.holes.map(hole => ({ anchors: toAnchors(hole), closed: true, op: 'subtract' as const })),
+          ],
+        }
+      } else {
+        layer.shape = {
+          shape: 'path', x: Math.min(...xs), y: Math.min(...ys),
+          w: Math.max(1, Math.max(...xs) - Math.min(...xs)),
+          h: Math.max(1, Math.max(...ys) - Math.min(...ys)), radius: 0,
+          fill, fillOpacity, stroke: null, strokeWidth: 0, strokeOpacity: 100,
+          strokeAlign: 'center', lineCap: 'round', dash: 'solid', sides: 5, starInset: 45,
+          pathClosed: true, pathAnchors: anchors,
+        }
+      }
+      layer.opacity = owner.opacity
+      layer.blendMode = owner.blendMode
+      layer.fx = owner.fx ? structuredClone(owner.fx) : null
+      created.push(layer)
+    }
+    if (!created.length) return []
+    doc.layers.push(...created)
+    doc.activeLayerId = created[created.length - 1].id
+    doc.selectedLayerIds = created.map(layer => layer.id)
+    invalidateFlat(doc)
+    this.pushHistory(`Trim Shapes into ${created.length} Editable Pieces`)
+    this.emit()
+    return created
+  }
+
   createCompoundShapeFromLayers(
     layerIds: string[],
     operation: 'union' | 'subtract' | 'intersect' | 'exclude' = 'union',
