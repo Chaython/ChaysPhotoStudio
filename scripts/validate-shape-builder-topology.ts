@@ -25,6 +25,12 @@ const disjoint = extractShapeBuilderFaces([
 ])
 assert.equal(disjoint?.faces.length, 2, 'disjoint shapes remain independently selectable')
 
+const adjacent = extractShapeBuilderFaces([
+  ring([[0, 0], [5, 0], [5, 10], [0, 10]]),
+  ring([[5, 0], [10, 0], [10, 10], [5, 10]]),
+])
+assert.equal(adjacent?.faces.length, 2, 'adjacent shapes sharing a full edge remain two faces')
+
 const crossing = extractShapeBuilderFaces([
   ring([[0, 0], [10, 10], [0, 10], [10, 0]]),
 ])
