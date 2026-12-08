@@ -52,9 +52,10 @@ import {
   const c3 = artboardCrop({ id: 'a', name: 'A', x: 180, y: 10, width: 60, height: 50 }, 200, 200)!
   assert.deepEqual(c3, { sx: 180, sy: 10, sw: 20, sh: 50, dx: 0, dy: 0, aw: 60, ah: 50 })
 
-  // Fully off-canvas: no source overlap
+  // Fully off-canvas: no source overlap; only a negative origin offsets the
+  // destination, so a board beyond the right/bottom edge starts at 0.
   const c4 = artboardCrop({ id: 'a', name: 'A', x: 300, y: 300, width: 40, height: 40 }, 200, 200)!
-  assert.deepEqual(c4, { sx: 200, sy: 200, sw: 0, sh: 0, dx: 100, dy: 100, aw: 40, ah: 40 })
+  assert.deepEqual(c4, { sx: 200, sy: 200, sw: 0, sh: 0, dx: 0, dy: 0, aw: 40, ah: 40 })
 
   console.log('artboardCrop source/destination mapping passed')
 }

@@ -206,8 +206,13 @@ function makeDoc(w = 8, h = 8): PsDocument {
   doc.savedChannels.push({ id: 'chan-1', name: 'Alpha 1', mask: savedMask as unknown as HTMLCanvasElement, _v: 1 })
   doc.channelEditingTarget = 'chan-1'
 
-  // Begin a stroke and end it — should paint into the saved channel mask
+  // Begin a stroke, paint a full-canvas dab, and end it — the dab should
+  // land in the saved channel mask instead of the layer.
   raw.beginStroke('l1', { opacity: 100 })
+  raw.dab(4, 4, ctx => {
+    ctx.fillStyle = '#ffffff'
+    ctx.fillRect(0, 0, 8, 8)
+  }, 1, 8)
   raw.endStroke('Brush Stroke')
 
   const lAfter = l.canvas.ctx.buf.slice()
