@@ -3771,6 +3771,21 @@ export class Engine {
     return layer
   }
 
+  /** Refresh a live vector-mask edit; pass a label to commit one undoable edit. */
+  touchVectorMask(layerId: string, historyLabel?: string): void {
+    const doc = this.activeDoc
+    const layer = this.layerById(layerId)
+    if (!doc || !layer?.vectorMask) return
+    layer._mv++
+    invalidateFlat(doc)
+    if (historyLabel) {
+      this.pushHistory(historyLabel)
+      this.emit()
+    } else {
+      this.requestRender()
+    }
+  }
+
   addVectorMaskFromPath(
     layerId: string,
     pathId: string,
