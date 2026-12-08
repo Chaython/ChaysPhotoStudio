@@ -464,7 +464,7 @@ export const TOOL_DEFS: ToolDef[] = [
     { key: 'showAnchors', label: 'Show Anchors', type: 'toggle' },
     { key: 'snapGuides', label: 'Snap to Guides', type: 'toggle' },
   ] },
-  { id: 'shape-builder', label: 'Shape Builder', group: 6, shortcut: 'B', icon: 'Shapes', cursor: 'crosshair', defaults: {}, options: [] },
+  { id: 'shape-builder', label: 'Shape Builder', group: 6, shortcut: '', icon: 'Shapes', cursor: 'crosshair', defaults: {}, options: [] },
   { id: 'direct-select', label: 'Direct Selection', group: 6, shortcut: 'A', icon: 'MousePointer', cursor: 'default', defaults: { showHandles: true }, options: [
     { key: 'showHandles', label: 'Show Handles', type: 'toggle' },
   ] },
