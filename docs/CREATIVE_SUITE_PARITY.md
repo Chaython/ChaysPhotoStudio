@@ -109,4 +109,129 @@ These **are development targets, not implemented features**. Rank by usefulness 
 
 **Studio source:** [feature inventory](FEATURES_AND_FORMATS.md), [tool audit](../TOOL_PARITY.md), [artboards](../src/editor/artboards.ts), [artboard UI](../src/editor/components/dialogs/artboards-dialog.tsx), [animation timeline](../src/editor/components/panels/timeline-panel.tsx), [video still-frame import](../src/editor/formats/video-frame-picker.ts), [native project serialization](../src/editor/engine/io.ts), and [other competitor matrix](COMPETITOR_PARITY.md).
 
-**Competitor source-of-truth:** linked vendor/help pages above, consulted October 2026. Current feature access may depend on paid subscription, account, product edition, geography, connected services and beta availability. Status is **best-effort reference research**, not an instrumented comparison of competing binaries or a source-code audit of closed-source editors. Update rows when a reproducible feature test changes their classification.
+**Competitor source-of-truth:** linked vendor/help pages above, consulted October 2026, with the dated December 2026 vendor-release refresh below. Current feature access may depend on paid subscription, account, product edition, geography, connected services and beta availability. Status is **best-effort reference research**, not an instrumented comparison of competing binaries or a source-code audit of closed-source editors. Update rows when a reproducible feature test changes their classification.
+
+
+---
+
+## December 2026 creative-suite refresh
+
+**Research cutoff: 7 December 2026.** This refresh adds product-version context and deeper acceptance criteria. The Studio column remains a documentation-based best-effort assessment, not a fresh end-to-end test of every workflow. Keep ✓ / ◐ / — / ? consistent with the companion matrix and do not upgrade ratings without reproducible tests.
+
+### Current product scope and version checkpoints
+
+| Product | Current checkpoint | Include in parity assessment | Scope boundary |
+|---|---|---|---|
+| Canva | Ongoing cloud design suite | Brand kits/templates, multi-design projects, bulk create, asset library, collaboration, comments, approvals, content planning, websites/social publishing and AI design | Plan, team role, region and connected-account entitlements vary; cloud publishing is not local raster editing. |
+| Adobe Express | Ongoing cloud content suite | Templates, brand controls, quick actions, social scheduling, collaboration, media and generative workflows | Separate Express capabilities from Photoshop/Creative Cloud desktop features; premium access varies. |
+| Figma Design / FigJam / Slides / Sites | Distinct products in one suite | Components/variants, variables, auto layout, constraints, prototyping, comments, multiplayer, slides and sites | Sites, Slides and FigJam are separate product surfaces; do not attribute all features to Design. |
+| Affinity (Canva-era unified app) | Vector, Pixel and Layout Studios | Shared assets, vector/pixel editing, pages, master pages, spreads, typography and print output | Compare the unified product, not only the former Photo/Designer/Publisher split. AI entitlements are separate. |
+| Photopea | Browser-based advanced editor | PSD/PSB, Smart Objects, masks, vector objects, actions, scripts, animation, RAW and browser-local workflows | Verify features with fixtures; UI resemblance is not Photoshop semantic equivalence. |
+| Pixlr | Browser-first editor family | Layered editing, retouching, quick design, AI tools, batch and cloud workflows | Distinguish Pixlr Editor from other Pixlr products and plan-dependent AI. |
+| Krita | 5.3 / 6.0 release family; 6.0.4 checkpoint September 2026 | Brush engines/resources, animation, assistants, color management, HDR and painting | Painting/animation benchmark, not primarily a Photoshop-format benchmark. |
+| Inkscape | Current stable vector editor | SVG object model, nodes, path effects, text, filters, clipping, markers, pages and PDF output | SVG fidelity is central; raster photo editing is not its primary purpose. |
+| Clip Studio Paint | Current product; PRO/EX distinction | Brushes/materials, comic pages, panels, balloons, screentones, 3D pose references, animation and story management | Multi-page comic and advanced animation features are edition-dependent; score PRO and EX separately. |
+
+**Primary reference pages:** [Affinity Studios](https://www.affinity.studio/help/workspace-about-studios/) · [Affinity free access](https://www.affinity.studio/help/free-affinity-access/) · [Krita features](https://krita.org/en/features/) · [Inkscape overview](https://inkscape.org/acerca-de/) · [Clip Studio Paint](https://www.clipstudio.net/en/) · [Clip Studio comics](https://www.clipstudio.net/en/comics-manga/) · [Figma auto layout](https://help.figma.com/hc/en-us/articles/360040451373-Guide-to-auto-layout-in-Figma) · [Canva multi-design projects](https://www.canva.com/help/multi-design/).
+
+### Expanded suite workflow matrix
+
+| Capability | Studio | Canva | Adobe Express | Figma | Affinity | Photopea / Pixlr | Remaining Studio gap / verification |
+|---|:---:|:---:|:---:|:---:|:---:|:---:|---|
+| Editable local templates | ✓ | ✓ | ✓ | ◐ | ✓ | ◐ | Add starter packs, placeholder schemas, version migration, missing-font/image warnings and compatibility tests. |
+| Shared cloud templates and governance | — | ✓ | ✓ | ◐ | ◐ | ◐ | Team roles, locked brand controls, approvals, shared asset permissions and audit. |
+| Linked brand tokens | ◐ | ✓ | ◐ | ✓ | ◐ | ◐ | Open-project color/font propagation exists; verify closed-project updates, typography styles, conflicts and cross-device sync. |
+| Reusable components and variants | ◐ | ✓ | ✓ | ✓ | ✓ | ◐ | Smart Objects/Layer Comps are not cross-document components with nesting, scoped overrides and propagation. |
+| Responsive auto-layout | — | ◐ | ◐ | ✓ | ◐ | — | Parent constraints, intrinsic text measurement, padding/gap, wrap, min/max sizing, reflow and breakpoints. |
+| Prototype graph and navigation | ◐ | ◐ | ◐ | ✓ | ◐ | ◐ | Layer-comp rollover is not triggers, transitions, overlays, variables and navigation. |
+| Real-time co-editing/comments | — | ✓ | ✓ | ✓ | ◐ | ◐ | Identity, authorization, presence, conflict resolution, comments, version history and opt-in sync. |
+| Approval and review | — | ✓ | ✓ | ✓ | ◐ | — | Review states, annotations, version comparison, approvals and audit history. |
+| AI-assisted layout/content | ◐ | ✓ | ✓ | ◐ | ◐ | ✓ | Track provider, plan, credit, local/cloud, retention, prompt/image transfer and deterministic fallback. |
+| Bulk create with image mapping | ◐ | ✓ | ✓ | ◐ | ◐ | ◐ | CSV text merge exists; image slots, conditional rules, variable layouts, layered output, resumable jobs and row errors remain. |
+| Social publishing/scheduling | — | ✓ | ✓ | — | — | ◐ | Connected accounts, consent, scheduling, destination validation and publishing APIs are separate services. |
+| Website authoring/hosting | — | ✓ | ◐ | ✓ | ◐ | — | Image maps/rollovers are not responsive site building, CMS, hosting or analytics. |
+| Presentation authoring | — | ✓ | ◐ | ✓ | ◐ | — | Slide/page model, notes, transitions, presenter view, playback and PDF/video export. |
+| Multi-format page projects | ◐ | ✓ | ◐ | ◐ | ✓ | ◐ | Studio artboards share a master canvas; independent page dimensions, local layers and per-page export are missing. |
+| Print publication/master pages | — | ◐ | ◐ | ◐ | ✓ | — | Spreads, masters, bleed, slug, margins, preflight, CMYK/spot and PDF/X. |
+
+### Affinity / Photopea / Pixlr deeper checks
+
+| Workflow | Studio | Affinity | Photopea | Pixlr | Required test |
+|---|:---:|:---:|:---:|:---:|---|
+| Vector/pixel/layout studio workflow | ◐ | ✓ | ◐ | — | Move editable content between raster, vector and layout contexts without flattening. |
+| Pages, spreads and masters | — | ✓ | — | — | Independent pages, facing spreads, master inheritance, numbering, bleed and export. |
+| Advanced vector appearance | ◐ | ✓ | ◐ | ◐ | Multiple fills/strokes, live effects, pressure profiles, booleans and editable gradients. |
+| PSD Smart Objects/Filters | ◐ | ◐ | ✓ | ◐ | Embedded/linked semantics, filters, masks, relink and cross-app round trip. |
+| Actions and scripting | ◐ | ◐ | ✓ | ◐ | Import/export, script APIs, batch, failure handling and deterministic results. |
+| RAW and lens workflow | ◐ | ✓ | ◐ | ? | Camera/codec matrix, sidecars, lens database, profiles, color and sensor precision. |
+| Animated image output | ◐ | ◐ | ✓ | ◐ | Timeline, delays, disposal/blend, onion skin, video/audio and export. |
+| Local/offline editing | ✓ | ✓ | ◐ | ◐ | Cold-start offline, external fonts/resources, local privacy and remote-service opt-in. |
+
+### Expanded Krita / Inkscape / Clip Studio Paint matrix
+
+| Workflow | Studio | Krita | Inkscape | Clip Studio | Gap and acceptance criteria |
+|---|:---:|:---:|:---:|:---:|---|
+| Brush engine/resources | ◐ | ✓ | ◐ | ✓ | Dynamics, texture, rotation, scatter, wet media, stabilization and resource packs; benchmark pressure/tilt latency. |
+| Painting assistants/perspective | ◐ | ✓ | ◐ | ✓ | Perspective rulers, vanishing points, ellipse assistants, symmetry and constrained strokes. |
+| Vector objects/nodes | ◐ | ◐ | ✓ | ✓ | Object/node selection, handles, path effects, booleans, clipping, markers and SVG semantics. |
+| SVG filters/paint servers | ◐ | ◐ | ✓ | ◐ | Filter primitives, masks, patterns, gradients, markers, text paths and CSS styling without silent rasterization. |
+| Comic panels/gutters | — | — | — | ✓ | Semantic panel objects, gutters, splitting, clipping and page export. |
+| Speech balloons/lettering | — | — | — | ✓ | Editable balloons/tails, attached text, styles, font fallback and multilingual lettering. |
+| Screentones/halftone | ◐ | ◐ | ◐ | ✓ | Editable tone layers, frequency/angle/dot shape, moiré-safe preview and print output. |
+| Story manager/multi-page comics | ◐ | — | ◐ | ✓ | Page-local trees, page order, story metadata and print/web export. |
+| 3D pose references | — | — | — | ✓ | Interactive model import, posing, lighting, camera and overlay; separate from generative image tools. |
+| Animation with audio/scenes | — | ✓ | — | ✓ | Timeline tracks, keyframes, interpolation, audio sync, scene management and codecs; GIF/APNG remains narrower. |
+
+### Product boundaries — do not count these as core editor parity
+
+- Cloud publishing: social scheduling, hosting, analytics, account management and CDN delivery.
+- Collaboration: identity, permissions, presence, multiplayer editing, comments, review and audit logs.
+- Template marketplace: licensed stock, fonts, photos, video, music, usage rights and attribution.
+- AI services: model hosting, subscription credits, provider terms, prompt/image retention and regional availability.
+- Presentation/video products: playback, presenter tools, timelines, audio, transitions, codecs and export.
+- 3D reference/animation: model libraries, rigging, posing, scene management and rendering.
+
+These may be optional Studio modules, but exporting a PNG or connecting an external service does not earn ✓. Local-first editing should remain usable without an account or remote provider.
+
+### Suite-specific acceptance criteria
+
+| Domain | Minimum acceptance criteria |
+|---|---|
+| Templates | Schema versions, migrations, missing-font/image warnings, editable placeholders, portable import/export and deterministic snapshots. |
+| Brand kits | Stable token IDs, linked references, scoped overrides, conflict resolution, undoable updates and cross-document persistence. |
+| Components | Stable IDs, nested instances, overrides, detach/relink, cycle prevention, version migration and update preview. |
+| Auto-layout | Deterministic measurement, min/max constraints, wrap, padding/gap, nested frames, text overflow and resize stress tests. |
+| Multi-page | Page-local dimensions/background/layers, masters, order, guides, export presets and legacy migration. |
+| Bulk create | CSV validation, image mapping, missing-field policy, conditional rules, cancellation/resume, row errors and source immutability. |
+| Collaboration | Explicit opt-in, authenticated access, least privilege, encryption, conflict resolution, audit trail, export/delete and offline mode. |
+| Publishing | Account consent, preview, destination validation, retries, revocation and clear failure reporting. |
+| Painting | Pressure/tilt/rotation replay, latency percentiles, brush import, long-stroke memory and pixel regression. |
+| Animation | Frame timing/disposal, onion-skin accuracy, keyframe interpolation, audio sync where supported and decode validation. |
+| Accessibility | Keyboard-only completion, screen-reader labels, focus order, contrast, zoom/reflow, reduced motion and accessible errors. |
+| Internationalization | RTL, complex scripts, font fallback, localized units/numbers, text shaping and filename normalization. |
+
+### Updated suite roadmap
+
+| Priority | Workstream | First deliverable | Verification |
+|---|---|---|---|
+| **P0** | Independent page model | Page-local dimensions and layer trees while preserving legacy artboards | Migration, duplicate/reorder, undo, save/reopen and export. |
+| **P0** | Components/linked instances | Reusable definitions with nested instances and safe overrides | Master update, override retention, detach/relink and cycle tests. |
+| **P0** | Responsive auto-layout | Constraints, padding/gap, wrap and intrinsic text reflow | Nested resize and multilingual text fixtures. |
+| **P1** | Advanced Bulk Create | Image placeholders, conditional mapping, layered output and resumable jobs | 100+ rows, row errors, cancellation and source immutability. |
+| **P1** | Vector/typography | Node editing, object booleans, live appearance and text styles | SVG/AI/PDF corpus and multilingual shaping tests. |
+| **P1** | Painting/comics | Brush engine, perspective assistants, panels/balloons/tones | Tablet replay, comic export and print proof. |
+| **P1** | Print/color | CMYK/spot, bleed, master pages and PDF/X preflight | ICC/spot-color and print corpus. |
+| **P2** | Prototyping | Trigger/transition graph and state-aware components | Browser playback and interactive export. |
+| **P2** | Collaboration | Optional private sync, comments and review | Security, conflict, offline and revocation tests. |
+| **P3** | Publishing/video/3D | Separate opt-in modules | Privacy, performance, codec and service-level tests. |
+
+### Freshness and verification rules
+
+- Recheck official release notes quarterly and before major Studio releases.
+- Record exact product edition, version, subscription tier and beta status.
+- Keep Studio status separate from competitor reference status.
+- Add rows for materially different workflows instead of hiding semantic differences in a broad row.
+- Require a fixture or repeatable manual test for every Studio ✓.
+- State Electron, installed GIMP, browser API, remote AI, GPU and tablet dependencies.
+- Test import, edit, save, export, reopen and cross-application round trip separately.
+- Track visual quality, editability, metadata, performance, accessibility and privacy as separate dimensions.
