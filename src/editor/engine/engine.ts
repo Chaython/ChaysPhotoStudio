@@ -4115,7 +4115,7 @@ export class Engine {
       points.map(point => ({ x: point.x, y: point.y, inX: 0, inY: 0, outX: 0, outY: 0, pair: true }))
     const regions = topology.faces.map(face => {
       const ownerIndex = face.sourceIndices[face.sourceIndices.length - 1]
-      const owner = sources[ownerIndex]
+      const owner = sources[ownerIndex]!
       return {
         id: uid(),
         anchors: toAnchors(face.points),
