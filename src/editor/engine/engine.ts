@@ -3604,20 +3604,25 @@ export class Engine {
   }
 
   // ================================================== paths
-  addSavedPath(path: Omit<SavedPath, 'id'> & { id?: string }, label = 'New Path'): SavedPath | null {
+  addSavedPaths(paths: Array<Omit<SavedPath, 'id'> & { id?: string }>, label = 'New Paths'): SavedPath[] {
     const doc = this.activeDoc
-    if (!doc) return null
-    const made: SavedPath = {
+    if (!doc || !paths.length) return []
+    const baseIndex = doc.savedPaths?.length ?? 0
+    const made: SavedPath[] = paths.map((path, index) => ({
       id: path.id || uid(),
-      name: path.name || `Path ${(doc.savedPaths?.length ?? 0) + 1}`,
+      name: path.name || `Path ${baseIndex + index + 1}`,
       anchors: path.anchors.map((a: PathAnchor) => ({ ...a })),
       closed: !!path.closed,
       visible: path.visible !== false,
-    }
-    doc.savedPaths = [...(doc.savedPaths ?? []), made]
+    }))
+    doc.savedPaths = [...(doc.savedPaths ?? []), ...made]
     this.pushHistory(label)
     this.emit()
     return made
+  }
+
+  addSavedPath(path: Omit<SavedPath, 'id'> & { id?: string }, label = 'New Path'): SavedPath | null {
+    return this.addSavedPaths([path], label)[0] ?? null
   }
 
   updateSavedPath(id: string, patch: Partial<Omit<SavedPath, 'id' | 'anchors'>> & { anchors?: PathAnchor[] }, label = 'Edit Path') {
