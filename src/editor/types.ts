@@ -222,6 +222,10 @@ export interface ShapeSpec {
       stroke: string | null
       strokeWidth: number
       strokeOpacity: number
+      lineCap?: CanvasLineCap
+      dash?: 'solid' | 'dashed' | 'dotted' | 'custom'
+      dashLength?: number
+      gapLength?: number
     }>
   }
 }
