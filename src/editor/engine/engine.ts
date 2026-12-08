@@ -3750,6 +3750,10 @@ export class Engine {
       this.ui?.toast('Pathfinder requires unlocked editable Shape layers', 'error')
       return null
     }
+    if (sources.some(layer => layer.vectorMask?.paths && layer.vectorMask.paths.length > 1)) {
+      this.ui?.toast('Combine simple shapes first; nested compound masks are not supported yet', 'error')
+      return null
+    }
     const paths = sources.map(layer => ({
       anchors: layer.vectorMask?.enabled !== false && layer.vectorMask
         ? (layer.vectorMask.paths?.[0]?.anchors ?? layer.vectorMask.anchors).map(anchor => ({ ...anchor }))
