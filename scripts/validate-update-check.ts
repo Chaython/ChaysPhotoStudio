@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { checkForReleases, compareCoreVersions, currentVersion } from '../src/editor/update-check'
+import { checkForReleases, compareCoreVersions, currentVersion, detectUpdateChannel } from '../src/editor/update-check'
 
 assert.match(currentVersion, /^\d+\.\d+\.\d+$/)
 assert.equal(compareCoreVersions('v1.4.0-b100', '1.3.9'), 1)
@@ -26,4 +26,5 @@ assert.match(info.url, /^https:\/\/github\.com\/Chaython\/ChaysPhotoStudio\/rele
 
 const failedFetch = (async () => new Response('unavailable', { status: 503 })) as unknown as typeof fetch
 await assert.rejects(() => checkForReleases(failedFetch), /HTTP 503/)
-console.log('Manual release checker handles version families and offline/API failures without auto-install')
+assert.equal(detectUpdateChannel(), 'unknown', 'server-side rendering must not assume a native update channel')
+console.log('Release checker handles version families and offline/API failures; native channels are detected at runtime')

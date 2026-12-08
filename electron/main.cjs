@@ -345,6 +345,205 @@ async function installNativeToolIpc() {
   // Do not launch installed filter tools during application startup.
 }
 
+// ---------- automatic updates ----------
+// electron-updater is shipped as a production dependency. The installed
+// app-update.yml points at the stable GitHub release channel; continuous
+// prereleases are never offered to existing installations.
+const UPDATE_INTERVAL_MS = 6 * 60 * 60 * 1000
+const INITIAL_UPDATE_DELAY_MS = 15 * 1000
+let electronUpdater = null
+let electronUpdateCheckPromise = null
+let electronUpdateState = {
+  channel: 'electron',
+  phase: 'idle',
+  automatic: true,
+  message: 'Stable updates are checked automatically and installed when the app closes.',
+}
+
+function sendUpdateState() {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('chays:update-state', electronUpdateState)
+  }
+}
+
+function setElectronUpdateState(patch) {
+  electronUpdateState = { ...electronUpdateState, ...patch }
+  sendUpdateState()
+  return electronUpdateState
+}
+
+function updateReleaseNotes(value) {
+  if (typeof value === 'string') return value.slice(0, 700)
+  if (Array.isArray(value)) {
+    return value.map(item => typeof item === 'string' ? item : String(item?.note || '')).join('\n').slice(0, 700)
+  }
+  return ''
+}
+
+async function checkElectronUpdates() {
+  if (!electronUpdater) return electronUpdateState
+  if (electronUpdateCheckPromise) return electronUpdateCheckPromise
+  if (electronUpdateState.phase === 'downloading' || electronUpdateState.phase === 'downloaded') {
+    return electronUpdateState
+  }
+
+  electronUpdateCheckPromise = (async () => {
+    setElectronUpdateState({ phase: 'checking', canInstall: false, message: 'Checking for a stable update…' })
+    try {
+      const result = await electronUpdater.checkForUpdates()
+      // autoDownload starts this promise. Observe it here so a failed
+      // download is reported through the updater's error event rather than
+      // becoming an unhandled rejection.
+      if (result?.downloadPromise) void result.downloadPromise.catch(() => {})
+      return electronUpdateState
+    } catch (error) {
+      return setElectronUpdateState({
+        phase: 'error',
+        canInstall: false,
+        message: error?.message || 'The update check failed.',
+      })
+    }
+  })()
+
+  try {
+    return await electronUpdateCheckPromise
+  } finally {
+    electronUpdateCheckPromise = null
+  }
+}
+
+function installElectronUpdaterIpc() {
+  // A portable EXE is intentionally not self-replacing: its launcher owns
+  // the executable and electron-updater has no portable target. It still gets
+  // the normal release information/manual-download UI.
+  if (process.env.PORTABLE_EXECUTABLE_DIR) {
+    electronUpdateState = {
+      channel: 'electron',
+      phase: 'unsupported',
+      automatic: false,
+      canInstall: false,
+      message: 'Portable builds are updated manually because a running portable executable cannot replace itself safely.',
+    }
+    ipcMain.handle('chays:update:status', () => electronUpdateState)
+    ipcMain.handle('chays:update:check', () => electronUpdateState)
+    ipcMain.handle('chays:update:install', () => false)
+    return
+  }
+
+  try {
+    electronUpdater = require('electron-updater').autoUpdater
+  } catch (error) {
+    console.error('[updater] electron-updater is unavailable:', error?.message || error)
+    electronUpdateState = {
+      channel: 'electron',
+      phase: 'unsupported',
+      automatic: false,
+      canInstall: false,
+      message: 'The automatic updater could not be loaded in this build.',
+    }
+    ipcMain.handle('chays:update:status', () => electronUpdateState)
+    ipcMain.handle('chays:update:check', () => electronUpdateState)
+    ipcMain.handle('chays:update:install', () => false)
+    return
+  }
+
+  electronUpdater.autoDownload = true
+  electronUpdater.autoInstallOnAppQuit = true
+  electronUpdater.autoRunAppAfterInstall = true
+  electronUpdater.allowPrerelease = false
+  electronUpdater.disableWebInstaller = true
+  electronUpdater.logger = console
+
+  electronUpdater.on('checking-for-update', () => {
+    setElectronUpdateState({ phase: 'checking', canInstall: false, message: 'Checking for a stable update…' })
+  })
+  electronUpdater.on('update-available', info => {
+    const version = String(info?.version || '')
+    setElectronUpdateState({
+      phase: 'available',
+      version,
+      canInstall: false,
+      message: `Version ${version} is available. Downloading it in the background…`,
+      release: {
+        tag: `v${version}`,
+        name: String(info?.releaseName || `Version ${version}`),
+        notes: updateReleaseNotes(info?.releaseNotes),
+        publishedAt: '',
+        url: 'https://github.com/Chaython/ChaysPhotoStudio/releases/latest',
+        newerVersion: true,
+        sameVersionFamily: false,
+      },
+    })
+  })
+  electronUpdater.on('download-progress', progress => {
+    const total = Number(progress?.total || 0)
+    const transferred = Number(progress?.transferred || 0)
+    const percent = Number.isFinite(progress?.percent)
+      ? Math.max(0, Math.min(100, progress.percent))
+      : total ? Math.min(100, Math.round((transferred / total) * 100)) : undefined
+    setElectronUpdateState({
+      phase: 'downloading',
+      percent,
+      transferred,
+      total,
+      canInstall: false,
+      message: 'Downloading the update…',
+    })
+  })
+  electronUpdater.on('update-downloaded', info => {
+    const version = String(info?.version || electronUpdateState.version || '')
+    setElectronUpdateState({
+      phase: 'downloaded',
+      version,
+      percent: 100,
+      canInstall: true,
+      message: `Version ${version} is ready. It will install when the app closes, or you can restart now.`,
+    })
+  })
+  electronUpdater.on('update-not-available', info => {
+    setElectronUpdateState({
+      phase: 'up-to-date',
+      version: String(info?.version || ''),
+      percent: undefined,
+      transferred: undefined,
+      total: undefined,
+      canInstall: false,
+      message: 'You are running the latest stable version.',
+    })
+  })
+  electronUpdater.on('update-cancelled', () => {
+    setElectronUpdateState({ phase: 'idle', canInstall: false, message: 'The update download was cancelled.' })
+  })
+  electronUpdater.on('error', error => {
+    setElectronUpdateState({
+      phase: 'error',
+      canInstall: false,
+      message: error?.message || 'The automatic update check failed.',
+    })
+  })
+
+  ipcMain.handle('chays:update:status', () => electronUpdateState)
+  ipcMain.handle('chays:update:check', () => checkElectronUpdates())
+  ipcMain.handle('chays:update:install', () => {
+    if (!electronUpdater || electronUpdateState.phase !== 'downloaded') return false
+    // Silent installation keeps the default automatic-update behavior; the
+    // app is relaunched after the installer completes.
+    electronUpdater.quitAndInstall(true, true)
+    return true
+  })
+}
+
+function scheduleElectronUpdateChecks() {
+  if (!app.isPackaged || process.env.CHAYS_SMOKE_TEST === '1') return
+  const check = () => {
+    void checkElectronUpdates().catch(error => {
+      console.warn('[updater] automatic check failed:', error?.message || error)
+    })
+  }
+  setTimeout(check, INITIAL_UPDATE_DELAY_MS)
+  setInterval(check, UPDATE_INTERVAL_MS)
+}
+
 // ---------- file-open relay ----------
 function filePathsFromArgv(argv) {
   return argv.filter((a) => IMAGE_EXT.test(a) && !a.startsWith('-') && fs.existsSync(a) && fs.statSync(a).isFile())
@@ -526,9 +725,11 @@ if (!gotLock) {
     session.defaultSession.setPermissionRequestHandler((_wc, _permission, callback) => callback(false))
     await installNativeToolIpc().catch(err => console.warn('[native-tools]', err?.message || err))
     installGimpIpc(ipcMain) // registers handlers only; no GIMP launch at startup
+    installElectronUpdaterIpc()
 
     buildMenu()
     createWindow()
+    scheduleElectronUpdateChecks()
 
     if (!app.isPackaged) {
       serverUrl = DEV_URL

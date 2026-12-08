@@ -55,6 +55,10 @@ nsis:
 portable:
   artifactName: ChaysPhotoStudio-Portable-${version}-${arch}.${ext}
   requestExecutionLevel: user
+  # Portable EXEs cannot safely replace themselves while running. Keep them
+  # out of the NSIS update manifest; the app detects this target and offers
+  # the signed release page for manual replacement.
+  publish: null
 
 mac:
   icon: build/icons/icon.icns
@@ -63,6 +67,8 @@ mac:
   identity: null # CI builds are unsigned; sign locally with CSC_NAME
   target:
     - target: dmg
+    # Squirrel.Mac (used by electron-updater) updates from a ZIP, not a DMG.
+    - target: zip
   artifactName: ChaysPhotoStudio-${version}-${arch}.${ext}
 
 linux:
@@ -102,4 +108,11 @@ fileAssociations:
     description: Open with Chays Photo Studio
     role: Editor
 compression: normal
-publish: null # releases are attached by the GitHub workflow
+
+# electron-updater reads this provider from the packaged app-update.yml.
+# The workflow publishes the generated latest*.yml manifests alongside the
+# artifacts; --publish never keeps electron-builder from uploading directly.
+publish:
+  provider: github
+  owner: Chaython
+  repo: ChaysPhotoStudio

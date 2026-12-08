@@ -1,13 +1,25 @@
 // ============================================================
-// Perceptual Magic Wand / similarity selection engine.
+// Perceptual Magic Wand / "Select by Color" engine.
 //
-// Unlike the legacy RGB max-channel flood fill, this engine samples an area
-// around the click, compares in CIE Lab, optionally follows the running region
-// mean, and can penalize crossings over strong local edges.  The same function
-// supports contiguous Magic Wand and global "select similar" behaviour.
+// GIMP parity notes — GIMP 3.0 unified the legacy "Fuzzy Select" and
+// "Select by Color" tools into one threshold tool. Its behaviour is:
+//  · colour comparison is perceptual, not raw RGB. GIMP's colour tools
+//    are built around CIEDE2000, so we use the same ΔE model instead of
+//    the cheaper (and noticeably worse) CIE76 distance.
+//  · "Edge detection" mirrors GIMP's None / Lasso / Detach policy:
+//      none   – pure similarity, no edge barrier at all
+//      lasso  – the boundary is allowed to run along an image edge and
+//                feathers into the neighbouring colour (GIMP's default)
+//      detach – strong edges become walls; the selection is cut off
+//                sharply where it crosses them
+//  · the seed averages a configurable disc (GIMP's "Sample average") and
+//    the accepted region may follow gentle gradients ("Adaptive region")
+//    without the chain-reaction leakage of a neighbour-only flood fill.
 // ============================================================
 import { clamp } from '../utils/canvas'
 import { rgbToLab } from './color'
+
+export type WandEdgeDetection = 'none' | 'lasso' | 'detach'
 
 export interface PerceptualWandOptions {
   /** User-facing 0..100 perceptual tolerance. 0 = exact-ish, 100 = broad. */
@@ -25,12 +37,85 @@ export interface PerceptualWandOptions {
   matchAlpha?: boolean
   /** Pixel-art mode: compare raw channel values and produce hard edges. */
   exactPixels?: boolean
+  /** GIMP's edge-detection policy. Defaults to "lasso". */
+  edgeDetection?: WandEdgeDetection
   /** Optional search bounds, in image coordinates. */
   bounds?: { x: number; y: number; w: number; h: number }
+  /** Extra seeds (document pixels) — the seed model averages all of them.
+   *  Used by the Foreground Select tool, which strokes several marks. */
+  seeds?: { x: number; y: number }[]
 }
 
 interface SeedModel { L: number; a: number; b: number; alpha: number }
 
+/** CIEDE2000 colour difference (kL = kC = kH = 1).
+ *
+ *  This is the same ΔE model GIMP's colour tools are built around. Compared
+ *  with CIE76 it corrects for the non-uniformity of the Lab space: blues and
+ *  near-neutrals get the smaller distance they deserve, while saturated reds
+ *  and greens are no longer over- or under-penalised. For a selection tool
+ *  that means far fewer "leaks" across a skin/sky boundary and far fewer
+ *  holes inside a flat gradient. */
+export function deltaE2000(
+  L1: number, a1: number, b1: number,
+  L2: number, a2: number, b2: number,
+): number {
+  const C1 = Math.sqrt(a1 * a1 + b1 * b1)
+  const C2 = Math.sqrt(a2 * a2 + b2 * b2)
+  const Cbar = (C1 + C2) * 0.5
+  const Cbar7 = Math.pow(Cbar, 7)
+  const G = 0.5 * (1 - Math.sqrt(Cbar7 / (Cbar7 + 6103515625)))
+  const ap1 = (1 + G) * a1
+  const ap2 = (1 + G) * a2
+  const Cp1 = Math.sqrt(ap1 * ap1 + b1 * b1)
+  const Cp2 = Math.sqrt(ap2 * ap2 + b2 * b2)
+  const hp1 = Cp1 === 0 ? 0 : (Math.atan2(b1, ap1) * 180 / Math.PI + 360) % 360
+  const hp2 = Cp2 === 0 ? 0 : (Math.atan2(b2, ap2) * 180 / Math.PI + 360) % 360
+
+  const dL = L2 - L1
+  const dC = Cp2 - Cp1
+  let dh = 0
+  if (Cp1 !== 0 && Cp2 !== 0) {
+    dh = hp2 - hp1
+    if (dh > 180) dh -= 360
+    else if (dh < -180) dh += 360
+  }
+  const dH = 2 * Math.sqrt(Cp1 * Cp2) * Math.sin((dh * Math.PI / 180) / 2)
+
+  const Lbar = (L1 + L2) * 0.5
+  const Cbarp = (Cp1 + Cp2) * 0.5
+  let hbarp: number
+  if (Cp1 === 0 || Cp2 === 0) {
+    hbarp = hp1 + hp2
+  } else {
+    hbarp = hp1 + hp2
+    if (Math.abs(hp1 - hp2) > 180) {
+      if (hp1 + hp2 < 360) hbarp += 360
+      else hbarp -= 360
+    }
+  }
+  hbarp /= 2
+
+  const rad = Math.PI / 180
+  const T = 1
+    - 0.17 * Math.cos((hbarp - 30) * rad)
+    + 0.24 * Math.cos(2 * hbarp * rad)
+    + 0.32 * Math.cos((3 * hbarp + 6) * rad)
+    - 0.20 * Math.cos((4 * hbarp - 63) * rad)
+  const dTheta = 30 * Math.exp(-Math.pow((hbarp - 275) / 25, 2))
+  const Rc = 2 * Math.sqrt(Math.pow(Cbarp, 7) / (Math.pow(Cbarp, 7) + 6103515625))
+  const Sl = 1 + (0.015 * Math.pow(Lbar - 50, 2)) / Math.sqrt(20 + Math.pow(Lbar - 50, 2))
+  const Sc = 1 + 0.045 * Cbarp
+  const Sh = 1 + 0.015 * Cbarp * T
+  const Rt = -Math.sin(2 * dTheta * rad) * Rc
+
+  const dl = dL / Sl
+  const dc = dC / Sc
+  const dhh = dH / Sh
+  return Math.sqrt(dl * dl + dc * dc + dhh * dhh + Rt * dc * dhh)
+}
+
+/** Average the seed disc into a single Lab + alpha model. */
 function sampledSeed(img: ImageData, sx: number, sy: number, radius: number): SeedModel {
   const { width: w, height: h, data } = img
   const lab = [0, 0, 0]
@@ -54,27 +139,37 @@ function sampledSeed(img: ImageData, sx: number, sy: number, radius: number): Se
   return { L: L / Math.max(0.05, count), a: a / Math.max(0.05, count), b: b / Math.max(0.05, count), alpha: alpha / pxCount }
 }
 
-/** CIE76 is deliberately used here: it is cheap, monotonic and good enough
- * for an interactive selection tool when combined with adaptive region means. */
-function labDistance(L1: number, a1: number, b1: number, L2: number, a2: number, b2: number): number {
-  return Math.hypot(L1 - L2, a1 - a2, b1 - b2)
-}
-
-/** Local luminance/chroma jump used as an edge barrier. */
-function neighborEdgePenalty(data: Uint8ClampedArray, w: number, p: number, q: number): number {
+/** Local luminance/chroma jump used as an edge barrier.
+ *
+ *  The metric works in YCbCr rather than raw RGB: chroma differences carry
+ *  most of the perceptual weight of an edge, and computing them costs a
+ *  fraction of a second Lab conversion per neighbour. */
+function neighborEdgePenalty(data: Uint8ClampedArray, p: number, q: number): number {
   const pi = p * 4, qi = q * 4
-  // Fast perceptual-ish edge metric; avoids two Lab conversions for every edge.
-  const dr = Math.abs(data[pi] - data[qi])
-  const dg = Math.abs(data[pi + 1] - data[qi + 1])
-  const db = Math.abs(data[pi + 2] - data[qi + 2])
-  const da = Math.abs(data[pi + 3] - data[qi + 3])
-  return (dr * 0.22 + dg * 0.58 + db * 0.20) / 2.55 + da / 5.1 // ~0..120
+  const r1 = data[pi], g1 = data[pi + 1], b1 = data[pi + 2]
+  const r2 = data[qi], g2 = data[qi + 1], b2 = data[qi + 2]
+  const y1 = 0.299 * r1 + 0.587 * g1 + 0.114 * b1
+  const y2 = 0.299 * r2 + 0.587 * g2 + 0.114 * b2
+  const cb1 = -0.168736 * r1 - 0.331264 * g1 + 0.5 * b1
+  const cb2 = -0.168736 * r2 - 0.331264 * g2 + 0.5 * b2
+  const cr1 = 0.5 * r1 - 0.418688 * g1 - 0.081312 * b1
+  const cr2 = 0.5 * r2 - 0.418688 * g2 - 0.081312 * b2
+  const dChroma = Math.hypot(cb1 - cb2, cr1 - cr2)
+  const dLuma = Math.abs(y1 - y2)
+  const da = Math.abs(data[pi + 3] - data[qi + 3]) / 2.55
+  // ~0..170 — chroma dominates, luma carries the luminance edges.
+  return dChroma * 0.75 + dLuma * 0.42 + da
 }
 
-function maskSoftness(score: number, threshold: number, antiAlias: boolean): number {
+/** Anti-aliased transition between "inside" and "outside".
+ *
+ *  `band` widens the transition where the image is flat and keeps it tight
+ *  where a real edge runs, which is what gives GIMP its crisp boundaries on
+ *  hard-edged artwork while still feathering photographic subjects. */
+function maskSoftness(score: number, threshold: number, antiAlias: boolean, band = 1): number {
   if (score <= threshold) return 255
   if (!antiAlias || threshold <= 0) return 0
-  const softEnd = threshold + Math.max(2.5, threshold * 0.30)
+  const softEnd = threshold + Math.max(2.5, threshold * 0.30) * band
   if (score >= softEnd) return 0
   const t = 1 - (score - threshold) / (softEnd - threshold)
   // smoothstep for stable, non-banded edges
@@ -83,12 +178,13 @@ function maskSoftness(score: number, threshold: number, antiAlias: boolean): num
 }
 
 /**
- * High quality Magic Wand / Select Similar mask.
+ * High quality Magic Wand / Select-by-Color mask.
  *
- * The tolerance mapping intentionally does not expose raw Lab delta-E. A
- * tolerance of 32 (the historic default) maps to roughly deltaE 18, while 100
- * becomes a deliberately broad ~55. This makes existing user muscle-memory
- * feel familiar while improving hue/luminance consistency dramatically.
+ * The tolerance mapping intentionally does not expose raw ΔE. A tolerance of
+ * 32 (the historic default) maps to roughly ΔE 13 — just above a "just
+ * noticeable difference" — while 100 becomes a deliberately broad ~39.
+ * This keeps existing user muscle-memory while making hue/luminance
+ * consistency dramatically better than the old CIE76 comparison.
  */
 export function perceptualWandMask(
   img: ImageData,
@@ -109,14 +205,45 @@ export function perceptualWandMask(
   const ey = b ? clamp(Math.ceil(b.y + b.h), 0, h) : h
   if (x0 < bx || x0 >= ex || y0 < by || y0 >= ey || ex <= bx || ey <= by) return out
 
-  const seed = sampledSeed(img, x0, y0, options.sampleRadius ?? 1)
   const exactPixels = options.exactPixels === true
-  const threshold = exactPixels ? clamp(options.tolerance, 0, 100) * 2.55 : 1.5 + clamp(options.tolerance, 0, 100) * 0.535
-  const edgeK = clamp(options.edgeAware ?? 35, 0, 100) / 100
+  const edgeMode: WandEdgeDetection = options.edgeDetection ?? 'lasso'
+  const sampleRadius = options.sampleRadius ?? 1
+
+  // ---- seed model (one or many seeds, averaged) ----
+  const seedList = options.seeds?.length
+    ? options.seeds.map(s => ({ x: clamp(Math.round(s.x), bx, ex - 1), y: clamp(Math.round(s.y), by, ey - 1) }))
+    : [{ x: x0, y: y0 }]
+  let seed: SeedModel = { L: 0, a: 0, b: 0, alpha: 0 }
+  {
+    let L = 0, a = 0, b = 0, alpha = 0
+    for (const s of seedList) {
+      const m = sampledSeed(img, s.x, s.y, sampleRadius)
+      L += m.L; a += m.a; b += m.b; alpha += m.alpha
+    }
+    seed = {
+      L: L / seedList.length,
+      a: a / seedList.length,
+      b: b / seedList.length,
+      alpha: alpha / seedList.length,
+    }
+  }
+
+  const threshold = exactPixels
+    ? clamp(options.tolerance, 0, 100) * 2.55
+    : 0.8 + clamp(options.tolerance, 0, 100) * 0.38
   const adaptive = options.adaptive !== false
   const matchAlpha = options.matchAlpha === true
   const antiAlias = !exactPixels && options.antiAlias !== false
   const diagonal = options.diagonal === true
+  // Edge barrier strength. "none" disables it outright; "detach" roughly
+  // doubles it so strong edges really do wall the selection off.
+  const edgeK = edgeMode === 'none'
+    ? 0
+    : clamp(options.edgeAware ?? 35, 0, 100) / 100 * (edgeMode === 'detach' ? 2 : 1)
+  // "lasso" lets the boundary feather along an edge (wider soft band),
+  // "detach" cuts hard (no soft band across the wall).
+  const edgeBand = edgeMode === 'lasso' ? 1.6 : 1
+  const hardEdge = edgeMode === 'detach'
   const lab = [0, 0, 0]
 
   const seedIndex = (y0 * w + x0) * 4
@@ -128,8 +255,8 @@ export function perceptualWandMask(
       return d
     }
     rgbToLab(data[i], data[i + 1], data[i + 2], lab)
-    let d = labDistance(lab[0], lab[1], lab[2], model.L, model.a, model.b)
-    if (matchAlpha) d += Math.abs(data[i + 3] - model.alpha) / 255 * 24
+    let d = deltaE2000(lab[0], lab[1], lab[2], model.L, model.a, model.b)
+    if (matchAlpha) d += Math.abs(data[i + 3] - model.alpha) / 255 * 12
     // Strongly reject invisible pixels when the sampled seed is opaque; this
     // stops wand leakage through transparent padding around cut-out layers.
     if (seed.alpha > 220 && data[i + 3] < 8) d += 30
@@ -137,6 +264,8 @@ export function perceptualWandMask(
   }
 
   if (!options.contiguous) {
+    // "Select by Color" — every pixel of the image is compared against the
+    // seed model; no connectivity, no edge barrier.
     for (let y = by; y < ey; y++) {
       for (let x = bx; x < ex; x++) {
         const p = y * w + x
@@ -158,14 +287,21 @@ export function perceptualWandMask(
   const seen = new Uint8Array(Math.max(1, bw * bh))
   const localIndex = (x: number, y: number) => (y - by) * bw + (x - bx)
   let qh = 0, qt = 0
-  const start = y0 * w + x0
-  queue[qt++] = start
-  seen[localIndex(x0, y0)] = 1
+  for (const s of seedList) {
+    const p = s.y * w + s.x
+    if (seen[localIndex(s.x, s.y)]) continue
+    seen[localIndex(s.x, s.y)] = 1
+    queue[qt++] = p
+  }
 
   // Running model: starts at the sampled seed; accepted pixels update it with
   // a capped EMA. This lets gradual gradients remain connected without the
   // "chain reaction" leakage of a pure neighbor-based flood fill.
   const region: SeedModel = { ...seed }
+  // The model may never drift further than this from the original seed, so a
+  // long chain of ever-slightly-different pixels cannot walk the selection
+  // into a completely unrelated part of the image.
+  const driftLimit = Math.max(2, threshold * 0.45)
   let accepted = 0
   const currentLab = [0, 0, 0]
   const dirs4 = [-1, 1, -w, w]
@@ -174,12 +310,13 @@ export function perceptualWandMask(
   while (qh < qt) {
     const p = queue[qh++]
     const x = p % w, y = (p / w) | 0
-    const base = scoreAt(p, adaptive && accepted > 8 ? region : seed)
+    const useRegion = adaptive && accepted > 8
+    const base = scoreAt(p, useRegion ? region : seed)
     // Blend seed and running-region scores. Seed remains dominant so gradual
     // adaptation cannot walk indefinitely into an unrelated area.
-    const seedScore = adaptive && accepted > 8 ? scoreAt(p, seed) : base
-    const colorScore = adaptive && accepted > 8 ? base * 0.42 + seedScore * 0.58 : base
-    const alpha = maskSoftness(colorScore, threshold, antiAlias)
+    const seedScore = useRegion ? scoreAt(p, seed) : base
+    const colorScore = useRegion ? base * 0.42 + seedScore * 0.58 : base
+    const alpha = maskSoftness(colorScore, threshold, antiAlias, edgeBand)
     if (alpha === 0) continue
     out[p] = alpha
 
@@ -187,9 +324,20 @@ export function perceptualWandMask(
       const i = p * 4
       rgbToLab(data[i], data[i + 1], data[i + 2], currentLab)
       const rate = Math.min(0.025, 1 / Math.max(12, accepted + 1))
-      region.L += (currentLab[0] - region.L) * rate
-      region.a += (currentLab[1] - region.a) * rate
-      region.b += (currentLab[2] - region.b) * rate
+      // Clamp the drift so the region model stays anchored to the seed.
+      let nL = region.L + (currentLab[0] - region.L) * rate
+      let na = region.a + (currentLab[1] - region.a) * rate
+      let nb = region.b + (currentLab[2] - region.b) * rate
+      const drift = deltaE2000(nL, na, nb, seed.L, seed.a, seed.b)
+      if (drift > driftLimit) {
+        const k = driftLimit / drift
+        nL = seed.L + (nL - seed.L) * k
+        na = seed.a + (na - seed.a) * k
+        nb = seed.b + (nb - seed.b) * k
+      }
+      region.L = nL
+      region.a = na
+      region.b = nb
       region.alpha += (data[i + 3] - region.alpha) * rate
       accepted++
     }
@@ -209,12 +357,21 @@ export function perceptualWandMask(
       if (seen[qi]) continue
       seen[qi] = 1
       if (edgeK > 0) {
-        const edge = neighborEdgePenalty(data, w, p, q)
+        const edge = neighborEdgePenalty(data, p, q)
         // Rather than fully blocking all edges, turn the barrier into a small
         // extra similarity test. Strong edge-aware settings stop crossing a
         // high-contrast border even when both sides happen to share a hue.
         const qScore = scoreAt(q, adaptive && accepted > 8 ? region : seed)
-        if (qScore + edge * edgeK * 0.38 > threshold + Math.max(2.5, threshold * 0.30)) continue
+        if (qScore + edge * edgeK * 0.38 > threshold + Math.max(2.5, threshold * 0.30)) {
+          // "detach" refuses the neighbour outright and leaves a hard edge.
+          if (hardEdge) { out[q] = 0; continue }
+          // "lasso" lets the boundary run along the edge, but the transition
+          // is feathered rather than cut, so the selection edge blends into
+          // the neighbouring colour instead of leaving a staircase.
+          const soft = maskSoftness(qScore, threshold, antiAlias, edgeBand)
+          if (soft > 0) out[q] = Math.min(out[q], Math.round(soft * 0.75))
+          continue
+        }
       }
       queue[qt++] = q
     }

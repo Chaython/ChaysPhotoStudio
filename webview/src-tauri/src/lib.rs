@@ -1,5 +1,6 @@
-//! Native file-association delivery for the system webview.
+//! Native file-association delivery and signed update support for the system webview.
 use std::{path::PathBuf, sync::Mutex};
+use serde::Serialize;
 use tauri::{Manager, State};
 
 struct LaunchFiles(Mutex<Vec<PathBuf>>);
@@ -25,6 +26,36 @@ fn take_associated_files(state: State<'_, LaunchFiles>) -> Vec<(String, Vec<u8>)
         let bytes = std::fs::read(&path).ok()?;
         Some((name, bytes))
     }).collect()
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdateRuntimeInfo {
+    platform: &'static str,
+    arch: &'static str,
+    appimage: bool,
+    updater_supported: bool,
+}
+
+/// Tell the renderer which native package/update model is active. Tauri's
+/// signed updater can replace NSIS, AppImage and macOS application bundles.
+/// A Debian package remains owned by the system package manager.
+#[tauri::command]
+fn update_runtime_info() -> UpdateRuntimeInfo {
+    let platform = if cfg!(target_os = "windows") {
+        "windows"
+    } else if cfg!(target_os = "macos") {
+        "macos"
+    } else {
+        "linux"
+    };
+    let appimage = std::env::var_os("APPIMAGE").is_some();
+    UpdateRuntimeInfo {
+        platform,
+        arch: std::env::consts::ARCH,
+        appimage,
+        updater_supported: platform != "linux" || appimage,
+    }
 }
 
 // Only the fixed GitHub Sponsors destination is exposed, not an arbitrary URL.
@@ -59,8 +90,14 @@ pub fn run() {
         .take(16).collect::<Vec<_>>();
     let builder = tauri::Builder::default()
         .manage(LaunchFiles(Mutex::new(launch_files)))
-        .invoke_handler(tauri::generate_handler![take_associated_files, open_sponsors_page])
-        .plugin(tauri_plugin_window_state::Builder::default().build());
+        .invoke_handler(tauri::generate_handler![
+            take_associated_files,
+            open_sponsors_page,
+            update_runtime_info
+        ])
+        .plugin(tauri_plugin_window_state::Builder::default().build())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init());
     #[cfg(desktop)]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
         queue_files(&app.state::<LaunchFiles>(), args.into_iter().skip(1).map(PathBuf::from));

@@ -29,6 +29,7 @@
   },
   "bundle": {
     "active": true,
+    "createUpdaterArtifacts": true,
     "targets": [
       "deb",
       "appimage",
@@ -196,5 +197,16 @@
         "description": "Open with Chays Photo Studio"
       }
     ]
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDUwRUE3OTM0NzEwMTU3MTIKUldRU1Z3RnhOSG5xVUhoZjkxRUdndkc1OVhiUHhxL3F1QUQrenpPaUFzSVJFU0xHbW81RGd4SHcK",
+      "endpoints": [
+        "https://github.com/Chaython/ChaysPhotoStudio/releases/latest/download/tauri-latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
   }
 }

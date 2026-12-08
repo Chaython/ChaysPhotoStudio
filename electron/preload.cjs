@@ -22,6 +22,17 @@ contextBridge.exposeInMainWorld('chaysPhotoStudio', {
     ipcRenderer.on('chays:menu-command', listener)
     return () => ipcRenderer.removeListener('chays:menu-command', listener)
   },
+  /** Audited automatic-update bridge backed by electron-updater in main. */
+  updater: {
+    status: () => ipcRenderer.invoke('chays:update:status'),
+    check: () => ipcRenderer.invoke('chays:update:check'),
+    install: () => ipcRenderer.invoke('chays:update:install'),
+    onState(cb) {
+      const listener = (_event, payload) => cb(payload)
+      ipcRenderer.on('chays:update-state', listener)
+      return () => ipcRenderer.removeListener('chays:update-state', listener)
+    },
+  },
   // Desktop-only native image-processing bridge. The renderer never receives
   // process/child_process access; it can only invoke these audited commands.
   // GIMP is never probed at startup; these are explicit, on-demand IPC calls.

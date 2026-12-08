@@ -5,7 +5,7 @@ For a side-by-side comparison of **Photoshop, GIMP 3.2, Fireworks CS6, Illustrat
 This document tracks the editor tool surface against common Adobe Photoshop workflows.
 "Parity" here means the interaction and editing model is reasonably familiar, not binary-compatible reproduction of Adobe internals. This audit describes implemented functionality on the current `main` branch; the level of fidelity varies by tool, layer kind, document depth and runtime. The [Feature & Format Reference](docs/FEATURES_AND_FORMATS.md) covers import/export limits and channel-specific availability.
 
-**Tool registry:** 76 registered tools including Artboard, Count, Slice and Hotspot. Freeform/Curvature Pen and horizontal/vertical Type Mask were added in [PR #82](https://github.com/Chaython/ChaysPhotoStudio/pull/82). Fifteen GIMP-style tools (Alignment, Rotate, Scale, Shear, Perspective, Unified/Handle/Cage/Warp Transform, Flip, Scissors/Foreground Select, Airbrush, Ink and MyPaint Brush) were added on `main` and are reachable from the same registry and All Tools dialog. A searchable All Tools dialog and eight dock positions (four sides, four corners) were added in [PR #81](https://github.com/Chaython/ChaysPhotoStudio/pull/81). Tool keys are shared within groups, so repeated presses cycle tools.
+**Tool registry:** 76 registered tools including Artboard, Count, Slice and Hotspot. Freeform/Curvature Pen and horizontal/vertical Type Mask were added in [PR #82](https://github.com/Chaython/ChaysPhotoStudio/pull/82). Fifteen GIMP-style tools (Alignment, Rotate, Scale, Shear, Perspective, Unified/Handle/Cage/Warp Transform, Flip, Scissors/Foreground Select, Airbrush, Ink and MyPaint Brush) are registered and implemented as interactive canvas handlers rather than placeholder stubs, committing through the shared selection, stroke and transform paths; see [GIMP-style tool implementations](#gimp-style-tool-implementations) for per-tool limits. A searchable All Tools dialog and eight dock positions (four sides, four corners) were added in [PR #81](https://github.com/Chaython/ChaysPhotoStudio/pull/81). Tool keys are shared within groups, so repeated presses cycle tools.
 
 **Panel sizing:** The eight desktop dock destinations fit panel contents by default, including a compact Open Files strip. Manual width and height overrides are stored per location; drag the divider to set a size or double-click to restore automatic fitting. Older custom layouts are migrated when distinguishable from defaults. Real browser drag/drop validation remains necessary.
 
@@ -220,6 +220,21 @@ Worker-backed Auto Tone/Auto Color/Auto Contrast and direct Adjustment commits n
 ## Editing safety and asynchronous selection consistency
 
 Magic Wand, Grow / Similar, and Stroke Selection now discard stale background results when the user changes the active selection, active source layer (where relevant), committed History state, or a live paint stroke before completion. This prevents slower workers from overwriting newer selections or placing a stroke above an unexpected layer. Fill rejects locked and adjustment layers before raster mutation. Smart Filter previews restore their original parameters whenever the editor closes the dialog via Escape/X/Cancel, and turning Preview off immediately restores the original appearance.
+
+## GIMP-style tool implementations
+
+The GIMP toolbox additions are interactive canvas tools, not names in a menu. They commit through Studio's existing selection, stroke and transform paths, so their interaction model is GIMP-familiar but their algorithms and limits are not identical to GIMP 3.2. The detailed per-tool table lives in [GIMP compatibility features](docs/GIMP_FEATURES.md#interactive-tool-implementation-status).
+
+| Tools | Implemented | Main remaining limits |
+|---|---|---|
+| Scissors Select | Click-placed control nodes with live-wire edge snapping, interactive-boundary toggle, anchor removal with Backspace/Delete, Enter/double-click close | No Width/Contrast/Frequency tuning, curved-segment editing or full-path edge preview |
+| Foreground Select | Rough region lasso, foreground/background marker strokes, colour-model classification inside the region, previews, Enter/double-click commit | Colour-model matte approximation, not GIMP's foreground-mating solver; no iterative trimap refinement |
+| Airbrush / Ink / MyPaint Brush | Shared stroke pipeline with a stationary airbrush buildup timer, calligraphic pressure/tilt nib and pressure/speed-driven soft dabs | Not GIMP's exact Airbrush/Ink dynamics and not the libmypaint engine; no MyPaint brush packs |
+| Rotate / Scale / Shear / Unified Transform | On-canvas pivot/handle gestures with live preview, Shift constraints, double-click option application, single-layer and layer-selection transforms through the transform engine | Interpolation/Clipping selectors are not wired to commits |
+| Perspective | Four-corner projective distort with a live grid; text/shape layers rasterize on commit | Single layer only; no multi-plane perspective or plane warping |
+| Handle / Cage / Warp Transform | Real draggable warp meshes, Shift axis constraint, non-destructive Smart Object warp | Mesh-warp approximations, not GIMP's handle/cage weighting or the stroke-based Warp brush |
+| Flip | Click flips around the pointer, Shift toggles the axis, double-click uses the Center X/Y pivot | No live pixel preview while moving the pointer |
+| Alignment | Click-to-align a layer to First Item/Image/Selection/Active Layer/Grid, X/Y offsets | No distribute or equal-spacing commands |
 
 ## Shared behavior standards
 

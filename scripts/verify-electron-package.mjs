@@ -4,6 +4,8 @@
 // accidentally omit hidden .next assets and would open on an endless loader.
 import fs from 'node:fs'
 import path from 'node:path'
+import asar from '@electron/asar'
+import yaml from 'js-yaml'
 import { inspectElectronStaticAssets } from './electron-asset-layout.mjs'
 
 const ROOT = path.resolve(import.meta.dirname, '..')
@@ -45,6 +47,27 @@ for (const appDir of appDirs) {
   ]
   for (const rel of required) {
     if (!fs.existsSync(path.join(appDir, rel))) fail(`missing ${path.relative(ROOT, path.join(appDir, rel))}`)
+  }
+
+  const resourcesDir = path.dirname(appDir)
+  const appUpdatePath = path.join(resourcesDir, 'app-update.yml')
+  if (!fs.existsSync(appUpdatePath)) {
+    fail(`missing automatic-update configuration: ${path.relative(ROOT, appUpdatePath)}`)
+  }
+  const appUpdate = yaml.load(fs.readFileSync(appUpdatePath, 'utf8'))
+  if (appUpdate?.provider !== 'github' ||
+      appUpdate?.owner !== 'Chaython' ||
+      appUpdate?.repo !== 'ChaysPhotoStudio') {
+    fail(`invalid automatic-update configuration in ${path.relative(ROOT, appUpdatePath)}`)
+  }
+
+  const asarPath = path.join(resourcesDir, 'app.asar')
+  if (!fs.existsSync(asarPath)) {
+    fail(`missing Electron application archive: ${path.relative(ROOT, asarPath)}`)
+  }
+  const asarEntries = asar.listPackage(asarPath)
+  if (!asarEntries.some(entry => entry.replace(/\\/g, '/').includes('node_modules/electron-updater/'))) {
+    fail('electron-updater is missing from the packaged Electron application archive')
   }
 
   const staticDir = path.join(appDir, '.next', 'static')

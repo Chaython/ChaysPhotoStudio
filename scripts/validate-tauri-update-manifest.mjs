@@ -1,0 +1,48 @@
+#!/usr/bin/env node
+// Validates the Tauri static update-manifest generator with a synthetic
+// release layout. No network or native Rust toolchain is required.
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { buildTauriUpdateManifest } from './generate-tauri-update-manifest.mjs'
+
+const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'chays-tauri-update-'))
+const previousCwd = process.cwd()
+try {
+  const assets = [
+    'webview-windows-offline-x64--Chays.Photo.Studio_1.3.0_x64-setup.exe',
+    'webview-linux-x64--Chays.Photo.Studio_1.3.0_amd64.AppImage',
+    'webview-macos-x64--Chays.Photo.Studio_1.3.0_x64.app.tar.gz',
+    'webview-macos-arm64--Chays.Photo.Studio_1.3.0_aarch64.app.tar.gz',
+  ]
+  for (const asset of assets) fs.writeFileSync(path.join(temp, asset), 'artifact')
+  for (const asset of assets) fs.writeFileSync(path.join(temp, `${asset}.sig`), `signature-for-${asset}\n`)
+
+  process.chdir(temp)
+  const manifest = buildTauriUpdateManifest({
+    files: [...assets, ...assets.map(asset => `${asset}.sig`)],
+    version: '1.3.0',
+    tag: 'v1.3.0',
+    repository: 'Chaython/ChaysPhotoStudio',
+    pubDate: '2026-01-01T00:00:00.000Z',
+    notes: 'Test release',
+  })
+  assert.equal(manifest.version, '1.3.0')
+  assert.deepEqual(Object.keys(manifest.platforms).sort(), [
+    'darwin-aarch64', 'darwin-x86_64', 'linux-x86_64', 'windows-x86_64',
+  ])
+  assert.match(manifest.platforms['windows-x86_64'].url, /webview-windows-offline-x64--Chays\.Photo\.Studio_1\.3\.0_x64-setup\.exe$/)
+  assert.equal(manifest.platforms['linux-x86_64'].signature, `signature-for-${assets[1]}`)
+  assert.throws(() => buildTauriUpdateManifest({
+    files: [assets[0]],
+    version: '1.3.0',
+    tag: 'v1.3.0',
+    repository: 'Chaython/ChaysPhotoStudio',
+  }), /Missing Tauri update artifacts/)
+} finally {
+  process.chdir(previousCwd)
+  fs.rmSync(temp, { recursive: true, force: true })
+}
+
+console.log('Tauri update manifest generator validates all native platform targets')

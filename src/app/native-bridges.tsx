@@ -12,10 +12,16 @@
 // ============================================================
 import { useEffect } from 'react'
 import { IMPORT_ACCEPT } from '@/editor/formats'
+import { initializeUpdateManager } from '@/editor/update-check'
 import { isChunkLoadError, reloadOnceForChunkError } from '@/editor/utils/chunk-recovery'
 
 export function AppBridges() {
   useEffect(() => {
+    // Connect the About/update UI to Electron's main-process updater or
+    // Tauri's signed updater. Web/PWA and browser extensions keep their
+    // browser-managed update behavior.
+    const updateCleanup = initializeUpdateManager()
+
     const api = (window as unknown as {
       chaysPhotoStudio?: {
         onOpenFile?: (cb: (p: { name: string; type: string; data: ArrayBuffer | Uint8Array }) => void) => () => void
@@ -144,6 +150,7 @@ export function AppBridges() {
       window.removeEventListener('error', onWindowError)
       window.removeEventListener('unhandledrejection', onUnhandledRejection)
       tauriPollCleanup?.()
+      updateCleanup()
     }
   }, [])
 

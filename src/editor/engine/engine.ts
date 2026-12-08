@@ -4190,11 +4190,16 @@ export class Engine {
     diagonal?: boolean
     sampleRadius?: number
     edgeAware?: number
+    edgeDetection?: 'none' | 'lasso' | 'detach'
     adaptive?: boolean
     matchAlpha?: boolean
     exactPixels?: boolean
     feather?: number
     smooth?: number
+    /** Extra sample points for multi-seed tools (Foreground Select). */
+    seeds?: { x: number; y: number }[]
+    /** Restrict the flood search to a document-space rectangle. */
+    bounds?: Rect
   }): Promise<void> {
     const doc = this.activeDoc
     if (!doc) return
@@ -4225,9 +4230,12 @@ export class Engine {
           diagonal: opts.diagonal,
           sampleRadius: opts.sampleRadius,
           edgeAware: opts.edgeAware,
+          edgeDetection: opts.edgeDetection,
           adaptive: opts.adaptive,
           matchAlpha: opts.matchAlpha,
           exactPixels: opts.exactPixels,
+          seeds: opts.seeds,
+          bounds: opts.bounds,
         },
       })
       mask = new Uint8ClampedArray(doc.width * doc.height)
@@ -4256,6 +4264,64 @@ export class Engine {
       return
     }
     this.setSelectionAlpha(mask, opts.mode, 'Magic Wand')
+  }
+
+  /** Compute a Magic Wand / Select-by-Color mask *without* touching the
+   *  current selection. The Magic Wand tool uses this for its live preview
+   *  (GIMP 3.0 shows the pending selection while the threshold is being
+   *  adjusted). Returns null when the source cannot be read. */
+  async computeWandMask(x: number, y: number, opts: {
+    tolerance: number
+    contiguous: boolean
+    sample: 'composite' | 'layer'
+    antiAlias?: boolean
+    diagonal?: boolean
+    sampleRadius?: number
+    edgeAware?: number
+    edgeDetection?: 'none' | 'lasso' | 'detach'
+    adaptive?: boolean
+    matchAlpha?: boolean
+    exactPixels?: boolean
+    /** Extra sample points for multi-seed tools (Foreground Select). */
+    seeds?: { x: number; y: number }[]
+    /** Restrict the flood search to a document-space rectangle. */
+    bounds?: Rect
+  }): Promise<Uint8ClampedArray | null> {
+    const doc = this.activeDoc
+    if (!doc) return null
+    const src = opts.sample === 'layer' && this.activeLayer
+      ? this.layerCanvasDocSpace(this.activeLayer.id)
+      : getFlatComposite(doc)
+    if (!src) return null
+    const img = getImageData(src)
+    const cx = clamp(Math.round(x), 0, doc.width - 1)
+    const cy = clamp(Math.round(y), 0, doc.height - 1)
+    try {
+      const masked = await runPixelOpAsync(img, {
+        kind: 'wand-mask',
+        params: {
+          x: cx,
+          y: cy,
+          tolerance: opts.tolerance,
+          contiguous: opts.contiguous,
+          antiAlias: opts.antiAlias,
+          diagonal: opts.diagonal,
+          sampleRadius: opts.sampleRadius,
+          edgeAware: opts.edgeAware,
+          edgeDetection: opts.edgeDetection,
+          adaptive: opts.adaptive,
+          matchAlpha: opts.matchAlpha,
+          exactPixels: opts.exactPixels,
+          seeds: opts.seeds,
+          bounds: opts.bounds,
+        },
+      })
+      const mask = new Uint8ClampedArray(doc.width * doc.height)
+      for (let i = 0, j = 3; i < mask.length; i++, j += 4) mask[i] = masked.data[j]
+      return mask
+    } catch {
+      return null
+    }
   }
 
   /** Photoshop Select > Grow / Similar using the same perceptual color

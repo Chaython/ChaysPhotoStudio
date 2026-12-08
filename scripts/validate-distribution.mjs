@@ -7,6 +7,19 @@ import { embeddedWebviewCsp } from './webview-csp.mjs'
 
 const ROOT = path.resolve(import.meta.dirname, '..')
 const readJson = rel => JSON.parse(fs.readFileSync(path.join(ROOT, rel), 'utf8'))
+function topLevelSection(text, key) {
+  const lines = text.split(/\r?\n/)
+  const start = lines.findIndex(line => line === `${key}:`)
+  if (start < 0) return ''
+  let end = lines.length
+  for (let index = start + 1; index < lines.length; index++) {
+    if (/^[A-Za-z][A-Za-z0-9_-]*:\s*(?:#.*)?$/.test(lines[index])) {
+      end = index
+      break
+    }
+  }
+  return lines.slice(start, end).join('\n')
+}
 const fail = msg => { console.error(`dist:validate: ERROR — ${msg}`); process.exitCode = 1 }
 const ok = msg => console.log(`dist:validate: ${msg}`)
 
@@ -118,6 +131,55 @@ if (!/^portable:\s*$/m.test(electronBuilderText) || !/ChaysPhotoStudio-Portable-
   fail('electron-builder portable artifactName is missing or unexpected')
 } else {
   ok('Electron Windows setup + portable targets are configured')
+}
+
+// Native automatic updates are enabled by default. The installers carry an
+// update feed, the release workflow publishes every manifest/signature, and
+// the Tauri public key is committed while its private key stays in CI.
+for (const dependency of ['electron-updater', '@tauri-apps/plugin-updater', '@tauri-apps/plugin-process']) {
+  if (!pkg.dependencies?.[dependency]) fail(`automatic-update dependency is missing: ${dependency}`)
+}
+if (!/provider:\s*github/.test(electronBuilderText) ||
+    !/owner:\s*Chaython/.test(electronBuilderText) ||
+    !/repo:\s*ChaysPhotoStudio/.test(electronBuilderText)) {
+  fail('electron-builder GitHub update provider is missing')
+}
+if (!/publish:\s*null/.test(topLevelSection(electronBuilderText, 'portable'))) {
+  fail('electron-builder portable target must opt out of the NSIS update manifest')
+}
+if (!/- target: zip/.test(topLevelSection(electronBuilderText, 'mac'))) {
+  fail('electron-builder macOS ZIP target is required by electron-updater')
+}
+if (tauri.bundle?.createUpdaterArtifacts !== true) {
+  fail('Tauri createUpdaterArtifacts must be true')
+}
+if (!tauri.plugins?.updater?.pubkey || !tauri.plugins?.updater?.endpoints?.length) {
+  fail('Tauri updater public key or endpoint is missing')
+}
+if (!/tauri-plugin-updater\s*=\s*"2"/.test(cargoText) ||
+    !/tauri-plugin-process\s*=\s*"2"/.test(cargoText) ||
+    !/tauri_plugin_updater::Builder::new\(\)\.build\(\)/.test(fs.readFileSync(path.join(ROOT, 'webview/src-tauri/src/lib.rs'), 'utf8')) ||
+    !/tauri_plugin_process::init\(\)/.test(fs.readFileSync(path.join(ROOT, 'webview/src-tauri/src/lib.rs'), 'utf8'))) {
+  fail('Tauri updater/process Rust plugins must be declared and registered')
+}
+const tauriCapabilities = readJson('webview/src-tauri/capabilities/default.json')
+if (!tauriCapabilities.permissions?.includes('updater:default') ||
+    !tauriCapabilities.permissions?.includes('process:allow-restart')) {
+  fail('Tauri updater/process capabilities are missing')
+}
+for (const required of [
+  'TAURI_SIGNING_PRIVATE_KEY',
+  'build/electron/dist/latest*.yml',
+  'webview/src-tauri/target/release/bundle/**/*.sig',
+  'webview/src-tauri/target/release/bundle/**/*.app.tar.gz',
+  'generate-tauri-update-manifest.mjs',
+  'merge-electron-update-manifests.mjs',
+  'tauri-latest.json',
+]) {
+  if (!releaseWorkflow.includes(required)) fail(`release workflow is missing automatic-update setting: ${required}`)
+}
+if (!fs.existsSync(path.join(ROOT, 'scripts/generate-tauri-update-manifest.mjs'))) {
+  fail('Tauri update-manifest generator is missing')
 }
 
 for (const rel of [

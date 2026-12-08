@@ -15,10 +15,15 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
 # Restore native window size/position/maximized state across launches.
 tauri-plugin-window-state = "2"
 # Forward Windows/Linux file association launches to the existing window.
 tauri-plugin-single-instance = "2"
+# Signed native update checks/downloads for NSIS, AppImage and macOS bundles.
+tauri-plugin-updater = "2"
+# Restart the shell after a Unix updater has replaced the current bundle.
+tauri-plugin-process = "2"
 
 [profile.release]
 codegen-units = 1

@@ -64,6 +64,28 @@ Chay's Photo Studio includes extensive GIMP 3.0 compatibility features across mu
 - Selection tools include scissors/foreground select
 - Paint tools include airbrush/ink/MyPaint brush
 
+### Interactive Tool Implementation Status
+
+All fifteen tools are implemented as interactive canvas tools, not placeholders. They commit through the editor's existing selection, stroke and transform paths so selection-awareness, undo/history and layer-kind handling stay consistent. Behaviour is GIMP-familiar; it is **not** algorithm-identical to GIMP 3.2.
+
+| Tool | Implemented interaction | Remaining GIMP-parity limits |
+|------|-------------------------|------------------------------|
+| Scissors Select | Click-placed control nodes with live-wire edge snapping, interactive-boundary toggle, anchor removal with Backspace/Delete, Enter/double-click close | No Width/Contrast/Frequency tuning, curved-segment editing or full-path edge preview |
+| Foreground Select | Rough region lasso, foreground/background marker strokes, colour-model classification inside the region, previews, Backspace/Delete marker removal, Enter/double-click commit | Colour-model matte approximation rather than GIMP's foreground-mating solver; no iterative trimap refinement |
+| Airbrush | Soft procedural tip, spacing-based drag plus a stationary buildup timer driven by Rate, Flow/Opacity/Size and pen pressure | Not GIMP's exact buildup/pressure model; no airbrush-specific dynamics presets |
+| Ink | Calligraphic angled nib, pressure/tilt-driven width and angle, spacing-walked dabs on the shared stroke path | No full GIMP Ink dynamics (speed, twitch, angle jitter/presets) |
+| MyPaint Brush | Soft pressure/speed-driven dabs with radius/hardness/opacity/speed/random controls and stroke-level opacity | Not the libmypaint engine and does not load MyPaint brush packs |
+| Rotate | Drag around a configurable 0–100% pivot with live preview, Shift snaps to 15°, double-click applies the Angle option | Interpolation and Clipping selectors are not yet applied to the engine commit |
+| Scale | Drag from a pivot with live preview; Link toggles uniform scaling (Shift inverts); double-click applies Width/Height | Interpolation and Clipping selectors are not yet applied to the engine commit |
+| Shear | Drag to skew with live preview, Shift constrains to one axis, double-click applies Shear X/Y | Interpolation and Clipping selectors are not yet applied to the engine commit |
+| Perspective | Four-corner projective distort with live grid; text/shape layers rasterize on commit | Single layer only; no multi-plane perspective or plane warping |
+| Unified Transform | On-canvas move body, scale handles and a rotation knob; double-click applies the combined Scale/Rotate/Shear/Perspective options | Multi-layer targets commit without a live pixel preview |
+| Handle Transform | 4-point or 8-handle mesh editing committed as a real warp mesh | Mesh-warp approximation, not GIMP's handle-deformation weighting |
+| Cage Transform | Draggable 2–10 × 2–10 cage grid committed as a warp mesh | No GIMP cage weight painting or true inside/edge deformation model |
+| Warp Transform | Direct 2–12 grid mesh-point editing with Shift axis constraint; Smart Objects keep a non-destructive warp | Not GIMP's stroke-based Warp brush (Effect Size/Strength/Hardness/Direction); no brush-painted warp |
+| Flip | Click flips around the pointer, Shift toggles horizontal/vertical, double-click uses the configurable Center X/Y pivot | No live pixel preview while moving the pointer; the flip commits on click |
+| Alignment | Click a layer to align it to First Item, Image, Selection, Active Layer or the current Grid cell, with X/Y offsets | No distribute or equal-spacing commands |
+
 ---
 
 ## Asset Import/Export

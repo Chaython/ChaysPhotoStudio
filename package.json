@@ -36,6 +36,7 @@
     "app:dist:mac:x64": "node scripts/prepare-electron-app.mjs && electron-builder --mac --x64 --config electron-builder.yml --publish never",
     "app:dist:mac:arm64": "node scripts/prepare-electron-app.mjs && electron-builder --mac --arm64 --config electron-builder.yml --publish never",
     "dist:validate": "node scripts/validate-distribution.mjs",
+    "update:validate": "node scripts/validate-electron-update-manifest.mjs && node scripts/validate-tauri-update-manifest.mjs && bun scripts/validate-update-check.ts",
     "tools:validate": "bun scripts/validate-tools.ts",
     "vector-trace:validate": "bun scripts/validate-vector-trace.ts",
     "compound-paths:validate": "bun scripts/validate-compound-paths.ts",
@@ -140,10 +141,13 @@
     "@reactuses/core": "^6.0.5",
     "@tanstack/react-query": "^5.82.0",
     "@tanstack/react-table": "^8.21.3",
+    "@tauri-apps/plugin-process": "2.4.0",
+    "@tauri-apps/plugin-updater": "2.14.1",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "cmdk": "^1.1.1",
     "date-fns": "^4.1.0",
+    "electron-updater": "6.8.11",
     "embla-carousel-react": "^8.6.0",
     "framer-motion": "^12.23.2",
     "input-otp": "^1.4.2",
@@ -179,6 +183,7 @@
     "pdfjs-dist": "6.4.299"
   },
   "devDependencies": {
+    "@electron/asar": "3.4.1",
     "@tailwindcss/postcss": "^4",
     "@types/react": "^19",
     "@types/react-dom": "^19",
@@ -188,6 +193,7 @@
     "electron-builder": "^26.0.0",
     "eslint": "^9",
     "eslint-config-next": "^16.1.1",
+    "js-yaml": "4.1.0",
     "tailwindcss": "^4",
     "tw-animate-css": "^1.3.5",
     "typescript": "^5"
