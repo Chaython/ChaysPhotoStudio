@@ -18,6 +18,8 @@ assert.equal(overlap.faces.length, 3, 'two overlapping rectangles produce three 
 assert.deepEqual(overlap.faces.map(face => Math.round(face.area)).sort((a, b) => a - b), [50, 50, 50])
 assert.equal(overlap.faces.filter(face => face.coverage === 2).length, 1, 'overlap face has two-source coverage')
 assert.equal(overlap.faces.filter(face => face.coverage === 1).length, 2, 'outer faces have one-source coverage')
+assert.deepEqual(overlap.faces.map(face => face.sourceIndices.join(',')).sort(), ['0', '0,1', '1'],
+  'each atomic face records exactly which source contours cover it')
 assert.ok(overlap.faces.every(face => !face.holes?.length), 'overlapping faces must not report holes')
 
 const disjoint = extractShapeBuilderFaces([
@@ -55,6 +57,8 @@ assert.ok((outerFace.holes?.[0].length ?? 0) >= 4, 'the hole keeps an editable c
 assert.ok(outerFace.holes?.[0].every(point => point.x >= 25 && point.x <= 75 && point.y >= 25 && point.y <= 75),
   'the hole follows the nested contour')
 assert.equal(innerFace.holes, undefined, 'the innermost face has no holes')
+assert.deepEqual(outerFace.sourceIndices, [0], 'the annular face belongs only to the outer source')
+assert.deepEqual(innerFace.sourceIndices, [0, 1], 'the nested face records both covering source contours')
 
 const triple = extractShapeBuilderFaces([
   ring([[0, 0], [100, 0], [100, 100], [0, 100]]),
