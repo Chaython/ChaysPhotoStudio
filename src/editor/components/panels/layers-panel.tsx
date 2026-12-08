@@ -167,7 +167,7 @@ export function LayersPanel() {
             disabled={selectedLayers.length < 2}
             className="flex-1 min-w-0 rounded border border-border px-1 py-1 text-[9px] hover:bg-accent disabled:opacity-40 disabled:pointer-events-none"
             onClick={() => engine.trimShapeLayers(selectedLayers.map(layer => layer.id))}
-            title="Trim overlaps into editable pieces, assigning each region to the uppermost source shape. Sources remain unchanged."
+            title="Trim overlaps into editable pieces, assigning each region to the uppermost source. Original layers are retained but hidden."
           >
             Trim
           </button>
@@ -175,7 +175,7 @@ export function LayersPanel() {
             disabled={selectedLayers.length < 2}
             className="flex-1 min-w-0 rounded border border-border px-1 py-1 text-[9px] hover:bg-accent disabled:opacity-40 disabled:pointer-events-none"
             onClick={() => engine.mergeShapeLayers(selectedLayers.map(layer => layer.id))}
-            title="Merge matching-appearance shapes into one editable union, removing internal seams. Sources remain unchanged."
+            title="Merge matching-appearance shapes into one editable union, removing internal seams. Original layers are retained but hidden."
           >
             Merge
           </button>
