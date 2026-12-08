@@ -19,10 +19,13 @@ let activeAnchor = -1
 let drag: Drag | null = null
 const HIT_PX = 8
 
-function selectedPath(): Pick<SavedPath, 'anchors' | 'closed'> | null {
+type EditablePath = { anchors: PathAnchor[]; closed: boolean }
+
+function selectedPath(): EditablePath | null {
   if (!selectedTarget) return null
   if (selectedTarget.kind === 'saved') {
-    return engine.activeDoc?.savedPaths?.find(p => p.id === selectedTarget!.id) ?? null
+    const id = selectedTarget.id
+    return engine.activeDoc?.savedPaths?.find(p => p.id === id) ?? null
   }
   const layer = engine.layerById(selectedTarget.layerId)
   const mask = layer?.vectorMask
@@ -45,7 +48,7 @@ function constrain45(dx: number, dy: number): Pt {
   return { x: Math.cos(a) * len, y: Math.sin(a) * len }
 }
 
-function hitAnchor(path: SavedPath, p: PointerInfo): number {
+function hitAnchor(path: EditablePath, p: PointerInfo): number {
   const z = engine.activeDoc?.view.zoom ?? 1
   let hit = -1, best = HIT_PX
   for (let i = 0; i < path.anchors.length; i++) {
@@ -56,7 +59,7 @@ function hitAnchor(path: SavedPath, p: PointerInfo): number {
   return hit
 }
 
-function hitHandle(path: SavedPath, p: PointerInfo): { index: number; which: 'in' | 'out' } | null {
+function hitHandle(path: EditablePath, p: PointerInfo): { index: number; which: 'in' | 'out' } | null {
   if (activeAnchor < 0 || activeAnchor >= path.anchors.length) return null
   const z = engine.activeDoc?.view.zoom ?? 1
   const a = path.anchors[activeAnchor]
@@ -83,7 +86,7 @@ function cubic(a: PathAnchor, b: PathAnchor, t: number): Pt {
   }
 }
 
-function distanceToPath(path: SavedPath, x: number, y: number): number {
+function distanceToPath(path: EditablePath, x: number, y: number): number {
   let best = Infinity
   const a = path.anchors
   for (let i = 1; i < a.length; i++) {
@@ -117,7 +120,7 @@ function hitPath(p: PointerInfo): PathTarget | null {
     for (let index = components.length - 1; index >= 0; index--) {
       const component = components[index]
       if (component.anchors.length < 2) continue
-      const d = distanceToPath({ anchors: component.anchors, closed: component.closed } as SavedPath, p.docX, p.docY)
+      const d = distanceToPath({ anchors: component.anchors, closed: component.closed }), p.docX, p.docY)
       if (d <= best) { best = d; hit = { kind: 'mask', layerId: layer.id, index } }
     }
   }
@@ -168,7 +171,7 @@ export const directSelectTool: Tool = {
 
     selectedTarget = hitPath(p)
     path = selectedPath()
-    activeAnchor = path ? hitAnchor(path as SavedPath, p) : -1
+    activeAnchor = path ? hitAnchor(path, p) : -1
     drag = null
     engine.pokeOverlay()
   },
