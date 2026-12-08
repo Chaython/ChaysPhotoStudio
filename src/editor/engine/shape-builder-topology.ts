@@ -109,10 +109,20 @@ export function extractShapeBuilderFaces(
     if (Math.abs(den) <= EPS) {
       if (Math.abs(qxr) <= EPS) {
         const rr = r.x * r.x + r.y * r.y
-        const u0 = (q.x * r.x + q.y * r.y) / rr
-        const q1 = sub(t.b, s.a)
-        const u1 = (q1.x * r.x + q1.y * r.y) / rr
-        if (Math.max(Math.min(u0, u1), 0) < Math.min(Math.max(u0, u1), 1) - EPS) return null
+        const dd = d.x * d.x + d.y * d.y
+        if (rr <= EPS || dd <= EPS) continue
+        const project = (p: Point, origin: Point, vector: Point, length2: number) => {
+          const delta = sub(p, origin)
+          return (delta.x * vector.x + delta.y * vector.y) / length2
+        }
+        const u0 = project(t.a, s.a, r, rr), u1 = project(t.b, s.a, r, rr)
+        const v0 = project(s.a, t.a, d, dd), v1 = project(s.b, t.a, d, dd)
+        const overlapLo = Math.max(Math.min(u0, u1), 0)
+        const overlapHi = Math.min(Math.max(u0, u1), 1)
+        if (overlapHi >= overlapLo - EPS) {
+          for (const u of [u0, u1]) if (u >= -EPS && u <= 1 + EPS) s.cuts.push(Math.max(0, Math.min(1, u)))
+          for (const v of [v0, v1]) if (v >= -EPS && v <= 1 + EPS) t.cuts.push(Math.max(0, Math.min(1, v)))
+        }
       }
       continue
     }
