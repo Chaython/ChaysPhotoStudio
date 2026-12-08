@@ -58,5 +58,8 @@ check(traceRasterToPaths(transparent, { threshold: 127, minArea: 0 }).paths.leng
   'fully transparent foreground must be ignored')
 
 assert.throws(() => traceRasterToPaths(raster(8, 8), { maxPixels: 16 }), /limited to/)
+const noisy = raster(8, 8)
+for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++) if ((x + y) % 2 === 0) rect(noisy, x, y, 1, 1)
+assert.throws(() => traceRasterToPaths(noisy, { threshold: 127, minArea: 0, maxEdges: 8 }), /complexity limit/)
 assert.throws(() => traceRasterToPaths({ width: 1, height: 1, data: new Uint8ClampedArray(3) }), /data length/)
 console.log('Raster-to-editable-vector tracing: OK')
