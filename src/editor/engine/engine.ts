@@ -4063,6 +4063,16 @@ export class Engine {
       this.ui?.toast('Live Paint requires adjacent selected layers to preserve compositing order', 'error')
       return null
     }
+    const layerAppearance = (layer: Layer) => JSON.stringify({
+      opacity: layer.opacity, blendMode: layer.blendMode, fx: layer.fx ?? null,
+    })
+    if (sources.some(layer => layerAppearance(layer) !== layerAppearance(sources[0]) ||
+      layer.mask || layer.clipped || (layer.shape!.stroke && layer.shape!.strokeAlign && layer.shape!.strokeAlign !== 'center') ||
+      (layer.shape!.dash && layer.shape!.dash !== 'solid' && layer.shape!.dash !== 'dashed' &&
+        layer.shape!.dash !== 'dotted' && layer.shape!.dash !== 'custom'))) {
+      this.ui?.toast('Live Paint currently requires matching layer opacity/effects and centered vector strokes without raster masks or clipping', 'error')
+      return null
+    }
     if (sources.some(layer => layer.vectorMask?.paths && layer.vectorMask.paths.length > 1)) {
       this.ui?.toast('Live Paint does not yet accept nested compound masks; simplify the source paths first', 'error')
       return null
@@ -4107,6 +4117,10 @@ export class Engine {
       stroke: source.shape!.stroke,
       strokeWidth: source.shape!.strokeWidth,
       strokeOpacity: source.shape!.strokeOpacity ?? 100,
+      lineCap: source.shape!.lineCap ?? 'round',
+      dash: source.shape!.dash ?? 'solid',
+      dashLength: source.shape!.dashLength,
+      gapLength: source.shape!.gapLength,
     }))
     const top = sources[sources.length - 1]
     const layer = newLayer('shape', 'Live Paint', doc.width, doc.height)
@@ -4117,6 +4131,8 @@ export class Engine {
     }
     layer.opacity = top.opacity
     layer.blendMode = top.blendMode
+    layer.fx = top.fx ? structuredClone(top.fx) : null
+    layer.artboardId = top.artboardId
     const insertAt = sourceIndices[0]
     for (const source of sources) source.visible = false
     doc.layers.splice(insertAt, 0, layer)
