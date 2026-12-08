@@ -4080,13 +4080,11 @@ export class Engine {
       this.ui?.toast('Live Paint requires adjacent selected layers to preserve compositing order', 'error')
       return null
     }
-    const layerAppearance = (layer: Layer) => JSON.stringify({
-      opacity: layer.opacity, blendMode: layer.blendMode, fx: layer.fx ?? null,
-    })
-    if (sources.some(layer => layerAppearance(layer) !== layerAppearance(sources[0]) ||
-      layer.artboardId !== sources[0].artboardId || layer.mask || layer.clipped ||
+    if (sources.some(layer => layer.opacity !== 100 || layer.blendMode !== 'normal' || layer.fx ||
+      (layer.shape!.fillOpacity ?? 100) !== 100 || layer.artboardId !== sources[0].artboardId ||
+      layer.mask || layer.clipped ||
       (layer.shape!.stroke && layer.shape!.strokeAlign && layer.shape!.strokeAlign !== 'center'))) {
-      this.ui?.toast('Live Paint currently requires matching layer opacity/effects and centered vector strokes without raster masks or clipping', 'error')
+      this.ui?.toast('Live Paint currently requires fully opaque normal-blend fills, no layer effects/masks/clipping, and centered vector strokes', 'error')
       return null
     }
     if (sources.some(layer => layer.vectorMask?.paths && layer.vectorMask.paths.length > 1)) {
