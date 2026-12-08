@@ -101,7 +101,10 @@ function makeForegroundMask(image: RasterTraceImage, options: RasterTraceOptions
     const i = p * 4
     if (data[i + 3] < alphaThreshold) continue
     const value = luminance(data, p)
-    mask[p] = (darkForeground ? value <= threshold : value >= threshold) ? 1 : 0
+    // Otsu's threshold is the last value of the lower class, so the upper
+    // class starts at the next integer. Using >= would also select the lower
+    // class whenever the threshold is 0 (a pure black background).
+    mask[p] = (darkForeground ? value <= threshold : value > threshold) ? 1 : 0
   }
   return { mask, threshold }
 }

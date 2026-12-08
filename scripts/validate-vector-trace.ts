@@ -49,6 +49,10 @@ const light = raster(12, 12, 0)
 rect(light, 4, 4, 4, 4, 255)
 const lightResult = traceRasterToPaths(light, { darkForeground: false, minArea: 1 })
 check(lightResult.paths.length === 1, 'light-on-dark mode must trace the light component')
+check(Math.abs(Math.abs(lightResult.paths[0].area) - 16) <= 1,
+  'light-on-dark mode must trace only the light component, not the black background')
+check(lightResult.paths[0].anchors.every(a => a.x >= 4 && a.x <= 8 && a.y >= 4 && a.y <= 8),
+  'light-on-dark anchors must stay on the light component')
 check(lightResult.threshold >= 0 && lightResult.threshold <= 255, 'auto threshold must be a byte value')
 
 const transparent = raster(8, 8)
