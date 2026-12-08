@@ -38,6 +38,7 @@ import {
   validateWarpMesh, warpCanvasToMesh, warpCanvasToQuad, warpMeshDestinationPoints,
 } from '../image-ops/transform'
 import { mapVectorMask, type VectorMaskOp } from './vector-mask'
+import { buildCompoundVectorMask } from './compound-paths'
 import { scaleArtboards, translateArtboards } from '../artboards'
 import { embedRasterMetadata } from '../formats/metadata-write'
 import { affineHdrPixels, cropHdrPixels, flipHdrPixels, resampleHdrPixels, rotateHdrPixels } from '../image-ops/hdr-geometry'
@@ -3727,6 +3728,70 @@ export class Engine {
     })
     if (layer) layer.name = path.name
     return layer
+  }
+
+  /** Build an editable compound vector shape from closed saved paths. The
+   *  component paths remain separately editable in the layer's vector mask. */
+  createCompoundShapeFromPaths(
+    pathIds: string[],
+    operation: 'union' | 'subtract' | 'intersect' | 'exclude' = 'union',
+  ): Layer | null {
+    const doc = this.activeDoc
+    if (!doc) return null
+    const uniqueIds = [...new Set(pathIds)]
+    const paths = uniqueIds
+      .map(id => doc.savedPaths?.find(path => path.id === id))
+      .filter((path): path is SavedPath => !!path && path.closed && path.anchors.length >= 3)
+    if (paths.length < 2) {
+      this.ui?.toast('Select at least two closed paths to build a compound shape', 'error')
+      return null
+    }
+
+    const first = paths[0]
+    const vectorMask = buildCompoundVectorMask(paths, operation)
+    if (!vectorMask) {
+      this.ui?.toast('The selected paths do not contain enough valid closed geometry', 'error')
+      return null
+    }
+    const layer = newLayer('shape', `${first.name} — ${operation}`, doc.width, doc.height)
+    layer.shape = {
+      shape: 'rect', x: 0, y: 0, w: doc.width, h: doc.height, radius: 0,
+      fill: '#e8a33d', fillOpacity: 100, stroke: null, strokeWidth: 0,
+      strokeOpacity: 100, strokeAlign: 'center', lineCap: 'round', dash: 'solid',
+      sides: 5, starInset: 45,
+    }
+    layer.canvas = null
+    layer.vectorMask = vectorMask
+    doc.layers.push(layer)
+    doc.activeLayerId = layer.id
+    doc.selectedLayerIds = [layer.id]
+    invalidateFlat(doc)
+    this.pushHistory(`Pathfinder ${operation[0].toUpperCase()}${operation.slice(1)}`)
+    this.emit()
+    return layer
+  }
+
+  /** Refresh a live vector-mask edit; pass a label to commit one undoable edit. */
+  touchVectorMask(layerId: string, historyLabel?: string): void {
+    const doc = this.activeDoc
+    const layer = this.layerById(layerId)
+    if (!doc || !layer?.vectorMask) return
+    if (layer.vectorMask.paths?.length) {
+      const primary = layer.vectorMask.paths[0]
+      layer.vectorMask = {
+        ...layer.vectorMask,
+        anchors: primary.anchors.map(anchor => ({ ...anchor })),
+        closed: primary.closed,
+      }
+    }
+    layer._mv++
+    invalidateFlat(doc)
+    if (historyLabel) {
+      this.pushHistory(historyLabel)
+      this.emit()
+    } else {
+      this.requestRender()
+    }
   }
 
   addVectorMaskFromPath(

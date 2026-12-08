@@ -54,6 +54,9 @@ jobs:
       - name: Validate raster-to-editable-vector tracing
         run: bun run vector-trace:validate
 
+      - name: Validate compound vector Pathfinder operations
+        run: bun run compound-paths:validate
+
       - name: Validate web slices, hotspots and safe HTML image maps
         run: bun run web-assets:validate
 

@@ -608,14 +608,16 @@ Create editable contours and typography rather than painting everything into ras
 **Where:** Pen / Paths panel / Type / Shape
 
 1. Click or drag with Pen (P) to place corner/smooth Bézier anchors; edit handles for curved segments.
-2. Use Path/Direct Selection (A) to edit saved paths in Window → Paths.
+2. Use Path/Direct Selection (A) to edit saved paths in Window → Paths, or click a compound vector-mask component on the active shape layer to edit its anchors and Bézier handles.
 3. Turn supported paths into selections, strokes, fills or editable shape layers.
-4. Use Type (T) for point/paragraph text and Shape (U) for rectangles, rounded rectangles, ellipses, stars or polygons.
+4. In the Paths panel, Shift-click closed paths to multi-select; use Pathfinder Union, Subtract, Intersect or Exclude to build a compound vector-mask shape without changing the source paths.
+5. Use Type (T) for point/paragraph text and Shape (U) for rectangles, rounded rectangles, ellipses, stars or polygons.
 
 **Notes and tips:**
 
 - Freeform Pen, Curvature Pen and horizontal/vertical Type Mask tools are included on main (merged PR #82).
 - AI Tools → Vectorize to Editable Paths traces monochrome silhouettes into saved Bézier paths; use threshold, polarity, minimum-area and simplification controls. It is a silhouette tracer, not full-colour Illustrator Image Trace.
+- Compound Pathfinder output keeps its Bézier components in the vector-mask model; direct node editing is available with Direct Selection (A).
 - Advanced OpenType settings and Photoshop PSD text round-trips are not exact.
 
 ## Layer Comps and alternate designs
