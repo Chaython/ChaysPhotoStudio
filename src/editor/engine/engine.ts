@@ -3948,6 +3948,9 @@ export class Engine {
       stroke: layer.shape?.stroke ?? null,
       strokeWidth: layer.shape?.strokeWidth ?? 0,
       strokeOpacity: layer.shape?.strokeOpacity ?? 100,
+      strokeAlign: layer.shape?.strokeAlign ?? 'center',
+      lineCap: layer.shape?.lineCap ?? 'round',
+      dash: layer.shape?.dash ?? 'solid',
       opacity: layer.opacity,
       blendMode: layer.blendMode,
       fx: layer.fx ?? null,
@@ -3956,8 +3959,55 @@ export class Engine {
       this.ui?.toast('Merge combines shapes with matching appearance only. Make their fill, stroke, opacity, blend mode and effects match first.', 'error')
       return null
     }
-    const merged = this.createCompoundShapeFromLayers(layerIds, 'union')
-    return merged
+    if (sources.some(layer => layer.vectorMask?.paths && layer.vectorMask.paths.length > 1)) {
+      this.ui?.toast('Merge does not yet accept nested compound masks; simplify the source paths first', 'error')
+      return null
+    }
+    const paths = sources.map(layer => ({
+      anchors: layer.vectorMask?.enabled !== false && layer.vectorMask
+        ? (layer.vectorMask.paths?.[0]?.anchors ?? layer.vectorMask.anchors).map(anchor => ({ ...anchor }))
+        : shapeSpecToClosedAnchors(layer.shape!),
+      closed: layer.vectorMask?.enabled !== false && layer.vectorMask
+        ? (layer.vectorMask.paths?.[0]?.closed ?? layer.vectorMask.closed)
+        : layer.shape?.shape === 'line' ? false : (layer.shape?.shape === 'path' ? !!layer.shape.pathClosed : true),
+    }))
+    if (paths.some(path => !path.closed || !path.anchors || path.anchors.length < 3)) {
+      this.ui?.toast('Merge needs closed shapes with at least three anchors', 'error')
+      return null
+    }
+    const vectorMask = buildCompoundVectorMask(paths as Array<{ anchors: PathAnchor[]; closed: boolean }>, 'union')
+    if (!vectorMask) {
+      this.ui?.toast('The selected shapes do not contain valid merge geometry', 'error')
+      return null
+    }
+    const top = sources[sources.length - 1]
+    const appearance = top.shape!
+    const layer = newLayer('shape', `${top.name} — Pathfinder Merge`, doc.width, doc.height)
+    layer.shape = {
+      shape: 'rect', x: 0, y: 0, w: doc.width, h: doc.height, radius: 0,
+      fill: appearance.fill ?? appearance.stroke ?? '#e8a33d',
+      fillOpacity: appearance.fill
+        ? (appearance.fillOpacity ?? 100)
+        : appearance.stroke ? (appearance.strokeOpacity ?? 100) : 100,
+      stroke: appearance.stroke ?? null,
+      strokeWidth: appearance.strokeWidth ?? 0,
+      strokeOpacity: appearance.strokeOpacity ?? 100,
+      strokeAlign: appearance.strokeAlign ?? 'center',
+      lineCap: appearance.lineCap ?? 'round',
+      dash: appearance.dash ?? 'solid', sides: 5, starInset: 45,
+    }
+    layer.canvas = null
+    layer.vectorMask = vectorMask
+    layer.opacity = top.opacity
+    layer.blendMode = top.blendMode
+    layer.fx = top.fx ? structuredClone(top.fx) : null
+    doc.layers.push(layer)
+    doc.activeLayerId = layer.id
+    doc.selectedLayerIds = [layer.id]
+    invalidateFlat(doc)
+    this.pushHistory('Pathfinder Merge')
+    this.emit()
+    return layer
   }
 
   createCompoundShapeFromLayers(
