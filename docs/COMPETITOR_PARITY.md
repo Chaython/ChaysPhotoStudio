@@ -168,7 +168,7 @@ This matrix is deliberately conservative; upgrade ✓/◐/— ratings **only aft
 
 | Workflow | Studio | Illustrator | Remaining gap / implementation detail | Acceptance evidence |
 |---|:---:|:---:|---|---|
-| Pathfinder / Shape Builder | ◐ | ✓ | Compound vector masks do not replace object-level Unite, Minus Front, Intersect, Exclude, Divide, Trim, Merge, Crop, Outline or interactive face extraction. | Boolean fixtures: holes, overlaps, open/self-intersecting paths, strokes and editable output. |
+| Pathfinder / Shape Builder | ◐ | ✓ | Layer Pathfinder supports Unite, Minus Front, Intersect and Exclude; Divide and interactive Shape Builder face selection create editable paths; Trim assigns atomic regions to the uppermost source; Merge unions matching-appearance shapes. Remaining gaps: Crop, Outline, nested compound operands, Bézier-preserving boolean reconstruction and complete per-object appearance stacks. | Regression fixtures cover overlap ownership, adjacent/identical fills, nested holes, self-intersections, mixed appearances, invalid/open paths, source preservation, undo and editable output. |
 | Image Trace to paths | — | ✓ | Vector Trace Guide is a raster guide, not vectorization. | Monochrome, palette and full-color trace; editable paths; threshold/noise/corner/color/simplification controls. |
 | Gradient mesh / freeform gradient | — | ✓ | No mesh-point network with per-point color/opacity and interpolation. | Editable mesh import/edit/export and interpolation fixtures. |
 | Blend tool and spine | ◐ | ✓ | Add object blends, step/spacing control, orientation, editable/reversible spine and easing. | Editable blend updates when endpoints/spine change. |
