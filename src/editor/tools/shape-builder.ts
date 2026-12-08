@@ -31,14 +31,19 @@ function readFaces() {
   return result?.faces ?? []
 }
 
-function pointInFace(face: ShapeBuilderFace, x: number, y: number) {
+function pointInPolygon(points: ShapeBuilderFace['points'], x: number, y: number) {
   let inside = false
-  const p = face.points
-  for (let i = 0, j = p.length - 1; i < p.length; j = i++) {
-    const a = p[i], b = p[j]
+  for (let i = 0, j = points.length - 1; i < points.length; j = i++) {
+    const a = points[i], b = points[j]
     if ((a.y > y) !== (b.y > y) && x < (b.x - a.x) * (y - a.y) / (b.y - a.y) + a.x) inside = !inside
   }
   return inside
+}
+
+function pointInFace(face: ShapeBuilderFace, x: number, y: number) {
+  if (!pointInPolygon(face.points, x, y)) return false
+  for (const hole of face.holes ?? []) if (pointInPolygon(hole, x, y)) return false
+  return true
 }
 
 function faceAt(x: number, y: number) {
@@ -113,12 +118,16 @@ export const shapeBuilderTool: Tool = {
     faces.forEach((face, index) => {
       if (index !== hovered && !selected.has(index)) return
       ctx.beginPath()
-      face.points.forEach((point, i) => i ? ctx.lineTo(point.x, point.y) : ctx.moveTo(point.x, point.y))
-      ctx.closePath()
+      const trace = (points: ShapeBuilderFace['points']) => {
+        points.forEach((point, i) => i ? ctx.lineTo(point.x, point.y) : ctx.moveTo(point.x, point.y))
+        ctx.closePath()
+      }
+      trace(face.points)
+      for (const hole of face.holes ?? []) trace(hole)
       ctx.fillStyle = selected.has(index) ? 'rgba(34,197,94,.32)' : 'rgba(59,130,246,.28)'
       ctx.strokeStyle = selected.has(index) ? '#22c55e' : '#60a5fa'
       ctx.lineWidth = 2 / z
-      ctx.fill()
+      ctx.fill('evenodd')
       ctx.stroke()
     })
     ctx.restore()

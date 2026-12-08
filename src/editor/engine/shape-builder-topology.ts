@@ -8,8 +8,14 @@ export interface ShapeBuilderContour {
 export interface ShapeBuilderFace {
   /** Closed, straight-segment contour in document coordinates. */
   points: Array<{ x: number; y: number }>
+  /**
+   * Fully enclosed contours that are not part of this face. A face with holes
+   * renders as an annulus.
+   */
+  holes?: Array<Array<{ x: number; y: number }>>
   /** Number of source contours containing a point inside this face. */
   coverage: number
+  /** Area of the enclosing `points` contour, before subtracting any holes. */
   area: number
 }
 
@@ -157,6 +163,34 @@ export function extractShapeBuilderFaces(
     }))
   }
 
+  // Faces of one connected planar graph never overlap. Faces of different
+  // components can be nested, though: a contour drawn inside another contour
+  // is a separate component. Track the component of each vertex so a nested
+  // component can be cut out of the face that encloses it instead of being
+  // reported as a second, overlapping face.
+  const componentParent = new Map<string, string>()
+  const findComponent = (node: string): string => {
+    let root = node
+    for (;;) {
+      const parent = componentParent.get(root)
+      if (!parent || parent === root) break
+      root = parent
+    }
+    let current = node
+    while (current !== root) {
+      const next = componentParent.get(current)!
+      componentParent.set(current, root)
+      current = next
+    }
+    return root
+  }
+  for (const [origin, neighbors] of adjacency) {
+    for (const neighbor of neighbors) {
+      const a = findComponent(origin), b = findComponent(neighbor)
+      if (a !== b) componentParent.set(a, b)
+    }
+  }
+
   const visited = new Set<string>()
   const faces: ShapeBuilderFace[] = []
   let rejected = 0
@@ -187,6 +221,41 @@ export function extractShapeBuilderFaces(
     const coverage = rings.reduce((count, ring) => count + (pointInPolygon(probe, ring) ? 1 : 0), 0)
     if (coverage > 0) faces.push({ points: cycle, coverage, area })
     if (faces.length > MAX_FACES) return null
+  }
+
+  // Attach nested components as holes. Only the immediate contained faces are
+  // holes; deeper nested faces are holes of their own parent. This keeps the
+  // even-odd outline of an annulus valid and avoids subtracting the same
+  // region twice.
+  if (faces.length > 1) {
+    const boxes = faces.map(face => {
+      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity
+      for (const point of face.points) {
+        if (point.x < minX) minX = point.x
+        if (point.y < minY) minY = point.y
+        if (point.x > maxX) maxX = point.x
+        if (point.y > maxY) maxY = point.y
+      }
+      return { minX, minY, maxX, maxY, component: findComponent(key(face.points[0])) }
+    })
+    for (let i = 0; i < faces.length; i++) {
+      const outer = faces[i], outerBox = boxes[i]
+      const contained: number[] = []
+      for (let j = 0; j < faces.length; j++) {
+        if (i === j || boxes[j].component === outerBox.component) continue
+        if (faces[j].area >= outer.area - EPS) continue
+        const innerBox = boxes[j]
+        if (innerBox.minX <= outerBox.minX + EPS || innerBox.maxX >= outerBox.maxX - EPS ||
+            innerBox.minY <= outerBox.minY + EPS || innerBox.maxY >= outerBox.maxY - EPS) continue
+        if (!pointInPolygon(faces[j].points[0], outer.points)) continue
+        contained.push(j)
+      }
+      if (!contained.length) continue
+      const immediate = contained.filter(j => !contained.some(k =>
+        k !== j && faces[k].area > faces[j].area + EPS &&
+        pointInPolygon(faces[j].points[0], faces[k].points)))
+      outer.holes = immediate.map(j => faces[j].points)
+    }
   }
   return { faces, rejected }
 }

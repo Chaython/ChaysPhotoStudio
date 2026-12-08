@@ -3779,19 +3779,41 @@ export class Engine {
     const created: Layer[] = []
     const chosenFaces = faceIndices ? result.faces.filter((_, index) => faceIndices.includes(index)) : result.faces
     if (!chosenFaces.length) return []
+    const toAnchors = (points: Array<{ x: number; y: number }>): PathAnchor[] =>
+      points.map(point => ({ x: point.x, y: point.y, inX: 0, inY: 0, outX: 0, outY: 0, pair: true }))
     chosenFaces.forEach((face, index) => {
       const xs = face.points.map(point => point.x), ys = face.points.map(point => point.y)
       const minX = Math.min(...xs), minY = Math.min(...ys)
       const maxX = Math.max(...xs), maxY = Math.max(...ys)
       const layer = newLayer('shape', `Divide Face ${index + 1}`, doc.width, doc.height)
-      layer.shape = {
-        shape: 'path', x: minX, y: minY, w: maxX - minX, h: maxY - minY, radius: 0,
-        fill, fillOpacity, stroke: null, strokeWidth: 0, strokeOpacity: 100,
-        strokeAlign: 'center', lineCap: 'round', dash: 'solid', sides: 5, starInset: 45,
-        pathClosed: true,
-        pathAnchors: face.points.map(point => ({
-          x: point.x, y: point.y, inX: 0, inY: 0, outX: 0, outY: 0, pair: true,
-        })),
+      const outerAnchors = toAnchors(face.points)
+      if (face.holes?.length) {
+        // A single path shape cannot describe an annulus. Use the same
+        // compound vector-mask model as Pathfinder so enclosed regions stay
+        // open instead of duplicating the nested face.
+        const paths = [
+          { anchors: outerAnchors, closed: true, op: 'add' as const },
+          ...face.holes.map(hole => ({ anchors: toAnchors(hole), closed: true, op: 'subtract' as const })),
+        ]
+        layer.shape = {
+          shape: 'rect', x: 0, y: 0, w: doc.width, h: doc.height, radius: 0,
+          fill, fillOpacity, stroke: null, strokeWidth: 0, strokeOpacity: 100,
+          strokeAlign: 'center', lineCap: 'round', dash: 'solid', sides: 5, starInset: 45,
+        }
+        layer.vectorMask = {
+          anchors: outerAnchors.map(anchor => ({ ...anchor })),
+          closed: true,
+          enabled: true,
+          paths,
+        }
+      } else {
+        layer.shape = {
+          shape: 'path', x: minX, y: minY, w: maxX - minX, h: maxY - minY, radius: 0,
+          fill, fillOpacity, stroke: null, strokeWidth: 0, strokeOpacity: 100,
+          strokeAlign: 'center', lineCap: 'round', dash: 'solid', sides: 5, starInset: 45,
+          pathClosed: true,
+          pathAnchors: outerAnchors,
+        }
       }
       layer.opacity = style.opacity
       layer.blendMode = style.blendMode
