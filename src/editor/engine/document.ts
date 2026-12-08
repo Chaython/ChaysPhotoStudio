@@ -296,7 +296,6 @@ export function renderShapeCanvas(doc: PsDocument, spec: ShapeSpec): HTMLCanvasE
   if (spec.vectorPaint) {
     const tracePaintPath = (anchors: import('../types').PathAnchor[], closed: boolean) => {
       if (anchors.length < 2) return
-      ctx.beginPath()
       ctx.moveTo(anchors[0].x, anchors[0].y)
       for (let i = 1; i < anchors.length; i++) {
         const p0 = anchors[i - 1], p1 = anchors[i]
@@ -310,6 +309,7 @@ export function renderShapeCanvas(doc: PsDocument, spec: ShapeSpec): HTMLCanvasE
     }
     for (const region of spec.vectorPaint.regions) {
       ctx.save()
+      ctx.beginPath()
       ctx.globalAlpha = Math.max(0, Math.min(1, region.opacity / 100))
       tracePaintPath(region.anchors, true)
       for (const hole of region.holes ?? []) tracePaintPath(hole, true)
@@ -320,6 +320,7 @@ export function renderShapeCanvas(doc: PsDocument, spec: ShapeSpec): HTMLCanvasE
     for (const boundary of spec.vectorPaint.boundaries) {
       if (!boundary.stroke || boundary.strokeWidth <= 0) continue
       ctx.save()
+      ctx.beginPath()
       ctx.globalAlpha = Math.max(0, Math.min(1, boundary.strokeOpacity / 100))
       ctx.strokeStyle = boundary.stroke
       ctx.lineWidth = boundary.strokeWidth
