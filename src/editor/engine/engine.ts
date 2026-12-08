@@ -2405,6 +2405,15 @@ export class Engine {
         ...a, x: a.x + dx, y: a.y + dy,
       }))
     }
+    // A layer mask is linked to its content by default. The live Move preview
+    // already translates the masked silhouette, so leaving the mask fixed
+    // here would snap the visible region back on release.
+    if (layer.mask) {
+      const next = createCanvas(layer.mask.width, layer.mask.height)
+      ctx2d(next).drawImage(layer.mask, dx, dy)
+      layer.mask = next
+      layer._mv++
+    }
     layer._v++
   }
 

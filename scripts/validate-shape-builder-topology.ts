@@ -165,4 +165,106 @@ assert.equal(innermost.holes, undefined)
   assert.equal(maskLayer.vectorMask?.paths?.[0].anchors[0].x, 6, 'arrow-key nudge moves compound add contours')
   assert.equal(maskLayer.vectorMask?.paths?.[1].anchors[0].x, 11, 'arrow-key nudge moves compound subtract contours')
 }
+
+// Layer masks are linked to their content. Moving a masked layer must move the
+// mask with it; the live-drag preview already translates the masked silhouette,
+// so a fixed mask would visibly snap back on release.
+{
+  class FakeMaskContext {
+    readonly owner: FakeMaskCanvas
+    constructor(owner: FakeMaskCanvas) { this.owner = owner }
+    getContextAttributes() { return { colorType: 'unorm8', colorSpace: 'srgb' } }
+    getImageData(x: number, y: number, w: number, h: number) {
+      const data = new Uint8ClampedArray(w * h * 4)
+      for (let row = 0; row < h; row++) {
+        for (let col = 0; col < w; col++) {
+          const sx = x + col, sy = y + row
+          if (sx < 0 || sy < 0 || sx >= this.owner.width || sy >= this.owner.height) continue
+          const si = (sy * this.owner.width + sx) * 4
+          const di = (row * w + col) * 4
+          data.set(this.owner.pixels.subarray(si, si + 4), di)
+        }
+      }
+      return { data, width: w, height: h, colorSpace: 'srgb' }
+    }
+    drawImage(src: FakeMaskCanvas, dx: number, dy: number) {
+      const pixels = src.pixels.slice()
+      const ox = Math.round(dx), oy = Math.round(dy)
+      for (let y = 0; y < src.height; y++) {
+        for (let x = 0; x < src.width; x++) {
+          const tx = x + ox, ty = y + oy
+          if (tx < 0 || ty < 0 || tx >= this.owner.width || ty >= this.owner.height) continue
+          const si = (y * src.width + x) * 4
+          if (!pixels[si + 3]) continue
+          const di = (ty * this.owner.width + tx) * 4
+          this.owner.pixels.set(pixels.subarray(si, si + 4), di)
+        }
+      }
+    }
+  }
+
+  class FakeMaskCanvas {
+    private _w: number
+    private _h: number
+    pixels: Uint8ClampedArray
+    private ctx: FakeMaskContext
+    constructor(w: number, h: number) {
+      this._w = w
+      this._h = h
+      this.pixels = new Uint8ClampedArray(w * h * 4)
+      this.ctx = new FakeMaskContext(this)
+    }
+    get width() { return this._w }
+    set width(value: number) {
+      this._w = Math.max(1, Math.round(value))
+      this.pixels = new Uint8ClampedArray(this._w * this._h * 4)
+    }
+    get height() { return this._h }
+    set height(value: number) {
+      this._h = Math.max(1, Math.round(value))
+      this.pixels = new Uint8ClampedArray(this._w * this._h * 4)
+    }
+    getContext() { return this.ctx }
+    setAlpha(x: number, y: number, alpha: number) {
+      this.pixels[(y * this._w + x) * 4 + 3] = alpha
+    }
+    alphaAt(x: number, y: number) {
+      return this.pixels[(y * this._w + x) * 4 + 3]
+    }
+  }
+
+  Object.defineProperty(globalThis, 'document', {
+    configurable: true,
+    value: { createElement: () => new FakeMaskCanvas(1, 1) },
+  })
+
+  const doc = {
+    id: 'mask-move-doc', name: 'Mask Move', width: 20, height: 20, resolutionPpi: 72,
+    layers: [] as any[], activeLayerId: null as string | null, selectedLayerIds: [] as string[],
+    selection: null, savedChannels: [], savedPaths: [], history: { states: [], index: -1 },
+    channelView: 'rgb', channelTarget: 'composite',
+  } as unknown as PsDocument
+  const layer = newLayer('shape', 'Masked shape', 20, 20)
+  layer.shape = {
+    shape: 'rect', x: 4, y: 4, w: 8, h: 8, radius: 0,
+    fill: '#e8a33d', fillOpacity: 100, stroke: null, strokeWidth: 0, strokeOpacity: 100,
+    strokeAlign: 'center', lineCap: 'round', dash: 'solid', sides: 5, starInset: 45,
+  }
+  const mask = new FakeMaskCanvas(20, 20)
+  for (let y = 4; y < 8; y++) for (let x = 4; x < 8; x++) mask.setAlpha(x, y, 255)
+  layer.mask = mask as unknown as HTMLCanvasElement
+  doc.layers.push(layer)
+  doc.activeLayerId = layer.id
+  doc.selectedLayerIds = [layer.id]
+  const engine = new Engine()
+  engine.docs.push(doc)
+  engine.setActiveDocument(doc.id)
+  engine.translateLayers([layer.id], 3, 2)
+  const movedMask = layer.mask as unknown as FakeMaskCanvas
+  assert.equal(movedMask.alphaAt(4, 4), 0, 'the old mask silhouette is cleared')
+  assert.equal(movedMask.alphaAt(7, 6), 255, 'the layer mask follows the moved layer')
+  assert.equal(movedMask.alphaAt(10, 9), 255, 'the whole mask region translates')
+  assert.equal(layer.shape?.x, 7, 'the masked shape content moves too')
+  assert.equal(layer.shape?.y, 6, 'the masked shape content moves too')
+}
 console.log('Shape Builder planar topology validation passed')
