@@ -40,6 +40,7 @@
     "vector-trace:validate": "bun scripts/validate-vector-trace.ts",
     "compound-paths:validate": "bun scripts/validate-compound-paths.ts",
     "shape-pathfinder:validate": "bun scripts/validate-shape-layer-pathfinder.ts",
+    "vector-live-paint:validate": "bun scripts/validate-vector-live-paint.ts",
     "web-assets:validate": "bun scripts/validate-web-assets.ts",
     "web-hotspots:validate": "bun scripts/validate-web-hotspot-shapes.ts",
     "artboards:validate": "bun scripts/validate-artboards.ts",
