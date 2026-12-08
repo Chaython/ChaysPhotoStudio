@@ -1,6 +1,6 @@
 # Cross-application feature parity matrix
 
-**Audit baseline:** Chay's Photo Studio **main** (14 October 2026). This is a source-code/documentation audit, **not** a guarantee of runtime parity or an automated end-to-end comparison. It complements the [52-tool Photoshop-oriented audit](../TOOL_PARITY.md) and the [format-specific limitations](FEATURES_AND_FORMATS.md).
+**Documentation refresh:** 7 December 2026. The feature inventory reflects repository documentation and implementation notes available for this refresh; it is **not** a fresh line-by-line source audit or a guarantee of runtime parity. The earlier implementation snapshot was dated 14 October 2026. Verify each ✓/◐ against the current build and fixtures before release. This matrix complements the [76-tool Photoshop-oriented audit](../TOOL_PARITY.md) and the [format-specific limitations](FEATURES_AND_FORMATS.md).
 
 **Compared products:** Adobe Photoshop (desktop), **GIMP 3.2**, **Adobe Fireworks CS6** (legacy/discontinued), Adobe Illustrator (desktop), and **PhotoCraft** (the `storytold/photocraft` open-source Photoshop-targeting editor). See the [companion comparison of Canva, Adobe Express, Figma, Affinity, Photopea, Pixlr, Krita, Inkscape and Clip Studio Paint](CREATIVE_SUITE_PARITY.md) for template, publishing, UI-design and drawing workflows. Fireworks is compared against CS6, not a current Adobe release. Competitor columns identify whether each product has that *kind* of workflow; they do **not** imply compatible file formats or identical semantics.
 
@@ -35,7 +35,7 @@ The following workflows are still **absent** rather than merely incomplete; prio
 
 ## PhotoCraft comparison — missing and partial workflow focus
 
-**Reference:** [PhotoCraft](https://github.com/storytold/photocraft) and its published [capability assessment](https://github.com/storytold/photocraft/blob/main/docs/target-app-parity.md), [gaps](https://github.com/storytold/photocraft/blob/main/docs/gaps.md), and [UI audit](https://github.com/storytold/photocraft/blob/main/docs/ui-parity.md), inspected 14 October 2026. PhotoCraft's `0.6.0` reference materials describe **alpha**, not complete Photoshop equivalence. Different stacks (PhotoCraft native Rust/egui, Studio web/Electron) mean the same UI name is not proof of identical behavior.
+**Reference:** [PhotoCraft](https://github.com/storytold/photocraft) and its published [capability assessment](https://github.com/storytold/photocraft/blob/main/docs/target-app-parity.md), [gaps](https://github.com/storytold/photocraft/blob/main/docs/gaps.md), and [UI audit](https://github.com/storytold/photocraft/blob/main/docs/ui-parity.md), inspected 14 October 2026; this reference was not independently re-audited for this refresh. PhotoCraft's `0.6.0` reference materials describe **alpha**, not complete Photoshop equivalence. Different stacks (PhotoCraft native Rust/egui, Studio web/Electron) mean the same UI name is not proof of identical behavior.
 
 | Workflow / gap | Studio | PhotoCraft | Action to reach parity |
 |---|:---:|:---:|---|
@@ -121,3 +121,171 @@ Here **?** means unverified from PhotoCraft's referenced audit; ratings are qual
 **Vendor documentation:** [Adobe Fireworks Pages / Master Pages / States / slice export](https://helpx.adobe.com/fireworks/using/prototyping-websites-interfaces-fireworks-pages.html), [Adobe Fireworks product end-of-support](https://helpx.adobe.com/support/programs/eol-matrix.html), [Illustrator artboards](https://helpx.adobe.com/ca/illustrator/desktop/create-manage-artboards/add-edit-artboards/introduction-to-artboards.html), [Illustrator Shape Builder](https://helpx.adobe.com/ca/illustrator/using/creating-shapes-shape-builder-tool.html), [Illustrator Image Trace](https://helpx.adobe.com/illustrator/desktop/manage-objects/traces-mockups-symbols/trace-images-to-convert-raster-into-vector-artwork.html), [Illustrator mesh tool](https://helpx.adobe.com/illustrator/using/tool-techniques/mesh-tool.html), [Illustrator Live Paint](https://helpx-origin-uw2.aws116.adobeitc.com/illustrator/desktop/paint-and-fill/learn-painting-basics/about-live-paint.html), and [GIMP 3.2 release notes](https://www.gimp.org/release-notes/gimp-3.2.html).
 
 This matrix is deliberately conservative; upgrade ✓/◐/— ratings **only after implementing and validating** the underlying behavior, not simply adding a tool name or recognized extension.
+
+
+---
+
+## December 2026 competitor refresh — version checkpoints and expanded gaps
+
+**Research cutoff: 7 December 2026.** This section supplements the historical matrix. Vendor release notes establish that a capability was announced, not that Studio has equivalent behavior. New rows are gap candidates and acceptance tests, not claims of Studio implementation. Product access may depend on edition, subscription, region, platform or beta status.
+
+### Current competitor checkpoints
+
+| Product | Version / checkpoint | Capabilities to track | Parity impact |
+|---|---|---|---|
+| Adobe Photoshop | 28.0, November 2026 | Relight with multiple editable light sources; Quick Compare; Generative Restyle; Dynamic Text; Remove/reflection improvements; gradient improvements; large PSD/PSB open/save improvements | Add editable relighting and synchronized compare workflows; distinguish AI/cloud features from local editing; benchmark large-file performance and fidelity separately. |
+| Adobe Illustrator | 31.0, November 2026 | AI Assistant beta; Blend improvements including spine options and on-canvas easing; brushes, graphic styles, patterns and gradients; guided learning | Track editable blend geometry, spine/easing, reusable appearance libraries and AI beta separately. |
+| GIMP | 3.2.8, 2 November 2026 | Non-destructive vector and linked layers; rasterize/revert rasterize; non-destructive channel filters; overwrite paint mode; PSB export; SVG/PDF vector-layer workflows; improved Photoshop layer-style import; ACV/ALV presets; PAT patterns; total-ink-coverage controls; RAW-editor integration | The earlier XCF raster-layer comparison is incomplete against GIMP 3.2. Add vector/link/filter/PSB and color-output fixtures. |
+| Fireworks | CS6, legacy/discontinued | Pages, states, symbols, slices, optimization previews and layered PNG remain distinctive historical workflows | Keep as a legacy workflow benchmark, not a current supported competitor. Validate with genuine CS6 files when available. |
+| PhotoCraft | Previously referenced 0.6.0 alpha materials | Open-source Photoshop-targeted workflow reference | Keep separate from vendor parity; recheck upstream commit and docs before changing ratings. |
+
+**Primary references:** [Photoshop release notes](https://helpx.adobe.com/photoshop/using/whats-new.html) · [Illustrator release notes](https://helpx.adobe.com/illustrator/using/whats-new.html) · [GIMP 3.2 release notes](https://www.gimp.org/release-notes/gimp-3.2.html) · [GIMP downloads](https://www.gimp.org/downloads/) · [Fireworks help archive](https://helpx.adobe.com/fireworks.html) · [PhotoCraft repository](https://github.com/storytold/photocraft).
+
+### Expanded Photoshop parity matrix
+
+| Workflow | Studio | Photoshop | Remaining gap / implementation detail | Acceptance evidence |
+|---|:---:|:---:|---|---|
+| Relight / editable light sources | — | ✓ | No documented multi-light scene model. Pixel filters are not equivalent to independently editable lights, masks, falloff, color and intensity. | Reopen project; edit each light independently; compare renders, masks and undo. |
+| Quick Compare / alternate-result review | ◐ | ✓ | History snapshots and Layer Comps are related, but a synchronized A/B split/wipe view and non-destructive candidate comparison are not established. | Compare two states at identical zoom/pan; toggle/wipe without changing pixels; persist candidates. |
+| Generative Restyle | ◐ | ✓ | Optional AI integrations are not a bundled equivalent. Add selection-aware output, provider abstraction, provenance, reproducibility, consent, credit and privacy controls. | Offline/provider-disabled behavior; explicit consent; masked result; reproducible settings; no hidden upload. |
+| Dynamic Text and text flow | ◐ | ✓ | Editable text exists; linked text frames, auto-sizing, flow/reflow, overflow and responsive layout need deeper support. | Multilingual copy, font fallback, resizing, overflow and editable round-trip fixtures. |
+| Semantic Remove / reflection cleanup | ◐ | ✓ | Healing/content-aware tools do not prove semantic object removal or related shadow/reflection cleanup. | Fixed image corpus, masks, edge cases, repeatability and non-destructive source preservation. |
+| Advanced gradients | ◐ | ✓ | Expand interpolation, opacity stops, dithering, color-space behavior, editable transforms and cross-format fidelity. | Alpha/color-space/midpoint/repeat/transform fixture pack. |
+| Large PSD/PSB performance | ◐ | ✓ | Format support does not prove throughput, memory, crash recovery or fidelity on very large layered documents. | Multiple canvas/layer sizes; cold/warm open, save, peak memory and structure-retention metrics. |
+| Smart Object relinking | ◐ | ✓ | Add embedded-vs-linked semantics, relink/replace, missing-source resolution, source update propagation and dependency reporting. | Move project/source folders, resolve missing links and verify all instances/filters. |
+| Embedded Smart Object comps | — | ✓ | No documented equivalent for selecting embedded source comps and propagating variants to instances. | Change source comp; switch instance variant; save/reopen with masks/transforms intact. |
+| Vector masks and shape semantics | ◐ | ✓ | Improve editable paths, multiple subpaths, fill rules, transforms, feathering and PSD round trips. | Holes, self-intersections, compound paths and transformed-mask fixtures. |
+| Nested groups and group compositing | ◐ | ✓ | Imported nested folders remain read-only context; editing/rendering all foreign adjustments and group semantics is incomplete. | Deep PSD with pass-through, clipping, blend modes, masks and adjustments. |
+| Multiple layer effects | ◐ | ✓ | Multiple instances per effect, order, per-effect blend/opacity, contours, texture and style import/export. | Import-edit-export-reopen multi-effect styles and compare bounds/pixels. |
+| Puppet Warp depth | ◐ | ✓ | Tool exists; verify pins, constraints, mesh density, overlap, distortion modes and high-resolution stability. | Known pin/mesh fixtures, deformation tolerance, undo and reopen. |
+| Camera Raw / lens profiles | ◐ | ✓ | RAW and lens paths do not prove camera, codec, profile, masking or parameter parity. | Versioned camera/lens corpus and redevelopable settings round trips. |
+| Face-aware Liquify | ◐ | ✓ | Liquify exists; face landmarks and constrained facial feature editing are not established. | Synthetic portrait fixtures, landmark stability, manual override and undo. |
+| Brush engine and tablet feel | ◐ | ✓ | Pressure/tilt needs latency, spacing, rotation, scatter, texture, wet media and stabilization benchmarks. | Synthetic replay and real tablet tests; report latency percentiles and stroke diffs. |
+| Conditional Actions | ◐ | ✓ | ATN reader/writer and mapped events are not full playback; conditional steps, plug-in events, modal steps and error handling remain. | Action corpus with conditionals, missing plug-ins, unsupported descriptors and round trips. |
+| Libraries and collaboration | — | ✓ | Local templates/brand kits are not shared asset libraries, permissions, review comments or cloud collaboration. | Optional service, access control, conflict handling, audit and offline behavior. |
+
+### Expanded Illustrator parity matrix
+
+| Workflow | Studio | Illustrator | Remaining gap / implementation detail | Acceptance evidence |
+|---|:---:|:---:|---|---|
+| Pathfinder / Shape Builder | ◐ | ✓ | Compound vector masks do not replace object-level Unite, Minus Front, Intersect, Exclude, Divide, Trim, Merge, Crop, Outline or interactive face extraction. | Boolean fixtures: holes, overlaps, open/self-intersecting paths, strokes and editable output. |
+| Image Trace to paths | — | ✓ | Vector Trace Guide is a raster guide, not vectorization. | Monochrome, palette and full-color trace; editable paths; threshold/noise/corner/color/simplification controls. |
+| Gradient mesh / freeform gradient | — | ✓ | No mesh-point network with per-point color/opacity and interpolation. | Editable mesh import/edit/export and interpolation fixtures. |
+| Blend tool and spine | ◐ | ✓ | Add object blends, step/spacing control, orientation, editable/reversible spine and easing. | Editable blend updates when endpoints/spine change. |
+| Variable-width strokes | ◐ | ✓ | Width points/profiles, pressure, caps/joins, alignment and expand-to-shape. | Width-profile round trip and vector/raster comparison. |
+| Brushes, graphic styles and patterns | ◐ | ✓ | Reusable editable definitions, appearance stacks, library import/export and linked updates. | Reopen library, update linked style and verify consumers. |
+| OpenType and advanced typography | ◐ | ✓ | Glyph alternates, ligatures, kerning, baseline, text-on-path, area text, variable fonts, paragraph/character styles and shaping. | Multilingual font corpus and editable export. |
+| Live appearance/effects | ◐ | ✓ | Non-destructive appearance stacks, offset path, transform effects and effect ordering. | Edit after reopen; verify identity and export. |
+| Symbols and linked instances | ◐ | ✓ | Cross-document symbols, nested instances, scoped overrides and update propagation. | Master update preserves local overrides. |
+| Artboards and print | ◐ | ✓ | Independent page-local objects, bleed/slug, guides, presets and multi-artboard PDF. | Mixed-size artboard and PDF proof fixtures. |
+| Spot colors and overprint | ◐ | ✓ | Editable spot swatches/tints, overprint preview, separations and PDF/X. | ICC/spot fixtures, separations and preflight. |
+| AI/EPS/PDF interchange | ◐ | ✓ | Preview/extraction is not native AI object preservation or editable round trip. | Vendor-authored object-tree, clipping, gradient, text and artboard round trips. |
+
+### Expanded GIMP 3.2 parity matrix
+
+| Workflow | Studio | GIMP 3.2 | Remaining gap / implementation detail | Acceptance evidence |
+|---|:---:|:---:|---|---|
+| XCF import/export | ◐ | ✓ | Supported raster-layer parsing is not a complete XCF writer or full object/effect semantics. | Groups, masks, paths, channels, text, filters, metadata and round-trip fixtures. |
+| Non-destructive vector layers | — | ✓ | Editable vector layers, paths, stroke/fill, rasterize and revert-rasterize. | SVG/PDF-backed vector layers and non-destructive rasterization tests. |
+| Linked layers | — | ✓ | Shared source references, update propagation, link state and missing-link resolution. | Linked duplicate update and relink tests. |
+| Non-destructive channel filters | ◐ | ✓ | Editable channel filter stacks persisted across save/reopen. | Per-channel order, visibility and undo fixtures. |
+| Overwrite paint mode | — | ✓ | Paint/composite mode with documented overwrite semantics. | Alpha-edge and partial-transparency pixel tests. |
+| PSB export | ◐ | ✓ | Studio selected PSB support needs large-document and GIMP interoperability verification. | Large dimensions, layers/masks and cross-app reopen. |
+| SVG/PDF vector layers | ◐ | ✓ | PDF raster pages and partial SVG parsing are not editable vector-layer interchange. | Import/edit/export/reopen vector fixtures. |
+| Photoshop layer-style import | ◐ | ✓ | Improve effect parsing and preserve unsupported records; preview alone is not fidelity. | ASL/PSD corpus with per-effect parameter and pixel checks. |
+| ACV/ALV curves and PAT patterns | ◐ | ✓ | Verify preset import/export, metadata and color-space semantics. | Deterministic preset previews and reopen. |
+| GEGL graph/runtime | ◐ | ✓ | 71-operation compatibility is not full GEGL graph semantics, node editor or plugin ABI. | Per-operation parameters, precision, graph serialization and output fixtures. |
+| Python-Fu / Script-Fu / PDB | ◐ | ✓ | Embedded Scheme and selected PDB/installed-GIMP bridge are partial; full Python-Fu/PDB compatibility is not present. | Script corpus, API tests, sandbox and headless execution. |
+| Total ink coverage / CMYK | ◐ | ✓ | Editable ink limits, separations, proofing and output-profile validation. | CMYK charts, ink limits and profile round trips. |
+| RAW integration | ◐ | ✓ | Optional RAW paths do not prove equivalent external-editor handoff and sidecar preservation. | Camera corpus, handoff/return and metadata tests. |
+
+### Expanded Fireworks CS6 parity matrix
+
+Fireworks is a **legacy benchmark**. Its distinctive value is the integration of web graphics, pages, states, symbols, slices and optimization in one document.
+
+| Workflow | Studio | Fireworks CS6 | Remaining gap / implementation detail | Acceptance evidence |
+|---|:---:|:---:|---|---|
+| Native Fireworks PNG | — | ✓ | Detect private chunks/metadata; preserve editable object tree or explicitly offer flattened import with a loss report. | Genuine CS6 corpus; no silent flattening; reopen in CS6 where possible. |
+| Pages and master pages | ◐ | ✓ | Independent page-local layers/dimensions, shared master elements and overrides. | Multi-page project with local edits and master propagation. |
+| States and inheritance | ◐ | ✓ | Dedicated state model, shared object identity, rollover inheritance and state-aware export. | Normal/Over/Down/Disabled state fixtures. |
+| Symbols and nested instances | ◐ | ✓ | Reusable symbols, nested instances, scoped overrides and library persistence. | Edit master and verify instances/overrides. |
+| Slices and optimization | ◐ | ✓ | Polygon slices, per-slice format/quality/transparency, naming and export presets. | Exact bounds and per-slice output settings. |
+| Hotspots and image maps | ◐ | ✓ | Add named targets, accessibility labels, navigation/prototype context and native interchange. | Validate coordinates, targets, alt text and browser behavior. |
+| 2-Up / 4-Up preview | — | ✓ | Synchronized multi-encoding quality comparison. | Two/four synchronized panes with size/format/quality. |
+| Web export package | ◐ | ✓ | Bundle slices, HTML/CSS, linked assets and page/state variants with stable paths. | Clean-folder export, link validation and deterministic rebuild. |
+| Shared libraries | ◐ | ✓ | Central symbols, styles, colors and assets. | Library update propagates to consumers. |
+
+### Cross-cutting professional workflow matrix
+
+| Domain | Existing Studio foundation | Missing or risky areas | Minimum milestone |
+|---|---|---|---|
+| Color management | Profiles, soft proof and gamut warning documented | Profile assignment vs conversion, embedded-profile policy, CMYK editing, spot inks, overprint, total ink and PDF/X | Colorimetric fixtures with ΔE tolerances and profile checks. |
+| HDR/high bit depth | Float16/Float32 and selected HDR operations | Per-tool precision, scene/display-referred boundaries, HDR output, EXR/PSD interchange and gamut | Tool/format precision matrix; refuse silent quantization. |
+| Typography | Editable text | Shaping, variable fonts, OpenType, text flow, styles, embedding/licensing and substitution | Multilingual shaping corpus and deterministic exports. |
+| Brush/tablet | Pressure/tilt and painting tools | Latency, stabilization, rotation, wet media, texture, symmetry and device compatibility | Input replay plus Windows Ink/tablet smoke tests. |
+| Printing/prepress | Partial CMYK/proofing | Bleed, trim, slug, imposition, separations, spot colors, overprint, PDF/X and preflight | Print-ready export and preflight corpus. |
+| Asset management | Local templates, brand kits and Smart Objects | Linked assets, relinking, dependency graph, metadata search, stock/licensing and shared libraries | Portable local asset manager and dependency report. |
+| Animation | GIF/APNG timeline and onion skin | Audio/video tracks, keyframes, easing, codecs, scene management and color | Explicit 2D motion-editor milestone; do not equate GIF with video editing. |
+| Automation | Actions, scripting, plugins, selected UXP/GIMP bridges | Conditional actions, API stability, permissions, headless batch and event coverage | Versioned API, sandbox tests and deterministic batch corpus. |
+| GPU acceleration | Some accelerated paths may exist | Per-operation coverage, transfer overhead, memory pressure, fallback and determinism | CPU/GPU benchmark per operation with correctness diff. |
+| Accessibility | Shortcuts and touch mode | Screen reader, focus order, contrast, scalable UI and keyboard-only operation | Keyboard-only workflow and accessibility audit. |
+| Localization | Partial UI localization | RTL, complex scripts, locale units/numbers and translated help | RTL, pseudo-localization and locale-input tests. |
+| Reliability | Undo, snapshots and recovery exports | Huge-document stability, autosave corruption, crash recovery and atomic save | Fault injection and recovery corpus. |
+| Privacy/offline | Local-first processing with optional remote AI | Network boundaries, provider consent, retention and offline capability | Network-observed tests with remote services disabled. |
+
+### Parity scoring and evidence policy
+
+Do not publish a single percentage based on feature-name counts. If an internal score is useful, rate **workflow groups**:
+
+| Score | Meaning | Required evidence |
+|---:|---|---|
+| 0 | Absent | No native workflow. |
+| 1 | Nominal | Menu/dialog/import preview exists, but no end-to-end workflow. |
+| 2 | Partial | Useful workflow exists with significant limitations or loss of editability. |
+| 3 | Functional | Common cases work end-to-end with documented limits and regression tests. |
+| 4 | Verified target | Representative edge cases, interoperability and performance tests pass against a named competitor version. |
+
+Record competitor version, Studio build, platform/runtime, date, test corpus, evidence link, limitations and reviewer. Never infer a 4 from file-extension recognition.
+
+### Required regression corpus
+
+| Corpus | Cases | Assertions |
+|---|---|---|
+| PSD/PSB | Nested groups, clipping, masks, text, vector masks, Smart Objects/Filters, multiple effects, blend modes, 8/16/32-bit, CMYK/Lab, spot/alpha channels, large canvas | Object tree, pixels, metadata, editability, warnings and round trip. |
+| XCF | Groups, linked/vector layers, paths, channels, filters, text, masks, layer modes and high depth | Structure, filter persistence, export and rasterize/revert. |
+| AI/EPS/PDF/SVG | Clipping, compound paths, gradients/mesh, text-on-path, linked images, multiple pages/artboards and fonts | Vector preservation, editability, bounds and loss report. |
+| Fireworks PNG | Pages, states, symbols, slices, hotspots and optimization settings | Metadata detection, object preservation and explicit flatten warning. |
+| RAW/photo | Camera/lens matrix, compressed variants, orientation, profiles, highlights/shadows | Sensor decode, preview fallback, metadata and redevelopability. |
+| Color/HDR | ICC, D50/D65, CMYK/Lab, spot, HDR transfer functions, Float16/32 | Color tolerance, no silent precision loss and profile retention. |
+| Brush/tablet | Pressure, tilt, rotation, spacing, speed, jitter, stabilization and long strokes | Latency percentiles, replay determinism and quality. |
+| Automation | Actions, scripts, plugin permissions, missing dependencies, cancellation and failure | Deterministic output, safe failure and no partial corruption. |
+| Web assets | Polygon slices, maps, responsive layouts, retina variants and mixed formats | Bounds, links, accessibility labels and clean package. |
+
+### Revised implementation order
+
+| Priority | Workstream | Why | Definition of done |
+|---|---|---|---|
+| **P0** | Format fidelity and loss reporting | Protects user documents and prevents misleading support claims | Precise warnings; preserve or reject unsupported structures; fixture tests in CI. |
+| **P0** | Independent pages and components | Unlocks Illustrator, Fireworks, Figma and Canva workflows | Page-local trees, masters, symbols, instances, overrides, reorder and export. |
+| **P0** | Vector construction and tracing | Major gap across Illustrator, Inkscape and Affinity | Object-level booleans, face extraction, vector trace and editable SVG output. |
+| **P1** | Typography and text flow | Required for professional layout and templates | Paragraph/character styles, linked frames, reflow, shaping and fallback tests. |
+| **P1** | Color and print correctness | High consequence for professional output | ICC, CMYK/spot, proofing, bleed and PDF/X preflight. |
+| **P1** | GIMP 3.2 interoperability | Current GIMP has vector/link/filter/PSB workflows | XCF writer and vector/link/filter support with round-trip fixtures. |
+| **P1** | Photoshop deep interchange | Important migration and installed-user workflow | Nested groups, relinking, editable styles, expanded Actions and PSD/PSB fixtures. |
+| **P2** | Fireworks web-production completion | Distinctive and bounded workflow | Layered PNG metadata, states/symbols, polygon slices, per-slice optimization and 2-Up/4-Up. |
+| **P2** | Brush engine and performance | Essential for illustration and large documents | Tablet latency suite, brush presets and CPU/GPU benchmarks. |
+| **P2** | Automation/plugin ecosystem | Multiplies power-user productivity | Stable API, conditional Actions, permission controls and headless batch. |
+| **P3** | Collaboration, publishing, video and 3D | Separate product/service expansions | Opt-in modules with security, privacy, storage and support plans. |
+
+### Maintenance rules
+
+1. Name the competitor and exact version/edition for every new row.
+2. Prefer primary vendor release notes; tutorials/community posts are supporting evidence.
+3. Keep Studio implementation status separate from competitor reference status.
+4. Link each Studio ✓ to implementation and a test; otherwise mark it unverified.
+5. Record platform/runtime dependencies: browser, Electron, Tauri, installed GIMP, remote provider, GPU or tablet.
+6. Score import, edit, save, export, reopen and cross-app round trip separately.
+7. Describe loss behavior: preserved, rasterized, approximated, ignored with warning or rejected.
+8. Update the matrix in the same PR as the feature; do not leave shipped features marked missing.
+9. Run relevant validation/CI; a documentation-only change does not imply runtime tests.
+10. Refresh vendor checkpoints quarterly and before major Studio releases.
