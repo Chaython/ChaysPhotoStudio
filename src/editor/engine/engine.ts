@@ -3729,6 +3729,53 @@ export class Engine {
     return layer
   }
 
+  /** Build an editable compound vector shape from closed saved paths. The
+   *  component paths remain separately editable in the layer's vector mask. */
+  createCompoundShapeFromPaths(
+    pathIds: string[],
+    operation: 'union' | 'subtract' | 'intersect' | 'exclude' = 'union',
+  ): Layer | null {
+    const doc = this.activeDoc
+    if (!doc) return null
+    const uniqueIds = [...new Set(pathIds)]
+    const paths = uniqueIds
+      .map(id => doc.savedPaths?.find(path => path.id === id))
+      .filter((path): path is SavedPath => !!path && path.closed && path.anchors.length >= 3)
+    if (paths.length < 2) {
+      this.ui?.toast('Select at least two closed paths to build a compound shape', 'error')
+      return null
+    }
+
+    const first = paths[0]
+    const op: VectorMaskOp = operation === 'union' ? 'add' : operation
+    const components = paths.map((path, index) => ({
+      anchors: path.anchors.map(anchor => ({ ...anchor })),
+      closed: true,
+      op: (index === 0 ? 'add' : op) as VectorMaskOp,
+    }))
+    const layer = newLayer('shape', `${first.name} — ${operation}`, doc.width, doc.height)
+    layer.shape = {
+      shape: 'rect', x: 0, y: 0, w: doc.width, h: doc.height, radius: 0,
+      fill: '#e8a33d', fillOpacity: 100, stroke: null, strokeWidth: 0,
+      strokeOpacity: 100, strokeAlign: 'center', lineCap: 'round', dash: 'solid',
+      sides: 5, starInset: 45,
+    }
+    layer.canvas = null
+    layer.vectorMask = {
+      anchors: components[0].anchors.map(anchor => ({ ...anchor })),
+      closed: true,
+      enabled: true,
+      paths: components,
+    }
+    doc.layers.push(layer)
+    doc.activeLayerId = layer.id
+    doc.selectedLayerIds = [layer.id]
+    invalidateFlat(doc)
+    this.pushHistory(`Pathfinder ${operation[0].toUpperCase()}${operation.slice(1)}`)
+    this.emit()
+    return layer
+  }
+
   addVectorMaskFromPath(
     layerId: string,
     pathId: string,
