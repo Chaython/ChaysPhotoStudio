@@ -39,6 +39,7 @@ import {
 } from '../image-ops/transform'
 import { mapVectorMask, type VectorMaskOp } from './vector-mask'
 import { buildCompoundVectorMask } from './compound-paths'
+import { shapeSpecToClosedAnchors } from './shape-path-anchors'
 import { scaleArtboards, translateArtboards } from '../artboards'
 import { embedRasterMetadata } from '../formats/metadata-write'
 import { affineHdrPixels, cropHdrPixels, flipHdrPixels, resampleHdrPixels, rotateHdrPixels } from '../image-ops/hdr-geometry'
@@ -3727,6 +3728,77 @@ export class Engine {
       pathClosed: path.closed,
     })
     if (layer) layer.name = path.name
+    return layer
+  }
+
+  /** Combine independently selected editable shape layers into a new vector-mask shape.
+   *  The source layers remain untouched; the first selected shape supplies appearance. */
+  createCompoundShapeFromLayers(
+    layerIds: string[],
+    operation: 'union' | 'subtract' | 'intersect' | 'exclude' = 'union',
+  ): Layer | null {
+    const doc = this.activeDoc
+    if (!doc) return null
+    const ids = new Set(layerIds)
+    const sources = doc.layers.filter(layer => ids.has(layer.id))
+    const uniqueCount = ids.size
+    if (sources.length < 2 || sources.length !== uniqueCount) {
+      this.ui?.toast('Select at least two editable shape layers', 'error')
+      return null
+    }
+    if (sources.some(layer => layer.kind !== 'shape' || !layer.shape || layer.locked)) {
+      this.ui?.toast('Pathfinder requires unlocked editable Shape layers', 'error')
+      return null
+    }
+    if (sources.some(layer => layer.vectorMask?.paths && layer.vectorMask.paths.length > 1)) {
+      this.ui?.toast('Combine simple shapes first; nested compound masks are not supported yet', 'error')
+      return null
+    }
+    const paths = sources.map(layer => ({
+      anchors: layer.vectorMask?.enabled !== false && layer.vectorMask
+        ? (layer.vectorMask.paths?.[0]?.anchors ?? layer.vectorMask.anchors).map(anchor => ({ ...anchor }))
+        : shapeSpecToClosedAnchors(layer.shape!),
+      closed: layer.vectorMask?.enabled !== false && layer.vectorMask
+        ? (layer.vectorMask.paths?.[0]?.closed ?? layer.vectorMask.closed)
+        : layer.shape?.shape === 'line' ? false : (layer.shape?.shape === 'path' ? !!layer.shape.pathClosed : true),
+    }))
+    if (paths.some(path => !path.closed || !path.anchors || path.anchors.length < 3)) {
+      this.ui?.toast('Pathfinder needs closed shapes with at least three anchors', 'error')
+      return null
+    }
+    const vectorMask = buildCompoundVectorMask(paths as Array<{ anchors: PathAnchor[]; closed: boolean }>, operation)
+    if (!vectorMask) {
+      this.ui?.toast('The selected shapes do not contain valid closed geometry', 'error')
+      return null
+    }
+
+    const first = sources[sources.length - 1]
+    const layer = newLayer('shape', `${first.name} — Pathfinder ${operation}`, doc.width, doc.height)
+    const appearance = first.shape!
+    // The mask can expand beyond any one source object, so its backing shape
+    // must cover the document. Reuse the primary object's fill appearance;
+    // strokes are omitted because the mask boundary, not the document edge,
+    // is the intended new outline.
+    layer.shape = {
+      shape: 'rect', x: 0, y: 0, w: doc.width, h: doc.height, radius: 0,
+      fill: appearance.fill ?? appearance.stroke ?? '#e8a33d',
+      fillOpacity: appearance.fill
+        ? (appearance.fillOpacity ?? 100)
+        : appearance.stroke ? (appearance.strokeOpacity ?? 100) : 100,
+      stroke: null, strokeWidth: 0, strokeOpacity: 100, strokeAlign: 'center',
+      lineCap: 'round', dash: 'solid', sides: 5, starInset: 45,
+    }
+    layer.canvas = null
+    layer.vectorMask = vectorMask
+    layer.opacity = first.opacity
+    layer.blendMode = first.blendMode
+    layer.fx = first.fx ? structuredClone(first.fx) : null
+    doc.layers.push(layer)
+    doc.activeLayerId = layer.id
+    doc.selectedLayerIds = [layer.id]
+    invalidateFlat(doc)
+    this.pushHistory(`Pathfinder Layers ${operation[0].toUpperCase()}${operation.slice(1)}`)
+    this.emit()
     return layer
   }
 
