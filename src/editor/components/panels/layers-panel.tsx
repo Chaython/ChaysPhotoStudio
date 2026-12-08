@@ -153,9 +153,17 @@ export function LayersPanel() {
         <span className="font-mono w-9 text-right">{Math.round(activeLayer?.opacity ?? 100)}%</span>
       </div>
 
-      {selectedLayers.length > 1 && selectedLayers.every(layer => layer.kind === 'shape' && !!layer.shape && !layer.locked) && (
+      {selectedLayers.length > 0 && selectedLayers.every(layer => layer.kind === 'shape' && !!layer.shape && !layer.locked) && (
         <div className="flex items-center gap-1 px-2 py-1.5 border-b" role="group" aria-label="Shape layer Pathfinder">
           <span className="text-[10px] text-muted-foreground shrink-0">Pathfinder</span>
+          <button
+            className="flex-1 min-w-0 rounded border border-border px-1 py-1 text-[9px] hover:bg-accent"
+            onClick={() => engine.divideShapeLayers(selectedLayers.map(layer => layer.id))}
+            title="Split selected closed shapes into independently editable face layers. Source layers remain unchanged."
+          >
+            Divide
+          </button>
+
           {([
             ['union', 'Unite'],
             ['subtract', 'Minus'],
