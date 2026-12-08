@@ -3919,6 +3919,9 @@ export class Engine {
       created.push(layer)
     }
     if (!created.length) return []
+    // Keep originals available for editing, but hide them so translucent fills,
+    // strokes and effects are not composited a second time beneath the trimmed output.
+    for (const source of sources) source.visible = false
     doc.layers.push(...created)
     doc.activeLayerId = created[created.length - 1].id
     doc.selectedLayerIds = created.map(layer => layer.id)
@@ -4001,6 +4004,8 @@ export class Engine {
     layer.opacity = top.opacity
     layer.blendMode = top.blendMode
     layer.fx = top.fx ? structuredClone(top.fx) : null
+    // Retain originals for recovery/editing without drawing them beneath the union.
+    for (const source of sources) source.visible = false
     doc.layers.push(layer)
     doc.activeLayerId = layer.id
     doc.selectedLayerIds = [layer.id]
