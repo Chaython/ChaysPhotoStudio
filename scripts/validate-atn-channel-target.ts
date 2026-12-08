@@ -39,7 +39,7 @@ function findChnT(descriptor: any): string | null {
 
 {
   // Curves with target 'rb' → descriptor should carry ChnT
-  const step = adjustmentStep('curves', { channel: 'rgb', points: [[0, 0], [255, 255]] }, 'rb')
+  const step = adjustmentStep('curves', { channel: 'rgb', points: [{ x: 0, y: 0 }, { x: 255, y: 255 }] }, 'rb')
   const actions: PsAction[] = [{ id: 'a1', name: 'Test', steps: [step], created: Date.now() }]
   const bytes = writeAtnActions(actions, 'Test')
   const imported = readAtnActions(bytes)
@@ -125,7 +125,12 @@ function findChnT(descriptor: any): string | null {
 // ---------------------------------------------------------------- color-balance with target
 
 {
-  const step = adjustmentStep('color-balance', { tones: 'Midtones', shadows: 10, midtones: -5, highlights: 15 }, 'r')
+  const step = adjustmentStep('color-balance', {
+    sCyanRed: 10, sMagentaGreen: 0, sYellowBlue: -2,
+    mCyanRed: -5, mMagentaGreen: 3, mYellowBlue: 4,
+    hCyanRed: 15, hMagentaGreen: 2, hYellowBlue: -1,
+    preserveLuminosity: true,
+  }, 'r')
   const actions: PsAction[] = [{ id: 'a1', name: 'Test', steps: [step], created: Date.now() }]
   const bytes = writeAtnActions(actions, 'Test')
   const imported = readAtnActions(bytes)
@@ -133,10 +138,11 @@ function findChnT(descriptor: any): string | null {
   const importedStep = imported.actions[0].steps[0]
   assert.equal(importedStep.op, 'applyAdjustment', 'step is applyAdjustment')
   assert.equal(importedStep.args.target, 'r', 'target restored on import')
-  assert.equal(importedStep.args.params.tones, 'Midtones', 'tones restored on import')
-  assert.equal(importedStep.args.params.shadows, 10, 'shadows restored on import')
-  assert.equal(importedStep.args.params.midtones, -5, 'midtones restored on import')
-  assert.equal(importedStep.args.params.highlights, 15, 'highlights restored on import')
+  assert.equal(importedStep.args.params.sCyanRed, 10, 'shadow cyan-red restored on import')
+  assert.equal(importedStep.args.params.sYellowBlue, -2, 'shadow yellow-blue restored on import')
+  assert.equal(importedStep.args.params.mCyanRed, -5, 'midtone cyan-red restored on import')
+  assert.equal(importedStep.args.params.highlights, undefined, 'legacy tone fields are not emitted')
+  assert.equal(importedStep.args.params.preserveLuminosity, true, 'preserve luminosity restored on import')
   console.log('.atn export/import color-balance target r passed')
 }
 
@@ -162,7 +168,7 @@ function findChnT(descriptor: any): string | null {
 // ---------------------------------------------------------------- photo-filter with target
 
 {
-  const step = adjustmentStep('photo-filter', { color: 'Custom', density: 50, luminosity: 30 }, 'r')
+  const step = adjustmentStep('photo-filter', { color: '#123456', density: 50, preserveLuminosity: true }, 'r')
   const actions: PsAction[] = [{ id: 'a1', name: 'Test', steps: [step], created: Date.now() }]
   const bytes = writeAtnActions(actions, 'Test')
   const imported = readAtnActions(bytes)
@@ -170,9 +176,9 @@ function findChnT(descriptor: any): string | null {
   const importedStep = imported.actions[0].steps[0]
   assert.equal(importedStep.op, 'applyAdjustment', 'step is applyAdjustment')
   assert.equal(importedStep.args.target, 'r', 'target restored on import')
-  assert.equal(importedStep.args.params.color, 'Custom', 'color restored on import')
+  assert.equal(importedStep.args.params.color, '#123456', 'color restored on import')
   assert.equal(importedStep.args.params.density, 50, 'density restored on import')
-  assert.equal(importedStep.args.params.luminosity, 30, 'luminosity restored on import')
+  assert.equal(importedStep.args.params.preserveLuminosity, true, 'preserve luminosity restored on import')
   console.log('.atn export/import photo-filter target r passed')
 }
 
@@ -304,7 +310,7 @@ function findChnT(descriptor: any): string | null {
 // ---------------------------------------------------------------- color-lookup with target
 
 {
-  const step = adjustmentStep('color-lookup', { lutId: 'someLut', opacity: 80 }, 'rg')
+  const step = adjustmentStep('color-lookup', { lutId: 'someLut', strength: 80 }, 'rg')
   const actions: PsAction[] = [{ id: 'a1', name: 'Test', steps: [step], created: Date.now() }]
   const bytes = writeAtnActions(actions, 'Test')
   const imported = readAtnActions(bytes)
@@ -313,7 +319,7 @@ function findChnT(descriptor: any): string | null {
   assert.equal(importedStep.op, 'applyAdjustment', 'step is applyAdjustment')
   assert.equal(importedStep.args.target, 'rg', 'target restored on import')
   assert.equal(importedStep.args.params.lutId, 'someLut', 'lutId restored')
-  assert.equal(importedStep.args.params.opacity, 80, 'opacity restored')
+  assert.equal(importedStep.args.params.strength, 80, 'strength restored')
   console.log('.atn export/import color-lookup target rg passed')
 }
 
@@ -321,7 +327,8 @@ function findChnT(descriptor: any): string | null {
 
 {
   const step = adjustmentStep('hdr-toning', {
-    method: 0, exposure: 1.5, gamma: 1.0, detail: 20, saturation: 30, vibrance: 40
+    method: 'exposure-gamma', exposure: 1.5, gamma: 1.0, radius: 30, strength: 0.5,
+    detail: 20, shadow: 5, highlight: -5, saturation: 30, vibrance: 40
   }, 'r')
   const actions: PsAction[] = [{ id: 'a1', name: 'Test', steps: [step], created: Date.now() }]
   const bytes = writeAtnActions(actions, 'Test')
@@ -330,10 +337,14 @@ function findChnT(descriptor: any): string | null {
   const importedStep = imported.actions[0].steps[0]
   assert.equal(importedStep.op, 'applyAdjustment', 'step is applyAdjustment')
   assert.equal(importedStep.args.target, 'r', 'target restored on import')
-  assert.equal(importedStep.args.params.method, 0, 'method restored')
+  assert.equal(importedStep.args.params.method, 'exposure-gamma', 'method restored')
   assert.equal(importedStep.args.params.exposure, 1.5, 'exposure restored')
   assert.equal(importedStep.args.params.gamma, 1.0, 'gamma restored')
+  assert.equal(importedStep.args.params.radius, 30, 'radius restored')
+  assert.equal(importedStep.args.params.strength, 0.5, 'strength restored')
   assert.equal(importedStep.args.params.detail, 20, 'detail restored')
+  assert.equal(importedStep.args.params.shadow, 5, 'shadow restored')
+  assert.equal(importedStep.args.params.highlight, -5, 'highlight restored')
   assert.equal(importedStep.args.params.saturation, 30, 'saturation restored')
   assert.equal(importedStep.args.params.vibrance, 40, 'vibrance restored')
   console.log('.atn export/import hdr-toning target r passed')
@@ -342,7 +353,7 @@ function findChnT(descriptor: any): string | null {
 // ---------------------------------------------------------------- bloom with target
 
 {
-  const step = filterStep('bloom', { radius: 50, intensity: 60 }, 'g')
+  const step = filterStep('bloom', { radius: 50, amount: 60, threshold: 180 }, 'g')
   const actions: PsAction[] = [{ id: 'a1', name: 'Test', steps: [step], created: Date.now() }]
   const bytes = writeAtnActions(actions, 'Test')
   const imported = readAtnActions(bytes)
@@ -351,7 +362,8 @@ function findChnT(descriptor: any): string | null {
   assert.equal(importedStep.op, 'applyFilter', 'step is applyFilter')
   assert.equal(importedStep.args.target, 'g', 'target restored on import')
   assert.equal(importedStep.args.params.radius, 50, 'radius restored')
-  assert.equal(importedStep.args.params.intensity, 60, 'intensity restored')
+  assert.equal(importedStep.args.params.amount, 60, 'amount restored')
+  assert.equal(importedStep.args.params.threshold, 180, 'threshold restored')
   console.log('.atn export/import bloom target g passed')
 }
 
@@ -359,8 +371,8 @@ function findChnT(descriptor: any): string | null {
 
 {
   const step = adjustmentStep('camera-raw', {
-    exposure: 0.5, contrast: 10, shadows: 20, highlights: -10,
-    whites: 5, blacks: -5, clarity: 15, dehaze: 5, saturation: 10, vibrance: 5
+    temperature: 15, tint: -5, exposure: 0.5, contrast: 10, shadows: 20, highlights: -10,
+    whites: 5, blacks: -5, clarity: 15, saturation: 10, vibrance: 5
   }, 'rb')
   const actions: PsAction[] = [{ id: 'a1', name: 'Test', steps: [step], created: Date.now() }]
   const bytes = writeAtnActions(actions, 'Test')
@@ -369,6 +381,8 @@ function findChnT(descriptor: any): string | null {
   const importedStep = imported.actions[0].steps[0]
   assert.equal(importedStep.op, 'applyAdjustment', 'step is applyAdjustment')
   assert.equal(importedStep.args.target, 'rb', 'target restored on import')
+  assert.equal(importedStep.args.params.temperature, 15, 'temperature restored')
+  assert.equal(importedStep.args.params.tint, -5, 'tint restored')
   assert.equal(importedStep.args.params.exposure, 0.5, 'exposure restored')
   assert.equal(importedStep.args.params.contrast, 10, 'contrast restored')
   assert.equal(importedStep.args.params.shadows, 20, 'shadows restored')
@@ -376,7 +390,6 @@ function findChnT(descriptor: any): string | null {
   assert.equal(importedStep.args.params.whites, 5, 'whites restored')
   assert.equal(importedStep.args.params.blacks, -5, 'blacks restored')
   assert.equal(importedStep.args.params.clarity, 15, 'clarity restored')
-  assert.equal(importedStep.args.params.dehaze, 5, 'dehaze restored')
   assert.equal(importedStep.args.params.saturation, 10, 'saturation restored')
   assert.equal(importedStep.args.params.vibrance, 5, 'vibrance restored')
   console.log('.atn export/import camera-raw target rb passed')
@@ -385,7 +398,7 @@ function findChnT(descriptor: any): string | null {
 // ---------------------------------------------------------------- chromatic-aberration with target
 
 {
-  const step = filterStep('chromatic-aberration', { radius: 50, intensity: 30 }, 'rb')
+  const step = filterStep('chromatic-aberration', { amountX: 5, amountY: -2, radial: false }, 'rb')
   const actions: PsAction[] = [{ id: 'a1', name: 'Test', steps: [step], created: Date.now() }]
   const bytes = writeAtnActions(actions, 'Test')
   const imported = readAtnActions(bytes)
@@ -393,15 +406,16 @@ function findChnT(descriptor: any): string | null {
   const importedStep = imported.actions[0].steps[0]
   assert.equal(importedStep.op, 'applyFilter', 'step is applyFilter')
   assert.equal(importedStep.args.target, 'rb', 'target restored on import')
-  assert.equal(importedStep.args.params.radius, 50, 'radius restored')
-  assert.equal(importedStep.args.params.intensity, 30, 'intensity restored')
+  assert.equal(importedStep.args.params.amountX, 5, 'amountX restored')
+  assert.equal(importedStep.args.params.amountY, -2, 'amountY restored')
+  assert.equal(importedStep.args.params.radial, false, 'radial restored')
   console.log('.atn export/import chromatic-aberration target rb passed')
 }
 
 // ---------------------------------------------------------------- vignette with target
 
 {
-  const step = filterStep('vignette', { amount: 0.4, radius: 60 }, 'g')
+  const step = filterStep('vignette', { amount: 40, feather: 60, roundness: 30 }, 'g')
   const actions: PsAction[] = [{ id: 'a1', name: 'Test', steps: [step], created: Date.now() }]
   const bytes = writeAtnActions(actions, 'Test')
   const imported = readAtnActions(bytes)
@@ -409,15 +423,16 @@ function findChnT(descriptor: any): string | null {
   const importedStep = imported.actions[0].steps[0]
   assert.equal(importedStep.op, 'applyFilter', 'step is applyFilter')
   assert.equal(importedStep.args.target, 'g', 'target restored on import')
-  assert.equal(importedStep.args.params.amount, 0.4, 'amount restored')
-  assert.equal(importedStep.args.params.radius, 60, 'radius restored')
+  assert.equal(importedStep.args.params.amount, 40, 'amount restored')
+  assert.equal(importedStep.args.params.feather, 60, 'feather restored')
+  assert.equal(importedStep.args.params.roundness, 30, 'roundness restored')
   console.log('.atn export/import vignette target g passed')
 }
 
 // ---------------------------------------------------------------- newsprint with target
 
 {
-  const step = filterStep('newsprint', { amount: 0.8 }, 'b')
+  const step = filterStep('newsprint', { cell: 8, angle: 30, levels: 5 }, 'b')
   const actions: PsAction[] = [{ id: 'a1', name: 'Test', steps: [step], created: Date.now() }]
   const bytes = writeAtnActions(actions, 'Test')
   const imported = readAtnActions(bytes)
@@ -425,7 +440,9 @@ function findChnT(descriptor: any): string | null {
   const importedStep = imported.actions[0].steps[0]
   assert.equal(importedStep.op, 'applyFilter', 'step is applyFilter')
   assert.equal(importedStep.args.target, 'b', 'target restored on import')
-  assert.equal(importedStep.args.params.amount, 0.8, 'amount restored')
+  assert.equal(importedStep.args.params.cell, 8, 'cell restored')
+  assert.equal(importedStep.args.params.angle, 30, 'angle restored')
+  assert.equal(importedStep.args.params.levels, 5, 'levels restored')
   console.log('.atn export/import newsprint target b passed')
 }
 

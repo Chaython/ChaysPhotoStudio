@@ -30,7 +30,7 @@ import { ADJUSTMENTS } from '../image-ops/adjustments'
 import { FILTERS as FILTERS_BASE } from '../image-ops/filters'
 import { FILTERS2 } from '../image-ops/filters2'
 import type { AtnClass, AtnDescriptor, AtnId, AtnReference, AtnValue } from './atn-descriptor'
-import { atnBool, atnGet, atnId, atnUnicodeText } from './atn-descriptor'
+import { atnBool, atnGet, atnGetAll, atnId, atnUnicodeText } from './atn-descriptor'
 import type { AtnActionSet, AtnEvent, AtnStep } from './atn'
 import { atnAction, atnActionSet, atnEventId, atnStep, atnStepLabel, parseAtn, writeAtn } from './atn'
 
@@ -365,6 +365,48 @@ const psInt = (v: number): AtnValue => ({ type: 'integer', value: Math.round(v) 
 const psDbl = (v: number): AtnValue => ({ type: 'double', value: v })
 const psBool = (v: boolean): AtnValue => ({ type: 'boolean', value: v })
 const psEnum = (typeId: string, value: string): AtnValue => ({ type: 'enum', typeId: atnId(typeId), value: atnId(value) })
+
+/** `#rrggbb` → three 8-bit channels, or `null` when the text is not a colour. */
+function hexColor(value: unknown): [number, number, number] | null {
+  if (typeof value !== 'string') return null
+  const match = /^#?([0-9a-f]{6})$/i.exec(value.trim())
+  if (!match) return null
+  const n = parseInt(match[1], 16)
+  return [(n >> 16) & 0xff, (n >> 8) & 0xff, n & 0xff]
+}
+
+/** A Photoshop RGB colour descriptor (`RGBC` with 0..255 doubles). */
+function psColor(value: unknown): AtnValue {
+  const [r, g, b] = hexColor(value) ?? [0, 0, 0]
+  return {
+    type: 'descriptor',
+    descriptor: makeDescriptor('RGBC', [
+      ['Rd  ', psDbl(r)],
+      ['Grn ', psDbl(g)],
+      ['Bl  ', psDbl(b)],
+    ]),
+  }
+}
+
+/** The `#rrggbb` a colour value carries, when it is one Studio understands. */
+function colorValue(value: AtnValue | undefined): string | undefined {
+  if (!value) return undefined
+  if (value.type === 'enum') {
+    const text = value.value.text.trim()
+    return hexColor(text) ? text : undefined
+  }
+  if (value.type === 'text') {
+    const text = atnUnicodeText(value.value).trim()
+    return hexColor(text) ? text : undefined
+  }
+  if (value.type !== 'descriptor') return undefined
+  const r = valueNumber(atnGet(value.descriptor, 'Rd  '))
+  const g = valueNumber(atnGet(value.descriptor, 'Grn '))
+  const b = valueNumber(atnGet(value.descriptor, 'Bl  '))
+  if (r === undefined || g === undefined || b === undefined) return undefined
+  const channel = (n: number) => Math.max(0, Math.min(255, Math.round(n))).toString(16).padStart(2, '0')
+  return `#${channel(r)}${channel(g)}${channel(b)}`
+}
 
 /** An empty descriptor of a class, with the given key/value items in order. */
 function makeDescriptor(classId: string, items: [string, AtnValue][] = []): AtnDescriptor {
@@ -924,31 +966,58 @@ const ADJUSTMENT_MAPPINGS: AtnMapping[] = [
     },
   },
   {
-    // Color Balance. Keys: `CtnM` (tones: Shdw/Mid/Hgh/Mstr), `CtnV` (RGB
-    // balance in range [-100, 100]). Photoshop stores the tone as an
-    // enumeration and the values as a double array.
-    code: 'CBr ', names: ['colorBalance'], op: 'applyAdjustment', type: 'color-balance',
-    classId: 'CBl ', label: 'Color Balance', keys: ['CtnM', 'CtnV'],
+    // Color Balance. Photoshop writes the `ClrB` event with one list of three
+    // values per tone (`ShdL`, `MdtL`, `HghL`) plus `PrsL` for Preserve
+    // Luminosity. Older Studio files used a single `CtnM`/`CtnV` pair; those
+    // are still read so an existing action keeps its selected tone.
+    code: 'ClrB', names: ['colorBalance', 'Color Balance'], op: 'applyAdjustment', type: 'color-balance',
+    classId: 'CBl ', label: 'Color Balance', keys: ['ShdL', 'MdtL', 'HghL', 'PrsL', 'CtnM', 'CtnV'],
     read: d => {
-      const tones = valueEnum(atnGet(d, 'CtnM'))
-      const values = atnGet(d, 'CtnV')
-      if (!tones || !values || values.type !== 'list' || values.items.length !== 3) return null
-      const rv = valueNumber(values.items[0])
-      const gv = valueNumber(values.items[1])
-      const bv = valueNumber(values.items[2])
-      if (rv === undefined || gv === undefined || bv === undefined) return null
-      return { tones, shadows: rv, midtones: gv, highlights: bv }
+      const toneValues = (key: string): [number, number, number] | null | undefined => {
+        const value = atnGet(d, key)
+        if (!value) return undefined
+        if (value.type !== 'list' || value.items.length !== 3) return null
+        const values = value.items.map(valueNumber)
+        if (values.some(v => v === undefined)) return null
+        return values as [number, number, number]
+      }
+      const shadows = toneValues('ShdL')
+      const midtones = toneValues('MdtL')
+      const highlights = toneValues('HghL')
+      if (shadows === null || midtones === null || highlights === null) return null
+      const legacy = atnGet(d, 'CtnV')
+      if (shadows === undefined && midtones === undefined && highlights === undefined) {
+        if (!legacy || legacy.type !== 'list' || legacy.items.length !== 3) return null
+        const values = legacy.items.map(valueNumber)
+        if (values.some(v => v === undefined)) return null
+        const tone = valueEnum(atnGet(d, 'CtnM')) ?? 'Mid'
+        const slots = tone === 'Shdw'
+          ? ['sCyanRed', 'sMagentaGreen', 'sYellowBlue']
+          : tone === 'Hgh'
+            ? ['hCyanRed', 'hMagentaGreen', 'hYellowBlue']
+            : ['mCyanRed', 'mMagentaGreen', 'mYellowBlue']
+        return {
+          [slots[0]]: values[0], [slots[1]]: values[1], [slots[2]]: values[2],
+          preserveLuminosity: valueBool(atnGet(d, 'PrsL')) ?? true,
+        }
+      }
+      return {
+        sCyanRed: shadows?.[0] ?? 0, sMagentaGreen: shadows?.[1] ?? 0, sYellowBlue: shadows?.[2] ?? 0,
+        mCyanRed: midtones?.[0] ?? 0, mMagentaGreen: midtones?.[1] ?? 0, mYellowBlue: midtones?.[2] ?? 0,
+        hCyanRed: highlights?.[0] ?? 0, hMagentaGreen: highlights?.[1] ?? 0, hYellowBlue: highlights?.[2] ?? 0,
+        preserveLuminosity: valueBool(atnGet(d, 'PrsL')) ?? false,
+      }
     },
     write: p => {
-      const tones = enumCode({ Shdw: 'Shadows', 'Mid ': 'Midtones', Hgh: 'Highlights', Mstr: 'Master' }, p.tones ?? 'Midtones')
-      if (!tones) return null
+      const values = (r: string, g: string, b: string): AtnValue => ({
+        type: 'list',
+        items: [psInt(p[r] ?? 0), psInt(p[g] ?? 0), psInt(p[b] ?? 0)],
+      })
       return makeDescriptor('CBl ', [
-        ['CtnM', psEnum('CtnM', tones)],
-        ['CtnV', { type: 'list', items: [
-          { type: 'double', value: p.shadows ?? 0 },
-          { type: 'double', value: p.midtones ?? 0 },
-          { type: 'double', value: p.highlights ?? 0 },
-        ] }],
+        ['ShdL', values('sCyanRed', 'sMagentaGreen', 'sYellowBlue')],
+        ['MdtL', values('mCyanRed', 'mMagentaGreen', 'mYellowBlue')],
+        ['HghL', values('hCyanRed', 'hMagentaGreen', 'hYellowBlue')],
+        ['PrsL', psBool(p.preserveLuminosity !== false)],
       ])
     },
   },
@@ -973,22 +1042,25 @@ const ADJUSTMENT_MAPPINGS: AtnMapping[] = [
     ]),
   },
   {
-    // Photo Filter. Keys: `Clr` (color as enum), `Dns` (density 0-100), `Lght` (luminosity 0-100).
-    code: 'Photo', names: ['photoFilter'], op: 'applyAdjustment', type: 'photo-filter',
-    classId: 'Photo', label: 'Photo Filter', keys: ['Clr', 'Dns', 'Lght'],
+    // Photo Filter. Photoshop records the string event `photoFilter` (the
+    // four-character `PhtF` event is not executable). The descriptor holds a
+    // colour (`Clr `, an RGBC descriptor), `Dnst` density and `PrsL`.
+    code: '', names: ['photoFilter', 'PhtF'], op: 'applyAdjustment', type: 'photo-filter',
+    classId: 'PhtF', label: 'Photo Filter', keys: ['Clr ', 'Clr', 'Dnst', 'Dns', 'PrsL', 'Lght'],
     read: d => {
-      const color = valueEnum(atnGet(d, 'Clr'))
-      const density = valueNumber(atnGet(d, 'Dns'))
-      const luminosity = valueNumber(atnGet(d, 'Lght'))
+      const color = colorValue(atnGet(d, 'Clr ')) ?? colorValue(atnGet(d, 'Clr'))
+      const density = valueNumber(atnGet(d, 'Dnst')) ?? valueNumber(atnGet(d, 'Dns'))
       if (!color || density === undefined) return null
-      const out: Record<string, any> = { color, density }
-      if (luminosity !== undefined) out.luminosity = luminosity
-      return out
+      return {
+        color,
+        density,
+        preserveLuminosity: valueBool(atnGet(d, 'PrsL')) ?? valueBool(atnGet(d, 'Lght')) ?? true,
+      }
     },
-    write: p => makeDescriptor('Photo', [
-      ['Clr', psEnum('Clr', p.color ?? 'Custom')],
-      ['Dns', psInt(p.density ?? 25)],
-      ['Lght', psInt(p.luminosity ?? 0)],
+    write: p => makeDescriptor('PhtF', [
+      ['Clr ', psColor(p.color)],
+      ['Dnst', psInt(p.density ?? 25)],
+      ['PrsL', psBool(p.preserveLuminosity !== false)],
     ]),
   },
   {
@@ -1018,115 +1090,155 @@ const ADJUSTMENT_MAPPINGS: AtnMapping[] = [
     },
   },
   {
-    // Channel Mixer. Keys: `CnMz` has nested per-output-channel descriptors
-    // (`Chnl` selects output channel: red/green/monochrome; each contains
-    // `Rd`, `Grn`, `Bl`, `Cnst` percentage values).
-    code: 'CnMz', names: ['channelMixer'], op: 'applyAdjustment', type: 'channel-mixer',
-    classId: 'CnMz', label: 'Channel Mixer', keys: ['CnMz', 'Mono'],
+    // Channel Mixer. Photoshop records the `ChnM` event. Each output channel
+    // is a `ChMx` object holding source percentages (`Rd  `, `Grn `, `Bl  `);
+    // `Mnch` requests monochrome. The older `CnMz` list form is still read.
+    code: 'ChnM', names: ['channelMixer'], op: 'applyAdjustment', type: 'channel-mixer',
+    classId: 'ChnM', label: 'Channel Mixer', keys: ['Mnch', 'Mono', 'Rd  ', 'Grn ', 'Bl  ', 'Cnst', 'CnMz'],
     read: d => {
-      const mono = valueBool(atnGet(d, 'Mono'))
-      const list = atnGet(d, 'CnMz')
-      if (!list || list.type !== 'list') return null
-      const channels: Record<string, Record<string, number>> = {}
-      for (const item of list.items) {
-        if (item.type !== 'descriptor') continue
-        const ch = valueEnum(atnGet(item.descriptor, 'Chnl'))
-        const out = valueNumber(atnGet(item.descriptor, 'Rd'))
-        const ing = valueNumber(atnGet(item.descriptor, 'Grn'))
-        const blu = valueNumber(atnGet(item.descriptor, 'Bl'))
-        const cnst = valueNumber(atnGet(item.descriptor, 'Cnst'))
-        if (ch !== undefined && out !== undefined && ing !== undefined && blu !== undefined) {
-          channels[ch] = { red: out, green: ing, blue: blu, constant: cnst ?? 0 }
-        }
+      const mono = valueBool(atnGet(d, 'Mnch')) ?? valueBool(atnGet(d, 'Mono'))
+      const rows: Record<string, { r: number; g: number; b: number }> = {}
+      const readRow = (value: AtnValue | undefined): { r: number; g: number; b: number } | null => {
+        if (!value || value.type !== 'descriptor') return null
+        const r = valueNumber(atnGet(value.descriptor, 'Rd  '))
+        const g = valueNumber(atnGet(value.descriptor, 'Grn '))
+        const b = valueNumber(atnGet(value.descriptor, 'Bl  '))
+        return r === undefined || g === undefined || b === undefined ? null : { r, g, b }
       }
-      if (Object.keys(channels).length === 0) return null
-      return { monochrome: mono === true, ...channels }
+      const redRow = readRow(atnGet(d, 'Rd  '))
+      const greenRow = readRow(atnGet(d, 'Grn '))
+      const blueRow = readRow(atnGet(d, 'Bl  '))
+      if (redRow) rows.red = redRow
+      if (greenRow) rows.green = greenRow
+      if (blueRow) rows.blue = blueRow
+      // Files written before the event was corrected stored one `CnMz`
+      // descriptor item per output channel instead of one list.
+      const legacy = atnGetAll(d, 'CnMz').flatMap(value =>
+        value.type === 'list' ? value.items : [value])
+      for (const value of legacy) {
+        if (value.type !== 'descriptor') continue
+        const channel = (valueEnum(atnGet(value.descriptor, 'Chnl')) ?? '').trim().toLowerCase()
+        const r = valueNumber(atnGet(value.descriptor, 'Rd'))
+        const g = valueNumber(atnGet(value.descriptor, 'Grn'))
+        const b = valueNumber(atnGet(value.descriptor, 'Bl'))
+        if (r === undefined || g === undefined || b === undefined) continue
+        const name = channel.startsWith('r') ? 'red' : channel.startsWith('g') ? 'green' : channel.startsWith('b') ? 'blue' : ''
+        if (name) rows[name] = { r, g, b }
+      }
+      if (Object.keys(rows).length === 0) return null
+      const identity = (ch: 'red' | 'green' | 'blue') => ({
+        r: ch === 'red' ? 100 : 0,
+        g: ch === 'green' ? 100 : 0,
+        b: ch === 'blue' ? 100 : 0,
+      })
+      const red = rows.red ?? identity('red')
+      const green = rows.green ?? identity('green')
+      const blue = rows.blue ?? identity('blue')
+      return {
+        monochrome: mono === true,
+        redRed: red.r, redGreen: red.g, redBlue: red.b,
+        greenRed: green.r, greenGreen: green.g, greenBlue: green.b,
+        blueRed: blue.r, blueGreen: blue.g, blueBlue: blue.b,
+        constant: valueNumber(atnGet(d, 'Cnst')) ?? 0,
+      }
     },
     write: p => {
-      const items: [string, AtnValue][] = [['Mono', psBool(p.monochrome === true)]]
-      const channelMap: Record<string, [string, string, string]> = {
-        red: ['redRed', 'redGreen', 'redBlue'],
-        green: ['greenRed', 'greenGreen', 'greenBlue'],
-        blue: ['blueRed', 'blueGreen', 'blueBlue'],
+      const row = (r: number, g: number, b: number): AtnValue => ({
+        type: 'descriptor',
+        descriptor: makeDescriptor('ChMx', [
+          ['Rd  ', psPct(r)],
+          ['Grn ', psPct(g)],
+          ['Bl  ', psPct(b)],
+        ]),
+      })
+      const rows = (ch: 'red' | 'green' | 'blue') => {
+        const prefix = ch + 'Red', green = ch + 'Green', blue = ch + 'Blue'
+        const identity = (other: 'red' | 'green' | 'blue') => other === ch ? 100 : 0
+        return row(
+          p[prefix] ?? identity('red'),
+          p[green] ?? identity('green'),
+          p[blue] ?? identity('blue'),
+        )
       }
-      for (const [ch, keys] of Object.entries(channelMap)) {
-        const [rk, gk, bk] = keys
-        const r = p[rk] ?? (ch === 'red' ? 100 : 0)
-        const g = p[gk] ?? (ch === 'green' ? 100 : 0)
-        const b = p[bk] ?? (ch === 'blue' ? 100 : 0)
-        const cnst = p.constant ?? 0
-        items.push(['CnMz', {
-          type: 'descriptor',
-          descriptor: makeDescriptor('null', [
-            ['Chnl', psEnum('Chnl', ch)],
-            ['Rd', psInt(r)],
-            ['Grn', psInt(g)],
-            ['Bl', psInt(b)],
-            ['Cnst', psInt(cnst)],
-          ]),
-        } as AtnValue])
-      }
-      return makeDescriptor('CnMz', items)
+      return makeDescriptor('ChnM', [
+        ['Mnch', psBool(p.monochrome === true)],
+        ['Rd  ', rows('red')],
+        ['Grn ', rows('green')],
+        ['Bl  ', rows('blue')],
+        ['Cnst', psDbl(p.constant ?? 0)],
+      ])
     },
   },
   {
-    // Selective Color. Keys: `StrC` has nested per-plate descriptors
-    // (`Plate` selects plate; `Cyn`, `Mgnt`, `Ylw`, `Blck` percentage values).
-    code: 'StrC', names: ['selectiveColor'], op: 'applyAdjustment', type: 'selective-color',
-    classId: 'StrC', label: 'Selective Color', keys: ['StrC', 'Abso'],
+    // Selective Color. Photoshop records the `SlcC` event with a `ClrC` list
+    // of plate objects (`Clrs` selects the plate; the four channels are
+    // percentages). `Mthd`/`CrcM`/`Absl` selects absolute correction. Studio
+    // edits one plate at a time, so the first plate of an imported list wins.
+    code: 'SlcC', names: ['selectiveColor'], op: 'applyAdjustment', type: 'selective-color',
+    classId: 'SlcC', label: 'Selective Color', keys: ['ClrC', 'Mthd', 'Abso', 'StrC'],
     read: d => {
-      const list = atnGet(d, 'StrC')
-      if (!list || list.type !== 'list') return null
-      const plates: Record<string, Record<string, number>> = {}
-      for (const item of list.items) {
-        if (item.type !== 'descriptor') continue
-        const plate = valueEnum(atnGet(item.descriptor, 'Plate'))
-        const cyn = valueNumber(atnGet(item.descriptor, 'Cyn'))
-        const mag = valueNumber(atnGet(item.descriptor, 'Mgnt'))
-        const yel = valueNumber(atnGet(item.descriptor, 'Ylw'))
-        const blk = valueNumber(atnGet(item.descriptor, 'Blck'))
-        if (plate !== undefined && cyn !== undefined && mag !== undefined && yel !== undefined && blk !== undefined) {
-          plates[plate] = { cyan: cyn, magenta: mag, yellow: yel, black: blk }
+      const plateName = (code: string | undefined): string | undefined => {
+        const key = (code ?? '').trim()
+        return key === 'Rds' ? 'reds'
+          : key === 'Ylws' ? 'yellows'
+            : key === 'Grns' ? 'greens'
+              : key === 'Cyns' ? 'cyans'
+                : key === 'Bls' ? 'blues'
+                  : key === 'Mgnt' ? 'magentas'
+                    : key === 'Whts' ? 'whites'
+                      : key === 'Ntrl' ? 'neutrals'
+                        : key === 'Blks' ? 'blacks'
+                          : undefined
+      }
+      const lists = [atnGet(d, 'ClrC'), atnGet(d, 'StrC')]
+      for (const list of lists) {
+        if (!list || list.type !== 'list') continue
+        for (const item of list.items) {
+          if (item.type !== 'descriptor') continue
+          const plate = plateName(valueEnum(atnGet(item.descriptor, 'Clrs')))
+            ?? plateName(valueEnum(atnGet(item.descriptor, 'Plate')))
+          if (!plate) continue
+          const cyan = valueNumber(atnGet(item.descriptor, 'Cyn ')) ?? valueNumber(atnGet(item.descriptor, 'Cyn'))
+          const magenta = valueNumber(atnGet(item.descriptor, 'Mgnt'))
+          const yellow = valueNumber(atnGet(item.descriptor, 'Ylw ')) ?? valueNumber(atnGet(item.descriptor, 'Ylw'))
+          const black = valueNumber(atnGet(item.descriptor, 'Blck'))
+          if (cyan === undefined || magenta === undefined || yellow === undefined || black === undefined) continue
+          return {
+            plate, cyan, magenta, yellow, black,
+            absolute: valueEnum(atnGet(d, 'Mthd')) === 'Absl' || valueBool(atnGet(d, 'Abso')) === true,
+          }
         }
       }
-      if (Object.keys(plates).length === 0) return null
-      return { ...plates, absolute: valueBool(atnGet(d, 'Abso')) === true }
+      return null
     },
     write: p => {
-      const items: [string, AtnValue][] = [['Abso', psBool(p.absolute === true)]]
-      const plateMap: Record<string, [string, string, string, string]> = {
-        reds: ['cyan', 'magenta', 'yellow', 'black'],
-        yellows: ['cyan', 'magenta', 'yellow', 'black'],
-        greens: ['cyan', 'magenta', 'yellow', 'black'],
-        cyans: ['cyan', 'magenta', 'yellow', 'black'],
-        blues: ['cyan', 'magenta', 'yellow', 'black'],
-        magentas: ['cyan', 'magenta', 'yellow', 'black'],
-        whites: ['cyan', 'magenta', 'yellow', 'black'],
-        neutrals: ['cyan', 'magenta', 'yellow', 'black'],
-        blacks: ['cyan', 'magenta', 'yellow', 'black'],
+      const plates: Record<string, string> = {
+        reds: 'Rds ', yellows: 'Ylws', greens: 'Grns', cyans: 'Cyns', blues: 'Bls ',
+        magentas: 'Mgnt', whites: 'Whts', neutrals: 'Ntrl', blacks: 'Blks',
       }
-      for (const [plate, keys] of Object.entries(plateMap)) {
-        const [ck, mk, yk, bk] = keys
-        const c = p[plate + ck.charAt(0)] ?? 0
-        items.push(['StrC', {
+      const code = plates[String(p.plate ?? 'reds')] ?? plates.reds
+      const items: [string, AtnValue][] = [
+        ['ClrC', { type: 'list', items: [{
           type: 'descriptor',
-          descriptor: makeDescriptor('null', [
-            ['Plate', psEnum('Plate', plate)],
-            ['Cyn', psInt(c)],
-            ['Mgnt', psInt(p[mk] ?? 0)],
-            ['Ylw', psInt(p[yk] ?? 0)],
-            ['Blck', psInt(p[bk] ?? 0)],
+          descriptor: makeDescriptor('ClrC', [
+            ['Clrs', psEnum('Clrs', code)],
+            ['Cyn ', psPct(p.cyan ?? 0)],
+            ['Mgnt', psPct(p.magenta ?? 0)],
+            ['Ylw ', psPct(p.yellow ?? 0)],
+            ['Blck', psPct(p.black ?? 0)],
           ]),
-        } as AtnValue])
-      }
-      return makeDescriptor('StrC', items)
+        }] }],
+      ]
+      if (p.absolute === true) items.push(['Mthd', psEnum('CrcM', 'Absl')])
+      return makeDescriptor('SlcC', items)
     },
   },
   {
     // Gradient Map. Keys: `GrMp` has nested stop descriptors (`Pst` position,
-    // `Clr` color value).
+    // `Clr` color value); `Dthr` and `Rvrs` carry the dither and reverse
+    // toggles. Older files omitted the two toggles, so their defaults apply.
     code: 'GrMp', names: ['gradientMap'], op: 'applyAdjustment', type: 'gradient-map',
-    classId: 'GrMp', label: 'Gradient Map', keys: ['GrMp'],
+    classId: 'GrMp', label: 'Gradient Map', keys: ['GrMp', 'Dthr', 'Rvrs'],
     read: d => {
       const list = atnGet(d, 'GrMp')
       if (!list || list.type !== 'list') return null
@@ -1134,13 +1246,17 @@ const ADJUSTMENT_MAPPINGS: AtnMapping[] = [
       for (const item of list.items) {
         if (item.type !== 'descriptor') continue
         const pos = valueNumber(atnGet(item.descriptor, 'Pst'))
-        const color = valueEnum(atnGet(item.descriptor, 'Clr'))
+        const color = valueEnum(atnGet(item.descriptor, 'Clr')) ?? colorValue(atnGet(item.descriptor, 'Clr'))
         if (pos !== undefined && color !== undefined) {
           stops.push({ pos, color })
         }
       }
       if (stops.length === 0) return null
-      return { stops, dither: true, reverse: false }
+      return {
+        stops,
+        dither: valueBool(atnGet(d, 'Dthr')) ?? true,
+        reverse: valueBool(atnGet(d, 'Rvrs')) ?? false,
+      }
     },
     write: p => {
       const stops = p.stops ?? [{ pos: 0, color: '#000000' }, { pos: 1, color: '#ffffff' }]
@@ -1150,13 +1266,15 @@ const ADJUSTMENT_MAPPINGS: AtnMapping[] = [
           name: { units: [] },
           classId: atnId('null'),
           items: [
-            ['Pst', psDbl(s.pos)],
-            ['Clr', psEnum('Clr', s.color)],
+            { key: atnId('Pst'), value: psDbl(s.pos) },
+            { key: atnId('Clr'), value: psColor(s.color) },
           ],
         },
       }))
       return makeDescriptor('GrMp', [
-        ['GrMp', { type: 'list', items: items }]
+        ['GrMp', { type: 'list', items: items }],
+        ['Dthr', psBool(p.dither !== false)],
+        ['Rvrs', psBool(p.reverse === true)],
       ])
     },
   },
@@ -1186,59 +1304,82 @@ const ADJUSTMENT_MAPPINGS: AtnMapping[] = [
     ]),
   },
   {
-    // HDR Toning. Event code `HdTn`. Keys: `Mthd` method (0=Exposure/Gamma, 1=Local Adaptation),
-    // `Exp` exposure, `Gm` gamma, `Det` detail, `Str` saturation, `Vib` vibrance.
+    // HDR Toning. Event code `HdTn`. `Mthd` is an `HdTg` enumeration
+    // (`ExpG` Exposure/Gamma, `LcAd` Local Adaptation, `EqHs` Equalize
+    // Histogram, `HiCo` Highlight Compression). The remaining keys carry the
+    // tone, edge-glow and colour settings.
     code: 'HdTn', names: ['hdrToning'], op: 'applyAdjustment', type: 'hdr-toning',
-    classId: 'null', label: 'HDR Toning', keys: ['Mthd', 'Exp', 'Gm', 'Det', 'Str', 'Vib'],
+    classId: 'null', label: 'HDR Toning',
+    keys: ['Mthd', 'Exp', 'Gm', 'Rds ', 'Strt', 'Det', 'Shdw', 'Hghl', 'Str', 'Vib'],
     read: d => {
-      const method = valueNumber(atnGet(d, 'Mthd'))
+      const methodCode = valueEnum(atnGet(d, 'Mthd'))
+      const methodNumber = valueNumber(atnGet(d, 'Mthd'))
+      const method = methodCode === 'LcAd' ? 'local-adaptation'
+        : methodCode === 'ExpG' ? 'exposure-gamma'
+          : methodNumber === 1 ? 'local-adaptation'
+            : methodNumber === 0 ? 'exposure-gamma'
+              : undefined
       const exposure = valueNumber(atnGet(d, 'Exp'))
       const gamma = valueNumber(atnGet(d, 'Gm'))
-      const detail = valueNumber(atnGet(d, 'Det'))
-      const saturation = valueNumber(atnGet(d, 'Str'))
-      const vibrance = valueNumber(atnGet(d, 'Vib'))
       if (method === undefined || exposure === undefined) return null
       const out: Record<string, any> = { method, exposure, gamma }
-      if (detail !== undefined) out.detail = detail
-      if (saturation !== undefined) out.saturation = saturation
-      if (vibrance !== undefined) out.vibrance = vibrance
+      const optional: [string, string][] = [
+        ['radius', 'Rds '], ['strength', 'Strt'], ['detail', 'Det'],
+        ['shadow', 'Shdw'], ['highlight', 'Hghl'], ['saturation', 'Str'],
+        ['vibrance', 'Vib'],
+      ]
+      for (const [key, atnKey] of optional) {
+        const value = valueNumber(atnGet(d, atnKey))
+        if (value !== undefined) out[key] = value
+      }
       return out
     },
     write: p => {
-      const items: [string, AtnValue][] = [['Mthd', psInt(p.method ?? 0)], ['Exp', psDbl(p.exposure ?? 0)], ['Gm', psDbl(p.gamma ?? 1)]]
-      if (typeof p.detail === 'number') items.push(['Det', psDbl(p.detail)])
-      if (typeof p.saturation === 'number') items.push(['Str', psInt(p.saturation)])
-      if (typeof p.vibrance === 'number') items.push(['Vib', psInt(p.vibrance)])
+      const method = p.method === 'local-adaptation'
+        ? psEnum('HdTg', 'LcAd')
+        : psEnum('HdTg', 'ExpG')
+      const items: [string, AtnValue][] = [['Mthd', method], ['Exp', psDbl(p.exposure ?? 0)], ['Gm', psDbl(p.gamma ?? 1)]]
+      const optional: [string, string][] = [
+        ['radius', 'Rds '], ['strength', 'Strt'], ['detail', 'Det'],
+        ['shadow', 'Shdw'], ['highlight', 'Hghl'], ['saturation', 'Str'],
+        ['vibrance', 'Vib'],
+      ]
+      for (const [key, atnKey] of optional) {
+        if (typeof p[key] === 'number') items.push([atnKey, psDbl(p[key])])
+      }
       return makeDescriptor('HdTn', items)
     },
   },
   {
-    // Color Lookup. Event code `ClrL`. Keys: `LutN` LUT name, `Opct` opacity.
+    // Color Lookup. Event code `ClrL`. Keys: `LutN` LUT name, `Opct` strength.
     code: 'ClrL', names: ['colorLookup'], op: 'applyAdjustment', type: 'color-lookup',
     classId: 'null', label: 'Color Lookup', keys: ['LutN', 'Opct'],
     read: d => {
       const lutId = valueEnum(atnGet(d, 'LutN'))
-      const opacity = valueNumber(atnGet(d, 'Opct'))
+      const strength = valueNumber(atnGet(d, 'Opct'))
       if (!lutId) return null
       const out: Record<string, any> = { lutId }
-      if (opacity !== undefined) out.opacity = opacity
+      if (strength !== undefined) out.strength = strength
       return out
     },
     write: p => {
       const items: [string, AtnValue][] = []
       if (typeof p.lutId === 'string') items.push(['LutN', psEnum('LutN', p.lutId)])
-      if (typeof p.opacity === 'number') items.push(['Opct', psInt(p.opacity)])
+      if (typeof p.strength === 'number') items.push(['Opct', psInt(p.strength)])
       return items.length ? makeDescriptor('ClrL', items) : makeDescriptor('ClrL')
     },
   },
   {
     // Camera Raw. Event code `CmRa`. Photoshop stores many parameters; we
-    // store the ones Studio supports: exposure, contrast, highlights, shadows,
-    // whites, blacks, clarity, dehaze, vibrance, saturation.
+    // store the ones Studio supports: temperature, tint, exposure, contrast,
+    // highlights, shadows, whites, blacks, clarity, vibrance, saturation.
     code: 'CmRa', names: ['cameraRaw'], op: 'applyAdjustment', type: 'camera-raw',
-    classId: 'null', label: 'Camera Raw', keys: ['Exp', 'Con', 'Shdw', 'Hghl', 'Whites', 'Blks', 'Clarity', 'Dhaze', 'Sat', 'Vibrance'],
+    classId: 'null', label: 'Camera Raw',
+    keys: ['Tmp ', 'Tint', 'Exp', 'Con', 'Shdw', 'Hghl', 'Whites', 'Blks', 'Clarity', 'Sat', 'Vibrance'],
     read: d => {
       const out: Record<string, any> = {}
+      const temperature = valueNumber(atnGet(d, 'Tmp '))
+      const tint = valueNumber(atnGet(d, 'Tint'))
       const exposure = valueNumber(atnGet(d, 'Exp'))
       const contrast = valueNumber(atnGet(d, 'Con'))
       const shadows = valueNumber(atnGet(d, 'Shdw'))
@@ -1246,9 +1387,10 @@ const ADJUSTMENT_MAPPINGS: AtnMapping[] = [
       const whites = valueNumber(atnGet(d, 'Whites'))
       const blacks = valueNumber(atnGet(d, 'Blks'))
       const clarity = valueNumber(atnGet(d, 'Clarity'))
-      const dehaze = valueNumber(atnGet(d, 'Dhaze'))
       const saturation = valueNumber(atnGet(d, 'Sat'))
       const vibrance = valueNumber(atnGet(d, 'Vibrance'))
+      if (temperature !== undefined) out.temperature = temperature
+      if (tint !== undefined) out.tint = tint
       if (exposure !== undefined) out.exposure = exposure
       if (contrast !== undefined) out.contrast = contrast
       if (shadows !== undefined) out.shadows = shadows
@@ -1256,13 +1398,14 @@ const ADJUSTMENT_MAPPINGS: AtnMapping[] = [
       if (whites !== undefined) out.whites = whites
       if (blacks !== undefined) out.blacks = blacks
       if (clarity !== undefined) out.clarity = clarity
-      if (dehaze !== undefined) out.dehaze = dehaze
       if (saturation !== undefined) out.saturation = saturation
       if (vibrance !== undefined) out.vibrance = vibrance
       return out
     },
     write: p => {
       const items: [string, AtnValue][] = []
+      if (typeof p.temperature === 'number') items.push(['Tmp ', psInt(p.temperature)])
+      if (typeof p.tint === 'number') items.push(['Tint', psInt(p.tint)])
       if (typeof p.exposure === 'number') items.push(['Exp', psDbl(p.exposure)])
       if (typeof p.contrast === 'number') items.push(['Con', psInt(p.contrast)])
       if (typeof p.shadows === 'number') items.push(['Shdw', psInt(p.shadows)])
@@ -1270,68 +1413,85 @@ const ADJUSTMENT_MAPPINGS: AtnMapping[] = [
       if (typeof p.whites === 'number') items.push(['Whites', psInt(p.whites)])
       if (typeof p.blacks === 'number') items.push(['Blks', psInt(p.blacks)])
       if (typeof p.clarity === 'number') items.push(['Clarity', psInt(p.clarity)])
-      if (typeof p.dehaze === 'number') items.push(['Dhaze', psInt(p.dehaze)])
       if (typeof p.saturation === 'number') items.push(['Sat', psInt(p.saturation)])
       if (typeof p.vibrance === 'number') items.push(['Vibrance', psInt(p.vibrance)])
       return items.length ? makeDescriptor('CmRa', items) : makeDescriptor('CmRa')
     },
   },
   {
-    // Vignette. Event code `Vgnt`. Keys: `Amnt` amount, `Rds ` radius.
+    // Vignette. Studio filter (no Photoshop event). Keys: `Amnt` amount,
+    // `Fthr` feather, `Rnd ` roundness, all percentages.
     code: '', names: ['vignette'], op: 'applyFilter', type: 'vignette',
-    classId: 'null', label: 'Vignette', keys: ['Amnt', 'Rds '],
-    read: d => {
-      const amount = valueNumber(atnGet(d, 'Amnt'))
-      const radius = valueNumber(atnGet(d, 'Rds '))
-      if (amount === undefined || radius === undefined) return null
-      return { amount: amount / 100, radius }
-    },
-    write: p => makeDescriptor('null', [
-      ['Amnt', psInt(Math.round((p.amount ?? 0.3) * 100))],
-      ['Rds ', psInt(p.radius ?? 50)],
-    ]),
-  },
-  {
-    // Newsprint. Event code `NsPr`. Keys: `Amnt` amount.
-    code: '', names: ['newsprint'], op: 'applyFilter', type: 'newsprint',
-    classId: 'null', label: 'Newsprint', keys: ['Amnt'],
+    classId: 'null', label: 'Vignette', keys: ['Amnt', 'Fthr', 'Rnd '],
     read: d => {
       const amount = valueNumber(atnGet(d, 'Amnt'))
       if (amount === undefined) return null
-      return { amount: amount / 100 }
+      const out: Record<string, any> = { amount }
+      const feather = valueNumber(atnGet(d, 'Fthr'))
+      const roundness = valueNumber(atnGet(d, 'Rnd '))
+      if (feather !== undefined) out.feather = feather
+      if (roundness !== undefined) out.roundness = roundness
+      return out
     },
     write: p => makeDescriptor('null', [
-      ['Amnt', psInt(Math.round((p.amount ?? 0.5) * 100))],
+      ['Amnt', psInt(p.amount ?? 45)],
+      ['Fthr', psInt(p.feather ?? 55)],
+      ['Rnd ', psInt(p.roundness ?? 50)],
     ]),
   },
   {
-    // Bloom. Event code `Bloom`. Keys: `Rds ` radius, `Int` intensity.
+    // Newsprint. Studio filter (no Photoshop event). Keys: `Cell` cell size,
+    // `Angl` screen angle, `Lvls` levels.
+    code: '', names: ['newsprint'], op: 'applyFilter', type: 'newsprint',
+    classId: 'null', label: 'Newsprint', keys: ['Cell', 'Angl', 'Lvls'],
+    read: d => {
+      const cell = valueNumber(atnGet(d, 'Cell'))
+      const angle = valueAngle(atnGet(d, 'Angl')) ?? valueNumber(atnGet(d, 'Angl'))
+      const levels = valueNumber(atnGet(d, 'Lvls'))
+      if (cell === undefined || angle === undefined || levels === undefined) return null
+      return { cell, angle, levels }
+    },
+    write: p => makeDescriptor('null', [
+      ['Cell', psInt(p.cell ?? 6)],
+      ['Angl', psAng(p.angle ?? 45)],
+      ['Lvls', psInt(p.levels ?? 4)],
+    ]),
+  },
+  {
+    // Bloom. Studio filter (no Photoshop event). Keys: `Rds ` radius,
+    // `Amnt` amount, `Thsh` threshold. Old files stored `Int`.
     code: '', names: ['bloom'], op: 'applyFilter', type: 'bloom',
-    classId: 'null', label: 'Bloom', keys: ['Rds ', 'Int'],
+    classId: 'null', label: 'Bloom', keys: ['Rds ', 'Amnt', 'Thsh', 'Int'],
     read: d => {
       const radius = valueNumber(atnGet(d, 'Rds '))
-      const intensity = valueNumber(atnGet(d, 'Int'))
-      if (radius === undefined || intensity === undefined) return null
-      return { radius, intensity: intensity / 100 }
+      const amount = valueNumber(atnGet(d, 'Amnt')) ?? valueNumber(atnGet(d, 'Int'))
+      const threshold = valueNumber(atnGet(d, 'Thsh'))
+      if (radius === undefined || amount === undefined) return null
+      const out: Record<string, any> = { radius, amount }
+      if (threshold !== undefined) out.threshold = threshold
+      return out
     },
     write: p => makeDescriptor('null', [
-      ['Rds ', psInt(p.radius ?? 50)],
-      ['Int', psInt(p.intensity ?? 100)],
+      ['Rds ', psInt(p.radius ?? 24)],
+      ['Amnt', psInt(p.amount ?? 60)],
+      ['Thsh', psInt(p.threshold ?? 190)],
     ]),
   },
   {
-    // Chromatic Aberration. Event code `ChrA`. Keys: `Rds ` radius, `Int` intensity.
+    // Chromatic Aberration. Studio filter (no Photoshop event). Keys:
+    // `AmX ` horizontal shift, `AmY ` vertical shift, `Rdl ` radial mode.
     code: '', names: ['chromatic-aberration'], op: 'applyFilter', type: 'chromatic-aberration',
-    classId: 'null', label: 'Chromatic Aberration', keys: ['Rds ', 'Int'],
+    classId: 'null', label: 'Chromatic Aberration', keys: ['AmX ', 'AmY ', 'Rdl '],
     read: d => {
-      const radius = valueNumber(atnGet(d, 'Rds '))
-      const intensity = valueNumber(atnGet(d, 'Int'))
-      if (radius === undefined || intensity === undefined) return null
-      return { radius, intensity: intensity / 100 }
+      const amountX = valueNumber(atnGet(d, 'AmX '))
+      const amountY = valueNumber(atnGet(d, 'AmY '))
+      if (amountX === undefined || amountY === undefined) return null
+      return { amountX, amountY, radial: valueBool(atnGet(d, 'Rdl ')) ?? true }
     },
     write: p => makeDescriptor('null', [
-      ['Rds ', psInt(p.radius ?? 50)],
-      ['Int', psInt(p.intensity ?? 100)],
+      ['AmX ', psDbl(p.amountX ?? 3)],
+      ['AmY ', psDbl(p.amountY ?? 0)],
+      ['Rdl ', psBool(p.radial !== false)],
     ]),
   },
   {
@@ -1343,10 +1503,12 @@ const ADJUSTMENT_MAPPINGS: AtnMapping[] = [
     read: d => {
       const list = atnGet(d, 'CrvP')
       if (!list || list.type !== 'list') return null
-      const channelMap: Record<string, number> = { composite: 0, r: 1, g: 2, b: 3 }
       for (const item of list.items) {
         if (item.type !== 'descriptor') continue
-        const ch = valueEnum(atnGet(item.descriptor, 'CrvI'))
+        const channelValue = atnGet(item.descriptor, 'CrvI')
+        // Photoshop writes the channel index as a number; accept an enum too
+        // so files from other writers still map.
+        const ch = valueEnum(channelValue) ?? valueNumber(channelValue)?.toString()
         if (ch === undefined) continue
         const pts = atnGet(item.descriptor, 'CrvP')
         if (!pts || pts.type !== 'list') continue
@@ -1368,19 +1530,27 @@ const ADJUSTMENT_MAPPINGS: AtnMapping[] = [
       const points = p.points ?? [{ x: 0, y: 0 }, { x: 255, y: 255 }]
       const channel = p.channel ?? 'rgb'
       const chIdx = channel === 'rgb' ? 0 : channel === 'r' ? 1 : channel === 'g' ? 2 : 3
-      const crvP: AtnValue[] = points.map(pt => ({
+      const pointValues: AtnValue[] = points.map(pt => ({
         type: 'descriptor',
         descriptor: {
           name: { units: [] },
           classId: atnId('null'),
           items: [
-            ['CrvI', psDbl(pt.x)],
-            ['CrvO', psDbl(pt.y)],
+            { key: atnId('CrvI'), value: psDbl(pt.x) },
+            { key: atnId('CrvO'), value: psDbl(pt.y) },
           ],
         },
       }))
+      const curve: AtnDescriptor = {
+        name: { units: [] },
+        classId: atnId('null'),
+        items: [
+          { key: atnId('CrvI'), value: psInt(chIdx) },
+          { key: atnId('CrvP'), value: { type: 'list', items: pointValues } },
+        ],
+      }
       return makeDescriptor('null', [
-        ['CrvP', { type: 'list', items: crvP }],
+        ['CrvP', { type: 'list', items: [{ type: 'descriptor', descriptor: curve }] }],
       ])
     },
   },
@@ -1390,34 +1560,6 @@ const ADJUSTMENT_MAPPINGS: AtnMapping[] = [
     classId: 'null', label: 'Equalize', keys: [],
     read: () => ({}),
     write: () => makeDescriptor('null'),
-  },
-  {
-    // Vignette. Event code `Vgnt`. Keys: `Amnt` amount, `Rds ` radius.
-    code: '', names: ['vignette'], op: 'applyFilter', type: 'vignette',
-    classId: 'null', label: 'Vignette', keys: ['Amnt', 'Rds '],
-    read: d => {
-      const amount = valueNumber(atnGet(d, 'Amnt'))
-      const radius = valueNumber(atnGet(d, 'Rds '))
-      if (amount === undefined || radius === undefined) return null
-      return { amount: amount / 100, radius }
-    },
-    write: p => makeDescriptor('null', [
-      ['Amnt', psInt(Math.round((p.amount ?? 0.3) * 100))],
-      ['Rds ', psInt(p.radius ?? 50)],
-    ]),
-  },
-  {
-    // Newsprint. Event code `NsPr`. Keys: `Amnt` amount.
-    code: '', names: ['newsprint'], op: 'applyFilter', type: 'newsprint',
-    classId: 'null', label: 'Newsprint', keys: ['Amnt'],
-    read: d => {
-      const amount = valueNumber(atnGet(d, 'Amnt'))
-      if (amount === undefined) return null
-      return { amount: amount / 100 }
-    },
-    write: p => makeDescriptor('null', [
-      ['Amnt', psInt(Math.round((p.amount ?? 0.5) * 100))],
-    ]),
   },
   {
     // Photoshop Last Filter. Event code `LstF`. Re-applies the last filter.
@@ -1599,7 +1741,12 @@ function mapStep(step: AtnStep): ActionStep | null {
       normalized.target = target
     }
   }
-  return { op: mapping.op, args: argsFor(mapping, normalized), label: mapping.label }
+  const args = argsFor(mapping, normalized)
+  // The engine records the target beside the parameters and reads it from
+  // there during playback; expose it at the top level as well so an imported
+  // step keeps the same shape as an exported one.
+  if (normalized.target) args.target = normalized.target
+  return { op: mapping.op, args, label: mapping.label }
 }
 
 /** Converts a parsed action set to studio actions. */
@@ -1669,7 +1816,10 @@ function stepToAtn(step: ActionStep): AtnStep | null {
   // Studio channel editing target: record it so re-import restricts the same
   // components. Photoshop has no equivalent key, so the step is kept verbatim
   // by Photoshop but round-trips faithfully in Studio.
-  const target = step.args?.target
+  // Recorded steps store the target with their parameters; steps created by
+  // the importer carry it at the top level. Read either shape so re-exporting
+  // an imported action never drops the channel target.
+  const target = step.args?.target ?? step.args?.params?.target
   if (typeof target === 'string' && target !== 'composite') {
     descriptor.items.push({ key: atnId('ChnT'), value: psEnum('ChnT', target) })
   }
