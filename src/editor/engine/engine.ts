@@ -4035,6 +4035,111 @@ export class Engine {
     return layer
   }
 
+  /** Convert selected closed Shape layers into one editable Live Paint object.
+   * Every bounded face retains independent vector fill data; source layers are
+   * kept hidden below the result so the original geometry remains recoverable. */
+  createVectorLivePaint(layerIds: string[]): Layer | null {
+    const doc = this.activeDoc
+    if (!doc) return null
+    const ids = new Set(layerIds)
+    const sources = doc.layers.filter(layer => ids.has(layer.id))
+    if (ids.size < 2 || sources.length !== ids.size || sources.some(layer =>
+      layer.kind !== 'shape' || !layer.shape || layer.locked,
+    )) {
+      this.ui?.toast('Live Paint requires at least two unlocked editable Shape layers', 'error')
+      return null
+    }
+    if (sources.some(layer => !layer.shape?.fill || (layer.shape.fillOpacity ?? 100) <= 0)) {
+      this.ui?.toast('Live Paint currently requires visible filled shapes', 'error')
+      return null
+    }
+    const sourceIndices = sources.map(layer => doc.layers.indexOf(layer))
+    if (sourceIndices.some((index, i) => i > 0 && index !== sourceIndices[i - 1] + 1)) {
+      this.ui?.toast('Live Paint requires adjacent selected layers to preserve compositing order', 'error')
+      return null
+    }
+    if (sources.some(layer => layer.vectorMask?.paths && layer.vectorMask.paths.length > 1)) {
+      this.ui?.toast('Live Paint does not yet accept nested compound masks; simplify the source paths first', 'error')
+      return null
+    }
+    const contours = sources.map(layer => {
+      const masked = layer.vectorMask?.enabled !== false && !!layer.vectorMask
+      const anchors = masked
+        ? (layer.vectorMask!.paths?.[0]?.anchors ?? layer.vectorMask!.anchors).map(anchor => ({ ...anchor }))
+        : shapeSpecToClosedAnchors(layer.shape!)
+      const closed = masked
+        ? (layer.vectorMask!.paths?.[0]?.closed ?? layer.vectorMask!.closed)
+        : layer.shape!.shape === 'line' ? false
+          : layer.shape!.shape === 'path' ? !!layer.shape!.pathClosed : true
+      return anchors ? { anchors, closed } : null
+    })
+    if (contours.some(contour => !contour || !contour.closed || contour.anchors.length < 3)) {
+      this.ui?.toast('Live Paint needs closed shapes with at least three anchors', 'error')
+      return null
+    }
+    const topology = extractShapeBuilderFaces(contours as Array<{ anchors: PathAnchor[]; closed: boolean }>, { tolerance: 0.75 })
+    if (!topology || !topology.faces.length) {
+      this.ui?.toast('Could not safely build Live Paint regions from these contours', 'error')
+      return null
+    }
+    const toAnchors = (points: Array<{ x: number; y: number }>): PathAnchor[] =>
+      points.map(point => ({ x: point.x, y: point.y, inX: 0, inY: 0, outX: 0, outY: 0, pair: true }))
+    const regions = topology.faces.map(face => {
+      const ownerIndex = face.sourceIndices[face.sourceIndices.length - 1]
+      const owner = sources[ownerIndex]
+      return {
+        id: uid(),
+        anchors: toAnchors(face.points),
+        holes: face.holes?.map(toAnchors),
+        fill: owner.shape!.fill!,
+        opacity: owner.shape!.fillOpacity ?? 100,
+        sourceIndices: [...face.sourceIndices],
+      }
+    })
+    const boundaries = sources.map((source, index) => ({
+      anchors: contours[index]!.anchors.map(anchor => ({ ...anchor })),
+      closed: true,
+      stroke: source.shape!.stroke,
+      strokeWidth: source.shape!.strokeWidth,
+      strokeOpacity: source.shape!.strokeOpacity ?? 100,
+    }))
+    const top = sources[sources.length - 1]
+    const layer = newLayer('shape', 'Live Paint', doc.width, doc.height)
+    layer.shape = {
+      shape: 'rect', x: 0, y: 0, w: doc.width, h: doc.height, radius: 0,
+      fill: null, stroke: null, strokeWidth: 0, sides: 5, starInset: 45,
+      vectorPaint: { regions, boundaries },
+    }
+    layer.opacity = top.opacity
+    layer.blendMode = top.blendMode
+    const insertAt = sourceIndices[0]
+    for (const source of sources) source.visible = false
+    doc.layers.splice(insertAt, 0, layer)
+    doc.activeLayerId = layer.id
+    doc.selectedLayerIds = [layer.id]
+    invalidateFlat(doc)
+    this.pushHistory(`Create Live Paint Object (${regions.length} Regions)`)
+    this.emit()
+    return layer
+  }
+
+  /** Change one Live Paint face fill while preserving its editable vector boundary. */
+  setVectorPaintRegionColor(layerId: string, regionId: string, color: string): boolean {
+    const doc = this.activeDoc
+    const layer = doc?.layers.find(item => item.id === layerId)
+    const regions = layer?.shape?.vectorPaint?.regions
+    if (!doc || !layer || layer.kind !== 'shape' || !regions) return false
+    if (!/^#[0-9a-f]{6}$/i.test(color)) return false
+    const region = regions.find(item => item.id === regionId)
+    if (!region || region.fill.toLowerCase() === color.toLowerCase()) return false
+    region.fill = color.toLowerCase()
+    layer._v++
+    invalidateFlat(doc)
+    this.pushHistory('Recolor Live Paint Region')
+    this.emit()
+    return true
+  }
+
   createCompoundShapeFromLayers(
     layerIds: string[],
     operation: 'union' | 'subtract' | 'intersect' | 'exclude' = 'union',
