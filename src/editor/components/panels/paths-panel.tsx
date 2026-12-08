@@ -16,15 +16,15 @@ export function PathsPanel() {
   const renderTick = useEditorStore(s => s.renderTick)
   void renderTick
   const setTool = useEditorStore(s => s.setTool)
-  const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [selectedIds, setSelectedIds] = useState<string[]>([])
   const paths = engine.activeDoc?.savedPaths ?? []
   const selected = useMemo(
-    () => paths.find(p => p.id === selectedId) ?? paths[paths.length - 1] ?? null,
-    [paths, selectedId],
+    () => paths.find(p => p.id === selectedIds[selectedIds.length - 1]) ?? paths[paths.length - 1] ?? null,
+    [paths, selectedIds],
   )
 
   const edit = (path: SavedPath) => {
-    setSelectedId(path.id)
+    setSelectedIds([path.id])
     setTool('pen')
     loadSavedPathIntoPen(path)
   }
@@ -62,7 +62,12 @@ export function PathsPanel() {
                 'flex items-center gap-1 border-b border-border/70 px-1.5 py-1.5 last:border-b-0',
                 active ? 'bg-primary/10' : 'hover:bg-accent/50',
               ].join(' ')}
-              onClick={() => setSelectedId(path.id)}
+              onClick={event => setSelectedIds(current => {
+                if (!event.shiftKey) return [path.id]
+                return current.includes(path.id)
+                  ? current.filter(id => id !== path.id)
+                  : [...current, path.id]
+              })}
               onDoubleClick={() => edit(path)}
             >
               <button
@@ -132,6 +137,34 @@ export function PathsPanel() {
         </button>
       </div>
 
+      <div className="rounded border border-border p-1.5 flex flex-col gap-1.5" role="group" aria-label="Pathfinder operations">
+        <div className="flex items-center justify-between">
+          <span className="font-medium">Pathfinder</span>
+          <span className="text-[9px] text-muted-foreground">{selectedIds.length} selected</span>
+        </div>
+        <div className="grid grid-cols-4 gap-1">
+          {([
+            ['union', 'Union'],
+            ['subtract', 'Minus'],
+            ['intersect', 'Intersect'],
+            ['exclude', 'Exclude'],
+          ] as const).map(([operation, label]) => (
+            <button
+              key={operation}
+              className="rounded border border-border px-1 py-1.5 text-[9px] hover:bg-accent disabled:opacity-40"
+              disabled={selectedIds.length < 2 || selectedIds.some(id => !paths.find(path => path.id === id)?.closed)}
+              onClick={() => engine.createCompoundShapeFromPaths(selectedIds, operation)}
+              title={`Create an editable compound shape: ${operation}`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        <div className="text-[9px] leading-relaxed text-muted-foreground">
+          Shift-click paths to select multiple. Operations create a new editable shape with non-destructive vector-mask components; source paths remain unchanged. Closed paths only.
+        </div>
+      </div>
+
       <div className="grid grid-cols-4 gap-1" role="group" aria-label="Convert path to pixel selection">
         {([
           ['new', 'Replace', 'Replace the pixel selection with this path'],
@@ -189,7 +222,7 @@ export function PathsPanel() {
           onClick={() => {
             if (!selected) return
             engine.deleteSavedPath(selected.id)
-            setSelectedId(null)
+            setSelectedIds([])
           }}
         >
           <Trash2 size={12} />
