@@ -40,6 +40,7 @@ import {
 import { mapVectorMask, type VectorMaskOp } from './vector-mask'
 import { buildCompoundVectorMask } from './compound-paths'
 import { shapeSpecToClosedAnchors } from './shape-path-anchors'
+import { mapVectorPaintGeometry } from './vector-live-paint'
 import { extractShapeBuilderFaces } from './shape-builder-topology'
 import { scaleArtboards, translateArtboards } from '../artboards'
 import { embedRasterMetadata } from '../formats/metadata-write'
@@ -2385,9 +2386,13 @@ export class Engine {
           x: layer.shape.x + dx,
           y: layer.shape.y + dy,
           pathAnchors: layer.shape.pathAnchors.map(a => ({ ...a, x: a.x + dx, y: a.y + dy })),
+          vectorPaint: layer.shape.vectorPaint ? mapVectorPaintGeometry(layer.shape.vectorPaint, a => ({ ...a, x: a.x + dx, y: a.y + dy })) : undefined,
         }
       } else {
-        layer.shape = { ...layer.shape, x: layer.shape.x + dx, y: layer.shape.y + dy }
+        layer.shape = {
+          ...layer.shape, x: layer.shape.x + dx, y: layer.shape.y + dy,
+          vectorPaint: layer.shape.vectorPaint ? mapVectorPaintGeometry(layer.shape.vectorPaint, a => ({ ...a, x: a.x + dx, y: a.y + dy })) : undefined,
+        }
       }
     } else return
     layer._v++
@@ -5923,6 +5928,11 @@ export class Engine {
             outX: a.outX * sx, outY: a.outY * sy,
           }))
         }
+        if (l.shape.vectorPaint) l.shape.vectorPaint = mapVectorPaintGeometry(l.shape.vectorPaint, a => ({
+          ...a, x: a.x * sx, y: a.y * sy,
+          inX: a.inX * sx, inY: a.inY * sy,
+          outX: a.outX * sx, outY: a.outY * sy,
+        }), smin)
         l.shape.radius *= smin
         l.shape.strokeWidth *= smin
         if (l.shape.dashLength) l.shape.dashLength *= smin
@@ -6172,6 +6182,7 @@ export class Engine {
         if (l.shape.shape === 'path' && l.shape.pathAnchors?.length) {
           l.shape.pathAnchors = l.shape.pathAnchors.map(a => ({ ...a, x: a.x - x, y: a.y - y }))
         }
+        if (l.shape.vectorPaint) l.shape.vectorPaint = mapVectorPaintGeometry(l.shape.vectorPaint, a => ({ ...a, x: a.x - x, y: a.y - y }))
       }
       if (l.vectorMask) {
         l.vectorMask = mapVectorMask(l.vectorMask, a => ({ ...a, x: a.x - x, y: a.y - y }))
@@ -6342,6 +6353,7 @@ export class Engine {
         if (l.shape.shape === 'path' && l.shape.pathAnchors?.length) {
           l.shape.pathAnchors = l.shape.pathAnchors.map(a => ({ ...a, x: a.x + dx, y: a.y + dy }))
         }
+        if (l.shape.vectorPaint) l.shape.vectorPaint = mapVectorPaintGeometry(l.shape.vectorPaint, a => ({ ...a, x: a.x + dx, y: a.y + dy }))
       }
       if (l.vectorMask) {
         l.vectorMask = mapVectorMask(l.vectorMask, a => ({ ...a, x: a.x + dx, y: a.y + dy }))
