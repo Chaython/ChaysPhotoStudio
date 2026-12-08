@@ -30,6 +30,6 @@ const crossing = extractShapeBuilderFaces([
 ])
 assert.ok(crossing && crossing.faces.length === 2, 'self-crossing contour is split into bounded faces')
 
-assert.equal(extractShapeBuilderFaces([ring([[0, 0], [10, 0], [10, 10]])]), null,
-  'invalid contour sets are rejected')
+assert.equal(extractShapeBuilderFaces([{ ...ring([[0, 0], [10, 0], [10, 10]]), closed: false }]), null,
+  'open contour sets are rejected')
 console.log('Shape Builder planar topology validation passed')
