@@ -4070,8 +4070,9 @@ export class Engine {
       this.ui?.toast('Live Paint requires at least two unlocked editable Shape layers', 'error')
       return null
     }
-    if (sources.some(layer => !layer.shape?.fill || (layer.shape.fillOpacity ?? 100) <= 0)) {
-      this.ui?.toast('Live Paint currently requires visible filled shapes', 'error')
+    if (sources.some(layer => !layer.shape?.fill || (layer.shape.fillOpacity ?? 100) <= 0 ||
+      !/^#[0-9a-f]{6}$/i.test(layer.shape.fill))) {
+      this.ui?.toast('Live Paint currently requires visible shapes with solid HEX fill colors', 'error')
       return null
     }
     const sourceIndices = sources.map(layer => doc.layers.indexOf(layer))
