@@ -3922,6 +3922,39 @@ export class Engine {
     return created
   }
 
+
+  /** Merge overlapping or adjacent shapes only when their appearance is
+   * identical, producing one editable union mask without internal seams. */
+  mergeShapeLayers(layerIds: string[]): Layer | null {
+    const doc = this.activeDoc
+    if (!doc) return null
+    const ids = new Set(layerIds)
+    const sources = doc.layers.filter(layer => ids.has(layer.id))
+    if (ids.size < 2 || sources.length !== ids.size || sources.some(layer =>
+      layer.kind !== 'shape' || !layer.shape || layer.locked,
+    )) {
+      this.ui?.toast('Merge requires at least two unlocked editable Shape layers', 'error')
+      return null
+    }
+    const appearanceKey = (layer: Layer) => JSON.stringify({
+      fill: layer.shape?.fill ?? null,
+      fillOpacity: layer.shape?.fillOpacity ?? 100,
+      stroke: layer.shape?.stroke ?? null,
+      strokeWidth: layer.shape?.strokeWidth ?? 0,
+      strokeOpacity: layer.shape?.strokeOpacity ?? 100,
+      opacity: layer.opacity,
+      blendMode: layer.blendMode,
+      fx: layer.fx ?? null,
+    })
+    if (sources.some(layer => appearanceKey(layer) !== appearanceKey(sources[0]))) {
+      this.ui?.toast('Merge combines shapes with matching appearance only. Make their fill, stroke, opacity, blend mode and effects match first.', 'error')
+      return null
+    }
+    const merged = this.createCompoundShapeFromLayers(layerIds, 'union')
+    if (merged) merged.name = `${sources[0].name} — Pathfinder Merge`
+    return merged
+  }
+
   createCompoundShapeFromLayers(
     layerIds: string[],
     operation: 'union' | 'subtract' | 'intersect' | 'exclude' = 'union',
