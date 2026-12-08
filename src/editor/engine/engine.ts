@@ -3021,7 +3021,23 @@ export class Engine {
     let mutated = false
     const baseKind = layer.kind
 
-    if (baseKind === 'shape' && layer.shape?.shape === 'path' && layer.shape.pathAnchors?.length) {
+    if (baseKind === 'shape' && layer.shape?.vectorPaint) {
+      const mapAnchor = (a: PathAnchor): PathAnchor => {
+        const [x, y] = map(a.x, a.y)
+        const [ix, iy] = map(a.x + a.inX, a.y + a.inY)
+        const [ox, oy] = map(a.x + a.outX, a.y + a.outY)
+        return { ...a, x, y, inX: ix - x, inY: iy - y, outX: ox - x, outY: oy - y }
+      }
+      const paint = mapVectorPaintGeometry(layer.shape.vectorPaint, mapAnchor, Math.sqrt(Math.abs(sx * sy * shearDet)))
+      const points = [
+        ...paint.regions.flatMap(region => [...region.anchors, ...(region.holes ?? []).flat()]),
+        ...paint.boundaries.flatMap(boundary => boundary.anchors),
+      ]
+      const minX = Math.min(...points.map(point => point.x)), maxX = Math.max(...points.map(point => point.x))
+      const minY = Math.min(...points.map(point => point.y)), maxY = Math.max(...points.map(point => point.y))
+      layer.shape = { ...layer.shape, vectorPaint: paint, x: minX, y: minY, w: Math.max(1, maxX - minX), h: Math.max(1, maxY - minY) }
+      mutated = true
+    } else if (baseKind === 'shape' && layer.shape?.shape === 'path' && layer.shape.pathAnchors?.length) {
       // Arbitrary path shapes remain vectors for every affine transform.
       const mapped = layer.shape.pathAnchors.map(a => {
         const [x, y] = map(a.x, a.y)
