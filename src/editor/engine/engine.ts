@@ -3844,6 +3844,10 @@ export class Engine {
       this.ui?.toast('Trim requires at least two unlocked editable Shape layers', 'error')
       return []
     }
+    if (sources.some(layer => !layer.shape?.fill || (layer.shape.fillOpacity ?? 100) <= 0)) {
+      this.ui?.toast('Trim currently requires visible filled shapes; stroke-only or transparent-fill shapes are not supported', 'error')
+      return []
+    }
     if (sources.some(layer => layer.vectorMask?.paths && layer.vectorMask.paths.length > 1)) {
       this.ui?.toast('Trim does not yet accept nested compound masks; simplify the source paths first', 'error')
       return []
@@ -3943,6 +3947,10 @@ export class Engine {
       layer.kind !== 'shape' || !layer.shape || layer.locked,
     )) {
       this.ui?.toast('Merge requires at least two unlocked editable Shape layers', 'error')
+      return null
+    }
+    if (sources.some(layer => !layer.shape?.fill || (layer.shape.fillOpacity ?? 100) <= 0)) {
+      this.ui?.toast('Merge currently requires visible filled shapes; stroke-only or transparent-fill shapes are not supported', 'error')
       return null
     }
     const appearanceKey = (layer: Layer) => JSON.stringify({
