@@ -82,9 +82,9 @@ function signedArea(points: Point[]): number {
 
 /**
  * Split closed Bézier contours into planar faces. Curves are flattened to line
- * segments before intersection processing; coincident/overlapping segments
- * are rejected rather than guessed. The caller can present each returned face
- * as an independently selectable Shape Builder/Divide region.
+ * segments before intersection processing; shared collinear boundaries are
+ * split at their endpoints and deduplicated in the planar graph. The caller
+ * can present each returned face as an independently editable Divide region.
  */
 export function extractShapeBuilderFaces(
   contours: ShapeBuilderContour[],
@@ -100,8 +100,8 @@ export function extractShapeBuilderFaces(
   }
   if (segments.length < 3 || segments.length > MAX_SEGMENTS) return null
 
-  // Find proper crossings and endpoint-on-segment T-junctions. Collinear
-  // overlaps have ambiguous ownership and are deliberately rejected.
+  // Find proper crossings, endpoint-on-segment T-junctions, and split points
+  // for shared collinear boundaries so adjacent regions form a planar graph.
   for (let i = 0; i < segments.length; i++) for (let j = i + 1; j < segments.length; j++) {
     const s = segments[i], t = segments[j]
     const r = sub(s.b, s.a), q = sub(t.a, s.a), d = sub(t.b, t.a)
