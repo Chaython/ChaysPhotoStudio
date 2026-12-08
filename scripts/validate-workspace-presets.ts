@@ -138,7 +138,7 @@ assert.deepEqual(defaultToolbarLayout('photoshop').map(s => s.kind === 'single' 
   ['hand', 'rotate-view'],
   ['zoom'],
   // GIMP-style tools appended by the sanitizer when new tools register
-  ['alignment', 'rotate', 'scale', 'shear', 'perspective', 'unified-transform', 'handle-transform', 'flip', 'cage-transform', 'warp-transform', 'scissors-select', 'foreground-select', 'airbrush', 'ink', 'mypaint-brush', 'shape-builder'],
+  ['alignment', 'rotate', 'scale', 'shear', 'perspective', 'unified-transform', 'handle-transform', 'flip', 'cage-transform', 'warp-transform', 'scissors-select', 'foreground-select', 'airbrush', 'ink', 'mypaint-brush', 'shape-builder', 'live-paint-bucket'],
 ], 'photoshop toolbar template must stay stable')
 
 // --- Inspector templates: valid, non-overlapping, well-formed ------------------
