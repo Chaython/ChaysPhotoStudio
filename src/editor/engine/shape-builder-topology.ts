@@ -15,6 +15,8 @@ export interface ShapeBuilderFace {
   holes?: Array<Array<{ x: number; y: number }>>
   /** Number of source contours containing a point inside this face. */
   coverage: number
+  /** Zero-based input contour indices covering this face, in source order. */
+  sourceIndices: number[]
   /** Area of the enclosing `points` contour, before subtracting any holes. */
   area: number
 }
@@ -218,8 +220,12 @@ export function extractShapeBuilderFaces(
     const dx = p1.x - p0.x, dy = p1.y - p0.y
     const length = Math.hypot(dx, dy) || 1
     const probe = { x: (p0.x + p1.x) / 2 - dy / length * 1e-4, y: (p0.y + p1.y) / 2 + dx / length * 1e-4 }
-    const coverage = rings.reduce((count, ring) => count + (pointInPolygon(probe, ring) ? 1 : 0), 0)
-    if (coverage > 0) faces.push({ points: cycle, coverage, area })
+    const sourceIndices = rings.reduce<number[]>((indices, ring, index) => {
+      if (pointInPolygon(probe, ring)) indices.push(index)
+      return indices
+    }, [])
+    const coverage = sourceIndices.length
+    if (coverage > 0) faces.push({ points: cycle, coverage, sourceIndices, area })
     if (faces.length > MAX_FACES) return null
   }
 
