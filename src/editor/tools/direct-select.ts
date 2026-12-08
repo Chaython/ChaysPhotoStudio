@@ -16,8 +16,13 @@ type PathTarget =
 
 let selectedTarget: PathTarget | null = null
 let activeAnchor = -1
+let activeAnchorTarget = ''
 let drag: Drag | null = null
 const HIT_PX = 8
+
+const targetKey = (target: PathTarget | null) => target
+  ? target.kind === 'saved' ? `saved:${target.id}` : `mask:${target.layerId}:${target.index}`
+  : ''
 
 type EditablePath = { anchors: PathAnchor[]; closed: boolean }
 
@@ -60,6 +65,7 @@ function hitAnchor(path: EditablePath, p: PointerInfo): number {
 }
 
 function hitHandle(path: EditablePath, p: PointerInfo): { index: number; which: 'in' | 'out' } | null {
+  if (!selectedTarget || activeAnchorTarget !== targetKey(selectedTarget)) return null
   if (activeAnchor < 0 || activeAnchor >= path.anchors.length) return null
   const z = engine.activeDoc?.view.zoom ?? 1
   const a = path.anchors[activeAnchor]
@@ -162,6 +168,7 @@ export const directSelectTool: Tool = {
       const ai = hitAnchor(path, p)
       if (ai >= 0) {
         activeAnchor = ai
+        activeAnchorTarget = targetKey(selectedTarget)
         drag = {
           kind: 'anchor', index: ai,
           original: path.anchors.map(a => ({ ...a })),
@@ -175,6 +182,7 @@ export const directSelectTool: Tool = {
     selectedTarget = candidate
     path = selectedPath()
     activeAnchor = path ? hitAnchor(path, p) : -1
+    activeAnchorTarget = targetKey(selectedTarget)
     drag = null
     engine.pokeOverlay()
   },
@@ -225,7 +233,8 @@ export const directSelectTool: Tool = {
 
   onKeyDown(e: KeyboardEvent) {
     const path = selectedPath()
-    if ((e.key === 'Delete' || e.key === 'Backspace') && path && activeAnchor >= 0) {
+    const hasAnchor = !!selectedTarget && activeAnchorTarget === targetKey(selectedTarget) && activeAnchor >= 0
+    if ((e.key === 'Delete' || e.key === 'Backspace') && path && hasAnchor) {
       e.preventDefault()
       if (selectedTarget?.kind === 'mask') {
         if (path.anchors.length <= 3) {
@@ -239,6 +248,7 @@ export const directSelectTool: Tool = {
         if (selectedTarget?.kind === 'saved') engine.deleteSavedPath(selectedTarget.id)
         selectedTarget = null
         activeAnchor = -1
+        activeAnchorTarget = ''
       } else {
         path.anchors.splice(activeAnchor, 1)
         activeAnchor = Math.min(activeAnchor, path.anchors.length - 1)
@@ -259,6 +269,7 @@ export const directSelectTool: Tool = {
       if (selectedTarget) {
         selectedTarget = null
         activeAnchor = -1
+        activeAnchorTarget = ''
         engine.pokeOverlay()
         return true
       }
@@ -285,6 +296,9 @@ export const directSelectTool: Tool = {
     ctx.scale(z, z)
 
     const a = path.anchors
+    const shownAnchor = selectedTarget && activeAnchorTarget === targetKey(selectedTarget) && activeAnchor < a.length
+      ? activeAnchor
+      : -1
     ctx.lineWidth = 1 / z
     ctx.strokeStyle = '#fff'
     if (a.length >= 2) {
@@ -305,14 +319,14 @@ export const directSelectTool: Tool = {
     const rr = 4 / z
     for (let i = 0; i < a.length; i++) {
       const p = a[i]
-      ctx.fillStyle = i === activeAnchor ? '#fff' : '#e8a33d'
+      ctx.fillStyle = i === shownAnchor ? '#fff' : '#e8a33d'
       ctx.strokeStyle = 'rgba(0,0,0,.75)'
       ctx.fillRect(p.x - rr, p.y - rr, rr * 2, rr * 2)
       ctx.strokeRect(p.x - rr, p.y - rr, rr * 2, rr * 2)
     }
 
-    if (getOptions('direct-select').showHandles !== false && activeAnchor >= 0 && activeAnchor < a.length) {
-      const p = a[activeAnchor]
+    if (getOptions('direct-select').showHandles !== false && shownAnchor >= 0) {
+      const p = a[shownAnchor]
       for (const which of ['in', 'out'] as const) {
         const hp = pointAt(p, which)
         if (hp.x === p.x && hp.y === p.y) continue
