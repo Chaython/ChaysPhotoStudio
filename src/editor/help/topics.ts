@@ -573,12 +573,15 @@ export const HELP_TOPICS: readonly HelpTopic[] =
       "Use Path/Direct Selection (A) to edit saved paths in Window → Paths, or click a compound vector-mask component on the active shape layer to edit its anchors and Bézier handles.",
       "Turn supported paths into selections, strokes, fills or editable shape layers.",
       "In the Paths panel, Shift-click closed paths to multi-select; use Pathfinder Union, Subtract, Intersect or Exclude to build a compound vector-mask shape without changing the source paths.",
+      "In the Layers panel, Ctrl/Cmd-click or Shift-click at least two unlocked Shape layers; the Pathfinder row creates a new compound vector shape while preserving the original layers.",
+      "Shape-layer Pathfinder accepts closed rectangles, rounded rectangles, ellipses, polygons, stars and closed custom paths. The first/topmost selected layer supplies the result's appearance; open lines and nested compound masks are not supported yet.",
       "Use Type (T) for point/paragraph text and Shape (U) for rectangles, rounded rectangles, ellipses, stars or polygons."
     ],
     "tips": [
       "Freeform Pen, Curvature Pen and horizontal/vertical Type Mask tools are included on main (merged PR #82).",
       "AI Tools → Vectorize to Editable Paths traces monochrome silhouettes into saved Bézier paths; use threshold, polarity, minimum-area and simplification controls. It is a silhouette tracer, not full-colour Illustrator Image Trace.",
       "Compound Pathfinder output keeps its Bézier components in the vector-mask model; direct node editing is available with Direct Selection (A).",
+      "Layer Pathfinder does not delete or rasterize its source shapes; use Undo to remove the newly created result.",
       "Advanced OpenType settings and Photoshop PSD text round-trips are not exact."
     ]
   },
