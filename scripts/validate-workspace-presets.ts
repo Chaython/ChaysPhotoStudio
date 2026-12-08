@@ -77,7 +77,7 @@ for (const preset of presetList) {
     assert.deepEqual(layout.slice(0, 11).map(section => section.kind === 'single' ? [section.tool] : section.tools), [
       ['move', 'artboard'], ['path-select', 'direct-select'], ['lasso', 'polygon-lasso', 'magic-wand'],
       ['pen', 'pen-freeform', 'pen-curvature'], ['text'], ['shape'], ['brush', 'pencil'],
-      ['eyedropper'], ['gradient', 'paint-bucket'], ['hand'], ['zoom'],
+      ['eyedropper'], ['gradient', 'paint-bucket', 'live-paint-bucket'], ['hand'], ['zoom'],
     ], 'Illustrator primary rail must prioritize vector selection, drawing, type and navigation tools')
   }
   // The sanitizer is the authority on structure; templates must already comply.
