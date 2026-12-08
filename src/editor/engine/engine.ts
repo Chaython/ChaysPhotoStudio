@@ -40,6 +40,7 @@ import {
 import { mapVectorMask, type VectorMaskOp } from './vector-mask'
 import { buildCompoundVectorMask } from './compound-paths'
 import { shapeSpecToClosedAnchors } from './shape-path-anchors'
+import { extractShapeBuilderFaces } from './shape-builder-topology'
 import { scaleArtboards, translateArtboards } from '../artboards'
 import { embedRasterMetadata } from '../formats/metadata-write'
 import { affineHdrPixels, cropHdrPixels, flipHdrPixels, resampleHdrPixels, rotateHdrPixels } from '../image-ops/hdr-geometry'
@@ -3733,6 +3734,77 @@ export class Engine {
 
   /** Combine independently selected editable shape layers into a new vector-mask shape.
    *  The source layers remain untouched; the first selected shape supplies appearance. */
+  /** Divide selected editable Shape layers into independently editable planar face layers. */
+  divideShapeLayers(layerIds: string[]): Layer[] {
+    const doc = this.activeDoc
+    if (!doc) return []
+    const ids = new Set(layerIds)
+    const sources = doc.layers.filter(layer => ids.has(layer.id))
+    if (!ids.size || sources.length !== ids.size || sources.some(layer =>
+      layer.kind !== 'shape' || !layer.shape || layer.locked,
+    )) {
+      this.ui?.toast('Divide requires one or more unlocked editable Shape layers', 'error')
+      return []
+    }
+    if (sources.some(layer => layer.vectorMask?.paths && layer.vectorMask.paths.length > 1)) {
+      this.ui?.toast('Divide does not yet accept nested compound masks; divide the source paths first', 'error')
+      return []
+    }
+    const contours = sources.map(layer => {
+      const masked = layer.vectorMask?.enabled !== false && !!layer.vectorMask
+      const anchors = masked
+        ? (layer.vectorMask!.paths?.[0]?.anchors ?? layer.vectorMask!.anchors).map(anchor => ({ ...anchor }))
+        : shapeSpecToClosedAnchors(layer.shape!)
+      const closed = masked
+        ? (layer.vectorMask!.paths?.[0]?.closed ?? layer.vectorMask!.closed)
+        : layer.shape!.shape === 'line' ? false
+          : layer.shape!.shape === 'path' ? !!layer.shape!.pathClosed : true
+      return anchors ? { anchors, closed } : null
+    })
+    if (contours.some(contour => !contour || !contour.closed || contour.anchors.length < 3)) {
+      this.ui?.toast('Divide needs closed shapes with at least three anchors', 'error')
+      return []
+    }
+    const result = extractShapeBuilderFaces(contours as Array<{ anchors: PathAnchor[]; closed: boolean }>, { tolerance: 0.75 })
+    if (!result || !result.faces.length) {
+      this.ui?.toast('Could not safely divide these contours. Try simpler, non-overlapping geometry.', 'error')
+      return []
+    }
+    const style = sources[sources.length - 1]
+    const appearance = style.shape!
+    const fill = appearance.fill ?? appearance.stroke ?? '#e8a33d'
+    const fillOpacity = appearance.fill
+      ? (appearance.fillOpacity ?? 100)
+      : appearance.stroke ? (appearance.strokeOpacity ?? 100) : 100
+    const created: Layer[] = []
+    result.faces.forEach((face, index) => {
+      const xs = face.points.map(point => point.x), ys = face.points.map(point => point.y)
+      const minX = Math.min(...xs), minY = Math.min(...ys)
+      const maxX = Math.max(...xs), maxY = Math.max(...ys)
+      const layer = newLayer('shape', `Divide Face ${index + 1}`, doc.width, doc.height)
+      layer.shape = {
+        shape: 'path', x: minX, y: minY, w: maxX - minX, h: maxY - minY, radius: 0,
+        fill, fillOpacity, stroke: null, strokeWidth: 0, strokeOpacity: 100,
+        strokeAlign: 'center', lineCap: 'round', dash: 'solid', sides: 5, starInset: 45,
+        pathClosed: true,
+        pathAnchors: face.points.map(point => ({
+          x: point.x, y: point.y, inX: 0, inY: 0, outX: 0, outY: 0, pair: true,
+        })),
+      }
+      layer.opacity = style.opacity
+      layer.blendMode = style.blendMode
+      layer.fx = style.fx ? structuredClone(style.fx) : null
+      created.push(layer)
+    })
+    doc.layers.push(...created)
+    doc.activeLayerId = created[created.length - 1].id
+    doc.selectedLayerIds = created.map(layer => layer.id)
+    invalidateFlat(doc)
+    this.pushHistory(`Divide Shapes into ${created.length} Faces`)
+    this.emit()
+    return created
+  }
+
   createCompoundShapeFromLayers(
     layerIds: string[],
     operation: 'union' | 'subtract' | 'intersect' | 'exclude' = 'union',
