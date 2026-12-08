@@ -57,6 +57,9 @@ jobs:
       - name: Validate compound vector Pathfinder operations
         run: bun run compound-paths:validate
 
+      - name: Validate independent shape-layer Pathfinder geometry
+        run: bun run shape-pathfinder:validate
+
       - name: Validate web slices, hotspots and safe HTML image maps
         run: bun run web-assets:validate
 
