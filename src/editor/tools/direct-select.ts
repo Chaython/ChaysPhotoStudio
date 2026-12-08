@@ -120,7 +120,7 @@ function hitPath(p: PointerInfo): PathTarget | null {
     for (let index = components.length - 1; index >= 0; index--) {
       const component = components[index]
       if (component.anchors.length < 2) continue
-      const d = distanceToPath({ anchors: component.anchors, closed: component.closed }), p.docX, p.docY)
+      const d = distanceToPath({ anchors: component.anchors, closed: component.closed }, p.docX, p.docY)
       if (d <= best) { best = d; hit = { kind: 'mask', layerId: layer.id, index } }
     }
   }
