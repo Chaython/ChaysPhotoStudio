@@ -611,16 +611,18 @@ Create editable contours and typography rather than painting everything into ras
 2. Use Path/Direct Selection (A) to edit saved paths in Window → Paths, or click a compound vector-mask component on the active shape layer to edit its anchors and Bézier handles.
 3. Turn supported paths into selections, strokes, fills or editable shape layers.
 4. In the Paths panel, Shift-click closed paths to multi-select; use Pathfinder Union, Subtract, Intersect or Exclude to build a compound vector-mask shape without changing the source paths.
-5. In the Layers panel, Ctrl/Cmd-click or Shift-click at least two unlocked Shape layers; the Pathfinder row creates a new compound vector shape while preserving the original layers.
-6. Shape-layer Pathfinder accepts closed rectangles, rounded rectangles, ellipses, polygons, stars and closed custom paths. The first/topmost selected layer supplies the result's appearance; open lines and nested compound masks are not supported yet.
-7. Use Type (T) for point/paragraph text and Shape (U) for rectangles, rounded rectangles, ellipses, stars or polygons.
+5. In the Layers panel, Ctrl/Cmd-click or Shift-click unlocked Shape layers; Pathfinder creates a new compound vector shape while preserving the original layers.
+6. Use Divide in the same row to split selected closed shapes into independently editable face layers. It creates one new vector Shape layer per bounded face and leaves source layers untouched.
+7. Shape-layer Pathfinder and Divide accept closed rectangles, rounded rectangles, ellipses, polygons, stars and closed custom paths. The topmost selected layer supplies the result appearance; open lines and nested compound masks are not supported.
+8. Use Type (T) for point/paragraph text and Shape (U) for rectangles, rounded rectangles, ellipses, stars or polygons.
 
 **Notes and tips:**
 
 - Freeform Pen, Curvature Pen and horizontal/vertical Type Mask tools are included on main (merged PR #82).
 - AI Tools → Vectorize to Editable Paths traces monochrome silhouettes into saved Bézier paths; use threshold, polarity, minimum-area and simplification controls. It is a silhouette tracer, not full-colour Illustrator Image Trace.
 - Compound Pathfinder output keeps its Bézier components in the vector-mask model; direct node editing is available with Direct Selection (A).
-- Layer Pathfinder does not delete or rasterize its source shapes; use Undo to remove the newly created result.
+- Layer Pathfinder and Divide do not delete or rasterize source shapes; use Undo to remove the generated results.
+- Divide flattens Bézier curves to a bounded approximation for intersection detection, then stores each extracted face as an editable closed vector path. Extremely complex or ambiguous contours are rejected rather than approximated silently.
 - Advanced OpenType settings and Photoshop PSD text round-trips are not exact.
 
 ## Layer Comps and alternate designs
