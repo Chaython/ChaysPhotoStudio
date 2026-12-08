@@ -3,7 +3,7 @@ import type { PathAnchor, ShapeSpec } from '../types'
 const KAPPA = 0.5522847498307936
 
 function anchor(x: number, y: number, inX = 0, inY = 0, outX = 0, outY = 0): PathAnchor {
-  return { x, y, inX, inY, outX, outY, pair: Math.abs(inX - outX) < 1e-8 && Math.abs(inY - outY) < 1e-8 }
+  return { x, y, inX, inY, outX, outY, pair: Math.abs(inX + outX) < 1e-8 && Math.abs(inY + outY) < 1e-8 }
 }
 
 /** Convert editable closed shape geometry to document-space Bézier anchors. */
