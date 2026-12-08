@@ -615,6 +615,7 @@ Create editable contours and typography rather than painting everything into ras
 **Notes and tips:**
 
 - Freeform Pen, Curvature Pen and horizontal/vertical Type Mask tools are included on main (merged PR #82).
+- AI Tools → Vectorize to Editable Paths traces monochrome silhouettes into saved Bézier paths; use threshold, polarity, minimum-area and simplification controls. It is a silhouette tracer, not full-colour Illustrator Image Trace.
 - Advanced OpenType settings and Photoshop PSD text round-trips are not exact.
 
 ## Layer Comps and alternate designs

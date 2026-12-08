@@ -18,7 +18,7 @@ The [Canva and creative-suite companion chart](CREATIVE_SUITE_PARITY.md) scores 
 
 ## Missing-first implementation backlog
 
-The following workflows are still **absent** rather than merely incomplete; prioritize these before polishing already working Photoshop-style tools.
+The following workflows remain **absent or materially incomplete** rather than merely needing UI polish; prioritize these before polishing already working Photoshop-style tools.
 
 | Missing functionality | Reference app | First complete milestone |
 |---|---|---|
@@ -75,7 +75,7 @@ Here **?** means unverified from PhotoCraft's referenced audit; ratings are qual
 | Boolean construction across independent vector shapes / Shape Builder | ◐ | ◐ | ◐ | ✓ | ✓ | Studio has **compound vector-mask** add/subtract/intersect/exclude operations, but no full multi-object Pathfinder / Shape Builder editing of separate shape layers. |
 | Advanced vector fills (freeform gradients / gradient mesh) | ◐ | ◐ | ◐ | ◐ | ✓ | Studio has multi-stop gradient variants and paint fills, but no editable Illustrator-class mesh, freeform-gradient point field or vector mesh manipulation. |
 | Live Paint faces / region-based vector recoloring | — | — | — | ◐ | ✓ | Paint Bucket fills raster regions, not editable faces formed by intersecting vector paths. |
-| Automatic raster-to-*editable-vector* tracing | ◐ | ◐ | ◐ | ◐ | ✓ | **Vector Trace Guide** creates a high-contrast *raster edge layer* for hand tracing. It does **not** generate editable paths or match Illustrator Image Trace. |
+| Automatic raster-to-*editable-vector* tracing | ◐ | ◐ | ◐ | ◐ | ✓ | Basic monochrome silhouette tracing now creates editable Bézier saved paths from raster input, with Otsu/fixed threshold, dark/light polarity, transparent-pixel exclusion, minimum-area filtering, simplification, disconnected regions and hole contours. **Still missing:** palette/full-colour tracing, richer edge/corner controls and semantic segmentation. The separate Vector Trace Guide remains a raster aid. |
 | Multiple artboards / pages in **one document** | ◐ | ✓ | ◐ | ✓ | ✓ | Studio now stores named artboards with a direct canvas Artboard tool, **per-page layer inclusion**, previews and raster exports. A single master canvas and layer stack remain shared; there are no true independent page trees, page-local object positioning or native Illustrator/Fireworks round trips. |
 | Reusable linked symbols, shared design components / master pages | ◐ | ◐ | ◐ | ✓ | ✓ | Smart Objects and layer comps are related, but Studio lacks a dedicated linked symbol-instance library and shared master-page inheritance. |
 | Interactive UI states / rollover prototype workflow | ◐ | ◐ | ◐ | ✓ | ◐ | Artboards can reference Normal/Hover/Pressed Layer Comps, preview states and export separate images plus a standalone CSS rollover HTML file. No full Fireworks States panel, linked symbols, transitions or page navigation. |

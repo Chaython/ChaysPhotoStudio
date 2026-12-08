@@ -11,7 +11,7 @@ import { engine } from '../../engine/engine'
 import { getFlatComposite } from '../../engine/document'
 import { useEditorStore } from '../../store'
 import { createCanvas, ctx2d, getImageData } from '../../utils/canvas'
-import { dataUrlToCanvas } from '../../image-ops'
+import { dataUrlToCanvas, traceRasterToPaths } from '../../image-ops'
 import { AI_PROVIDERS, inspectComfyWorkflow, loadComfyConfig, runComfyWorkflow, saveComfyConfig } from '../../ai/providers'
 import type { AiCapability, ComfyUiConfig } from '../../ai/types'
 import type { DialogProps } from './generic-dialogs'
@@ -93,6 +93,10 @@ export function AiToolsDialog({ onClose }: DialogProps) {
   const [useImage, setUseImage] = useState(true)
   const [useMask, setUseMask] = useState(true)
   const [resultMode, setResultMode] = useState<'layer' | 'smart' | 'document'>('layer')
+  const [traceThreshold, setTraceThreshold] = useState(0)
+  const [traceMinArea, setTraceMinArea] = useState(8)
+  const [traceSimplify, setTraceSimplify] = useState(1.25)
+  const [traceDarkForeground, setTraceDarkForeground] = useState(true)
   const abortRef = useRef<AbortController | null>(null)
   useEffect(() => { setCfg(loadComfyConfig()) }, [])
   useEffect(() => () => abortRef.current?.abort(), [])
@@ -104,7 +108,7 @@ export function AiToolsDialog({ onClose }: DialogProps) {
     return next
   })
 
-  const builtIn = async (op: 'subject' | 'background' | 'remove' | 'upscale' | 'depth' | 'denoise' | 'relight' | 'vector-guide' | 'restore' | 'colorize') => {
+  const builtIn = async (op: 'subject' | 'background' | 'remove' | 'upscale' | 'depth' | 'denoise' | 'relight' | 'vector-guide' | 'vectorize' | 'restore' | 'colorize') => {
     const doc = engine.activeDoc
     if (!doc) { pushToast('Open an image first', 'error'); return }
     setBusy(true); setProgress(0)
@@ -130,7 +134,25 @@ export function AiToolsDialog({ onClose }: DialogProps) {
         else if (op === 'relight') { const depth = localDepthMap(flat); engine.addLayerFromCanvas(localRelight(flat, depth, 38), 'AI Assist — Relit') }
         else if (op === 'restore') engine.addLayerFromCanvas(localPortraitRestore(flat, 58), 'AI Assist — Portrait Restore')
         else if (op === 'colorize') engine.addLayerFromCanvas(localColorize(flat, 58), 'AI Assist — Colorized')
-        else engine.addLayerFromCanvas(localVectorGuide(flat), 'Vector Trace Guide')
+        else if (op === 'vectorize') {
+          const traced = traceRasterToPaths(getImageData(flat), {
+            threshold: traceThreshold === 0 ? 'auto' : traceThreshold,
+            minArea: traceMinArea,
+            simplify: traceSimplify,
+            darkForeground: traceDarkForeground,
+            smoothness: .35,
+            maxPaths: 5000,
+          })
+          if (!traced.paths.length) throw new Error('No closed contours found. Try changing the threshold or minimum area.')
+          const made = engine.addSavedPaths(traced.paths.map((path, index) => ({
+            name: `Vector Trace ${index + 1}${path.isHole ? ' (Hole)' : ''}`,
+            anchors: path.anchors,
+            closed: true,
+            visible: true,
+          })), 'Vectorize Raster to Paths')
+          pushToast(`Created ${made.length} editable path${made.length === 1 ? '' : 's'} (threshold ${traced.threshold}) in the Paths panel`, 'success')
+        }
+        else if (op === 'vector-guide') engine.addLayerFromCanvas(localVectorGuide(flat), 'Vector Trace Guide')
       }
     } catch (err: any) {
       pushToast(err?.message || 'AI tool failed', 'error')
@@ -187,6 +209,25 @@ export function AiToolsDialog({ onClose }: DialogProps) {
           <div className="rounded border border-primary/25 bg-primary/5 p-2 text-[10px] leading-snug text-muted-foreground">
             <span className="font-medium text-foreground">Private by default.</span> These operations run in the editor and do not upload the image. AI outputs stay editable as selections, masks or layers.
           </div>
+          <div className="rounded border border-border p-2 space-y-2">
+            <div className="text-[10px] font-medium">Vector Trace Options</div>
+            <label className="block text-[10px] text-muted-foreground">Threshold: {traceThreshold === 0 ? 'Auto (Otsu)' : traceThreshold}
+              <input aria-label="Vector trace threshold" className="mt-1 w-full accent-primary" type="range" min={0} max={255} step={1} value={traceThreshold} onChange={e => setTraceThreshold(Number(e.target.value))} disabled={busy} />
+            </label>
+            <div className="grid grid-cols-2 gap-3">
+              <label className="block text-[10px] text-muted-foreground">Minimum area: {traceMinArea} px²
+                <input aria-label="Vector trace minimum area" className="mt-1 w-full accent-primary" type="range" min={0} max={256} step={1} value={traceMinArea} onChange={e => setTraceMinArea(Number(e.target.value))} disabled={busy} />
+              </label>
+              <label className="block text-[10px] text-muted-foreground">Simplify: {traceSimplify.toFixed(2)} px
+                <input aria-label="Vector trace simplification" className="mt-1 w-full accent-primary" type="range" min={0} max={8} step={0.25} value={traceSimplify} onChange={e => setTraceSimplify(Number(e.target.value))} disabled={busy} />
+              </label>
+            </div>
+            <label className="flex items-center gap-2 text-[10px] text-muted-foreground">
+              <Checkbox checked={traceDarkForeground} onCheckedChange={v => setTraceDarkForeground(v === true)} disabled={busy} />
+              Trace dark artwork on a light background
+            </label>
+            <p className="text-[9px] leading-snug text-muted-foreground">Auto threshold uses Otsu luminance separation. Transparent pixels are ignored. The source image is not modified; paths are added as one undoable operation. Tracing is limited to 8 megapixels per run.</p>
+          </div>
           <div className="grid grid-cols-2 gap-2">
             <ToolCard icon={Wand2} title="Select Subject" body="Build an editable grayscale selection from local saliency, edge and color analysis." disabled={busy} onClick={() => void builtIn('subject')} />
             <ToolCard icon={Scissors} title="Remove Background" body="Select the subject and attach the result as a non-destructive layer mask." disabled={busy || !engine.activeLayer} onClick={() => void builtIn('background')} />
@@ -197,7 +238,8 @@ export function AiToolsDialog({ onClose }: DialogProps) {
             <ToolCard icon={SunMedium} title="Depth Relight" body="Estimate depth locally and create a relit result on a new layer for further masking and blending." disabled={busy} onClick={() => void builtIn('relight')} />
             <ToolCard icon={ScanFace} title="Portrait Restore Assist" body="Locally suppress flat-region noise and recover edge/detail contrast with a portrait-aware heuristic. Output stays on a new editable layer." disabled={busy} onClick={() => void builtIn('restore')} />
             <ToolCard icon={Palette} title="Colorize Assist" body="Add restrained color to grayscale or low-chroma photos with a deterministic local luminance/spatial prior. Use ComfyUI for semantic neural colorization." disabled={busy} onClick={() => void builtIn('colorize')} />
-            <ToolCard icon={Wand2} title="Vector Trace Guide" body="Generate a high-contrast edge layer that is easy to convert to selections or trace with the Pen tool." disabled={busy} onClick={() => void builtIn('vector-guide')} />
+            <ToolCard icon={ScanLine} title="Vectorize to Editable Paths" body="Trace raster silhouettes into closed Bézier paths. Separate components and holes stay independently editable in the Paths panel." disabled={busy || !engine.activeDoc} onClick={() => void builtIn('vectorize')} />
+            <ToolCard icon={Wand2} title="Vector Trace Guide" body="Generate a high-contrast edge layer for manual Pen-tool tracing." disabled={busy || !engine.activeDoc} onClick={() => void builtIn('vector-guide')} />
           </div>
           <p className="text-[10px] text-muted-foreground">Local restore/colorize are deterministic editing assists rather than semantic neural models. For neural inpainting, face restoration, semantic colorization, ControlNet, depth models, LoRAs and diffusion upscalers, use the ComfyUI tab with your local workflow.</p>
         </TabsContent>

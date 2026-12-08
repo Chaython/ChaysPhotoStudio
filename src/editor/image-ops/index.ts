@@ -102,6 +102,9 @@ export {
 //      Task 9-b half — the merged FILTERS above is the public surface) ----
 export { FILTERS2, type NewFilterType } from './filters2'
 
+// ---- raster-to-editable-vector tracing ----
+export { traceRasterToPaths, type RasterTraceImage, type RasterTraceOptions, type RasterTracePath, type RasterTraceResult } from './vector-trace'
+
 // ---- AI / analysis selections ----
 export { selectSubject, objectSelect, quickSelectRegion, colorRange, focusArea, refineMask, decontaminateColors }
 
