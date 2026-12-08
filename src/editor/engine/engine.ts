@@ -4179,7 +4179,7 @@ export class Engine {
     const doc = this.activeDoc
     const layer = doc?.layers.find(item => item.id === layerId)
     const regions = layer?.shape?.vectorPaint?.regions
-    if (!doc || !layer || layer.kind !== 'shape' || !regions) return false
+    if (!doc || !layer || layer.kind !== 'shape' || layer.locked || !regions) return false
     if (!/^#[0-9a-f]{6}$/i.test(color)) return false
     const region = regions.find(item => item.id === regionId)
     if (!region || region.fill.toLowerCase() === color.toLowerCase()) return false
