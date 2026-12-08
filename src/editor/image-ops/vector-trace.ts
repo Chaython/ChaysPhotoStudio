@@ -23,6 +23,8 @@ export interface RasterTraceOptions {
   smoothness?: number
   /** Protect the UI from accidental multi-gigapixel allocations. */
   maxPixels?: number
+  /** Bound worst-case edge-map memory for noisy/checkerboard inputs. */
+  maxEdges?: number
 }
 
 export interface RasterTracePath {
@@ -105,10 +107,13 @@ function makeForegroundMask(image: RasterTraceImage, options: RasterTraceOptions
 }
 
 /** Emit clockwise boundary edges with foreground consistently on the right. */
-function boundaryEdges(mask: Uint8Array, width: number, height: number): BoundaryEdge[] {
+function boundaryEdges(mask: Uint8Array, width: number, height: number, maxEdges: number): BoundaryEdge[] {
   const stride = width + 1
   const edges: BoundaryEdge[] = []
   const add = (x1: number, y1: number, x2: number, y2: number, direction: number) => {
+    if (edges.length >= maxEdges) {
+      throw new Error(`Vector trace exceeded the ${maxEdges.toLocaleString()}-segment complexity limit. Increase minimum area, simplify the source, or crop the image.`)
+    }
     edges.push({
       from: vertexKey(x1, y1, stride),
       to: vertexKey(x2, y2, stride),
@@ -261,7 +266,8 @@ export function traceRasterToPaths(
   }
 
   const { mask, threshold } = makeForegroundMask(image, options)
-  const edges = boundaryEdges(mask, width, height)
+  const maxEdges = Math.max(4, Math.floor(options.maxEdges ?? 500_000))
+  const edges = boundaryEdges(mask, width, height, maxEdges)
   if (!edges.length) return { threshold, paths: [] }
 
   const minArea = Math.max(0, options.minArea ?? 8)
