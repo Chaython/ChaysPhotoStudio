@@ -1,6 +1,6 @@
 import { strict as assert } from 'node:assert'
 import {
-  PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFNumber, PDFRawStream,
+  PDFArray, PDFCheckBox, PDFDict, PDFDocument, PDFHexString, PDFName, PDFNumber, PDFRawStream,
   PDFSignature, PDFStream, PDFString, PDFTextField, StandardFonts, decodePDFRawStream,
 } from 'pdf-lib'
 import type { PDFObject } from 'pdf-lib'
@@ -58,6 +58,41 @@ async function makeNamedFontFormPdf(
   return doc.save()
 }
 
+/** A form whose default appearance names the font only at the AcroForm level. */
+async function makeInheritedAppearanceFormPdf(
+  name: string,
+  value: string,
+  standardFont: StandardFonts,
+  resourceName: string,
+  defaultAppearance: string,
+): Promise<Uint8Array> {
+  const doc = await PDFDocument.create()
+  const page = doc.addPage([200, 200])
+  const font = await doc.embedFont(standardFont)
+  const field = doc.getForm().createTextField(name)
+  field.setText(value)
+  field.addToPage(page, { x: 20, y: 20, width: 120, height: 24 })
+  const acroForm = doc.getForm().acroForm.dict
+  let resources = acroForm.lookupMaybe(PDFName.of('DR'), PDFDict)
+  if (!resources) {
+    resources = doc.context.obj({})
+    acroForm.set(PDFName.of('DR'), resources)
+  }
+  let fonts = resources.lookupMaybe(PDFName.of('Font'), PDFDict)
+  if (!fonts) {
+    fonts = doc.context.obj({})
+    resources.set(PDFName.of('Font'), fonts)
+  }
+  fonts.set(PDFName.of(resourceName), font.ref)
+  acroForm.set(PDFName.of('DA'), PDFString.of(defaultAppearance))
+  // The field and its widgets inherit the appearance from the form, as most
+  // writers do. pdf-lib adds its own DA while creating the field, so remove it
+  // and skip appearance updates while saving.
+  field.acroField.dict.delete(PDFName.of('DA'))
+  for (const widget of field.acroField.getWidgets()) widget.dict.delete(PDFName.of('DA'))
+  return doc.save({ updateFieldAppearances: false })
+}
+
 /**
  * A form whose widget appearance brings no resources of its own.
  *
@@ -71,12 +106,18 @@ async function makeBareAppearanceFormPdf(
   standardFont: StandardFonts,
   resourceName = 'Helv',
   partialResources = false,
+  stateAppearance = false,
 ): Promise<Uint8Array> {
   const doc = await PDFDocument.create()
   const page = doc.addPage([200, 200])
   const font = await doc.embedFont(standardFont)
-  const field = doc.getForm().createTextField(name)
-  field.setText(value)
+  const form = doc.getForm()
+  const field = stateAppearance ? form.createCheckBox(name) : form.createTextField(name)
+  if (field instanceof PDFCheckBox) {
+    field.check()
+  } else {
+    field.setText(value)
+  }
   field.addToPage(page, { x: 20, y: 20, width: 120, height: 24 })
   const acroForm = doc.getForm().acroForm.dict
   let resources = acroForm.lookupMaybe(PDFName.of('DR'), PDFDict)
@@ -101,9 +142,18 @@ async function makeBareAppearanceFormPdf(
       ...(partialResources ? { Resources: { Font: {} } } : {}),
     },
   )
-  field.acroField.getWidgets()[0].dict.set(PDFName.of('AP'), doc.context.obj({
-    N: doc.context.register(stream),
-  }))
+  const normal = stateAppearance
+    ? doc.context.obj({
+        Off: doc.context.register(doc.context.stream('', {
+          Type: 'XObject', Subtype: 'Form', FormType: 1, BBox: [0, 0, 120, 24],
+        })),
+        On: doc.context.register(stream),
+      })
+    : doc.context.register(stream)
+  field.acroField.getWidgets()[0].dict.set(PDFName.of('AP'), doc.context.obj({ N: normal }))
+  if (stateAppearance) {
+    field.acroField.getWidgets()[0].dict.set(PDFName.of('AS'), PDFName.of('On'))
+  }
   // The appearance is written by hand, so pdf-lib must not replace it.
   return doc.save({ updateFieldAppearances: false })
 }
@@ -785,6 +835,28 @@ assert.equal(firstFont, '/Helvetica', 'the first field keeps its own default fon
 assert.equal(secondFont, '/Times-Roman',
   'the second field keeps its own default font instead of the first document\'s')
 
+// A field that inherits the default appearance of its form keeps that
+// appearance when forms that name the same resource differently are merged.
+const mergedInheritedAppearance = await loadPdfDocument(await mergePdfDocuments([
+  await makeInheritedAppearanceFormPdf('First', 'A', StandardFonts.Helvetica, 'Helv', '/Helv 8 Tf 0 0 1 rg'),
+  await makeInheritedAppearanceFormPdf('Second', 'B', StandardFonts.TimesRoman, 'Helv', '/Helv 19 Tf 1 0 0 rg'),
+]))
+const fieldDefaultAppearance = (name: string): string | undefined => {
+  let field: PDFDict | undefined = mergedInheritedAppearance.getForm().getField(name).acroField.dict
+  for (let depth = 0; field && depth < 32; depth++) {
+    const da = field.lookupMaybe(PDFName.of('DA'), PDFString, PDFHexString)
+    if (da) return da.decodeText()
+    const parent = field.get(PDFName.of('Parent'))
+    field = parent instanceof PDFRef ? mergedInheritedAppearance.context.lookup(parent, PDFDict) : undefined
+  }
+  return mergedInheritedAppearance.catalog.lookupMaybe(PDFName.of('AcroForm'), PDFDict)
+    ?.lookupMaybe(PDFName.of('DA'), PDFString, PDFHexString)?.decodeText()
+}
+assert.equal(fieldDefaultAppearance('First'), '/Helv 8 Tf 0 0 1 rg',
+  'the first field keeps the default appearance of its own form')
+assert.equal(fieldDefaultAppearance('Second'), '/Helv 19 Tf 1 0 0 rg',
+  'the second field does not inherit the first form\'s size and colour')
+
 // ---------- Merged forms keep the resources of their own document ----------
 // Two documents that name their default face differently keep both names in the
 // merged form, and every widget appearance finds the face of the document it
@@ -816,6 +888,25 @@ assert.equal(appearanceFont('First', 'Helv'), '/Helvetica',
   'the appearance of the first widget finds the face of its own document')
 assert.equal(appearanceFont('Second', 'Zeus'), '/Times-Roman',
   'an appearance with incomplete resources finds the face of its own document')
+
+// Checkbox and radio widgets keep their normal appearance in a state
+// dictionary; every state stream still needs the resources of its source.
+const mergedStates = await loadPdfDocument(await mergePdfDocuments([
+  await makeBareAppearanceFormPdf('First', 'Alice', StandardFonts.Helvetica, 'Helv'),
+  await makeBareAppearanceFormPdf('Second', 'Bob', StandardFonts.TimesRoman, 'Helv', false, true),
+]))
+const stateWidget = mergedStates.getForm().getField('Second').acroField.getWidgets()[0]
+const stateNormal = stateWidget.dict.lookupMaybe(PDFName.of('AP'), PDFDict)?.get(PDFName.of('N'))
+const stateResolved = stateNormal ? mergedStates.context.lookup(stateNormal) : undefined
+const stateStream = stateResolved instanceof PDFDict
+  ? stateResolved.lookupMaybe(PDFName.of('On'), PDFStream)
+  : undefined
+const stateFont = stateStream?.dict.lookupMaybe(PDFName.of('Resources'), PDFDict)
+  ?.lookupMaybe(PDFName.of('Font'), PDFDict)
+  ?.lookupMaybe(PDFName.of('Helv'), PDFDict)
+  ?.lookup(PDFName.of('BaseFont'))?.toString()
+assert.equal(stateFont, '/Times-Roman',
+  'a state appearance finds the face of its own document')
 
 // A field whose widgets span pages stays one field when pages are reordered or
 // when an inserted page splits the document.

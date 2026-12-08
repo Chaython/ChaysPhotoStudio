@@ -1836,9 +1836,8 @@ function attachWidgetAppearanceResources(
   source: PDFDocument | null,
 ): void {
   const appearance = safePdfDict(widget, 'AP')
-  const normal = appearance?.lookupMaybe(PDFName.of('N'), PDFStream)
+  const normal = appearance?.get(PDFName.of('N'))
   if (!normal) return
-  const existing = normal.dict.lookupMaybe(PDFName.of('Resources'), PDFDict) ?? null
   let pageResources: PDFDict | null = null
   try {
     pageResources = page.node.Resources() ?? null
@@ -1848,38 +1847,85 @@ function attachWidgetAppearanceResources(
   const sourceAcroForm = source ? safePdfDict(source.catalog, 'AcroForm') : null
   const formResources = sourceAcroForm ? safePdfDict(sourceAcroForm, 'DR') : null
   const copier = source ? PDFObjectCopier.for(source.context, out.context) : null
-  const merged = existing ?? out.context.obj({})
-  let added = false
-  for (const category of PDF_FORM_RESOURCE_CATEGORIES) {
-    const entries = merged.lookupMaybe(PDFName.of(category), PDFDict) ?? out.context.obj({})
-    let count = 0
-    // The default resources of the form come first: they belong to the widget
-    // and name the faces it draws with. Entries the appearance already has are
-    // never replaced, so a shared name cannot pick up another document's face.
-    const formEntries = formResources ? safePdfDict(formResources, category) : null
-    if (formEntries && copier) {
-      for (const [key, value] of formEntries.entries()) {
-        if (entries.has(key)) continue
-        entries.set(key, copier.copy(value))
-        count++
+  if (!copier && !pageResources) return
+
+  const attach = (stream: PDFStream): void => {
+    const existing = stream.dict.lookupMaybe(PDFName.of('Resources'), PDFDict) ?? null
+    const merged = existing ?? out.context.obj({})
+    let added = false
+    for (const category of PDF_FORM_RESOURCE_CATEGORIES) {
+      const entries = merged.lookupMaybe(PDFName.of(category), PDFDict) ?? out.context.obj({})
+      let count = 0
+      // The default resources of the form come first: they belong to the widget
+      // and name the faces it draws with. Entries the appearance already has are
+      // never replaced, so a shared name cannot pick up another document's face.
+      const formEntries = formResources ? safePdfDict(formResources, category) : null
+      if (formEntries && copier) {
+        for (const [key, value] of formEntries.entries()) {
+          if (entries.has(key)) continue
+          entries.set(key, copier.copy(value))
+          count++
+        }
       }
-    }
-    // The resources of the page fill the gaps.
-    const pageEntries = pageResources ? safePdfDict(pageResources, category) : null
-    if (pageEntries) {
-      for (const [key, value] of pageEntries.entries()) {
-        if (entries.has(key)) continue
-        entries.set(key, value)
-        count++
+      // The resources of the page fill the gaps.
+      const pageEntries = pageResources ? safePdfDict(pageResources, category) : null
+      if (pageEntries) {
+        for (const [key, value] of pageEntries.entries()) {
+          if (entries.has(key)) continue
+          entries.set(key, value)
+          count++
+        }
       }
+      if (!count) continue
+      if (!merged.has(PDFName.of(category))) merged.set(PDFName.of(category), entries)
+      added = true
     }
-    if (!count) continue
-    if (!merged.has(PDFName.of(category))) merged.set(PDFName.of(category), entries)
-    added = true
+    // An appearance that already had resources keeps them; only the missing
+    // entries were added.
+    if (added) stream.dict.set(PDFName.of('Resources'), merged)
   }
-  // An appearance that already had resources keeps them; only the missing
-  // entries were added.
-  if (added) normal.dict.set(PDFName.of('Resources'), merged)
+
+  // `/N` is normally a stream, but a checkbox or radio button keeps one
+  // appearance stream per state in a dictionary and an array can hold several
+  // appearances, so collect every normal stream before filling its resources.
+  const seen = new Set<string>()
+  const visit = (value: PDFObject | undefined, depth: number): void => {
+    if (!value || depth > 4) return
+    let resolved: PDFObject | undefined = value
+    if (value instanceof PDFRef) {
+      const key = value.toString()
+      if (seen.has(key)) return
+      seen.add(key)
+      resolved = out.context.lookup(value)
+    }
+    if (!resolved) return
+    if (resolved instanceof PDFStream) {
+      attach(resolved)
+    } else if (resolved instanceof PDFArray) {
+      for (const item of resolved.asArray()) visit(item, depth + 1)
+    } else if (resolved instanceof PDFDict) {
+      for (const [, item] of resolved.entries()) visit(item, depth + 1)
+    }
+  }
+  visit(normal, 0)
+}
+
+/**
+ * Whether a field already inherits a default appearance from itself or one of
+ * its ancestors. The AcroForm-wide `/DA` is not considered: it belongs to one
+ * source document and is not safe for a merged form.
+ */
+function fieldHasDefaultAppearance(out: PDFDocument, field: PDFDict): boolean {
+  let current = field
+  for (let depth = 0; depth < 32; depth++) {
+    if (current.get(PDFName.of('DA'))) return true
+    const parent = current.get(PDFName.of('Parent'))
+    if (!(parent instanceof PDFRef)) return false
+    const next = out.context.lookup(parent, PDFDict)
+    if (!next) return false
+    current = next
+  }
+  return true
 }
 
 /**
@@ -2084,21 +2130,34 @@ function restoreCopiedAcroForm(
   // Merged documents often use the same default resource names - `/Helv` for
   // different fonts, for example - so the first document would win and the
   // other fields would render with the wrong face when a viewer regenerates
-  // their appearance. Give every field the default resources of the document it
-  // came from; a field-level `/DR` takes precedence over the form-wide one.
+  // their appearance. Give every field the default resources and the default
+  // appearance of the document it came from; a field-level `/DR` takes
+  // precedence over the form-wide one. The default appearance carries the font
+  // size and colour as well as a resource name, so it must travel with the
+  // field too: the single form-wide `/DA` belongs to the first source only.
   const sourceResourceRefs = new Map<number, PDFRef>()
+  const sourceCopiers = new Map<number, PDFObjectCopier>()
   for (const [fieldKey, sourceIndex] of fieldSources) {
     const fieldRef = liveFields.get(fieldKey)
     const source = sources[sourceIndex]
     if (!fieldRef || !source) continue
     const field = out.context.lookup(fieldRef, PDFDict)
-    if (!field || field.get(PDFName.of('DR'))) continue
+    if (!field) continue
+    let copier = sourceCopiers.get(sourceIndex)
+    if (!copier) {
+      copier = PDFObjectCopier.for(source.context, out.context)
+      sourceCopiers.set(sourceIndex, copier)
+    }
+    const sourceAcroForm = source.catalog.lookupMaybe(PDFName.of('AcroForm'), PDFDict)
+    const sourceAppearance = sourceAcroForm?.get(PDFName.of('DA'))
+    if (sourceAppearance && !fieldHasDefaultAppearance(out, field)) {
+      field.set(PDFName.of('DA'), copier.copy(sourceAppearance))
+    }
+    if (field.get(PDFName.of('DR'))) continue
     let resourceRef = sourceResourceRefs.get(sourceIndex)
     if (!resourceRef) {
-      const sourceAcroForm = source.catalog.lookupMaybe(PDFName.of('AcroForm'), PDFDict)
       const resources = sourceAcroForm?.lookupMaybe(PDFName.of('DR'), PDFDict)
       if (!resources) continue
-      const copier = PDFObjectCopier.for(source.context, out.context)
       resourceRef = out.context.register(copier.copy(resources))
       sourceResourceRefs.set(sourceIndex, resourceRef)
     }
@@ -2162,6 +2221,8 @@ export function writePdfXmpMetadata(pdf: PDFDocument, packet: string): void {
 
 export async function savePdfDocument(doc: PDFDocument): Promise<Uint8Array> {
   if (doc.getPageCount() < 1) invalid('PDF must contain at least one page')
+  // pdf-lib only regenerates appearances that are missing or marked dirty, so a
+  // copied appearance stream and its source resources survive this save.
   return doc.save({ useObjectStreams: true, addDefaultPage: false })
 }
 
