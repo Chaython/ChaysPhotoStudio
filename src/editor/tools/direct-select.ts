@@ -1,7 +1,7 @@
 // ============================================================
-// Direct Selection Tool — edit anchors and Bezier handles on saved paths.
+// Direct Selection Tool — edit anchors and Bezier handles on saved paths and compound vector masks.
 // ============================================================
-import type { Tool, PointerInfo, PathAnchor, SavedPath } from '../types'
+import type { Tool, PointerInfo, PathAnchor } from '../types'
 import { engine } from '../engine/engine'
 import { getOptions } from './shared'
 
