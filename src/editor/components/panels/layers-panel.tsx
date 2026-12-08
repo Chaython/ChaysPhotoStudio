@@ -172,7 +172,8 @@ export function LayersPanel() {
           ] as const).map(([operation, label]) => (
             <button
               key={operation}
-              className="flex-1 min-w-0 rounded border border-border px-1 py-1 text-[9px] hover:bg-accent"
+              disabled={selectedLayers.length < 2}
+              className="flex-1 min-w-0 rounded border border-border px-1 py-1 text-[9px] hover:bg-accent disabled:opacity-40 disabled:pointer-events-none"
               onClick={() => engine.createCompoundShapeFromLayers(selectedLayers.map(layer => layer.id), operation)}
               title={`Create a new compound vector shape: ${operation}. Source layers remain unchanged.`}
             >
