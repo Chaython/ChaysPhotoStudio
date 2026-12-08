@@ -38,6 +38,7 @@ import {
   validateWarpMesh, warpCanvasToMesh, warpCanvasToQuad, warpMeshDestinationPoints,
 } from '../image-ops/transform'
 import { mapVectorMask, type VectorMaskOp } from './vector-mask'
+import { buildCompoundVectorMask } from './compound-paths'
 import { scaleArtboards, translateArtboards } from '../artboards'
 import { embedRasterMetadata } from '../formats/metadata-write'
 import { affineHdrPixels, cropHdrPixels, flipHdrPixels, resampleHdrPixels, rotateHdrPixels } from '../image-ops/hdr-geometry'
@@ -3747,12 +3748,11 @@ export class Engine {
     }
 
     const first = paths[0]
-    const op: VectorMaskOp = operation === 'union' ? 'add' : operation
-    const components = paths.map((path, index) => ({
-      anchors: path.anchors.map(anchor => ({ ...anchor })),
-      closed: true,
-      op: (index === 0 ? 'add' : op) as VectorMaskOp,
-    }))
+    const vectorMask = buildCompoundVectorMask(paths, operation)
+    if (!vectorMask) {
+      this.ui?.toast('The selected paths do not contain enough valid closed geometry', 'error')
+      return null
+    }
     const layer = newLayer('shape', `${first.name} — ${operation}`, doc.width, doc.height)
     layer.shape = {
       shape: 'rect', x: 0, y: 0, w: doc.width, h: doc.height, radius: 0,
@@ -3761,12 +3761,7 @@ export class Engine {
       sides: 5, starInset: 45,
     }
     layer.canvas = null
-    layer.vectorMask = {
-      anchors: components[0].anchors.map(anchor => ({ ...anchor })),
-      closed: true,
-      enabled: true,
-      paths: components,
-    }
+    layer.vectorMask = vectorMask
     doc.layers.push(layer)
     doc.activeLayerId = layer.id
     doc.selectedLayerIds = [layer.id]
