@@ -21,7 +21,7 @@ export type ToolId =
   | 'dodge' | 'burn' | 'sponge' | 'text' | 'type-mask-horizontal' | 'type-mask-vertical' | 'shape' | 'pen' | 'pen-freeform' | 'pen-curvature' | 'path-select' | 'direct-select' | 'hand' | 'zoom' | 'rotate-view' | 'frame'
   | 'alignment' | 'rotate' | 'scale' | 'shear' | 'perspective' | 'unified-transform' | 'handle-transform' | 'flip' | 'cage-transform' | 'warp-transform'
   | 'scissors-select' | 'foreground-select'
-  | 'airbrush' | 'ink' | 'mypaint-brush' | 'shape-builder'
+  | 'airbrush' | 'ink' | 'mypaint-brush' | 'shape-builder' | 'live-paint-bucket'
 
 export type SelectionCombine = 'new' | 'add' | 'subtract' | 'intersect'
 
