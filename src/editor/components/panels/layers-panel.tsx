@@ -43,6 +43,8 @@ export function LayersPanel() {
 
   const doc = engine.activeDoc
   const activeLayer = doc?.layers.find(l => l.id === activeLayerId)
+  const activeLivePaint = activeLayer?.kind === 'shape' ? activeLayer.shape?.vectorPaint : undefined
+  const activeLivePaintLayerId = activeLivePaint ? activeLayer?.id : undefined
   const artboards = doc?.artboards ?? []
   const selectedSet = new Set(selectedLayerIds)
   const selectedLayers = doc?.layers.filter(l => selectedSet.has(l.id)) ?? []
@@ -153,14 +155,14 @@ export function LayersPanel() {
         <span className="font-mono w-9 text-right">{Math.round(activeLayer?.opacity ?? 100)}%</span>
       </div>
 
-      {activeLayer?.kind === 'shape' && activeLayer.shape?.vectorPaint && (
+      {activeLivePaint && activeLivePaintLayerId && (
         <div className="border-b px-2 py-2 space-y-1.5" aria-label="Live Paint regions">
           <div className="flex items-center justify-between">
             <span className="text-[10px] font-medium">Live Paint Regions</span>
-            <span className="text-[9px] text-muted-foreground">{activeLayer.shape.vectorPaint.regions.length} editable</span>
+            <span className="text-[9px] text-muted-foreground">{activeLivePaint.regions.length} editable</span>
           </div>
           <div className="max-h-40 overflow-y-auto space-y-1">
-            {activeLayer.shape.vectorPaint.regions.map((region, index) => (
+            {activeLivePaint.regions.map((region, index) => (
               <label key={region.id} className="flex items-center gap-2 text-[10px]">
                 <span className="w-8 shrink-0 text-muted-foreground">#{index + 1}</span>
                 <span className="flex-1 truncate">{region.sourceIndices.length > 1 ? 'Intersection' : 'Face'}</span>
@@ -169,7 +171,7 @@ export function LayersPanel() {
                   value={region.fill}
                   aria-label={`Live Paint region ${index + 1} color`}
                   className="h-6 w-9 cursor-pointer p-0.5"
-                  onChange={event => engine.setVectorPaintRegionColor(activeLayer.id, region.id, event.target.value)}
+                  onChange={event => engine.setVectorPaintRegionColor(activeLivePaintLayerId, region.id, event.target.value)}
                 />
               </label>
             ))}
