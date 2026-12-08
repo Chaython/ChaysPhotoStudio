@@ -1421,11 +1421,18 @@ export interface PdfOutlineItem {
  * not usable is left out, so the bookmark keeps the colour of the viewer.
  */
 function pdfOutlineColor(value: unknown): [number, number, number] | undefined {
-  if (!Array.isArray(value) || value.length < 3) return undefined
+  // PDF.js reports the colour of a bookmark as a Uint8ClampedArray of three
+  // 8-bit channels. A plain array is already in the 0..1 range of the PDF.
+  const typed = ArrayBuffer.isView(value) && !(value instanceof DataView)
+  if (!typed && !Array.isArray(value)) return undefined
+  const entries = value as ArrayLike<number>
+  if (entries.length < 3) return undefined
+  const scale = typed ? 255 : 1
   const parts: number[] = []
-  for (const entry of value.slice(0, 3)) {
+  for (let index = 0; index < 3; index++) {
+    const entry = entries[index]
     if (typeof entry !== 'number' || !Number.isFinite(entry)) return undefined
-    parts.push(Math.max(0, Math.min(1, entry)))
+    parts.push(Math.max(0, Math.min(1, entry / scale)))
   }
   return parts as [number, number, number]
 }

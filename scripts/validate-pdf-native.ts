@@ -850,7 +850,8 @@ check(resolvedHexColor.length === 1 && resolvedHexColor[0].shape?.fill === '#ff0
 const outline = pdfEditableOutline([
   {
     title: 'Chapter 1',
-    color: [0.1, 0.2, 0.3],
+    // PDF.js reports bookmark colours as 8-bit channels in a typed array.
+    color: new Uint8ClampedArray([26, 51, 77]),
     bold: true,
     italic: true,
     dest: [{ num: 3, gen: 0 }, { name: 'XYZ' }, 100, 200, null],
@@ -877,8 +878,9 @@ check(outline[0].title === 'Chapter 1', 'the bookmark keeps its title')
 check(outline[0].closed === true, 'a closed bookmark keeps its closed state')
 check(outline[1].closed === undefined, 'an open bookmark stays open')
 check(outline[1].color === undefined, 'a colour that cannot be used is left out')
-check(outline[0].color?.[0] === 0.1 && outline[0].color?.[1] === 0.2 &&
-  outline[0].color?.[2] === 0.3, 'a bookmark keeps the colour of its title')
+check(outline[0].color?.[0] === 26 / 255 && outline[0].color?.[1] === 51 / 255 &&
+  outline[0].color?.[2] === 77 / 255,
+  'a bookmark keeps the 8-bit colour of its title as a PDF colour')
 check(outline[0].bold === true && outline[0].italic === true,
   'a bookmark keeps the bold and italic style of its title')
 check(outline[0].dest?.type === 'XYZ' && outline[0].dest?.targetPage === 1 &&
