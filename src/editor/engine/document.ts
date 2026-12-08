@@ -293,6 +293,43 @@ function strokeLineArrows(ctx: CanvasRenderingContext2D, spec: ShapeSpec) {
 export function renderShapeCanvas(doc: PsDocument, spec: ShapeSpec): HTMLCanvasElement {
   const c = createCanvas(doc.width, doc.height)
   const ctx = ctx2d(c)
+  if (spec.vectorPaint) {
+    const tracePaintPath = (anchors: import('../types').PathAnchor[], closed: boolean) => {
+      if (anchors.length < 2) return
+      ctx.beginPath()
+      ctx.moveTo(anchors[0].x, anchors[0].y)
+      for (let i = 1; i < anchors.length; i++) {
+        const p0 = anchors[i - 1], p1 = anchors[i]
+        ctx.bezierCurveTo(p0.x + p0.outX, p0.y + p0.outY, p1.x + p1.inX, p1.y + p1.inY, p1.x, p1.y)
+      }
+      if (closed) {
+        const p0 = anchors[anchors.length - 1], p1 = anchors[0]
+        ctx.bezierCurveTo(p0.x + p0.outX, p0.y + p0.outY, p1.x + p1.inX, p1.y + p1.inY, p1.x, p1.y)
+        ctx.closePath()
+      }
+    }
+    for (const region of spec.vectorPaint.regions) {
+      ctx.save()
+      ctx.globalAlpha = Math.max(0, Math.min(1, region.opacity / 100))
+      tracePaintPath(region.anchors, true)
+      for (const hole of region.holes ?? []) tracePaintPath(hole, true)
+      ctx.fillStyle = region.fill
+      ctx.fill('evenodd')
+      ctx.restore()
+    }
+    for (const boundary of spec.vectorPaint.boundaries) {
+      if (!boundary.stroke || boundary.strokeWidth <= 0) continue
+      ctx.save()
+      ctx.globalAlpha = Math.max(0, Math.min(1, boundary.strokeOpacity / 100))
+      ctx.strokeStyle = boundary.stroke
+      ctx.lineWidth = boundary.strokeWidth
+      ctx.lineJoin = 'round'
+      tracePaintPath(boundary.anchors, boundary.closed)
+      ctx.stroke()
+      ctx.restore()
+    }
+    return c
+  }
   const { shape } = spec
   traceShapePath(ctx, spec)
   if (shape === 'line') {
