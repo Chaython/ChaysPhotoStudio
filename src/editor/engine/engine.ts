@@ -4138,9 +4138,15 @@ export class Engine {
       gapLength: source.shape!.gapLength,
     }))
     const top = sources[sources.length - 1]
+    const paintPoints = [
+      ...regions.flatMap(region => [...region.anchors, ...(region.holes ?? []).flat()]),
+      ...boundaries.flatMap(boundary => boundary.anchors),
+    ]
+    const minX = Math.min(...paintPoints.map(point => point.x)), maxX = Math.max(...paintPoints.map(point => point.x))
+    const minY = Math.min(...paintPoints.map(point => point.y)), maxY = Math.max(...paintPoints.map(point => point.y))
     const layer = newLayer('shape', 'Live Paint', doc.width, doc.height)
     layer.shape = {
-      shape: 'rect', x: 0, y: 0, w: doc.width, h: doc.height, radius: 0,
+      shape: 'rect', x: minX, y: minY, w: Math.max(1, maxX - minX), h: Math.max(1, maxY - minY), radius: 0,
       fill: null, stroke: null, strokeWidth: 0, sides: 5, starInset: 45,
       vectorPaint: { regions, boundaries },
     }
