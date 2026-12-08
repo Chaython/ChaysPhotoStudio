@@ -45,6 +45,7 @@ export function LayersPanel() {
   const activeLayer = doc?.layers.find(l => l.id === activeLayerId)
   const activeLivePaint = activeLayer?.kind === 'shape' ? activeLayer.shape?.vectorPaint : undefined
   const activeLivePaintLayerId = activeLivePaint ? activeLayer?.id : undefined
+  const activeLivePaintLocked = activeLivePaint ? !!activeLayer?.locked : true
   const artboards = doc?.artboards ?? []
   const selectedSet = new Set(selectedLayerIds)
   const selectedLayers = doc?.layers.filter(l => selectedSet.has(l.id)) ?? []
@@ -169,6 +170,7 @@ export function LayersPanel() {
                 <Input
                   type="color"
                   value={region.fill}
+                  disabled={activeLivePaintLocked}
                   aria-label={`Live Paint region ${index + 1} color`}
                   className="h-6 w-9 cursor-pointer p-0.5"
                   onChange={event => engine.setVectorPaintRegionColor(activeLivePaintLayerId, region.id, event.target.value)}
