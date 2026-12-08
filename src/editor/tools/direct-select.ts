@@ -149,6 +149,9 @@ export const directSelectTool: Tool = {
 
   onPointerDown(p: PointerInfo) {
     if (p.button !== 0) return
+    const candidate = hitPath(p)
+    // The active layer's compound mask takes precedence over its source paths.
+    if (candidate?.kind === 'mask') selectedTarget = candidate
     let path = selectedPath()
     if (path) {
       const hh = hitHandle(path, p)
@@ -169,7 +172,7 @@ export const directSelectTool: Tool = {
       }
     }
 
-    selectedTarget = hitPath(p)
+    selectedTarget = candidate
     path = selectedPath()
     activeAnchor = path ? hitAnchor(path, p) : -1
     drag = null
