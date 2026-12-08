@@ -29,6 +29,8 @@ type Segment = { a: Point; b: Point; cuts: number[] }
 
 const EPS = 1e-7
 const KEY_SCALE = 1e5
+const SNAP = 3e-5
+const SNAP_CELLS = Math.max(1, Math.ceil(SNAP * KEY_SCALE))
 const MAX_SEGMENTS = 4000
 const MAX_FACES = 12000
 
@@ -141,10 +143,26 @@ export function extractShapeBuilderFaces(
 
   const vertices = new Map<string, Point>()
   const adjacency = new Map<string, Set<string>>()
+  // Intersections computed from different flattened segment pairs can differ by
+  // floating-point noise and land on opposite sides of a grid-cell boundary.
+  // Snap near-identical vertices to one canonical point; otherwise the planar
+  // graph contains a microscopic gap and face traversal can merge otherwise
+  // separate regions into one self-intersecting cycle.
+  const canonicalVertex = (p: Point): string => {
+    const gx = Math.round(p.x * KEY_SCALE), gy = Math.round(p.y * KEY_SCALE)
+    const center = `${gx},${gy}`
+    if (vertices.has(center)) return center
+    for (let dx = -SNAP_CELLS; dx <= SNAP_CELLS; dx++) for (let dy = -SNAP_CELLS; dy <= SNAP_CELLS; dy++) {
+      const candidate = `${gx + dx},${gy + dy}`
+      const existing = vertices.get(candidate)
+      if (existing && Math.hypot(existing.x - p.x, existing.y - p.y) <= SNAP) return candidate
+    }
+    vertices.set(center, p)
+    return center
+  }
   const addEdge = (a: Point, b: Point) => {
-    const ka = key(a), kb = key(b)
+    const ka = canonicalVertex(a), kb = canonicalVertex(b)
     if (ka === kb) return
-    vertices.set(ka, a); vertices.set(kb, b)
     if (!adjacency.has(ka)) adjacency.set(ka, new Set())
     if (!adjacency.has(kb)) adjacency.set(kb, new Set())
     adjacency.get(ka)!.add(kb); adjacency.get(kb)!.add(ka)

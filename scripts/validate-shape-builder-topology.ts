@@ -11,6 +11,21 @@ const ring = (points: Array<[number, number]>) => ({
   })),
 })
 
+const pointInPolygon = (points: Array<{ x: number; y: number }>, x: number, y: number) => {
+  let inside = false
+  for (let i = 0, j = points.length - 1; i < points.length; j = i++) {
+    const a = points[i], b = points[j]
+    if ((a.y > y) !== (b.y > y) && x < (b.x - a.x) * (y - a.y) / (b.y - a.y) + a.x) inside = !inside
+  }
+  return inside
+}
+const faceCoverageAt = (faces: Array<{ points: Array<{ x: number; y: number }>; holes?: Array<Array<{ x: number; y: number }>>; coverage: number }>, x: number, y: number) =>
+  faces.reduce((total, face) => {
+    if (!pointInPolygon(face.points, x, y)) return total
+    if ((face.holes ?? []).some(hole => pointInPolygon(hole, x, y))) return total
+    return total + face.coverage
+  }, 0)
+
 const overlap = extractShapeBuilderFaces([
   ring([[0, 0], [10, 0], [10, 10], [0, 10]]),
   ring([[5, 0], [15, 0], [15, 10], [5, 10]]),
@@ -38,6 +53,21 @@ const crossing = extractShapeBuilderFaces([
   ring([[0, 0], [10, 10], [0, 10], [10, 0]]),
 ])
 assert.ok(crossing && crossing.faces.length === 2, 'self-crossing contour is split into bounded faces')
+
+// Intersections computed from different flattened segment pairs can round to
+// different 1e-5 grid keys. Those near-coincident vertices must be snapped
+// together; otherwise the outer face becomes self-intersecting and whole
+// regions disappear from Shape Builder / Divide.
+const nearCoincident = extractShapeBuilderFaces([
+  ring([[53, 55.75], [51.5, 64.5], [42.5, 58.75], [33.75, 51.5], [42.25, 35.75], [55.25, 45.75]]),
+  ring([[53.75, 59.25], [30.5, 66.5], [37.25, 55.5]]),
+], { tolerance: .75 })
+assert.ok(nearCoincident)
+assert.equal(nearCoincident.faces.length, 5, 'near-coincident crossings keep every bounded region')
+assert.equal(faceCoverageAt(nearCoincident.faces, 52.48, 49.111), 1,
+  'the lower lobe outside the second shape remains a selectable region')
+assert.equal(faceCoverageAt(nearCoincident.faces, 46, 58), 2,
+  'the overlap still reports two-source coverage')
 
 assert.equal(extractShapeBuilderFaces([{ ...ring([[0, 0], [10, 0], [10, 10]]), closed: false }]), null,
   'open contour sets are rejected')
