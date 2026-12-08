@@ -69,6 +69,21 @@ export function isVideoImport(file: Pick<File, 'name' | 'type'> | { name?: strin
     /^video\//i.test(file.type ?? '')
 }
 
+/** Complex/document formats must open a document instead of being placed as
+ *  one raster Smart Object. The PDF MIME check also catches a PDF delivered by
+ *  drag/drop without its filename extension. */
+export function isDocumentImportFile(file: Pick<File, 'name' | 'type'> | { name?: string; type?: string }): boolean {
+  return /^application\/pdf$/i.test(file.type ?? '') ||
+    publishedFormatKind(file.name ?? '') === 'complex'
+}
+
+/** Files accepted by the window-wide drop target, matching openFiles(). */
+export function isSupportedImportFile(file: Pick<File, 'name' | 'type'> | { name?: string; type?: string }): boolean {
+  return /^image\//i.test(file.type ?? '') || isVideoImport(file) ||
+    isPhotopeaPublishedExtension(file.name ?? '') ||
+    /^application\/pdf$/i.test(file.type ?? '')
+}
+
 const ACCEPT_EXTENSIONS = Array.from(new Set([
   ...PHOTOPEA_COMPLEX_EXTENSIONS,
   ...PHOTOPEA_RASTER_EXTENSIONS,

@@ -19,7 +19,7 @@ import { useEditorStore, isInspectorPreset, type WorkspacePreset } from '../../s
 import { engine } from '../../engine/engine'
 import { openFiles, placeImageAsSmartLayer } from '../../engine/io'
 import { findImageFrameAtScreen } from '../../tools/frame-tool'
-import { isVideoImport } from '../../formats/photopea-formats'
+import { isDocumentImportFile, isSupportedImportFile } from '../../formats/photopea-formats'
 import { startAutoSave } from '../../engine/autosave'
 import { dataUrlToCanvas } from '../../image-ops'
 import { fileToCanvas } from '../../utils/canvas'
@@ -278,12 +278,15 @@ export function EditorApp() {
       const files = filesOf(e)
       if (!files.length) return
       const projects = files.filter(f => f.name.endsWith('.zproj.json'))
-      const supported = (f: File) => f.type.startsWith('image/') || isVideoImport(f)
+      const supported = (f: File) => isSupportedImportFile(f)
       const importable = files.filter(f => !f.name.endsWith('.zproj.json') && supported(f))
       const others = files.filter(f => !f.name.endsWith('.zproj.json') && !supported(f))
       if (others.length) useEditorStore.getState().pushToast(`Skipped ${others.length} unsupported file${others.length > 1 ? 's' : ''}`, 'error')
       if (projects.length) void openFiles(projects)
-      if (importable.length === 1 && engine.activeDoc) {
+      // A PDF (and other complex documents) must be imported as a document so
+      // its text, vectors, pages and form objects survive. Placing it through
+      // the raster Smart Object path would flatten it to one page image.
+      if (importable.length === 1 && engine.activeDoc && !isDocumentImportFile(importable[0])) {
         void placeImageAsSmartLayer(importable[0], findImageFrameAtScreen(e.clientX, e.clientY))
       } else if (importable.length) {
         void openFiles(importable)
