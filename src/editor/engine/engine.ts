@@ -2227,27 +2227,20 @@ export class Engine {
     const layer = this.layerById(id)
     if (!doc || !layer) return
     if (this.refusePartialChannelTarget('Moving layers')) return
-    if (layer.kind === 'smart' && layer.transform) {
-      layer.transform.x += dx; layer.transform.y += dy
-      layer._v++
-    } else if (layer.kind === 'adjustment') {
-      // move mask instead
-      if (layer.mask) {
-        const l = this.mutateLayerMask(id)
-        if (l?.mask) {
-          const c = createCanvas(doc.width, doc.height)
-          ctx2d(c).drawImage(l.mask, dx, dy)
-          l.mask = c
-          l._mv++
-        }
+    if (layer.kind === 'adjustment') {
+      // An adjustment has no geometry of its own; move its mask instead.
+      if (!layer.mask) return
+      const l = this.mutateLayerMask(id)
+      if (l?.mask) {
+        const c = createCanvas(doc.width, doc.height)
+        ctx2d(c).drawImage(l.mask, dx, dy)
+        l.mask = c
+        l._mv++
       }
     } else {
-      // raster: non-destructive — just shift the registration; off-canvas
-      // pixels survive (moving back restores them, Photoshop-style)
-      if (!layer.canvas) return
-      layer.offsetX = (layer.offsetX ?? 0) + dx
-      layer.offsetY = (layer.offsetY ?? 0) + dy
-      layer._v++
+      const version = layer._v
+      this.translateLayerGeometry(layer, dx, dy)
+      if (layer._v === version) return
     }
     invalidateFlat(doc)
     this.pushHistory('Move Layer')
@@ -2390,6 +2383,13 @@ export class Engine {
         layer.shape = { ...layer.shape, x: layer.shape.x + dx, y: layer.shape.y + dy }
       }
     } else return
+    // Vector-mask contours are document-space geometry, so a layer move must
+    // move them too. Pathfinder and Divide results depend on this.
+    if (layer.vectorMask) {
+      layer.vectorMask = mapVectorMask(layer.vectorMask, a => ({
+        ...a, x: a.x + dx, y: a.y + dy,
+      }))
+    }
     layer._v++
   }
 
@@ -2926,25 +2926,10 @@ export class Engine {
 
   // ================================================== direct on-canvas transform
 
-  /** shift a layer's registration by (dx, dy) — pure metadata, lossless for
-   *  every layer kind. Shared by nudge + the clip-stack commit loop. */
+  /** Shift a layer's registration by (dx, dy). Shared by nudge + the clip-stack
+   *  commit loop so custom path anchors and vector masks stay attached. */
   private shiftLayerBy(l: Layer, dx: number, dy: number) {
-    if (l.kind === 'raster' && l.canvas) {
-      l.offsetX = (l.offsetX ?? 0) + dx
-      l.offsetY = (l.offsetY ?? 0) + dy
-    } else if (l.kind === 'smart' && l.transform) {
-      l.transform = {
-        ...l.transform,
-        x: l.transform.x + dx,
-        y: l.transform.y + dy,
-        quad: l.transform.quad?.map(p => ({ x: p.x + dx, y: p.y + dy })) as typeof l.transform.quad,
-      }
-    } else if (l.kind === 'text' && l.text) {
-      l.text = { ...l.text, x: l.text.x + dx, y: l.text.y + dy }
-    } else if (l.kind === 'shape' && l.shape) {
-      l.shape = { ...l.shape, x: l.shape.x + dx, y: l.shape.y + dy }
-    } else return
-    l._v++
+    this.translateLayerGeometry(l, dx, dy)
   }
 
   /** arrow-key nudge of the active layer (1px, Shift = 10px like Photoshop).

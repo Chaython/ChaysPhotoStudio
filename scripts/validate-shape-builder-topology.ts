@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { extractShapeBuilderFaces } from '../src/editor/engine/shape-builder-topology'
-import type { PathAnchor } from '../src/editor/types'
+import { Engine } from '../src/editor/engine/engine'
+import { newLayer } from '../src/editor/engine/document'
+import type { PathAnchor, PsDocument, ShapeSpec } from '../src/editor/types'
 
 const ring = (points: Array<[number, number]>) => ({
   closed: true,
@@ -67,4 +69,98 @@ const [outermost, middle, innermost] = [...triple.faces].sort((a, b) => b.area -
 assert.equal(outermost.holes?.length, 1, 'a face only cuts out its immediate nested child')
 assert.equal(middle.holes?.length, 1, 'the middle ring cuts out the innermost face')
 assert.equal(innermost.holes, undefined)
+
+// The engine must materialize a holed face as a compound vector mask; a plain
+// path shape would fill the nested region and recreate the original overlap.
+{
+  const spec = (x: number, y: number, w: number, h: number): ShapeSpec => ({
+    shape: 'rect', x, y, w, h, radius: 0, fill: '#e8a33d', fillOpacity: 100,
+    stroke: null, strokeWidth: 0, strokeOpacity: 100, strokeAlign: 'center',
+    lineCap: 'round', dash: 'solid', sides: 5, starInset: 45,
+  })
+  const doc = {
+    id: 'divide-doc', name: 'Divide', width: 100, height: 100, resolutionPpi: 72,
+    layers: [] as any[], activeLayerId: null as string | null, selectedLayerIds: [] as string[],
+    selection: null, savedChannels: [], savedPaths: [], history: { states: [], index: -1 },
+    channelView: 'rgb', channelTarget: 'composite',
+  } as unknown as PsDocument
+  const outer = newLayer('shape', 'Outer', 100, 100)
+  outer.shape = spec(0, 0, 100, 100)
+  const inner = newLayer('shape', 'Inner', 100, 100)
+  inner.shape = spec(25, 25, 50, 50)
+  doc.layers.push(outer, inner)
+  doc.activeLayerId = inner.id
+  doc.selectedLayerIds = [outer.id, inner.id]
+  const engine = new Engine()
+  engine.docs.push(doc)
+  engine.setActiveDocument(doc.id)
+  const created = engine.divideShapeLayers([outer.id, inner.id])
+  assert.equal(created.length, 2, 'Divide creates the ring and the inner region')
+  const ringFace = created.find(layer => !!layer.vectorMask?.paths?.length)
+  const innerFace = created.find(layer => !layer.vectorMask?.paths?.length)
+  assert.ok(ringFace && innerFace, 'divide results include a compound ring and a plain inner face')
+  assert.deepEqual(ringFace!.vectorMask!.paths!.map(path => path.op), ['add', 'subtract'],
+    'the ring adds its outer contour and subtracts the nested contour')
+  assert.ok((innerFace!.shape?.pathAnchors?.length ?? 0) >= 3,
+    'the inner region stays a plain editable path')
+}
+
+// Moving a generated region must carry its document-space geometry: custom
+// path anchors, the path box, and every compound vector-mask contour.
+{
+  const doc = {
+    id: 'move-doc', name: 'Move', width: 100, height: 100, resolutionPpi: 72,
+    layers: [] as any[], activeLayerId: null as string | null, selectedLayerIds: [] as string[],
+    selection: null, savedChannels: [], savedPaths: [], history: { states: [], index: -1 },
+    channelView: 'rgb', channelTarget: 'composite',
+  } as unknown as PsDocument
+  const pathLayer = newLayer('shape', 'Path shape', 100, 100)
+  pathLayer.shape = {
+    shape: 'path', x: 10, y: 20, w: 40, h: 30, radius: 0,
+    fill: '#e8a33d', fillOpacity: 100, stroke: null, strokeWidth: 0, strokeOpacity: 100,
+    strokeAlign: 'center', lineCap: 'round', dash: 'solid', sides: 5, starInset: 45,
+    pathClosed: true,
+    pathAnchors: ring([[10, 20], [50, 20], [50, 50], [10, 50]]).anchors,
+  }
+  const maskLayer = newLayer('shape', 'Compound shape', 100, 100)
+  maskLayer.shape = {
+    shape: 'rect', x: 0, y: 0, w: 100, h: 100, radius: 0,
+    fill: '#e8a33d', fillOpacity: 100, stroke: null, strokeWidth: 0, strokeOpacity: 100,
+    strokeAlign: 'center', lineCap: 'round', dash: 'solid', sides: 5, starInset: 45,
+  }
+  maskLayer.vectorMask = {
+    enabled: true, closed: true,
+    anchors: ring([[0, 0], [20, 0], [20, 20], [0, 20]]).anchors,
+    paths: [
+      { op: 'add', closed: true, anchors: ring([[0, 0], [20, 0], [20, 20], [0, 20]]).anchors },
+      { op: 'subtract', closed: true, anchors: ring([[5, 5], [15, 5], [15, 15], [5, 15]]).anchors },
+    ],
+  }
+  doc.layers.push(pathLayer, maskLayer)
+  doc.activeLayerId = pathLayer.id
+  doc.selectedLayerIds = [pathLayer.id, maskLayer.id]
+  const engine = new Engine()
+  engine.docs.push(doc)
+  engine.setActiveDocument(doc.id)
+  engine.translateLayers(doc.selectedLayerIds, 7, 3)
+
+  assert.equal(pathLayer.shape?.x, 17, 'a path shape box moves with the layer')
+  assert.equal(pathLayer.shape?.y, 23, 'a path shape box moves with the layer')
+  assert.equal(pathLayer.shape?.pathAnchors?.[0].x, 17, 'path anchors move with the layer')
+  assert.equal(pathLayer.shape?.pathAnchors?.[0].y, 23, 'path anchors move with the layer')
+  assert.equal(maskLayer.vectorMask?.anchors[0].x, 7, 'the primary vector-mask contour moves')
+  assert.equal(maskLayer.vectorMask?.paths?.[0].anchors[0].x, 7, 'compound add contours move')
+  assert.equal(maskLayer.vectorMask?.paths?.[1].anchors[0].x, 12, 'compound subtract contours move')
+
+  doc.activeLayerId = pathLayer.id
+  engine.nudgeActiveLayer(2, 4)
+  assert.equal(pathLayer.shape?.x, 19, 'arrow-key nudge moves the path box')
+  assert.equal(pathLayer.shape?.pathAnchors?.[0].x, 19, 'arrow-key nudge moves path anchors')
+
+  doc.activeLayerId = maskLayer.id
+  engine.nudgeActiveLayer(-1, 0)
+  assert.equal(maskLayer.vectorMask?.anchors[0].x, 6, 'arrow-key nudge moves the vector mask')
+  assert.equal(maskLayer.vectorMask?.paths?.[0].anchors[0].x, 6, 'arrow-key nudge moves compound add contours')
+  assert.equal(maskLayer.vectorMask?.paths?.[1].anchors[0].x, 11, 'arrow-key nudge moves compound subtract contours')
+}
 console.log('Shape Builder planar topology validation passed')

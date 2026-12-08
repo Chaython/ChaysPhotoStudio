@@ -740,59 +740,10 @@ export const moveTool: Tool = {
     if (doc) doc._liveDrag = null
     live = null
     if (moved && doc) {
-      const base = engine.layerById(movingIds[0])
-      if (base) {
-        // COW commits: raster moves shift the canvas REGISTRATION (offset) —
-        // pixels beyond the canvas edge survive, moving back restores them
-        // (Photoshop behavior); smart/text/shape keep their own transform
-        // fields. Primitive offset fields are safe to mutate in place: history
-        // snapshots are shallow copies that captured the old values.
-        if (base.kind === 'raster' && base.canvas) {
-          base.offsetX = (base.offsetX ?? 0) + dx
-          base.offsetY = (base.offsetY ?? 0) + dy
-          base._v++
-        } else if (base.kind === 'smart' && base.transform) {
-          base.transform = {
-            ...base.transform,
-            x: base.transform.x + dx,
-            y: base.transform.y + dy,
-            quad: base.transform.quad?.map(p => ({ x: p.x + dx, y: p.y + dy })) as typeof base.transform.quad,
-          }
-          base._v++
-        } else if (base.kind === 'text' && base.text) {
-          base.text = { ...base.text, x: base.text.x + dx, y: base.text.y + dy }
-          base._v++
-        } else if (base.kind === 'shape' && base.shape) {
-          base.shape = { ...base.shape, x: base.shape.x + dx, y: base.shape.y + dy }
-          base._v++
-        }
-        // clip-stack children move with their base (same COW rules)
-        for (const id of movingIds.slice(1)) {
-          const l = engine.layerById(id)
-          if (!l || l.kind === 'adjustment') continue
-          if (l.kind === 'raster' && l.canvas) {
-            l.offsetX = (l.offsetX ?? 0) + dx
-            l.offsetY = (l.offsetY ?? 0) + dy
-            l._v++
-          } else if (l.kind === 'smart' && l.transform) {
-            l.transform = {
-              ...l.transform,
-              x: l.transform.x + dx,
-              y: l.transform.y + dy,
-              quad: l.transform.quad?.map(p => ({ x: p.x + dx, y: p.y + dy })) as typeof l.transform.quad,
-            }
-            l._v++
-          } else if (l.kind === 'text' && l.text) {
-            l.text = { ...l.text, x: l.text.x + dx, y: l.text.y + dy }
-            l._v++
-          } else if (l.kind === 'shape' && l.shape) {
-            l.shape = { ...l.shape, x: l.shape.x + dx, y: l.shape.y + dy }
-            l._v++
-          }
-        }
-        engine.pushHistory('Move')
-        engine.emit()
-      }
+      // The engine owns the per-kind commit rules: raster registration stays
+      // non-destructive, custom path anchors move with their box, and vector
+      // masks follow the layer. Clip-stack children move with the base.
+      engine.translateLayers(movingIds, dx, dy, 'Move')
     } else {
       engine.requestRender()
     }
