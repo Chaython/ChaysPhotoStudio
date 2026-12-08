@@ -21,7 +21,8 @@ export interface KiwiSchema { definitions: KiwiDefinition[] }
 
 class KiwiReader {
   private p = 0
-  constructor(private readonly data: Uint8Array) {}
+  private readonly data: Uint8Array
+  constructor(data: Uint8Array) { this.data = data }
 
   byte(): number {
     if (this.p >= this.data.length) throw new Error('Truncated Kiwi data')

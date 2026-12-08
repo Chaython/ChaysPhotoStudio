@@ -54,7 +54,8 @@ export function evaluateScheme(source: string): string {
   while (pos < tokens.length) program.push(parse())
   class Scope {
     entries = new Map<string, Value>()
-    constructor(public parent?: Scope) {}
+    parent?: Scope
+    constructor(parent?: Scope) { this.parent = parent }
     get(name: string): Value {
       if (this.entries.has(name)) return this.entries.get(name)!
       if (this.parent) return this.parent.get(name)

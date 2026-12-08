@@ -38,7 +38,8 @@ class FakeNode {
   src = ''
   removed = false
   isConnected = true
-  constructor(readonly tag: string) {}
+  readonly tag: string
+  constructor(tag: string) { this.tag = tag }
   addEventListener(name: string, listener: Listener) {
     const entries = this.listeners.get(name) ?? []
     entries.push(listener)

@@ -24,7 +24,9 @@ const PROP = {
 } as const
 
 class R {
-  constructor(public readonly bytes: Uint8Array, public p = 0) {}
+  readonly bytes: Uint8Array
+  p: number
+  constructor(bytes: Uint8Array, p = 0) { this.bytes = bytes; this.p = p }
   need(n: number) { if (this.p < 0 || this.p + n > this.bytes.length) throw new Error('Truncated XCF data') }
   u8() { this.need(1); return this.bytes[this.p++] }
   u32() { this.need(4); const v=new DataView(this.bytes.buffer,this.bytes.byteOffset+this.p,4).getUint32(0,false);this.p+=4;return v }
