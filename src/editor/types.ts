@@ -205,6 +205,25 @@ export interface ShapeSpec {
   /** Arbitrary editable Bezier path when shape === 'path'. */
   pathAnchors?: PathAnchor[]
   pathClosed?: boolean
+  /** Illustrator-style Live Paint data: independently editable planar face fills
+   * and original source boundaries, stored as vector geometry rather than pixels. */
+  vectorPaint?: {
+    regions: Array<{
+      id: string
+      anchors: PathAnchor[]
+      holes?: PathAnchor[][]
+      fill: string
+      opacity: number
+      sourceIndices: number[]
+    }>
+    boundaries: Array<{
+      anchors: PathAnchor[]
+      closed: boolean
+      stroke: string | null
+      strokeWidth: number
+      strokeOpacity: number
+    }>
+  }
 }
 
 export interface BlendIfSlider { lo: number; loSoft: number; hi: number; hiSoft: number }
