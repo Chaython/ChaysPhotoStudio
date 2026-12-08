@@ -3887,8 +3887,11 @@ export class Engine {
       if (face.holes?.length) {
         layer.shape = {
           shape: 'rect', x: 0, y: 0, w: doc.width, h: doc.height, radius: 0,
-          fill, fillOpacity, stroke: null, strokeWidth: 0, strokeOpacity: 100,
-          strokeAlign: 'center', lineCap: 'round', dash: 'solid', sides: 5, starInset: 45,
+          fill, fillOpacity, stroke: appearance.stroke ?? null,
+          strokeWidth: appearance.strokeWidth ?? 0,
+          strokeOpacity: appearance.strokeOpacity ?? 100,
+          strokeAlign: appearance.strokeAlign ?? 'center',
+          lineCap: appearance.lineCap ?? 'round', dash: appearance.dash ?? 'solid', sides: 5, starInset: 45,
         }
         layer.vectorMask = {
           anchors: anchors.map(anchor => ({ ...anchor })), closed: true, enabled: true,
@@ -3902,8 +3905,11 @@ export class Engine {
           shape: 'path', x: Math.min(...xs), y: Math.min(...ys),
           w: Math.max(1, Math.max(...xs) - Math.min(...xs)),
           h: Math.max(1, Math.max(...ys) - Math.min(...ys)), radius: 0,
-          fill, fillOpacity, stroke: null, strokeWidth: 0, strokeOpacity: 100,
-          strokeAlign: 'center', lineCap: 'round', dash: 'solid', sides: 5, starInset: 45,
+          fill, fillOpacity, stroke: appearance.stroke ?? null,
+          strokeWidth: appearance.strokeWidth ?? 0,
+          strokeOpacity: appearance.strokeOpacity ?? 100,
+          strokeAlign: appearance.strokeAlign ?? 'center',
+          lineCap: appearance.lineCap ?? 'round', dash: appearance.dash ?? 'solid', sides: 5, starInset: 45,
           pathClosed: true, pathAnchors: anchors,
         }
       }
@@ -3951,7 +3957,6 @@ export class Engine {
       return null
     }
     const merged = this.createCompoundShapeFromLayers(layerIds, 'union')
-    if (merged) merged.name = `${sources[0].name} — Pathfinder Merge`
     return merged
   }
 
