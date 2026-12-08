@@ -3735,7 +3735,7 @@ export class Engine {
   /** Combine independently selected editable shape layers into a new vector-mask shape.
    *  The source layers remain untouched; the first selected shape supplies appearance. */
   /** Divide selected editable Shape layers into independently editable planar face layers. */
-  divideShapeLayers(layerIds: string[]): Layer[] {
+  divideShapeLayers(layerIds: string[], faceIndices?: number[]): Layer[] {
     const doc = this.activeDoc
     if (!doc) return []
     const ids = new Set(layerIds)
@@ -3777,7 +3777,9 @@ export class Engine {
       ? (appearance.fillOpacity ?? 100)
       : appearance.stroke ? (appearance.strokeOpacity ?? 100) : 100
     const created: Layer[] = []
-    result.faces.forEach((face, index) => {
+    const chosenFaces = faceIndices ? result.faces.filter((_, index) => faceIndices.includes(index)) : result.faces
+    if (!chosenFaces.length) return []
+    chosenFaces.forEach((face, index) => {
       const xs = face.points.map(point => point.x), ys = face.points.map(point => point.y)
       const minX = Math.min(...xs), minY = Math.min(...ys)
       const maxX = Math.max(...xs), maxY = Math.max(...ys)
@@ -3800,7 +3802,7 @@ export class Engine {
     doc.activeLayerId = created[created.length - 1].id
     doc.selectedLayerIds = created.map(layer => layer.id)
     invalidateFlat(doc)
-    this.pushHistory(`Divide Shapes into ${created.length} Faces`)
+    this.pushHistory(faceIndices ? `Build ${created.length} Shape Builder Regions` : `Divide Shapes into ${created.length} Faces`)
     this.emit()
     return created
   }
