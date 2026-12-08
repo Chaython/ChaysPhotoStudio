@@ -3774,9 +3774,24 @@ export class Engine {
 
     const first = sources[sources.length - 1]
     const layer = newLayer('shape', `${first.name} — Pathfinder ${operation}`, doc.width, doc.height)
-    layer.shape = first.shape ? structuredClone(first.shape) : null
+    const appearance = first.shape!
+    // The mask can expand beyond any one source object, so its backing shape
+    // must cover the document. Reuse the primary object's fill appearance;
+    // strokes are omitted because the mask boundary, not the document edge,
+    // is the intended new outline.
+    layer.shape = {
+      shape: 'rect', x: 0, y: 0, w: doc.width, h: doc.height, radius: 0,
+      fill: appearance.fill ?? appearance.stroke ?? '#e8a33d',
+      fillOpacity: appearance.fill
+        ? (appearance.fillOpacity ?? 100)
+        : appearance.stroke ? (appearance.strokeOpacity ?? 100) : 100,
+      stroke: null, strokeWidth: 0, strokeOpacity: 100, strokeAlign: 'center',
+      lineCap: 'round', dash: 'solid', sides: 5, starInset: 45,
+    }
     layer.canvas = null
     layer.vectorMask = vectorMask
+    layer.opacity = first.opacity
+    layer.blendMode = first.blendMode
     layer.fx = first.fx ? structuredClone(first.fx) : null
     doc.layers.push(layer)
     doc.activeLayerId = layer.id
