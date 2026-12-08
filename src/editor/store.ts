@@ -630,7 +630,7 @@ export function defaultToolbarLayout(preset: WorkspacePreset = 'classic'): Toolb
       ['clone-stamp', 'pattern-stamp'],
       ['history-brush', 'art-history-brush'],
       ['eraser', 'background-eraser', 'magic-eraser'],
-      ['gradient', 'paint-bucket'],
+      ['gradient', 'paint-bucket', 'live-paint-bucket'],
       ['blur', 'sharpen', 'smudge'],
       ['dodge', 'burn', 'sponge'],
       ['pen', 'pen-freeform', 'pen-curvature'],
