@@ -3029,10 +3029,15 @@ export class Engine {
         return { ...a, x, y, inX: ix - x, inY: iy - y, outX: ox - x, outY: oy - y }
       }
       const paint = mapVectorPaintGeometry(layer.shape.vectorPaint, mapAnchor, Math.sqrt(Math.abs(sx * sy * shearDet)))
-      const points = [
+      const anchors = [
         ...paint.regions.flatMap(region => [...region.anchors, ...(region.holes ?? []).flat()]),
         ...paint.boundaries.flatMap(boundary => boundary.anchors),
       ]
+      const points = anchors.flatMap(anchor => [
+        { x: anchor.x, y: anchor.y },
+        { x: anchor.x + anchor.inX, y: anchor.y + anchor.inY },
+        { x: anchor.x + anchor.outX, y: anchor.y + anchor.outY },
+      ])
       const minX = Math.min(...points.map(point => point.x)), maxX = Math.max(...points.map(point => point.x))
       const minY = Math.min(...points.map(point => point.y)), maxY = Math.max(...points.map(point => point.y))
       layer.shape = { ...layer.shape, vectorPaint: paint, x: minX, y: minY, w: Math.max(1, maxX - minX), h: Math.max(1, maxY - minY) }
@@ -4137,10 +4142,15 @@ export class Engine {
       gapLength: source.shape!.gapLength,
     }))
     const top = sources[sources.length - 1]
-    const paintPoints = [
+    const paintAnchors = [
       ...regions.flatMap(region => [...region.anchors, ...(region.holes ?? []).flat()]),
       ...boundaries.flatMap(boundary => boundary.anchors),
     ]
+    const paintPoints = paintAnchors.flatMap(anchor => [
+      { x: anchor.x, y: anchor.y },
+      { x: anchor.x + anchor.inX, y: anchor.y + anchor.inY },
+      { x: anchor.x + anchor.outX, y: anchor.y + anchor.outY },
+    ])
     const minX = Math.min(...paintPoints.map(point => point.x)), maxX = Math.max(...paintPoints.map(point => point.x))
     const minY = Math.min(...paintPoints.map(point => point.y)), maxY = Math.max(...paintPoints.map(point => point.y))
     const layer = newLayer('shape', 'Live Paint', doc.width, doc.height)
