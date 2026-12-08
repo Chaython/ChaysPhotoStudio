@@ -4067,9 +4067,8 @@ export class Engine {
       opacity: layer.opacity, blendMode: layer.blendMode, fx: layer.fx ?? null,
     })
     if (sources.some(layer => layerAppearance(layer) !== layerAppearance(sources[0]) ||
-      layer.mask || layer.clipped || (layer.shape!.stroke && layer.shape!.strokeAlign && layer.shape!.strokeAlign !== 'center') ||
-      (layer.shape!.dash && layer.shape!.dash !== 'solid' && layer.shape!.dash !== 'dashed' &&
-        layer.shape!.dash !== 'dotted' && layer.shape!.dash !== 'custom'))) {
+      layer.artboardId !== sources[0].artboardId || layer.mask || layer.clipped ||
+      (layer.shape!.stroke && layer.shape!.strokeAlign && layer.shape!.strokeAlign !== 'center'))) {
       this.ui?.toast('Live Paint currently requires matching layer opacity/effects and centered vector strokes without raster masks or clipping', 'error')
       return null
     }
