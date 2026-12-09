@@ -4207,22 +4207,21 @@ export class Engine {
     if (!doc || !layer || layer.kind !== 'shape' || layer.locked || !mesh || !Number.isInteger(nodeIndex)) return false
     const node = mesh.nodes[nodeIndex]
     if (!node) return false
-    if (patch.color !== undefined) {
-      if (!/^#[0-9a-f]{6}$/i.test(patch.color)) return false
-      node.color = patch.color.toLowerCase()
-    }
-    if (patch.u !== undefined) {
-      if (!Number.isFinite(patch.u)) return false
-      node.u = Math.max(-0.5, Math.min(1.5, patch.u))
-    }
-    if (patch.v !== undefined) {
-      if (!Number.isFinite(patch.v)) return false
-      node.v = Math.max(-0.5, Math.min(1.5, patch.v))
-    }
-    if (patch.opacity !== undefined) {
-      if (!Number.isFinite(patch.opacity)) return false
-      node.opacity = Math.max(0, Math.min(100, patch.opacity))
-    }
+    // Validate the complete patch before mutating so a rejected multi-field
+    // update can never leave the node partially changed.
+    if (patch.color !== undefined && !/^#[0-9a-f]{6}$/i.test(patch.color)) return false
+    if (patch.u !== undefined && !Number.isFinite(patch.u)) return false
+    if (patch.v !== undefined && !Number.isFinite(patch.v)) return false
+    if (patch.opacity !== undefined && !Number.isFinite(patch.opacity)) return false
+    const nextColor = patch.color?.toLowerCase() ?? node.color
+    const nextU = patch.u === undefined ? node.u : Math.max(-0.5, Math.min(1.5, patch.u))
+    const nextV = patch.v === undefined ? node.v : Math.max(-0.5, Math.min(1.5, patch.v))
+    const nextOpacity = patch.opacity === undefined ? node.opacity : Math.max(0, Math.min(100, patch.opacity))
+    if (nextColor === node.color && nextU === node.u && nextV === node.v && nextOpacity === node.opacity) return false
+    node.color = nextColor
+    node.u = nextU
+    node.v = nextV
+    node.opacity = nextOpacity
     layer._v++
     invalidateFlat(doc)
     this.pushHistory('Edit Gradient Mesh Node')
