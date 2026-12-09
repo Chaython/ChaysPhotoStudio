@@ -41,6 +41,13 @@ assert.deepEqual(interpolateGradientMeshCell(smoothMesh, 0, 0, -5, 0),
 assert.deepEqual(interpolateGradientMeshCell(smoothMesh, 0, 0, Number.NaN, 1),
   interpolateGradientMeshCell(smoothMesh, 0, 0, 0, 1),
   'non-finite local coordinates must resolve deterministically')
+assert.deepEqual(interpolateGradientMeshCell(smoothMesh, 0, 0, Number.POSITIVE_INFINITY, 1),
+  interpolateGradientMeshCell(smoothMesh, 0, 0, 1, 1),
+  'positive infinite local coordinates must clamp to the far cell edge')
+const damagedPrepared = preparedSmooth.map(sample => [...sample] as [number, number, number, number])
+damagedPrepared[4][0] = Number.NaN
+assert.deepEqual(interpolateGradientMeshCell(smoothMesh, 0, 0, 1, 1, damagedPrepared), smoothCenter,
+  'invalid cached samples must fall back to source node data')
 assert.deepEqual(interpolateGradientMeshCell(smoothMesh, 0.5, 0, 0.5, 0.5),
   { color: [0, 0, 0], opacity: 0 },
   'fractional cell indices must be rejected instead of reading an invalid node')
