@@ -91,6 +91,22 @@ assert.deepEqual(row.nodes.slice(2, 4), [
 ])
 assert.equal(mesh.rows, 2, 'insertion must not mutate the source mesh')
 
+const selectedTopRow = insertGradientMeshRow(smoothMesh, 0)
+assert.ok(selectedTopRow)
+assert.equal(selectedTopRow.rows, 4)
+assert.deepEqual(selectedTopRow.nodes.slice(3, 6).map(node => [node.u, node.v]),
+  [[0, 0.25], [0.5, 0.25], [1, 0.25]],
+  'selected row interval zero must split the top pair, not the center pair')
+const selectedRightColumn = insertGradientMeshColumn(smoothMesh, 1)
+assert.ok(selectedRightColumn)
+assert.equal(selectedRightColumn.columns, 4)
+assert.deepEqual(selectedRightColumn.nodes.slice(2, 4).map(node => [node.u, node.v]),
+  [[0.75, 0], [0.75, 0]],
+  'selected column interval one must split the right pair')
+assert.equal(insertGradientMeshRow(smoothMesh, -1), null, 'negative row intervals must be rejected')
+assert.equal(insertGradientMeshRow(smoothMesh, 2), null, 'out-of-range row intervals must be rejected')
+assert.equal(insertGradientMeshColumn(smoothMesh, 1.5), null, 'fractional column intervals must be rejected')
+
 const column = insertGradientMeshColumn(mesh)
 assert.ok(column)
 assert.equal(column.rows, 2)
