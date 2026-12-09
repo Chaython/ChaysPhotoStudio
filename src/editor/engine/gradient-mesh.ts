@@ -69,19 +69,31 @@ export function sampleGradientMesh(mesh: GradientMeshData, u: number, v: number)
   return `#${channels.map(value => value.toString(16).padStart(2, '0')).join('')}`
 }
 
-/** Produce RGBA pixels for a local mesh rectangle without depending on DOM APIs. */
-export function renderGradientMeshPixels(mesh: GradientMeshData, width: number, height: number): Uint8ClampedArray {
+/** Render a bounded tile of the local mesh into an optional caller-owned RGBA buffer.
+ * Tiling keeps peak temporary memory independent of the object's full area. */
+export function renderGradientMeshTile(
+  mesh: GradientMeshData,
+  totalWidth: number,
+  totalHeight: number,
+  tileX: number,
+  tileY: number,
+  width: number,
+  height: number,
+  target?: Uint8ClampedArray,
+): Uint8ClampedArray {
   validateGradientMesh(mesh)
+  const totalW = Math.max(1, Math.floor(totalWidth)), totalH = Math.max(1, Math.floor(totalHeight))
   const w = Math.max(1, Math.floor(width)), h = Math.max(1, Math.floor(height))
+  const pixels = target ?? new Uint8ClampedArray(w * h * 4)
+  if (pixels.length !== w * h * 4) throw new Error('Gradient mesh tile buffer has an invalid length')
   const colors = mesh.nodes.map(node => parseColor(node.color))
-  const pixels = new Uint8ClampedArray(w * h * 4)
   const maxX = mesh.columns - 1, maxY = mesh.rows - 1
   for (let py = 0; py < h; py++) {
-    const gy = (py / Math.max(1, h - 1)) * maxY
+    const gy = (Math.max(0, Math.min(totalH - 1, tileY + py)) / Math.max(1, totalH - 1)) * maxY
     const row = Math.min(mesh.rows - 2, Math.floor(gy))
     const ty = gy - row
     for (let px = 0; px < w; px++) {
-      const gx = (px / Math.max(1, w - 1)) * maxX
+      const gx = (Math.max(0, Math.min(totalW - 1, tileX + px)) / Math.max(1, totalW - 1)) * maxX
       const column = Math.min(mesh.columns - 2, Math.floor(gx))
       const tx = gx - column
       const tl = colors[row * mesh.columns + column]
@@ -98,4 +110,10 @@ export function renderGradientMeshPixels(mesh: GradientMeshData, width: number, 
     }
   }
   return pixels
+}
+
+/** Produce RGBA pixels for a local mesh rectangle without depending on DOM APIs. */
+export function renderGradientMeshPixels(mesh: GradientMeshData, width: number, height: number): Uint8ClampedArray {
+  const w = Math.max(1, Math.floor(width)), h = Math.max(1, Math.floor(height))
+  return renderGradientMeshTile(mesh, w, h, 0, 0, w, h)
 }
