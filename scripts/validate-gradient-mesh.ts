@@ -1,6 +1,17 @@
 import assert from 'node:assert/strict'
-import { insertGradientMeshColumn, insertGradientMeshRow, removeGradientMeshColumn, removeGradientMeshRow } from '../src/editor/engine/gradient-mesh'
+import { insertGradientMeshColumn, insertGradientMeshRow, removeGradientMeshColumn, removeGradientMeshRow, interpolateGradientMeshTriangle } from '../src/editor/engine/gradient-mesh'
 import type { GradientMeshSpec } from '../src/editor/types'
+
+const transparentBlue = { u: 0, v: 0, color: '#0000ff', opacity: 0 }
+const opaqueRed = { u: 1, v: 0, color: '#ff0000', opacity: 100 }
+assert.deepEqual(interpolateGradientMeshTriangle(
+  opaqueRed, transparentBlue, opaqueRed, [0.5, 0.5, 0],
+), { color: [255, 0, 0], opacity: 50 },
+  'transparent node RGB must not bleed into visible interpolated colour')
+assert.deepEqual(interpolateGradientMeshTriangle(
+  transparentBlue, { ...transparentBlue, color: '#00ff00' }, transparentBlue, [0.2, 0.3, 0.5],
+), { color: [0, 0, 0], opacity: 0 },
+  'fully transparent samples must not retain coloured RGB fringes')
 
 const mesh: GradientMeshSpec = {
   rows: 2,
