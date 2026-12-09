@@ -8,6 +8,7 @@ import { applyLayerFX, hasEnabledFX } from './layer-fx'
 import { glCompositeDocument } from './gl/gl-composite'
 import { traceShapePath } from './shape-path'
 import { vectorMaskComponents } from './vector-mask'
+import { interpolateGradientMeshTriangle } from './gradient-mesh'
 
 // ---------- factories ----------
 export function newLayer(kind: LayerKind, name: string, w: number, h: number): Layer {
@@ -297,8 +298,7 @@ function renderGradientMeshPixels(width: number, height: number, spec: ShapeSpec
   const points = mesh.nodes.map(node => ({
     x: spec.x + node.u * spec.w,
     y: spec.y + node.v * spec.h,
-    color: hexToRgb(node.color),
-    alpha: clamp(node.opacity, 0, 100) / 100,
+    node,
   }))
   const drawTriangle = (ia: number, ib: number, ic: number) => {
     const a = points[ia], b = points[ib], c = points[ic]
@@ -315,11 +315,11 @@ function renderGradientMeshPixels(width: number, height: number, spec: ShapeSpec
       const wc = 1 - wa - wb
       if (wa < -1e-5 || wb < -1e-5 || wc < -1e-5) continue
       const offset = (y * width + x) * 4
-      const alpha = wa * a.alpha + wb * b.alpha + wc * c.alpha
-      image.data[offset] = Math.round(clamp(wa * a.color[0] + wb * b.color[0] + wc * c.color[0], 0, 255))
-      image.data[offset + 1] = Math.round(clamp(wa * a.color[1] + wb * b.color[1] + wc * c.color[1], 0, 255))
-      image.data[offset + 2] = Math.round(clamp(wa * a.color[2] + wb * b.color[2] + wc * c.color[2], 0, 255))
-      image.data[offset + 3] = Math.round(clamp(alpha, 0, 1) * 255)
+      const sample = interpolateGradientMeshTriangle(a.node, b.node, c.node, [wa, wb, wc])
+      image.data[offset] = sample.color[0]
+      image.data[offset + 1] = sample.color[1]
+      image.data[offset + 2] = sample.color[2]
+      image.data[offset + 3] = Math.round(sample.opacity / 100 * 255)
     }
   }
   for (let row = 0; row < mesh.rows - 1; row++) for (let col = 0; col < mesh.columns - 1; col++) {
