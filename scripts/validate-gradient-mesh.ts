@@ -109,6 +109,10 @@ assert.deepEqual(selectedRightColumn.nodes.slice(2, 4).map(node => [node.u, node
 assert.equal(insertGradientMeshRow(smoothMesh, -1), null, 'negative row intervals must be rejected')
 assert.equal(insertGradientMeshRow(smoothMesh, 2), null, 'out-of-range row intervals must be rejected')
 assert.equal(insertGradientMeshColumn(smoothMesh, 1.5), null, 'fractional column intervals must be rejected')
+assert.equal(insertGradientMeshRow({ ...smoothMesh, rows: 2.5 }), null, 'fractional row counts must be rejected')
+assert.equal(insertGradientMeshColumn({ ...smoothMesh, columns: 3.5 }), null, 'fractional column counts must be rejected')
+assert.equal(removeGradientMeshRow({ ...smoothMesh, rows: 2.5 }), null, 'row removal must reject fractional topology')
+assert.equal(removeGradientMeshColumn({ ...smoothMesh, columns: 3.5 }), null, 'column removal must reject fractional topology')
 
 const column = insertGradientMeshColumn(mesh)
 assert.ok(column)
