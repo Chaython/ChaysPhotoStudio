@@ -56,13 +56,19 @@ export function interpolateGradientMeshCell(
   prepared?: PreparedGradientMeshSample[],
 ): { color: [number, number, number]; opacity: number } {
   if (mesh.rows < 2 || mesh.columns < 2 || mesh.nodes.length !== mesh.rows * mesh.columns ||
+      !Number.isInteger(row) || !Number.isInteger(column) ||
       row < 0 || row >= mesh.rows - 1 || column < 0 || column >= mesh.columns - 1) {
     return { color: [0, 0, 0], opacity: 0 }
   }
+  // Keep the sampler total for hostile or stale numeric input. A pointer or
+  // imported project can briefly supply NaN/out-of-range local coordinates.
+  const sampleU = Number.isFinite(u) ? Math.max(0, Math.min(1, u)) : 0
+  const sampleV = Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : 0
   const read = (r: number, c: number) => {
     const index = Math.max(0, Math.min(mesh.rows - 1, r)) * mesh.columns +
       Math.max(0, Math.min(mesh.columns - 1, c))
-    if (prepared) return prepared[index]
+    const cached = prepared?.[index]
+    if (cached && cached.length === 4 && cached.every(Number.isFinite)) return cached
     const node = mesh.nodes[index]
     const hex = /^#([0-9a-f]{6})$/i.exec(node.color)?.[1] ?? '000000'
     const alpha = Math.max(0, Math.min(100, node.opacity)) / 100
@@ -75,14 +81,14 @@ export function interpolateGradientMeshCell(
   }
   const horizontal = (r: number, channel: number) => catmullRom(
     read(r, column - 1)[channel], read(r, column)[channel],
-    read(r, column + 1)[channel], read(r, column + 2)[channel], u,
+    read(r, column + 1)[channel], read(r, column + 2)[channel], sampleU,
   )
   const values = [0, 1, 2, 3].map(offset => {
     const r = row + offset - 1
     return [0, 1, 2, 3].map(channel => horizontal(r, channel))
   })
   const sample = [0, 1, 2, 3].map(channel =>
-    catmullRom(values[0][channel], values[1][channel], values[2][channel], values[3][channel], v),
+    catmullRom(values[0][channel], values[1][channel], values[2][channel], values[3][channel], sampleV),
   )
   const alpha = Math.max(0, Math.min(1, sample[3]))
   if (alpha <= 1e-8) return { color: [0, 0, 0], opacity: 0 }
