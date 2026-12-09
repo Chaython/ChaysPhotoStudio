@@ -340,6 +340,10 @@ function pdfLibBlendMode(mode: PdfBlendModeName | undefined): PdfBlendMode | und
 export function isVectorShapeLayer(layer: Layer): layer is Layer & { shape: ShapeSpec } {
   if (layer.kind !== 'shape' || !layer.shape) return false
   const spec = layer.shape
+  // A gradient mesh is rendered through the editor's bounded mesh rasterizer.
+  // Do not emit the base fill as a flat PDF vector color; let the caller embed
+  // the prepared layer preview until native PDF mesh shadings are implemented.
+  if (spec.gradientMesh) return false
   if (spec.shape === 'line') {
     // Lines are painted with one stroke operation, so layer opacity and blend
     // apply exactly as they do on the canvas.
