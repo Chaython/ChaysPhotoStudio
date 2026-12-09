@@ -26,6 +26,12 @@ export function interpolateGradientMeshTriangle(
 }
 
 
+function hasValidGradientMeshTopology(mesh: GradientMeshSpec): boolean {
+  return Number.isInteger(mesh.rows) && Number.isInteger(mesh.columns) &&
+    mesh.rows >= 2 && mesh.rows <= 12 && mesh.columns >= 2 && mesh.columns <= 12 &&
+    mesh.nodes.length === mesh.rows * mesh.columns
+}
+
 function catmullRom(p0: number, p1: number, p2: number, p3: number, t: number): number {
   const t2 = t * t, t3 = t2 * t
   return 0.5 * ((2 * p1) + (-p0 + p2) * t +
@@ -55,7 +61,7 @@ export function interpolateGradientMeshCell(
   v: number,
   prepared?: PreparedGradientMeshSample[],
 ): { color: [number, number, number]; opacity: number } {
-  if (mesh.rows < 2 || mesh.columns < 2 || mesh.nodes.length !== mesh.rows * mesh.columns ||
+  if (!hasValidGradientMeshTopology(mesh) ||
       !Number.isInteger(row) || !Number.isInteger(column) ||
       row < 0 || row >= mesh.rows - 1 || column < 0 || column >= mesh.columns - 1) {
     return { color: [0, 0, 0], opacity: 0 }
@@ -120,8 +126,7 @@ function midpoint(a: GradientMeshNode, b: GradientMeshNode): GradientMeshNode {
 
 /** Split the central horizontal mesh interval, preserving row-major ordering. */
 export function insertGradientMeshRow(mesh: GradientMeshSpec, interval?: number): GradientMeshSpec | null {
-  if (mesh.rows < 2 || mesh.rows >= 12 || mesh.columns < 2 ||
-      mesh.nodes.length !== mesh.rows * mesh.columns) return null
+  if (!hasValidGradientMeshTopology(mesh) || mesh.rows >= 12) return null
   const row = interval ?? Math.floor((mesh.rows - 1) / 2)
   if (!Number.isInteger(row) || row < 0 || row >= mesh.rows - 1) return null
   const nodes = [...mesh.nodes]
@@ -135,8 +140,7 @@ export function insertGradientMeshRow(mesh: GradientMeshSpec, interval?: number)
 
 /** Split the central vertical mesh interval, preserving row-major ordering. */
 export function insertGradientMeshColumn(mesh: GradientMeshSpec, interval?: number): GradientMeshSpec | null {
-  if (mesh.rows < 2 || mesh.columns < 2 || mesh.columns >= 12 ||
-      mesh.nodes.length !== mesh.rows * mesh.columns) return null
+  if (!hasValidGradientMeshTopology(mesh) || mesh.columns >= 12) return null
   const col = interval ?? Math.floor((mesh.columns - 1) / 2)
   if (!Number.isInteger(col) || col < 0 || col >= mesh.columns - 1) return null
   const nodes: GradientMeshNode[] = []
@@ -151,7 +155,7 @@ export function insertGradientMeshColumn(mesh: GradientMeshSpec, interval?: numb
 
 /** Remove the central interior row; the minimum supported row count is two. */
 export function removeGradientMeshRow(mesh: GradientMeshSpec): GradientMeshSpec | null {
-  if (mesh.rows <= 2 || mesh.nodes.length !== mesh.rows * mesh.columns) return null
+  if (!hasValidGradientMeshTopology(mesh) || mesh.rows <= 2) return null
   const row = Math.floor(mesh.rows / 2)
   const nodes = mesh.nodes.filter((_, index) => Math.floor(index / mesh.columns) !== row)
   return { ...mesh, rows: mesh.rows - 1, nodes }
@@ -159,7 +163,7 @@ export function removeGradientMeshRow(mesh: GradientMeshSpec): GradientMeshSpec 
 
 /** Remove the central interior column; the minimum supported column count is two. */
 export function removeGradientMeshColumn(mesh: GradientMeshSpec): GradientMeshSpec | null {
-  if (mesh.columns <= 2 || mesh.nodes.length !== mesh.rows * mesh.columns) return null
+  if (!hasValidGradientMeshTopology(mesh) || mesh.columns <= 2) return null
   const col = Math.floor(mesh.columns / 2)
   const nodes = mesh.nodes.filter((_, index) => index % mesh.columns !== col)
   return { ...mesh, columns: mesh.columns - 1, nodes }
