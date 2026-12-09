@@ -101,7 +101,7 @@ const selectedRightColumn = insertGradientMeshColumn(smoothMesh, 1)
 assert.ok(selectedRightColumn)
 assert.equal(selectedRightColumn.columns, 4)
 assert.deepEqual(selectedRightColumn.nodes.slice(2, 4).map(node => [node.u, node.v]),
-  [[0.75, 0], [0.75, 0]],
+  [[0.75, 0], [1, 0]],
   'selected column interval one must split the right pair')
 assert.equal(insertGradientMeshRow(smoothMesh, -1), null, 'negative row intervals must be rejected')
 assert.equal(insertGradientMeshRow(smoothMesh, 2), null, 'out-of-range row intervals must be rejected')
