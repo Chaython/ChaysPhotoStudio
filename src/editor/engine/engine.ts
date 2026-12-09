@@ -4230,13 +4230,13 @@ export class Engine {
     return true
   }
 
-  /** Insert a mesh row halfway between the central pair of existing rows. */
-  insertGradientMeshRow(layerId: string): boolean {
+  /** Insert a mesh row into the selected interval (defaults to the central interval). */
+  insertGradientMeshRow(layerId: string, interval?: number): boolean {
     const doc = this.activeDoc
     const layer = doc?.layers.find(item => item.id === layerId)
     const mesh = layer?.shape?.gradientMesh
     if (!doc || !layer || layer.kind !== 'shape' || layer.locked || !mesh) return false
-    const updated = insertGradientMeshRow(mesh)
+    const updated = insertGradientMeshRow(mesh, interval)
     if (!updated) return false
     layer.shape!.gradientMesh = updated
     layer._v++
@@ -4246,13 +4246,13 @@ export class Engine {
     return true
   }
 
-  /** Insert a mesh column halfway between the central pair of existing columns. */
-  insertGradientMeshColumn(layerId: string): boolean {
+  /** Insert a mesh column into the selected interval (defaults to the central interval). */
+  insertGradientMeshColumn(layerId: string, interval?: number): boolean {
     const doc = this.activeDoc
     const layer = doc?.layers.find(item => item.id === layerId)
     const mesh = layer?.shape?.gradientMesh
     if (!doc || !layer || layer.kind !== 'shape' || layer.locked || !mesh) return false
-    const updated = insertGradientMeshColumn(mesh)
+    const updated = insertGradientMeshColumn(mesh, interval)
     if (!updated) return false
     layer.shape!.gradientMesh = updated
     layer._v++
