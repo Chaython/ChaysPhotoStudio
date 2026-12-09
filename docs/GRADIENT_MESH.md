@@ -1,0 +1,31 @@
+# Editable vector gradient mesh
+
+Chay's Photo Studio now has an initial editable gradient-mesh model for ordinary vector Shape layers.
+
+## Current workflow
+
+1. Select an unlocked Shape layer that is not a Live Paint object.
+2. In the Layers panel, choose **Create Gradient Mesh**. The initial mesh is a 3 × 3 regular grid.
+3. Edit each node's color and local position in the Gradient Mesh section. Positions are percentages of the shape's own bounds; values may extend from -50% to 150% so nodes can be pulled beyond the original edge.
+4. Use the **Direct Selection** tool and drag a visible mesh node on the canvas. The preview updates while dragging; release commits one undoable move. Press Escape during a drag to restore the node's starting position.
+5. Use **Insert Row** and **Insert Column** in the Layers panel to subdivide the central mesh interval. New nodes are initialized by averaging the adjacent nodes' positions, colors and opacity. **Remove Row** and **Remove Column** remove the central interior row/column while preserving the minimum 2 × 2 mesh.
+6. The mesh is clipped to the original vector shape outline. The shape remains a vector object with editable mesh data in the native project model; the raster canvas is generated only for display/compositing.
+
+## Model and rendering
+
+- Mesh rows and columns count nodes, not cells, and are constrained to 2–12.
+- Nodes are stored row-major with normalized local coordinates, a HEX color and 0–100 opacity.
+- Each quad is split into two triangles. Color and opacity are interpolated barycentrically across the triangles, then clipped to the owning vector path.
+- Moving or resizing the shape retains the normalized mesh node positions.
+- Numeric node edits and row/column insertion are committed through engine history and invalidate the layer/composite cache.
+- Direct Selection displays the mesh lattice and node handles; node drags update the composite during the gesture and create one history entry on release.
+- Row/column insertion splits the central interval and initializes new nodes with linear midpoint interpolation.
+- Row/column removal deletes the central interior row/column and refuses to reduce either dimension below two nodes.
+
+## Current limitations
+
+This is an initial functional mesh foundation, not full Illustrator parity. It currently uses piecewise linear triangular interpolation rather than Illustrator's curved Coons-patch interpolation. Direct node dragging and row/column insertion are implemented. Tangent/handle editing, row/column deletion, arbitrary insertion at a user-picked interval, edge/corner constraints, mesh conversion, gradient-mesh import/export and verified AI/PDF/SVG mesh round trips are not implemented. Mesh fill currently takes precedence over a shape's ordinary solid fill. Stroke remains rendered from the owning shape path.
+
+## Validation status
+
+Run `bun run gradient-mesh:validate` for row/column insertion, interpolation, bounds and malformed-topology checks. CI now runs this validator alongside typecheck, lint and build-smoke. Rendering fixtures, native-project persistence and transform regressions still need dedicated coverage before release readiness.
