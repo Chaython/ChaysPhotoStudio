@@ -30,7 +30,9 @@ function encodeAssetName(name) {
 }
 
 export function buildTauriUpdateManifest({ files, version, tag, repository, pubDate, notes, baseDir = '.' }) {
-  if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error(`Invalid release version: ${version}`)
+  if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(version)) {
+    throw new Error(`Invalid release version: ${version}`)
+  }
   if (!/^v?\S+$/.test(tag)) throw new Error(`Invalid release tag: ${tag}`)
   if (!/^[\w.-]+\/[\w.-]+$/.test(repository)) throw new Error(`Invalid GitHub repository: ${repository}`)
 

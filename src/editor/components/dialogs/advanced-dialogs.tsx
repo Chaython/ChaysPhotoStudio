@@ -48,6 +48,7 @@ import {
   getUpdateState,
   initializeUpdateManager,
   installUpdate,
+  setUpdateTier,
   subscribeUpdateState,
   type UpdateState,
 } from '../../update-check'
@@ -120,15 +121,16 @@ function SliderRow({ label, value, min, max, step = 1, unit, disabled, onChange 
   )
 }
 
-function CheckRow({ label, checked, onChange, hint }: {
+function CheckRow({ label, checked, onChange, hint, disabled }: {
   label: string
   checked: boolean
   onChange: (v: boolean) => void
   hint?: string
+  disabled?: boolean
 }) {
   return (
-    <label className="flex items-start gap-2 cursor-pointer py-0.5">
-      <Checkbox checked={checked} onCheckedChange={v => onChange(v === true)} className="mt-0.5" />
+    <label className={cn('flex items-start gap-2 py-0.5', disabled ? 'cursor-not-allowed opacity-60' : 'cursor-pointer')}>
+      <Checkbox checked={checked} disabled={disabled} onCheckedChange={v => onChange(v === true)} className="mt-0.5" />
       <span className="leading-tight">
         <span className="text-[11px] text-foreground/90">{label}</span>
         {hint && <span className="block text-[10px] text-muted-foreground leading-snug">{hint}</span>}
@@ -1710,6 +1712,12 @@ export function AboutDialog({ onClose }: DialogProps) {
     if (!updateState.canInstall) return
     await installUpdate()
   }
+  const changeTier = async (beta: boolean) => {
+    if (checking || downloading || updateState.canInstall) return
+    const wanted = beta ? 'beta' : 'stable'
+    const next = await setUpdateTier(wanted)
+    if (next.tier === wanted && next.phase !== 'unsupported') await checkForUpdates()
+  }
 
   const edition = updateState.channel === 'electron'
     ? 'Electron Edition'
@@ -1725,6 +1733,9 @@ export function AboutDialog({ onClose }: DialogProps) {
       : updateState.channel === 'extension'
         ? 'Browser extension'
         : 'Web / PWA'
+  const betaHint = updateState.channel === 'electron' || updateState.channel === 'tauri'
+    ? 'Following every continuous build from main. Return to stable whenever you prefer.'
+    : 'Show continuous builds from main in this dialog. Browser installations still update through their normal mechanism.'
 
   return (
     <>
@@ -1761,6 +1772,21 @@ export function AboutDialog({ onClose }: DialogProps) {
                 {checking ? 'Checking…' : downloading ? 'Downloading…' : 'Check for updates'}
               </Button>
             </div>
+          </div>
+          <div className="border-t border-border/50 pt-1.5">
+            <CheckRow
+              label="Beta channel"
+              checked={updateState.tier === 'beta'}
+              disabled={checking || downloading || Boolean(updateState.canInstall)}
+              onChange={v => void changeTier(v)}
+              hint={updateState.canInstall
+                ? 'Install the downloaded update before changing channels.'
+                : updateState.tier === 'beta'
+                  ? betaHint
+                  : currentVersion.includes('-')
+                    ? 'This beta build will move to a stable release when a newer one ships.'
+                    : 'Stable by default. Opt in to test continuous builds from main.'}
+            />
           </div>
           {updateState.version && (
             <p className="text-[11px] text-muted-foreground">

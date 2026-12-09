@@ -27,6 +27,8 @@ contextBridge.exposeInMainWorld('chaysPhotoStudio', {
     status: () => ipcRenderer.invoke('chays:update:status'),
     check: () => ipcRenderer.invoke('chays:update:check'),
     install: () => ipcRenderer.invoke('chays:update:install'),
+    getTier: () => ipcRenderer.invoke('chays:update:get-tier'),
+    setTier: (tier) => ipcRenderer.invoke('chays:update:set-tier', tier),
     onState(cb) {
       const listener = (_event, payload) => cb(payload)
       ipcRenderer.on('chays:update-state', listener)

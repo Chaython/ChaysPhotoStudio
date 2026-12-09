@@ -17,6 +17,8 @@ export interface ReleaseCheck {
 }
 
 export type UpdateChannel = 'electron' | 'tauri' | 'web' | 'extension' | 'unknown'
+/** Stable is the default; beta follows every continuous build. */
+export type UpdateTier = 'stable' | 'beta'
 export type UpdatePhase =
   | 'idle'
   | 'checking'
@@ -29,6 +31,8 @@ export type UpdatePhase =
 
 export interface UpdateState {
   channel: UpdateChannel
+  /** Opt-in release track. */
+  tier: UpdateTier
   phase: UpdatePhase
   /** Whether this distribution has an automatic update mechanism enabled. */
   automatic: boolean
@@ -47,12 +51,15 @@ interface GitHubRelease {
   body?: string | null
   published_at?: string | null
   draft?: boolean
+  prerelease?: boolean
 }
 
 export interface ElectronUpdaterBridge {
   status(): Promise<UpdateState>
   check(): Promise<UpdateState>
   install(): Promise<boolean>
+  getTier(): Promise<UpdateTier>
+  setTier(tier: UpdateTier): Promise<UpdateState>
   onState(callback: (state: UpdateState) => void): () => void
 }
 
@@ -63,42 +70,108 @@ interface TauriRuntimeInfo {
   updaterSupported: boolean
 }
 
+interface TauriChannelUpdateMetadata {
+  rid: number
+  currentVersion: string
+  version: string
+  date?: string
+  body?: string
+  rawJson: Record<string, unknown>
+}
+
+
 const UPDATE_INTERVAL_MS = 6 * 60 * 60 * 1000
 const INITIAL_CHECK_DELAY_MS = 5_000
 const UPDATE_TIMEOUT_MS = 30_000
 
-function coreVersion(version: string): number[] | null {
-  const match = /^v?(\d+)\.(\d+)\.(\d+)(?:$|[+-])/.exec(version.trim())
-  return match ? match.slice(1, 4).map(Number) : null
+function parseVersion(version: string): { core: [number, number, number]; prerelease: string[] } | null {
+  const match = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/.exec(version.trim())
+  if (!match) return null
+  return {
+    core: [Number(match[1]), Number(match[2]), Number(match[3])],
+    prerelease: match[4] ? match[4].split('.') : [],
+  }
 }
 
+function compareCores(a: [number, number, number], b: [number, number, number]): number {
+  for (let i = 0; i < 3; i++) if (a[i] !== b[i]) return Math.sign(a[i] - b[i])
+  return 0
+}
+
+/** Compare just the x.y.z family, ignoring any prerelease suffix. */
 export function compareCoreVersions(a: string, b: string): number | null {
-  const av = coreVersion(a), bv = coreVersion(b)
+  const av = parseVersion(a), bv = parseVersion(b)
   if (!av || !bv) return null
-  for (let i = 0; i < 3; i++) if (av[i] !== bv[i]) return Math.sign(av[i] - bv[i])
+  return compareCores(av.core, bv.core)
+}
+
+/**
+ * Full semantic-version precedence, including prerelease identifiers.
+ * A stable release sorts above every prerelease of the same x.y.z, and
+ * numeric identifiers (`beta.10`) sort after earlier ones (`beta.9`).
+ */
+export function compareVersions(a: string, b: string): number | null {
+  const av = parseVersion(a), bv = parseVersion(b)
+  if (!av || !bv) return null
+  const core = compareCores(av.core, bv.core)
+  if (core !== 0) return core
+  if (!av.prerelease.length && !bv.prerelease.length) return 0
+  if (!av.prerelease.length) return 1
+  if (!bv.prerelease.length) return -1
+
+  const length = Math.max(av.prerelease.length, bv.prerelease.length)
+  for (let i = 0; i < length; i++) {
+    const left = av.prerelease[i]
+    const right = bv.prerelease[i]
+    if (left === undefined) return -1
+    if (right === undefined) return 1
+    const leftNumeric = /^\d+$/.test(left)
+    const rightNumeric = /^\d+$/.test(right)
+    if (leftNumeric && rightNumeric) {
+      const delta = Number(left) - Number(right)
+      if (delta !== 0) return Math.sign(delta)
+    } else if (leftNumeric !== rightNumeric) {
+      return leftNumeric ? -1 : 1
+    } else if (left !== right) {
+      return left < right ? -1 : 1
+    }
+  }
   return 0
 }
 
 /** Explicit release lookup used by web and manually installed extensions. */
-export async function checkForReleases(fetcher: typeof fetch = fetch): Promise<ReleaseCheck> {
-  const response = await fetcher('https://api.github.com/repos/Chaython/ChaysPhotoStudio/releases?per_page=10', {
+export async function checkForReleases(
+  fetcher: typeof fetch = fetch,
+  tier: UpdateTier = 'stable',
+): Promise<ReleaseCheck> {
+  const response = await fetcher('https://api.github.com/repos/Chaython/ChaysPhotoStudio/releases?per_page=30', {
     headers: { Accept: 'application/vnd.github+json' },
     cache: 'no-store',
   })
   if (!response.ok) throw new Error(`Could not check releases (HTTP ${response.status}). Check internet connectivity.`)
   const releases = await response.json() as GitHubRelease[]
   if (!Array.isArray(releases)) throw new Error('Unexpected GitHub Releases response')
-  const latest = releases.find(r => !r.draft && r.tag_name)
-  if (!latest?.tag_name) throw new Error('No published release is available yet')
-  const comparison = compareCoreVersions(latest.tag_name, currentVersion)
+  const candidates = releases
+    .filter(r => !r.draft && r.tag_name && /^v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(r.tag_name) && (tier === 'beta' || !r.prerelease))
+    .sort((a, b) => {
+      const at = Date.parse(a.published_at || '') || 0
+      const bt = Date.parse(b.published_at || '') || 0
+      return bt - at
+    })
+  const latest = candidates[0]
+  if (!latest?.tag_name) {
+    throw new Error(tier === 'beta' ? 'No published beta release is available yet' : 'No stable release is available yet')
+  }
+  const coreComparison = compareCoreVersions(latest.tag_name, currentVersion)
+  const precedence = compareVersions(latest.tag_name, currentVersion)
   return {
     tag: latest.tag_name,
     name: latest.name || latest.tag_name,
     notes: String(latest.body || '').slice(0, 700),
     publishedAt: latest.published_at || '',
     url: `https://github.com/Chaython/ChaysPhotoStudio/releases/tag/${encodeURIComponent(latest.tag_name)}`,
-    newerVersion: comparison !== null && comparison > 0,
-    sameVersionFamily: comparison === 0,
+    newerVersion: precedence !== null && precedence > 0,
+    sameVersionFamily: coreComparison === 0,
   }
 }
 
@@ -138,12 +211,13 @@ function defaultAutomatic(channel: UpdateChannel): boolean {
   return channel === 'electron' || channel === 'tauri' || channel === 'web' || channel === 'extension'
 }
 
-function defaultMessage(channel: UpdateChannel): string {
+function defaultMessage(channel: UpdateChannel, tier: UpdateTier = 'stable'): string {
+  const track = tier === 'beta' ? 'Beta' : 'Stable'
   switch (channel) {
     case 'electron':
-      return 'Stable updates are checked automatically and installed when the app closes.'
+      return `${track} updates are checked automatically and installed when the app closes.`
     case 'tauri':
-      return 'Stable updates are checked and downloaded automatically.'
+      return `${track} updates are checked and downloaded automatically.`
     case 'extension':
       return 'Store-installed extensions update automatically through the browser.'
     case 'web':
@@ -153,8 +227,28 @@ function defaultMessage(channel: UpdateChannel): string {
   }
 }
 
+const TIER_STORAGE_KEY = 'chays-photo-studio.update-tier'
+let activeTier: UpdateTier = 'stable'
+let tierLoaded = false
+
+function storedTier(): UpdateTier {
+  if (!tierLoaded && typeof window !== 'undefined') {
+    try { activeTier = window.localStorage.getItem(TIER_STORAGE_KEY) === 'beta' ? 'beta' : 'stable' } catch { activeTier = 'stable' }
+    tierLoaded = true
+  }
+  return activeTier
+}
+
+function rememberTier(tier: UpdateTier): void {
+  activeTier = tier
+  tierLoaded = true
+  if (typeof window === 'undefined') return
+  try { window.localStorage.setItem(TIER_STORAGE_KEY, tier) } catch { /* private mode may reject storage */ }
+}
+
 let state: UpdateState = {
   channel: 'unknown',
+  tier: 'stable',
   phase: 'idle',
   automatic: false,
   message: defaultMessage('unknown'),
@@ -178,6 +272,47 @@ export function getUpdateState(): UpdateState {
   return state
 }
 
+export function getUpdateTier(): UpdateTier {
+  return state.channel === 'electron' ? state.tier : storedTier()
+}
+
+/**
+ * Opt into continuous beta builds, or return to the stable channel.
+ * Electron persists this in the main process; web/native-webview builds
+ * persist it locally and apply it to the next signed manifest request.
+ */
+export async function setUpdateTier(tier: UpdateTier): Promise<UpdateState> {
+  const channel = detectUpdateChannel()
+  if (channel === 'electron') {
+    const bridge = electronBridge()
+    if (!bridge) return setState({ channel, tier, phase: 'unsupported', automatic: false, message: 'The Electron updater is unavailable.' })
+    try {
+      const next = await bridge.setTier(tier)
+      return setState(next)
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'The update channel could not be changed.'
+      return setState({ channel, phase: 'error', canInstall: false, message })
+    }
+  }
+  if (channel === 'tauri' && pendingTauriUpdate) {
+    return setState({
+      tier: getUpdateTier(),
+      message: 'Install the downloaded update before changing channels.',
+    })
+  }
+  rememberTier(tier)
+  return setState({
+    tier,
+    phase: 'idle',
+    version: undefined,
+    percent: undefined,
+    transferred: undefined,
+    total: undefined,
+    canInstall: false,
+    message: defaultMessage(channel, tier),
+  })
+}
+
 export function subscribeUpdateState(listener: (next: UpdateState) => void): () => void {
   listeners.add(listener)
   listener(state)
@@ -189,7 +324,9 @@ async function getTauriRuntimeInfo(): Promise<TauriRuntimeInfo> {
 }
 
 async function performTauriUpdateCheck(): Promise<UpdateState> {
-  setState({ phase: 'checking', message: 'Checking for a stable update…', canInstall: false })
+  const tier = getUpdateTier()
+  const track = tier === 'beta' ? 'beta' : 'stable'
+  setState({ tier, phase: 'checking', message: `Checking for a ${track} update…`, canInstall: false })
 
   let runtime: TauriRuntimeInfo
   try {
@@ -215,10 +352,13 @@ async function performTauriUpdateCheck(): Promise<UpdateState> {
 
   let update: import('@tauri-apps/plugin-updater').Update | null = null
   try {
-    const { check } = await import('@tauri-apps/plugin-updater')
-    update = await check({ timeout: UPDATE_TIMEOUT_MS })
-    if (!update) {
+    const metadata = await tauriInvoke<TauriChannelUpdateMetadata | null>('check_update_channel', {
+      channel: tier,
+      timeoutMs: UPDATE_TIMEOUT_MS,
+    })
+    if (!metadata) {
       pendingTauriUpdate = null
+      const betaBuildOnStable = tier === 'stable' && currentVersion.includes('-')
       return setState({
         phase: 'up-to-date',
         version: undefined,
@@ -226,9 +366,14 @@ async function performTauriUpdateCheck(): Promise<UpdateState> {
         transferred: undefined,
         total: undefined,
         canInstall: false,
-        message: 'You are running the latest stable version.',
+        message: betaBuildOnStable
+          ? `No newer stable release is available. ${currentVersion} stays installed until a newer stable release ships.`
+          : `You are running the latest ${track} version.`,
       })
     }
+
+    const { Update } = await import('@tauri-apps/plugin-updater')
+    update = new Update(metadata)
 
     setState({
       phase: 'available',
@@ -324,16 +469,20 @@ export async function checkForUpdates(fetcher: typeof fetch = fetch): Promise<Up
   }
   if (channel === 'tauri') return checkTauriUpdates()
 
-  setState({ phase: 'checking', message: 'Checking published releases…', canInstall: false })
+  const tier = getUpdateTier()
+  const track = tier === 'beta' ? 'beta' : 'stable'
+  setState({ tier, phase: 'checking', message: `Checking published ${track} releases…`, canInstall: false })
   try {
-    const release = await checkForReleases(fetcher)
+    const release = await checkForReleases(fetcher, tier)
     return setState({
       phase: release.newerVersion ? 'available' : 'up-to-date',
       release,
       canInstall: false,
       message: release.newerVersion
         ? `Version ${release.tag} is available.`
-        : 'You are running the latest published version.',
+        : tier === 'stable' && currentVersion.includes('-')
+          ? `No newer stable release is available. ${currentVersion} stays installed until a newer stable release ships.`
+          : `You are running the latest published ${track} version.`,
     })
   } catch (error) {
     const message = error instanceof Error ? error.message : 'The release check failed.'
@@ -395,12 +544,14 @@ export function initializeUpdateManager(): () => void {
   initialized = true
 
   const channel = detectUpdateChannel()
+  const tier = channel === 'electron' ? state.tier : storedTier()
   setState({
     channel,
+    tier,
     phase: 'idle',
     automatic: defaultAutomatic(channel),
     canInstall: false,
-    message: defaultMessage(channel),
+    message: defaultMessage(channel, tier),
   })
 
   if (channel === 'electron') {

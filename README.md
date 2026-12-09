@@ -64,13 +64,13 @@ Expanded GIMP compatibility was merged in [PR #83](https://github.com/Chaython/C
 
 ## Install, build and run
 
-The editor is distributed via web/PWA, Electron desktop (including Windows portable), Tauri WebView, and Chrome/Firefox browser plugin. Embedded WebView releases apply a CSP; native window position/size can persist, and **About → Check for updates** performs a user-initiated release check without silent installation. [**Distribution and releases**](DISTRIBUTION.md) lists package formats, GitHub Actions and signing behavior.
+The editor is distributed via web/PWA, Electron desktop (including Windows portable), Tauri WebView, and Chrome/Firefox browser plugin. Embedded WebView releases apply a CSP; native window position/size can persist, and desktop builds check for updates automatically. **About → Automatic updates** also lets testers opt into the **beta channel** for every continuous `main` build. [**Distribution and releases**](DISTRIBUTION.md) lists package formats, GitHub Actions and signing behavior.
 
 | Distribution | Local editor assets | Important distinction |
 |---|---|---|
 | **Web / PWA** | PWA caches the shell after installation | First load needs a hosted page; cached content and browser storage can be cleared |
 | **Electron** | Bundled Next.js standalone server and Chromium | Runs a local server internally; does not require an external hosted editor |
-| **Tauri WebView** | Default releases embed the static frontend | Uses OS WebView2/WKWebView/WebKitGTK; a separate Windows offline-runtime installer is built; optional manual release check, no automatic updater |
+| **Tauri WebView** | Default releases embed the static frontend | Uses OS WebView2/WKWebView/WebKitGTK; a separate Windows offline-runtime installer is built; signed automatic updates follow stable by default, beta on opt-in |
 | **Browser plugin** | Bundled static app in extension | Right-click images for import, subject to remote image access/CORS |
 
 The **additional Windows WebView2 offline installer** is now configured in `main` ([PR #85](https://github.com/Chaython/ChaysPhotoStudio/pull/85)); its release filename starts `webview-windows-offline-x64--` once the release job successfully publishes it. Embedded-release CSP, native window persistence, portable recovery exports and a manual update checker are now in `main` after merged [PR #86](https://github.com/Chaython/ChaysPhotoStudio/pull/86). Authenticode signing is optional and requires publisher-provided secrets.

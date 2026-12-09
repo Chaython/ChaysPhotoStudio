@@ -18,6 +18,8 @@ tauri = { version = "2", features = [] }
 serde = { version = "1", features = ["derive"] }
 # `tauri::generate_context!` embeds the updater plugin configuration as JSON.
 serde_json = "1"
+# Explicit stable/beta update endpoints use `UpdaterBuilder::endpoints`.
+url = "2"
 # Restore native window size/position/maximized state across launches.
 tauri-plugin-window-state = "2"
 # Forward Windows/Linux file association launches to the existing window.

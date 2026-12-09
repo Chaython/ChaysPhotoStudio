@@ -346,18 +346,73 @@ async function installNativeToolIpc() {
 }
 
 // ---------- automatic updates ----------
-// electron-updater is shipped as a production dependency. The installed
-// app-update.yml points at the stable GitHub release channel; continuous
-// prereleases are never offered to existing installations.
+// electron-updater is shipped as a production dependency. Stable installations
+// follow GitHub's latest stable release; beta installations explicitly follow
+// continuous prereleases. The selected track is persisted in userData.
 const UPDATE_INTERVAL_MS = 6 * 60 * 60 * 1000
 const INITIAL_UPDATE_DELAY_MS = 15 * 1000
 let electronUpdater = null
 let electronUpdateCheckPromise = null
 let electronUpdateState = {
   channel: 'electron',
+  tier: 'stable',
   phase: 'idle',
   automatic: true,
   message: 'Stable updates are checked automatically and installed when the app closes.',
+}
+
+function updateTierLabel(tier = electronUpdateState.tier) {
+  return tier === 'beta' ? 'beta' : 'stable'
+}
+
+function updateSettingsPath() {
+  return path.join(app.getPath('userData'), 'update-settings.json')
+}
+
+function readUpdateTier() {
+  try {
+    const stored = JSON.parse(fs.readFileSync(updateSettingsPath(), 'utf8'))
+    return stored?.tier === 'beta' ? 'beta' : 'stable'
+  } catch {
+    return 'stable'
+  }
+}
+
+function writeUpdateTier(tier) {
+  try {
+    const file = updateSettingsPath()
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    fs.writeFileSync(file, `${JSON.stringify({ tier }, null, 2)}\n`)
+  } catch (error) {
+    console.warn('[updater] could not save the update channel:', error?.message || error)
+  }
+}
+
+function applyUpdateTier(tier) {
+  const nextTier = tier === 'beta' ? 'beta' : 'stable'
+  if (electronUpdater) {
+    electronUpdater.allowPrerelease = nextTier === 'beta'
+    electronUpdater.channel = nextTier === 'beta' ? 'beta' : 'latest'
+    // The channel setter enables downgrades; switching to stable must not
+    // silently reinstall an older stable build.
+    electronUpdater.allowDowngrade = false
+  }
+  return nextTier
+}
+
+function updateTierState(tier) {
+  const nextTier = tier === 'beta' ? 'beta' : 'stable'
+  return setElectronUpdateState({
+    tier: nextTier,
+    phase: 'idle',
+    version: undefined,
+    percent: undefined,
+    transferred: undefined,
+    total: undefined,
+    canInstall: false,
+    release: undefined,
+    message: `${nextTier === 'beta' ? 'Beta' : 'Stable'} updates are checked automatically and installed when the app closes.`,
+  })
 }
 
 function sendUpdateState() {
@@ -388,7 +443,8 @@ async function checkElectronUpdates() {
   }
 
   electronUpdateCheckPromise = (async () => {
-    setElectronUpdateState({ phase: 'checking', canInstall: false, message: 'Checking for a stable update…' })
+    const track = updateTierLabel()
+    setElectronUpdateState({ phase: 'checking', canInstall: false, message: `Checking for a ${track} update…` })
     try {
       const result = await electronUpdater.checkForUpdates()
       // autoDownload starts this promise. Observe it here so a failed
@@ -413,12 +469,16 @@ async function checkElectronUpdates() {
 }
 
 function installElectronUpdaterIpc() {
+  const startupTier = readUpdateTier()
+  electronUpdateState = { ...electronUpdateState, tier: startupTier }
+
   // A portable EXE is intentionally not self-replacing: its launcher owns
   // the executable and electron-updater has no portable target. It still gets
   // the normal release information/manual-download UI.
   if (process.env.PORTABLE_EXECUTABLE_DIR) {
     electronUpdateState = {
       channel: 'electron',
+      tier: startupTier,
       phase: 'unsupported',
       automatic: false,
       canInstall: false,
@@ -427,6 +487,13 @@ function installElectronUpdaterIpc() {
     ipcMain.handle('chays:update:status', () => electronUpdateState)
     ipcMain.handle('chays:update:check', () => electronUpdateState)
     ipcMain.handle('chays:update:install', () => false)
+    ipcMain.handle('chays:update:get-tier', () => electronUpdateState.tier)
+    ipcMain.handle('chays:update:set-tier', (_event, tier) => {
+      const nextTier = tier === 'beta' ? 'beta' : 'stable'
+      writeUpdateTier(nextTier)
+      electronUpdateState = { ...electronUpdateState, tier: nextTier }
+      return electronUpdateState
+    })
     return
   }
 
@@ -436,6 +503,7 @@ function installElectronUpdaterIpc() {
     console.error('[updater] electron-updater is unavailable:', error?.message || error)
     electronUpdateState = {
       channel: 'electron',
+      tier: startupTier,
       phase: 'unsupported',
       automatic: false,
       canInstall: false,
@@ -444,18 +512,25 @@ function installElectronUpdaterIpc() {
     ipcMain.handle('chays:update:status', () => electronUpdateState)
     ipcMain.handle('chays:update:check', () => electronUpdateState)
     ipcMain.handle('chays:update:install', () => false)
+    ipcMain.handle('chays:update:get-tier', () => electronUpdateState.tier)
+    ipcMain.handle('chays:update:set-tier', (_event, tier) => {
+      const nextTier = tier === 'beta' ? 'beta' : 'stable'
+      writeUpdateTier(nextTier)
+      electronUpdateState = { ...electronUpdateState, tier: nextTier }
+      return electronUpdateState
+    })
     return
   }
 
   electronUpdater.autoDownload = true
   electronUpdater.autoInstallOnAppQuit = true
   electronUpdater.autoRunAppAfterInstall = true
-  electronUpdater.allowPrerelease = false
+  applyUpdateTier(startupTier)
   electronUpdater.disableWebInstaller = true
   electronUpdater.logger = console
 
   electronUpdater.on('checking-for-update', () => {
-    setElectronUpdateState({ phase: 'checking', canInstall: false, message: 'Checking for a stable update…' })
+    setElectronUpdateState({ phase: 'checking', canInstall: false, message: `Checking for a ${updateTierLabel()} update…` })
   })
   electronUpdater.on('update-available', info => {
     const version = String(info?.version || '')
@@ -469,7 +544,7 @@ function installElectronUpdaterIpc() {
         name: String(info?.releaseName || `Version ${version}`),
         notes: updateReleaseNotes(info?.releaseNotes),
         publishedAt: '',
-        url: 'https://github.com/Chaython/ChaysPhotoStudio/releases/latest',
+        url: `https://github.com/Chaython/ChaysPhotoStudio/releases/tag/v${version}`,
         newerVersion: true,
         sameVersionFamily: false,
       },
@@ -501,6 +576,8 @@ function installElectronUpdaterIpc() {
     })
   })
   electronUpdater.on('update-not-available', info => {
+    const tier = updateTierLabel()
+    const runningVersion = String(app.getVersion() || '')
     setElectronUpdateState({
       phase: 'up-to-date',
       version: String(info?.version || ''),
@@ -508,7 +585,9 @@ function installElectronUpdaterIpc() {
       transferred: undefined,
       total: undefined,
       canInstall: false,
-      message: 'You are running the latest stable version.',
+      message: tier === 'stable' && runningVersion.includes('-')
+        ? `No newer stable release is available. ${runningVersion} stays installed until a newer stable release ships.`
+        : `You are running the latest ${tier} version.`,
     })
   })
   electronUpdater.on('update-cancelled', () => {
@@ -524,6 +603,15 @@ function installElectronUpdaterIpc() {
 
   ipcMain.handle('chays:update:status', () => electronUpdateState)
   ipcMain.handle('chays:update:check', () => checkElectronUpdates())
+  ipcMain.handle('chays:update:get-tier', () => electronUpdateState.tier)
+  ipcMain.handle('chays:update:set-tier', (_event, tier) => {
+    if (['checking', 'available', 'downloading', 'downloaded'].includes(electronUpdateState.phase)) {
+      return setElectronUpdateState({ message: 'Finish the current update before changing channels.' })
+    }
+    const nextTier = applyUpdateTier(tier)
+    writeUpdateTier(nextTier)
+    return updateTierState(nextTier)
+  })
   ipcMain.handle('chays:update:install', () => {
     if (!electronUpdater || electronUpdateState.phase !== 'downloaded') return false
     // Silent installation keeps the default automatic-update behavior; the

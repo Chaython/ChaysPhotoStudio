@@ -1,7 +1,14 @@
 //! Native file-association delivery and signed update support for the system webview.
-use std::{path::PathBuf, sync::Mutex};
+use std::{path::PathBuf, sync::Mutex, time::Duration};
 use serde::Serialize;
 use tauri::{Manager, State};
+use tauri_plugin_updater::UpdaterExt;
+use url::Url;
+
+const STABLE_UPDATE_ENDPOINT: &str =
+    "https://github.com/Chaython/ChaysPhotoStudio/releases/latest/download/tauri-latest.json";
+const BETA_UPDATE_ENDPOINT: &str =
+    "https://github.com/Chaython/ChaysPhotoStudio/releases/download/beta/tauri-latest.json";
 
 struct LaunchFiles(Mutex<Vec<PathBuf>>);
 
@@ -58,6 +65,55 @@ fn update_runtime_info() -> UpdateRuntimeInfo {
     }
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdateChannelMetadata {
+    rid: u32,
+    current_version: String,
+    version: String,
+    date: Option<String>,
+    body: Option<String>,
+    raw_json: serde_json::Value,
+}
+
+/// Check the signed stable or beta manifest explicitly. The plugin's JS
+/// `check()` only reads the endpoints baked into tauri.conf.json; this command
+/// lets an installed app opt into the rolling beta channel at runtime while
+/// still using the plugin's signed download/install commands.
+#[tauri::command]
+async fn check_update_channel<R: tauri::Runtime>(
+    webview: tauri::Webview<R>,
+    channel: String,
+    timeout_ms: Option<u64>,
+) -> Result<Option<UpdateChannelMetadata>, String> {
+    let endpoint = match channel.as_str() {
+        "stable" => STABLE_UPDATE_ENDPOINT,
+        "beta" => BETA_UPDATE_ENDPOINT,
+        other => return Err(format!("Unknown update channel: {other}")),
+    };
+    let url = Url::parse(endpoint).map_err(|error| error.to_string())?;
+    let mut builder = webview
+        .updater_builder()
+        .endpoints(vec![url])
+        .map_err(|error| error.to_string())?;
+    if let Some(timeout_ms) = timeout_ms {
+        builder = builder.timeout(Duration::from_millis(timeout_ms));
+    }
+    let updater = builder.build().map_err(|error| error.to_string())?;
+    let update = updater.check().await.map_err(|error| error.to_string())?;
+    let Some(update) = update else { return Ok(None) };
+
+    let metadata = UpdateChannelMetadata {
+        current_version: update.current_version.clone(),
+        version: update.version.clone(),
+        date: update.date.as_ref().map(|date| date.to_string()),
+        body: update.body.clone(),
+        raw_json: update.raw_json.clone(),
+        rid: webview.resources_table().add(update),
+    };
+    Ok(Some(metadata))
+}
+
 // Only the fixed GitHub Sponsors destination is exposed, not an arbitrary URL.
 #[tauri::command]
 fn open_sponsors_page() -> Result<(), String> {
@@ -93,7 +149,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             take_associated_files,
             open_sponsors_page,
-            update_runtime_info
+            update_runtime_info,
+            check_update_channel
         ])
         .plugin(tauri_plugin_window_state::Builder::default().build())
         .plugin(tauri_plugin_updater::Builder::new().build())

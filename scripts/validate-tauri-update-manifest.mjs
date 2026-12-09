@@ -42,6 +42,16 @@ try {
     'update URLs must use GitHub asset names without percent-encoded spaces',
   )
   assert.equal(manifest.platforms['linux-x86_64'].signature, `signature-for-${assets[1]}`)
+  const betaManifest = buildTauriUpdateManifest({
+    files: [...assets, ...assets.map(asset => `${asset}.sig`)],
+    version: '1.3.1-beta.1009',
+    tag: 'v1.3.1-beta.1009',
+    repository: 'Chaython/ChaysPhotoStudio',
+    pubDate: '2026-01-01T00:00:00.000Z',
+    baseDir: temp,
+  })
+  assert.equal(betaManifest.version, '1.3.1-beta.1009')
+  assert.match(betaManifest.platforms['windows-x86_64'].url, /\/download\/v1\.3\.1-beta\.1009\//)
   assert.throws(() => buildTauriUpdateManifest({
     files: [assets[0]],
     version: '1.3.0',

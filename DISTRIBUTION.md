@@ -40,22 +40,49 @@ deployment → Source → GitHub Actions**.
 **Every push to the default branch** (`main`/`master`) triggers **Release — Build &
 Distribute**, which:
 
-1. validates distribution metadata, then builds the web bundle + icons + static exports (`web` job)
-2. deploys the **static live editor to GitHub Pages** from the default branch
-3. packages **Electron desktop builds** on native platform/architecture runners — Windows NSIS
+1. resolves the release version — continuous builds become
+   `{next patch}-beta.{run number}` (for example `1.3.1-beta.1009`), while stable
+   tag pushes keep the committed `x.y.z`
+2. validates distribution metadata, then builds the web bundle + icons + static exports (`web` job)
+3. deploys the **static live editor to GitHub Pages** from the default branch
+4. packages **Electron desktop builds** on native platform/architecture runners — Windows NSIS
    (`ChaysPhotoStudio-Setup-*.exe`) **and a no-install portable EXE**
    (`ChaysPhotoStudio-Portable-*-x64.exe`), macOS Intel + Apple Silicon DMGs, Linux AppImage + `.deb`
-4. builds the **Tauri webview shell** per OS (deb/AppImage, NSIS, dmg+app), embedding the static editor by default; Windows also gets an offline-runtime NSIS variant
-5. zips the **browser plugin** (Chrome + Firefox variants — editor bundled inside)
-6. publishes a **continuous GitHub Release** (prerelease, tagged
-   `v{version}-b{run number}`) containing every asset + `SHA256SUMS.txt`
+5. builds the **Tauri webview shell** per OS (deb/AppImage, NSIS, dmg+app), embedding the static editor by default; Windows also gets an offline-runtime NSIS variant
+6. zips the **browser plugin** (Chrome + Firefox variants — editor bundled inside)
+7. publishes a **continuous GitHub Release** (prerelease, tagged
+   `v{next patch}-beta.{run number}`) containing every asset + `SHA256SUMS.txt`
+8. refreshes the rolling `beta` release with a signed `tauri-latest.json` that
+   points at the newest continuous Tauri artifacts
 
-To publish a **stable release** (marked as *Latest*, no prerelease flag):
+To publish a **stable release** (marked as *Latest*, no prerelease flag), first bump
+the version in `package.json`, `webview/src-tauri/tauri.conf.json`,
+`webview/src-tauri/Cargo.toml` and `Cargo.lock`, commit it, then tag that commit:
 
 ```bash
+# package/app versions are x.y.z
 git tag v1.3.0
 git push origin v1.3.0
 ```
+
+The workflow rejects a stable tag that does not exactly match the committed
+`package.json` version.
+
+### Beta channel
+
+Every continuous build is a unique prerelease, so testers who opt in update on
+every push to `main`. Stable installations stay on stable releases unless someone
+enables **About → Automatic updates → Beta channel** in a desktop build:
+
+| Runtime | Beta behavior |
+|---|---|
+| Electron | `electron-updater` reads the newest semver prerelease directly from the GitHub release feed (`allowPrerelease` + `beta` channel). The non-semver rolling `beta` tag is ignored. |
+| Tauri webview | The app asks the native command for the rolling `beta` manifest (`releases/download/beta/tauri-latest.json`); its signatures still verify every download. |
+| Web / browser plugin | The About dialog offers the newest prerelease for manual download; the service worker follows the deployed Pages build. |
+
+The selected channel is persisted per installation (Electron in its user-data
+directory, Tauri/web in local storage). Switching back to stable keeps the current
+beta build until a newer stable release supersedes it.
 
 A manual run (Actions → *Release — Build & Distribute* → *Run workflow*) publishes a
 continuous-style release just like a push.
@@ -117,7 +144,7 @@ The portable target is built directly by electron-builder; it extracts its runti
 
 The default Tauri release bundles local static editor assets (`build/webapp-export`) and uses the **system WebView**; that is different from bundling a WebView2 runtime installer. A normal Windows NSIS installer may need internet to provision WebView2 when it is missing. A separate Windows NSIS **offline WebView2 installer** is now configured on `main` by merged [PR #85](https://github.com/Chaython/ChaysPhotoStudio/pull/85). Its release asset prefix is `webview-windows-offline-x64--`; verify the release job completed successfully before distributing the artifact.
 
-Merged [PR #86](https://github.com/Chaython/ChaysPhotoStudio/pull/86) adds embedded-release CSP, native window-state restoration, manual recovery snapshot exports, a user-initiated release checker, and optional Authenticode signing. Signing only activates when real publisher credentials are configured; Tauri signed **automatic updates** are not enabled. Verify that release artifacts have actually been built before assuming an installer includes any newly merged change.
+Merged [PR #86](https://github.com/Chaython/ChaysPhotoStudio/pull/86) adds embedded-release CSP, native window-state restoration, manual recovery snapshot exports, a user-initiated release checker, and optional Authenticode signing. Signing only activates when real publisher credentials are configured. Tauri **signed automatic updates** are enabled: stable installations follow the latest stable release, and beta is an explicit opt-in in the About dialog. Verify that release artifacts have actually been built before assuming an installer includes any newly merged change.
 
 For a local offline NSIS build, create the static editor export and release config, then build from `webview/src-tauri` with the offline overlay:
 

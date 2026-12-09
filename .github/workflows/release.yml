@@ -3,9 +3,16 @@
 # Triggers:
 #   • every push to the default branch → full build of ALL bundles
 #     + automatic continuous release (prerelease, tagged
-#     v{version}-b{run number})
+#     v{next patch}-beta.{run number})
 #   • git tag v*.*.* → stable release marked as Latest
 #   • manual dispatch → same as a continuous build
+#
+# Beta channel:
+#   Every continuous build is a unique semver prerelease, so opted-in
+#   clients update on every push. The rolling `beta` release carries the
+#   newest Tauri manifest (and points at the newest continuous assets);
+#   electron-updater reads the newest prerelease from the GitHub feed
+#   directly. Stable clients never install a prerelease.
 #
 # Products (every run):
 #   • Web (self-hostable Next.js standalone bundle — the PWA)
@@ -41,13 +48,40 @@ concurrency:
 
 jobs:
   # ---------------------------------------------------------
+  # Resolve one version for the whole run.
+  # Stable tag pushes reuse the committed x.y.z; every other run gets
+  # x.y.(z+1)-beta.<run>, which is newer than the latest stable release
+  # so opted-in installers accept it.
+  # ---------------------------------------------------------
+  version:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
+      stable: ${{ steps.version.outputs.stable }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Validate version resolver
+        run: node scripts/validate-build-version.mjs
+
+      - name: Resolve release version
+        id: version
+        run: node scripts/build-version.mjs --github-output
+
+  # ---------------------------------------------------------
   # Web bundle + shared icons (standalone server, self-hostable)
   # + static exports (GitHub Pages flavor, plugin flavor)
   # ---------------------------------------------------------
   web:
+    needs: version
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
+
+      - name: Apply build version
+        run: node scripts/build-version.mjs --apply
 
       - uses: oven-sh/setup-bun@v2
         with:
@@ -173,6 +207,7 @@ jobs:
   # are platform-specific, so each OS runs its own full build)
   # ---------------------------------------------------------
   electron:
+    needs: version
     strategy:
       fail-fast: false
       matrix:
@@ -192,6 +227,9 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5
+
+      - name: Apply build version
+        run: node scripts/build-version.mjs --apply
 
       - uses: oven-sh/setup-bun@v2
         with:
@@ -288,6 +326,9 @@ jobs:
     needs: web
     steps:
       - uses: actions/checkout@v5
+
+      - name: Apply build version
+        run: node scripts/build-version.mjs --apply
 
       - uses: oven-sh/setup-bun@v2
         with:
@@ -457,6 +498,9 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      - name: Apply build version
+        run: node scripts/build-version.mjs --apply
+
       - uses: actions/setup-node@v5
         with:
           node-version: 22
@@ -487,7 +531,7 @@ jobs:
   # GitHub Release — everything above + checksums (every run)
   # ---------------------------------------------------------
   release:
-    needs: [web, electron, webview, extension]
+    needs: [version, web, electron, webview, extension]
     # NOTE: `pages` is intentionally not a dependency — a Pages hiccup
     # (e.g. org policy) must never block artifact publishing.
     runs-on: ubuntu-24.04
@@ -503,23 +547,21 @@ jobs:
           ELECTRON_SKIP_BINARY_DOWNLOAD: 1
         run: bun install --frozen-lockfile
 
-      - name: Compute release tag
+      - name: Resolve release identity
         id: rel
+        env:
+          RELEASE_VERSION: ${{ needs.version.outputs.version }}
+          RELEASE_TAG: ${{ needs.version.outputs.tag }}
+          PRERELEASE: ${{ needs.version.outputs.prerelease }}
         run: |
           set -euo pipefail
-          VER=$(node -p "require('./package.json').version")
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
-            if [[ "$GITHUB_REF_NAME" != "v${VER}" ]]; then
-              echo "::error::Stable tag $GITHUB_REF_NAME must match package version v${VER}"
-              exit 1
-            fi
-            echo "tag=$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
-            echo "name=$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
-            echo "pre=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "tag=v${VER}-b${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
+          echo "version=${RELEASE_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
+          echo "pre=${PRERELEASE}" >> "$GITHUB_OUTPUT"
+          if [[ "$PRERELEASE" == "true" ]]; then
             echo "name=Continuous build ${GITHUB_RUN_NUMBER} ($(echo "$GITHUB_SHA" | cut -c1-7))" >> "$GITHUB_OUTPUT"
-            echo "pre=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "name=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Download all artifacts
@@ -579,7 +621,7 @@ jobs:
           node scripts/generate-tauri-update-manifest.mjs \
             --release-dir release \
             --tag "${{ steps.rel.outputs.tag }}" \
-            --version "$(node -p "require('./package.json').version")" \
+            --version "${{ steps.rel.outputs.version }}" \
             --repository "$GITHUB_REPOSITORY" \
             --output release/tauri-latest.json
 
@@ -620,3 +662,25 @@ jobs:
             © Chaython Meredith — free for consumer and education use · commercial
             licensing: chaython@live.ca · support development:
             https://github.com/sponsors/Chaython
+
+      # The rolling `beta` tag is intentionally non-semver: electron-updater
+      # skips it while scanning the release feed, and Tauri clients fetch this
+      # one stable URL to always receive the newest signed continuous build.
+      - name: Publish rolling beta update manifest
+        if: ${{ needs.version.outputs.prerelease == 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.rel.outputs.tag }}
+        run: |
+          set -euo pipefail
+          notes="Rolling beta channel. The newest continuous build is ${RELEASE_TAG} (${GITHUB_SHA:0:7})."
+          if gh release view beta >/dev/null 2>&1; then
+            gh release edit beta --prerelease --title "Beta channel (rolling)" --notes "$notes"
+          else
+            gh release create beta \
+              --prerelease \
+              --title "Beta channel (rolling)" \
+              --target "$GITHUB_SHA" \
+              --notes "$notes"
+          fi
+          gh release upload beta release/tauri-latest.json --clobber

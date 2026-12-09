@@ -175,11 +175,22 @@ for (const required of [
   'generate-tauri-update-manifest.mjs',
   'merge-electron-update-manifests.mjs',
   'tauri-latest.json',
+  'scripts/build-version.mjs --apply',
+  'Publish rolling beta update manifest',
+  'gh release upload beta release/tauri-latest.json --clobber',
 ]) {
   if (!releaseWorkflow.includes(required)) fail(`release workflow is missing automatic-update setting: ${required}`)
 }
 if (!fs.existsSync(path.join(ROOT, 'scripts/generate-tauri-update-manifest.mjs'))) {
   fail('Tauri update-manifest generator is missing')
+}
+if (!fs.existsSync(path.join(ROOT, 'scripts/build-version.mjs'))) {
+  fail('continuous beta version resolver is missing')
+}
+const webviewLib = fs.readFileSync(path.join(ROOT, 'webview/src-tauri/src/lib.rs'), 'utf8')
+if (!webviewLib.includes('releases/download/beta/tauri-latest.json') ||
+    !webviewLib.includes('check_update_channel')) {
+  fail('Tauri beta update endpoint/command is missing')
 }
 
 for (const rel of [
