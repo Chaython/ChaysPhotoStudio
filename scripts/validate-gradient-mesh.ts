@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { insertGradientMeshColumn, insertGradientMeshRow, removeGradientMeshColumn, removeGradientMeshRow, interpolateGradientMeshTriangle, interpolateGradientMeshCell } from '../src/editor/engine/gradient-mesh'
+import { insertGradientMeshColumn, insertGradientMeshRow, removeGradientMeshColumn, removeGradientMeshRow, interpolateGradientMeshTriangle, interpolateGradientMeshCell, prepareGradientMeshSamples } from '../src/editor/engine/gradient-mesh'
 import type { GradientMeshSpec } from '../src/editor/types'
 
 const transparentBlue = { u: 0, v: 0, color: '#0000ff', opacity: 0 }
@@ -28,7 +28,11 @@ const smoothMesh: GradientMeshSpec = {
     { u: 1, v: 1, color: '#000000', opacity: 100 },
   ],
 }
-const smoothCenter = interpolateGradientMeshCell(smoothMesh, 0, 0, 0.5, 0.5)
+const preparedSmooth = prepareGradientMeshSamples(smoothMesh)
+assert.equal(preparedSmooth.length, smoothMesh.nodes.length)
+const smoothCenter = interpolateGradientMeshCell(smoothMesh, 0, 0, 0.5, 0.5, preparedSmooth)
+assert.deepEqual(smoothCenter, interpolateGradientMeshCell(smoothMesh, 0, 0, 0.5, 0.5),
+  'precomputed samples must exactly match the direct sampler')
 assert.deepEqual(smoothCenter, { color: [0, 0, 255], opacity: 100 },
   'bicubic sampling must pass exactly through the mesh node at a cell corner')
 const leftEdge = interpolateGradientMeshCell(smoothMesh, 0, 0, 1, 0.37)
