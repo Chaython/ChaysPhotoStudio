@@ -89,9 +89,24 @@ assert.equal(row.rows, 3)
 assert.equal(row.columns, 2)
 assert.equal(row.nodes.length, 6)
 assert.deepEqual(row.nodes.slice(2, 4), [
+  { u: 0, v: 0.5, color: '#ff0000', opacity: 20 },
+  { u: 1, v: 0.5, color: '#8e8eff', opacity: 90 },
+])
+const midpointCases: GradientMeshSpec = {
+  rows: 2, columns: 2,
+  nodes: [
+    { u: 0, v: 0, color: '#000000', opacity: 0 },
+    { u: 1, v: 0, color: '#ff0000', opacity: 40 },
+    { u: 0, v: 1, color: '#ffffff', opacity: 100 },
+    { u: 1, v: 1, color: '#0000ff', opacity: 80 },
+  ],
+}
+const midpointRow = insertGradientMeshRow(midpointCases)
+assert.ok(midpointRow)
+assert.deepEqual(midpointRow.nodes.slice(2, 4), [
   { u: 0, v: 0.5, color: '#ffffff', opacity: 50 },
   { u: 1, v: 0.5, color: '#5500aa', opacity: 60 },
-])
+], 'midpoint interpolation must use premultiplied alpha for transparent and translucent endpoints')
 assert.equal(mesh.rows, 2, 'insertion must not mutate the source mesh')
 
 const selectedTopRow = insertGradientMeshRow(smoothMesh, 0)
