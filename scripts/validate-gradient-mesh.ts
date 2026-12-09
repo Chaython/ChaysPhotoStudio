@@ -35,6 +35,15 @@ assert.deepEqual(smoothCenter, interpolateGradientMeshCell(smoothMesh, 0, 0, 1, 
   'precomputed samples must exactly match the direct sampler')
 assert.deepEqual(smoothCenter, { color: [0, 0, 255], opacity: 100 },
   'bicubic sampling must pass exactly through the mesh node at a cell corner')
+assert.deepEqual(interpolateGradientMeshCell(smoothMesh, 0, 0, -5, 0),
+  interpolateGradientMeshCell(smoothMesh, 0, 0, 0, 0),
+  'local coordinates below the cell must clamp to its edge')
+assert.deepEqual(interpolateGradientMeshCell(smoothMesh, 0, 0, Number.NaN, 1),
+  interpolateGradientMeshCell(smoothMesh, 0, 0, 0, 1),
+  'non-finite local coordinates must resolve deterministically')
+assert.deepEqual(interpolateGradientMeshCell(smoothMesh, 0.5, 0, 0.5, 0.5),
+  { color: [0, 0, 0], opacity: 0 },
+  'fractional cell indices must be rejected instead of reading an invalid node')
 const leftEdge = interpolateGradientMeshCell(smoothMesh, 0, 0, 1, 0.37)
 const rightEdge = interpolateGradientMeshCell(smoothMesh, 0, 1, 0, 0.37)
 assert.deepEqual(leftEdge, rightEdge, 'adjacent cells must agree exactly along their shared mesh edge')
