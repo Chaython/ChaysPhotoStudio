@@ -1,5 +1,4 @@
 // ============================================================
-import { insertGradientMeshColumn, insertGradientMeshRow } from './gradient-mesh'
 // Chay's Photo Engine — the single facade API for tools, panels, dialogs, menus
 // Owns: documents, layers, selection, history, strokes, actions, previews
 // ============================================================
@@ -43,6 +42,7 @@ import { buildCompoundVectorMask } from './compound-paths'
 import { shapeSpecToClosedAnchors } from './shape-path-anchors'
 import { mapVectorPaintGeometry } from './vector-live-paint'
 import { extractShapeBuilderFaces } from './shape-builder-topology'
+import { insertGradientMeshColumn, insertGradientMeshRow } from './gradient-mesh'
 import { scaleArtboards, translateArtboards } from '../artboards'
 import { embedRasterMetadata } from '../formats/metadata-write'
 import { affineHdrPixels, cropHdrPixels, flipHdrPixels, resampleHdrPixels, rotateHdrPixels } from '../image-ops/hdr-geometry'
