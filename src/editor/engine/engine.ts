@@ -4210,9 +4210,18 @@ export class Engine {
       if (!/^#[0-9a-f]{6}$/i.test(patch.color)) return false
       node.color = patch.color.toLowerCase()
     }
-    if (patch.u !== undefined) node.u = Math.max(-0.5, Math.min(1.5, Number(patch.u)))
-    if (patch.v !== undefined) node.v = Math.max(-0.5, Math.min(1.5, Number(patch.v)))
-    if (patch.opacity !== undefined) node.opacity = Math.max(0, Math.min(100, Number(patch.opacity)))
+    if (patch.u !== undefined) {
+      if (!Number.isFinite(patch.u)) return false
+      node.u = Math.max(-0.5, Math.min(1.5, patch.u))
+    }
+    if (patch.v !== undefined) {
+      if (!Number.isFinite(patch.v)) return false
+      node.v = Math.max(-0.5, Math.min(1.5, patch.v))
+    }
+    if (patch.opacity !== undefined) {
+      if (!Number.isFinite(patch.opacity)) return false
+      node.opacity = Math.max(0, Math.min(100, patch.opacity))
+    }
     layer._v++
     invalidateFlat(doc)
     this.pushHistory('Edit Gradient Mesh Node')
