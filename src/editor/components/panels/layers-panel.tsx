@@ -43,6 +43,7 @@ export function LayersPanel() {
 
   const doc = engine.activeDoc
   const activeLayer = doc?.layers.find(l => l.id === activeLayerId)
+  const activeGradientMesh = activeLayer?.kind === 'shape' ? activeLayer.shape?.gradientMesh : undefined
   const activeLivePaint = activeLayer?.kind === 'shape' ? activeLayer.shape?.vectorPaint : undefined
   const activeLivePaintLayerId = activeLivePaint ? activeLayer?.id : undefined
   const activeLivePaintLocked = activeLivePaint ? !!activeLayer?.locked : true
@@ -155,6 +156,43 @@ export function LayersPanel() {
         />
         <span className="font-mono w-9 text-right">{Math.round(activeLayer?.opacity ?? 100)}%</span>
       </div>
+
+      {activeGradientMesh && activeLayer && (
+        <div className="border-b px-2 py-2 space-y-1.5" aria-label="Gradient mesh nodes">
+          <div className="flex items-center justify-between">
+            <span className="text-[10px] font-medium">Gradient Mesh</span>
+            <span className="text-[9px] text-muted-foreground">{activeGradientMesh.rows} × {activeGradientMesh.columns} nodes</span>
+          </div>
+          <div className="max-h-48 overflow-y-auto space-y-1">
+            {activeGradientMesh.nodes.map((node, index) => (
+              <div key={index} className="grid grid-cols-[2rem_minmax(0,1fr)_3.25rem_3.25rem] items-center gap-1 text-[10px]">
+                <span className="text-muted-foreground">#{index + 1}</span>
+                <Input
+                  type="color"
+                  value={node.color}
+                  disabled={activeLayer.locked}
+                  aria-label={`Gradient mesh node ${index + 1} color`}
+                  className="h-6 w-full cursor-pointer p-0.5"
+                  onChange={event => engine.setGradientMeshNode(activeLayer.id, index, { color: event.target.value })}
+                />
+                <Input
+                  type="number" min={-50} max={150} step={1} disabled={activeLayer.locked}
+                  aria-label={`Gradient mesh node ${index + 1} horizontal position percent`}
+                  className="h-6 px-1 text-[10px]" value={Math.round(node.u * 100)}
+                  onChange={event => engine.setGradientMeshNode(activeLayer.id, index, { u: Number(event.target.value) / 100 })}
+                />
+                <Input
+                  type="number" min={-50} max={150} step={1} disabled={activeLayer.locked}
+                  aria-label={`Gradient mesh node ${index + 1} vertical position percent`}
+                  className="h-6 px-1 text-[10px]" value={Math.round(node.v * 100)}
+                  onChange={event => engine.setGradientMeshNode(activeLayer.id, index, { v: Number(event.target.value) / 100 })}
+                />
+              </div>
+            ))}
+          </div>
+          <div className="text-[9px] text-muted-foreground">Node positions are percentages of the shape bounds. Canvas drag handles and curved mesh patches are not yet implemented.</div>
+        </div>
+      )}
 
       {activeLivePaint && activeLivePaintLayerId && (
         <div className="border-b px-2 py-2 space-y-1.5" aria-label="Live Paint regions">
