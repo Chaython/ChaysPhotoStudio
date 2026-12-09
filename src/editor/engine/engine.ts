@@ -4178,7 +4178,7 @@ export class Engine {
   createGradientMesh(layerId: string, rows = 3, columns = 3): boolean {
     const doc = this.activeDoc
     const layer = doc?.layers.find(item => item.id === layerId)
-    if (!doc || !layer || layer.kind !== 'shape' || !layer.shape || layer.locked || layer.shape.vectorPaint) return false
+    if (!doc || !layer || layer.kind !== 'shape' || !layer.shape || layer.locked || layer.shape.vectorPaint || layer.shape.shape === 'line' || (layer.shape.shape === 'path' && !layer.shape.pathClosed)) return false
     const r = Math.max(2, Math.min(12, Math.round(rows)))
     const c = Math.max(2, Math.min(12, Math.round(columns)))
     const base = /^#[0-9a-f]{6}$/i.test(layer.shape.fill ?? '') ? layer.shape.fill! : '#ffffff'
