@@ -4174,6 +4174,52 @@ export class Engine {
     return layer
   }
 
+  /** Attach a regular editable color mesh to a closed vector shape. */
+  createGradientMesh(layerId: string, rows = 3, columns = 3): boolean {
+    const doc = this.activeDoc
+    const layer = doc?.layers.find(item => item.id === layerId)
+    if (!doc || !layer || layer.kind !== 'shape' || !layer.shape || layer.locked || layer.shape.vectorPaint) return false
+    const r = Math.max(2, Math.min(12, Math.round(rows)))
+    const c = Math.max(2, Math.min(12, Math.round(columns)))
+    const base = /^#[0-9a-f]{6}$/i.test(layer.shape.fill ?? '') ? layer.shape.fill! : '#ffffff'
+    layer.shape.gradientMesh = {
+      rows: r, columns: c,
+      nodes: Array.from({ length: r * c }, (_, index) => ({
+        u: (index % c) / (c - 1),
+        v: Math.floor(index / c) / (r - 1),
+        color: base.toLowerCase(),
+        opacity: 100,
+      })),
+    }
+    layer._v++
+    invalidateFlat(doc)
+    this.pushHistory('Create Gradient Mesh')
+    this.emit()
+    return true
+  }
+
+  /** Update one mesh node's color and/or local position as a single undoable edit. */
+  setGradientMeshNode(layerId: string, nodeIndex: number, patch: { color?: string; u?: number; v?: number; opacity?: number }): boolean {
+    const doc = this.activeDoc
+    const layer = doc?.layers.find(item => item.id === layerId)
+    const mesh = layer?.shape?.gradientMesh
+    if (!doc || !layer || layer.kind !== 'shape' || layer.locked || !mesh || !Number.isInteger(nodeIndex)) return false
+    const node = mesh.nodes[nodeIndex]
+    if (!node) return false
+    if (patch.color !== undefined) {
+      if (!/^#[0-9a-f]{6}$/i.test(patch.color)) return false
+      node.color = patch.color.toLowerCase()
+    }
+    if (patch.u !== undefined) node.u = Math.max(-0.5, Math.min(1.5, Number(patch.u)))
+    if (patch.v !== undefined) node.v = Math.max(-0.5, Math.min(1.5, Number(patch.v)))
+    if (patch.opacity !== undefined) node.opacity = Math.max(0, Math.min(100, Number(patch.opacity)))
+    layer._v++
+    invalidateFlat(doc)
+    this.pushHistory('Edit Gradient Mesh Node')
+    this.emit()
+    return true
+  }
+
   /** Change one Live Paint face fill while preserving its editable vector boundary. */
   setVectorPaintRegionColor(layerId: string, regionId: string, color: string): boolean {
     const doc = this.activeDoc
