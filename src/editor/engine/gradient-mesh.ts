@@ -25,6 +25,58 @@ export function interpolateGradientMeshTriangle(
   return { color, opacity: Math.max(0, Math.min(100, alpha * 100)) }
 }
 
+
+function catmullRom(p0: number, p1: number, p2: number, p3: number, t: number): number {
+  const t2 = t * t, t3 = t2 * t
+  return 0.5 * ((2 * p1) + (-p0 + p2) * t +
+    (2 * p0 - 5 * p1 + 4 * p2 - p3) * t2 +
+    (-p0 + 3 * p1 - 3 * p2 + p3) * t3)
+}
+
+/** Smoothly sample a mesh cell with a bicubic Catmull–Rom neighbourhood.
+ * RGB is filtered premultiplied by alpha; output is clamped to valid RGBA. */
+export function interpolateGradientMeshCell(
+  mesh: GradientMeshSpec,
+  row: number,
+  column: number,
+  u: number,
+  v: number,
+): { color: [number, number, number]; opacity: number } {
+  if (mesh.rows < 2 || mesh.columns < 2 || mesh.nodes.length !== mesh.rows * mesh.columns ||
+      row < 0 || row >= mesh.rows - 1 || column < 0 || column >= mesh.columns - 1) {
+    return { color: [0, 0, 0], opacity: 0 }
+  }
+  const read = (r: number, c: number) => {
+    const node = mesh.nodes[Math.max(0, Math.min(mesh.rows - 1, r)) * mesh.columns +
+      Math.max(0, Math.min(mesh.columns - 1, c))]
+    const hex = /^#([0-9a-f]{6})$/i.exec(node.color)?.[1] ?? '000000'
+    const alpha = Math.max(0, Math.min(100, node.opacity)) / 100
+    return [
+      parseInt(hex.slice(0, 2), 16) * alpha,
+      parseInt(hex.slice(2, 4), 16) * alpha,
+      parseInt(hex.slice(4, 6), 16) * alpha,
+      alpha,
+    ]
+  }
+  const horizontal = (r: number, channel: number) => catmullRom(
+    read(r, column - 1)[channel], read(r, column)[channel],
+    read(r, column + 1)[channel], read(r, column + 2)[channel], u,
+  )
+  const values = [0, 1, 2, 3].map(offset => {
+    const r = row + offset - 1
+    return [0, 1, 2, 3].map(channel => horizontal(r, channel))
+  })
+  const sample = [0, 1, 2, 3].map(channel =>
+    catmullRom(values[0][channel], values[1][channel], values[2][channel], values[3][channel], v),
+  )
+  const alpha = Math.max(0, Math.min(1, sample[3]))
+  if (alpha <= 1e-8) return { color: [0, 0, 0], opacity: 0 }
+  const color = [0, 1, 2].map(channel =>
+    Math.max(0, Math.min(255, Math.round(Math.max(0, Math.min(255 * alpha, sample[channel])) / alpha))),
+  ) as [number, number, number]
+  return { color, opacity: alpha * 100 }
+}
+
 function midpoint(a: GradientMeshNode, b: GradientMeshNode): GradientMeshNode {
   const ca = a.color.match(/[0-9a-f]{2}/gi)?.map(value => parseInt(value, 16)) ?? [255, 255, 255]
   const cb = b.color.match(/[0-9a-f]{2}/gi)?.map(value => parseInt(value, 16)) ?? [255, 255, 255]
