@@ -104,8 +104,9 @@ export function applyBuildVersion(version, root = ROOT) {
   const cargoLock = path.join(root, 'webview/src-tauri/Cargo.lock')
   if (fs.existsSync(cargoLock)) {
     const text = fs.readFileSync(cargoLock, 'utf8')
+    // Git checkouts on Windows may use CRLF, so never require a bare `\n`.
     const updated = text.replace(
-      /(\[\[package\]\]\nname = "chays-photo-studio-webview"\nversion = ")[^"]+(")/,
+      /(\[\[package\]\]\r?\nname = "chays-photo-studio-webview"\r?\nversion = ")[^"]+(")/,
       `$1${version}$2`,
     )
     if (updated === text) throw new Error('Could not update the Tauri Cargo.lock version')

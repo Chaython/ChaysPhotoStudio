@@ -50,6 +50,13 @@ try {
   assert.equal(JSON.parse(fs.readFileSync(path.join(tauriDir, 'tauri.conf.json'), 'utf8')).version, '1.3.1-beta.4242')
   assert.match(fs.readFileSync(path.join(tauriDir, 'Cargo.toml'), 'utf8'), /^version = "1\.3\.1-beta\.4242"$/m)
   assert.throws(() => applyBuildVersion('not-a-version', root), /Refusing to write/)
+
+  // A Windows checkout may materialize CRLF in the Cargo files.
+  fs.writeFileSync(path.join(tauriDir, 'Cargo.toml'), '[package]\r\nname = "fixture"\r\nversion = "1.3.1-beta.4242"\r\n')
+  fs.writeFileSync(path.join(tauriDir, 'Cargo.lock'), '[[package]]\r\nname = "chays-photo-studio-webview"\r\nversion = "1.3.1-beta.4242"\r\n')
+  applyBuildVersion('1.3.1-beta.4243', root)
+  assert.ok(fs.readFileSync(path.join(tauriDir, 'Cargo.toml'), 'utf8').includes('version = "1.3.1-beta.4243"\r\n'))
+  assert.ok(fs.readFileSync(path.join(tauriDir, 'Cargo.lock'), 'utf8').includes('version = "1.3.1-beta.4243"\r\n'))
 } finally {
   fs.rmSync(root, { recursive: true, force: true })
 }
