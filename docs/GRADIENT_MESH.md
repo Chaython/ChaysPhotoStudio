@@ -27,4 +27,4 @@ This is an initial functional mesh foundation, not full Illustrator parity. It c
 
 ## Validation status
 
-CI has passed on the initial feature implementation; the direct-manipulation and topology-control follow-up is awaiting its own CI run. Rendering fixtures, native-project persistence and transform regressions still need dedicated coverage before release readiness.
+Run `bun run gradient-mesh:validate` for row/column insertion, interpolation, bounds and malformed-topology checks. CI now runs this validator alongside typecheck, lint and build-smoke. Rendering fixtures, native-project persistence and transform regressions still need dedicated coverage before release readiness.
