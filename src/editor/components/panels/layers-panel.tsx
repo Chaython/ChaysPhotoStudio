@@ -187,6 +187,16 @@ export function LayersPanel() {
               disabled={activeLayer.locked || activeGradientMesh.columns >= 12}
               onClick={() => engine.insertGradientMeshColumn(activeLayer.id)}
             >+ Insert Column</button>
+            <button
+              className="rounded border border-border px-1.5 py-1 text-[9px] hover:bg-accent disabled:opacity-40"
+              disabled={activeLayer.locked || activeGradientMesh.rows <= 2}
+              onClick={() => engine.removeGradientMeshRow(activeLayer.id)}
+            >− Remove Row</button>
+            <button
+              className="rounded border border-border px-1.5 py-1 text-[9px] hover:bg-accent disabled:opacity-40"
+              disabled={activeLayer.locked || activeGradientMesh.columns <= 2}
+              onClick={() => engine.removeGradientMeshColumn(activeLayer.id)}
+            >− Remove Column</button>
           </div>
           <div className="max-h-48 overflow-y-auto space-y-1">
             {activeGradientMesh.nodes.map((node, index) => (
