@@ -157,6 +157,19 @@ export function LayersPanel() {
         <span className="font-mono w-9 text-right">{Math.round(activeLayer?.opacity ?? 100)}%</span>
       </div>
 
+      {activeLayer?.kind === 'shape' && activeLayer.shape && !activeLayer.shape.vectorPaint && !activeGradientMesh && (
+        <div className="border-b px-2 py-1.5">
+          <button
+            className="w-full rounded border border-border px-2 py-1 text-[10px] hover:bg-accent disabled:opacity-40"
+            disabled={activeLayer.locked}
+            onClick={() => engine.createGradientMesh(activeLayer.id, 3, 3)}
+            title="Add a 3 × 3 editable color mesh to this vector shape."
+          >
+            Create Gradient Mesh
+          </button>
+        </div>
+      )}
+
       {activeGradientMesh && activeLayer && (
         <div className="border-b px-2 py-2 space-y-1.5" aria-label="Gradient mesh nodes">
           <div className="flex items-center justify-between">
