@@ -368,7 +368,6 @@ export const directSelectTool: Tool = {
         ctx.stroke()
       })
       ctx.restore()
-      return
     }
     const path = selectedPath()
     if (!path) return
