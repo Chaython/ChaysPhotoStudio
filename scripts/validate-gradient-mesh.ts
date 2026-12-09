@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { insertGradientMeshColumn, insertGradientMeshRow, removeGradientMeshColumn, removeGradientMeshRow, interpolateGradientMeshTriangle } from '../src/editor/engine/gradient-mesh'
+import { insertGradientMeshColumn, insertGradientMeshRow, removeGradientMeshColumn, removeGradientMeshRow, interpolateGradientMeshTriangle, interpolateGradientMeshCell } from '../src/editor/engine/gradient-mesh'
 import type { GradientMeshSpec } from '../src/editor/types'
 
 const transparentBlue = { u: 0, v: 0, color: '#0000ff', opacity: 0 }
@@ -12,6 +12,42 @@ assert.deepEqual(interpolateGradientMeshTriangle(
   transparentBlue, { ...transparentBlue, color: '#00ff00' }, transparentBlue, [0.2, 0.3, 0.5],
 ), { color: [0, 0, 0], opacity: 0 },
   'fully transparent samples must not retain coloured RGB fringes')
+
+
+const smoothMesh: GradientMeshSpec = {
+  rows: 3, columns: 3,
+  nodes: [
+    { u: 0, v: 0, color: '#000000', opacity: 100 },
+    { u: 0.5, v: 0, color: '#ff0000', opacity: 100 },
+    { u: 1, v: 0, color: '#ffffff', opacity: 100 },
+    { u: 0, v: 0.5, color: '#00ff00', opacity: 100 },
+    { u: 0.5, v: 0.5, color: '#0000ff', opacity: 100 },
+    { u: 1, v: 0.5, color: '#00ffff', opacity: 100 },
+    { u: 0, v: 1, color: '#ffffff', opacity: 100 },
+    { u: 0.5, v: 1, color: '#ff00ff', opacity: 100 },
+    { u: 1, v: 1, color: '#000000', opacity: 100 },
+  ],
+}
+const smoothCenter = interpolateGradientMeshCell(smoothMesh, 0, 0, 0.5, 0.5)
+assert.deepEqual(smoothCenter, { color: [0, 0, 255], opacity: 100 },
+  'bicubic sampling must pass exactly through the mesh node at a cell corner')
+const leftEdge = interpolateGradientMeshCell(smoothMesh, 0, 0, 1, 0.37)
+const rightEdge = interpolateGradientMeshCell(smoothMesh, 0, 1, 0, 0.37)
+assert.deepEqual(leftEdge, rightEdge, 'adjacent cells must agree exactly along their shared mesh edge')
+const transparentSmooth: GradientMeshSpec = {
+  rows: 2, columns: 2,
+  nodes: [
+    { u: 0, v: 0, color: '#0000ff', opacity: 0 },
+    { u: 1, v: 0, color: '#ff0000', opacity: 100 },
+    { u: 0, v: 1, color: '#00ff00', opacity: 0 },
+    { u: 1, v: 1, color: '#ffffff', opacity: 100 },
+  ],
+}
+const smoothAlpha = interpolateGradientMeshCell(transparentSmooth, 0, 0, 0.5, 0.5)
+assert.equal(smoothAlpha.opacity, 50, 'bicubic sampling preserves a linear alpha ramp on a 2x2 edge-clamped mesh')
+assert.ok(smoothAlpha.color[0] >= 0 && smoothAlpha.color[0] <= 255)
+assert.ok(smoothAlpha.color[1] >= 0 && smoothAlpha.color[1] <= 255)
+assert.ok(smoothAlpha.color[2] >= 0 && smoothAlpha.color[2] <= 255)
 
 const mesh: GradientMeshSpec = {
   rows: 2,
