@@ -4229,6 +4229,61 @@ export class Engine {
     return true
   }
 
+  /** Insert a mesh row halfway between the central pair of existing rows. */
+  insertGradientMeshRow(layerId: string): boolean {
+    const doc = this.activeDoc
+    const layer = doc?.layers.find(item => item.id === layerId)
+    const mesh = layer?.shape?.gradientMesh
+    if (!doc || !layer || layer.kind !== 'shape' || layer.locked || !mesh || mesh.rows >= 12) return false
+    const row = Math.max(0, Math.min(mesh.rows - 2, Math.floor((mesh.rows - 1) / 2)))
+    const next = [...mesh.nodes]
+    for (let col = 0; col < mesh.columns; col++) {
+      const a = mesh.nodes[row * mesh.columns + col]
+      const b = mesh.nodes[(row + 1) * mesh.columns + col]
+      const ca = a.color.match(/[0-9a-f]{2}/gi)?.map(v => parseInt(v, 16)) ?? [255, 255, 255]
+      const cb = b.color.match(/[0-9a-f]{2}/gi)?.map(v => parseInt(v, 16)) ?? [255, 255, 255]
+      const color = '#' + ca.map((v, i) => Math.round((v + cb[i]) / 2).toString(16).padStart(2, '0')).join('')
+      next.splice((row + 1) * mesh.columns + col, 0, {
+        u: (a.u + b.u) / 2, v: (a.v + b.v) / 2,
+        color, opacity: (a.opacity + b.opacity) / 2,
+      })
+    }
+    mesh.rows++
+    mesh.nodes = next
+    layer._v++
+    invalidateFlat(doc)
+    this.pushHistory('Insert Gradient Mesh Row')
+    this.emit()
+    return true
+  }
+
+  /** Insert a mesh column halfway between the central pair of existing columns. */
+  insertGradientMeshColumn(layerId: string): boolean {
+    const doc = this.activeDoc
+    const layer = doc?.layers.find(item => item.id === layerId)
+    const mesh = layer?.shape?.gradientMesh
+    if (!doc || !layer || layer.kind !== 'shape' || layer.locked || !mesh || mesh.columns >= 12) return false
+    const col = Math.max(0, Math.min(mesh.columns - 2, Math.floor((mesh.columns - 1) / 2)))
+    const next: typeof mesh.nodes = []
+    for (let row = 0; row < mesh.rows; row++) {
+      const values = mesh.nodes.slice(row * mesh.columns, (row + 1) * mesh.columns)
+      next.push(...values.slice(0, col + 1))
+      const a = values[col], b = values[col + 1]
+      const ca = a.color.match(/[0-9a-f]{2}/gi)?.map(v => parseInt(v, 16)) ?? [255, 255, 255]
+      const cb = b.color.match(/[0-9a-f]{2}/gi)?.map(v => parseInt(v, 16)) ?? [255, 255, 255]
+      const color = '#' + ca.map((v, i) => Math.round((v + cb[i]) / 2).toString(16).padStart(2, '0')).join('')
+      next.push({ u: (a.u + b.u) / 2, v: (a.v + b.v) / 2, color, opacity: (a.opacity + b.opacity) / 2 })
+      next.push(...values.slice(col + 1))
+    }
+    mesh.columns++
+    mesh.nodes = next
+    layer._v++
+    invalidateFlat(doc)
+    this.pushHistory('Insert Gradient Mesh Column')
+    this.emit()
+    return true
+  }
+
   /** Update a mesh node during a pointer drag without creating a History entry per frame. */
   previewGradientMeshNode(layerId: string, nodeIndex: number, patch: { u: number; v: number }): boolean {
     const doc = this.activeDoc
