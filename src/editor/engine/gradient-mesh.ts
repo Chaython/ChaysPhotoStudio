@@ -62,8 +62,8 @@ export function interpolateGradientMeshCell(
   }
   // Keep the sampler total for hostile or stale numeric input. A pointer or
   // imported project can briefly supply NaN/out-of-range local coordinates.
-  const sampleU = Number.isFinite(u) ? Math.max(0, Math.min(1, u)) : 0
-  const sampleV = Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : 0
+  const sampleU = Number.isNaN(u) ? 0 : Math.max(0, Math.min(1, u))
+  const sampleV = Number.isNaN(v) ? 0 : Math.max(0, Math.min(1, v))
   const read = (r: number, c: number) => {
     const index = Math.max(0, Math.min(mesh.rows - 1, r)) * mesh.columns +
       Math.max(0, Math.min(mesh.columns - 1, c))
