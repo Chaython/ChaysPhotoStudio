@@ -42,7 +42,7 @@ import { buildCompoundVectorMask } from './compound-paths'
 import { shapeSpecToClosedAnchors } from './shape-path-anchors'
 import { mapVectorPaintGeometry } from './vector-live-paint'
 import { extractShapeBuilderFaces } from './shape-builder-topology'
-import { insertGradientMeshColumn, insertGradientMeshRow } from './gradient-mesh'
+import { insertGradientMeshColumn, insertGradientMeshRow, removeGradientMeshColumn, removeGradientMeshRow } from './gradient-mesh'
 import { scaleArtboards, translateArtboards } from '../artboards'
 import { embedRasterMetadata } from '../formats/metadata-write'
 import { affineHdrPixels, cropHdrPixels, flipHdrPixels, resampleHdrPixels, rotateHdrPixels } from '../image-ops/hdr-geometry'
@@ -4258,6 +4258,38 @@ export class Engine {
     layer._v++
     invalidateFlat(doc)
     this.pushHistory('Insert Gradient Mesh Column')
+    this.emit()
+    return true
+  }
+
+  /** Remove the central interior row while retaining at least two rows. */
+  removeGradientMeshRow(layerId: string): boolean {
+    const doc = this.activeDoc
+    const layer = doc?.layers.find(item => item.id === layerId)
+    const mesh = layer?.shape?.gradientMesh
+    if (!doc || !layer || layer.kind !== 'shape' || layer.locked || !mesh) return false
+    const updated = removeGradientMeshRow(mesh)
+    if (!updated) return false
+    layer.shape!.gradientMesh = updated
+    layer._v++
+    invalidateFlat(doc)
+    this.pushHistory('Remove Gradient Mesh Row')
+    this.emit()
+    return true
+  }
+
+  /** Remove the central interior column while retaining at least two columns. */
+  removeGradientMeshColumn(layerId: string): boolean {
+    const doc = this.activeDoc
+    const layer = doc?.layers.find(item => item.id === layerId)
+    const mesh = layer?.shape?.gradientMesh
+    if (!doc || !layer || layer.kind !== 'shape' || layer.locked || !mesh) return false
+    const updated = removeGradientMeshColumn(mesh)
+    if (!updated) return false
+    layer.shape!.gradientMesh = updated
+    layer._v++
+    invalidateFlat(doc)
+    this.pushHistory('Remove Gradient Mesh Column')
     this.emit()
     return true
   }
