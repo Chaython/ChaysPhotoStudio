@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import {
   renderGradientMeshPixels,
+  renderGradientMeshTile,
   sampleGradientMesh,
   validateGradientMesh,
 } from '../src/editor/engine/gradient-mesh'
@@ -27,6 +28,13 @@ assert.deepEqual([...pixels.slice(0, 4)], [255, 0, 0, 255], 'raster top-left mat
 assert.deepEqual([...pixels.slice(8, 12)], [0, 255, 0, 255], 'raster top-right matches node color')
 assert.deepEqual([...pixels.slice(24, 28)], [0, 0, 255, 255], 'raster bottom-left matches node color')
 assert.deepEqual([...pixels.slice(32, 36)], [255, 255, 255, 255], 'raster bottom-right matches node color')
+const tilePixels = renderGradientMeshTile(mesh, 3, 3, 1, 1, 2, 2)
+assert.deepEqual([...tilePixels], [
+  ...pixels.slice((1 * 3 + 1) * 4, (1 * 3 + 2) * 4),
+  ...pixels.slice((1 * 3 + 2) * 4, (1 * 3 + 3) * 4),
+  ...pixels.slice((2 * 3 + 1) * 4, (2 * 3 + 2) * 4),
+  ...pixels.slice((2 * 3 + 2) * 4, (2 * 3 + 3) * 4),
+], 'bounded tile rendering matches the corresponding full-raster region')
 
 assert.throws(() => validateGradientMesh({ ...mesh, rows: 1 }), /between 2 and 32/)
 assert.throws(() => validateGradientMesh({ ...mesh, nodes: mesh.nodes.slice(0, 3) }), /node count/)
