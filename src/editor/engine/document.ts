@@ -8,7 +8,7 @@ import { applyLayerFX, hasEnabledFX } from './layer-fx'
 import { glCompositeDocument } from './gl/gl-composite'
 import { traceShapePath } from './shape-path'
 import { vectorMaskComponents } from './vector-mask'
-import { interpolateGradientMeshTriangle } from './gradient-mesh'
+import { interpolateGradientMeshCell } from './gradient-mesh'
 
 // ---------- factories ----------
 export function newLayer(kind: LayerKind, name: string, w: number, h: number): Layer {
@@ -300,7 +300,7 @@ function renderGradientMeshPixels(width: number, height: number, spec: ShapeSpec
     y: spec.y + node.v * spec.h,
     node,
   }))
-  const drawTriangle = (ia: number, ib: number, ic: number) => {
+  const drawTriangle = (ia: number, ib: number, ic: number, row: number, col: number, first: boolean) => {
     const a = points[ia], b = points[ib], c = points[ic]
     const minX = Math.max(0, Math.floor(Math.min(a.x, b.x, c.x)))
     const maxX = Math.min(width - 1, Math.ceil(Math.max(a.x, b.x, c.x)))
@@ -315,7 +315,9 @@ function renderGradientMeshPixels(width: number, height: number, spec: ShapeSpec
       const wc = 1 - wa - wb
       if (wa < -1e-5 || wb < -1e-5 || wc < -1e-5) continue
       const offset = (y * width + x) * 4
-      const sample = interpolateGradientMeshTriangle(a.node, b.node, c.node, [wa, wb, wc])
+      const localU = first ? wb + wc : wb
+      const localV = first ? wc : wb + wc
+      const sample = interpolateGradientMeshCell(mesh, row, col, localU, localV)
       image.data[offset] = sample.color[0]
       image.data[offset + 1] = sample.color[1]
       image.data[offset + 2] = sample.color[2]
@@ -325,8 +327,8 @@ function renderGradientMeshPixels(width: number, height: number, spec: ShapeSpec
   for (let row = 0; row < mesh.rows - 1; row++) for (let col = 0; col < mesh.columns - 1; col++) {
     const a = row * mesh.columns + col, b = a + 1
     const c = a + mesh.columns, e = c + 1
-    drawTriangle(a, b, e)
-    drawTriangle(a, e, c)
+    drawTriangle(a, b, e, row, col, true)
+    drawTriangle(a, e, c, row, col, false)
   }
   return image
 }
