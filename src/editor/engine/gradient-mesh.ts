@@ -99,16 +99,22 @@ export function interpolateGradientMeshCell(
 }
 
 function midpoint(a: GradientMeshNode, b: GradientMeshNode): GradientMeshNode {
-  const ca = a.color.match(/[0-9a-f]{2}/gi)?.map(value => parseInt(value, 16)) ?? [255, 255, 255]
-  const cb = b.color.match(/[0-9a-f]{2}/gi)?.map(value => parseInt(value, 16)) ?? [255, 255, 255]
-  const color = '#' + ca.map((value, index) =>
-    Math.round((value + (cb[index] ?? value)) / 2).toString(16).padStart(2, '0'),
-  ).join('')
+  const readColor = (value: string) => {
+    const hex = /^#([0-9a-f]{6})$/i.exec(value)?.[1] ?? 'ffffff'
+    return [0, 2, 4].map(offset => parseInt(hex.slice(offset, offset + 2), 16))
+  }
+  const ca = readColor(a.color), cb = readColor(b.color)
+  const alphaA = Math.max(0, Math.min(100, a.opacity)) / 100
+  const alphaB = Math.max(0, Math.min(100, b.opacity)) / 100
+  const alpha = (alphaA + alphaB) / 2
+  const channels = [0, 1, 2].map(channel => alpha <= 1e-8 ? 0 :
+    Math.round((ca[channel] * alphaA + cb[channel] * alphaB) / (alphaA + alphaB)))
+  const color = '#' + channels.map(value => value.toString(16).padStart(2, '0')).join('')
   return {
     u: (a.u + b.u) / 2,
     v: (a.v + b.v) / 2,
     color,
-    opacity: (a.opacity + b.opacity) / 2,
+    opacity: alpha * 100,
   }
 }
 
