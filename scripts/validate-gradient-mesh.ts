@@ -86,8 +86,8 @@ assert.equal(row.rows, 3)
 assert.equal(row.columns, 2)
 assert.equal(row.nodes.length, 6)
 assert.deepEqual(row.nodes.slice(2, 4), [
-  { u: 0, v: 0.5, color: '#800000', opacity: 20 },
-  { u: 1, v: 0.5, color: '#8080ff', opacity: 90 },
+  { u: 0, v: 0.5, color: '#ffffff', opacity: 50 },
+  { u: 1, v: 0.5, color: '#5500aa', opacity: 60 },
 ])
 assert.equal(mesh.rows, 2, 'insertion must not mutate the source mesh')
 
@@ -112,8 +112,8 @@ assert.ok(column)
 assert.equal(column.rows, 2)
 assert.equal(column.columns, 3)
 assert.equal(column.nodes.length, 6)
-assert.deepEqual(column.nodes[1], { u: 0.5, v: 0, color: '#808080', opacity: 50 })
-assert.deepEqual(column.nodes[4], { u: 0.5, v: 1, color: '#800080', opacity: 60 })
+assert.deepEqual(column.nodes[1], { u: 0.5, v: 0, color: '#ffffff', opacity: 50 })
+assert.deepEqual(column.nodes[4], { u: 0.5, v: 1, color: '#5500aa', opacity: 60 })
 
 assert.equal(insertGradientMeshRow({ ...mesh, rows: 12, nodes: Array.from({ length: 24 }, () => mesh.nodes[0]) }), null,
   'row insertion must respect the 12-row limit')
