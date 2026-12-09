@@ -44,6 +44,9 @@ assert.deepEqual(interpolateGradientMeshCell(smoothMesh, 0, 0, Number.NaN, 1),
 assert.deepEqual(interpolateGradientMeshCell(smoothMesh, 0, 0, Number.POSITIVE_INFINITY, 1),
   interpolateGradientMeshCell(smoothMesh, 0, 0, 1, 1),
   'positive infinite local coordinates must clamp to the far cell edge')
+assert.deepEqual(interpolateGradientMeshCell(smoothMesh, 0, 0, Number.NEGATIVE_INFINITY, 1),
+  interpolateGradientMeshCell(smoothMesh, 0, 0, 0, 1),
+  'negative infinite local coordinates must clamp to the near cell edge')
 const damagedPrepared = preparedSmooth.map(sample => [...sample] as [number, number, number, number])
 damagedPrepared[4][0] = Number.NaN
 assert.deepEqual(interpolateGradientMeshCell(smoothMesh, 0, 0, 1, 1, damagedPrepared), smoothCenter,
