@@ -178,7 +178,7 @@ export function LayersPanel() {
           </div>
           <div className="max-h-48 overflow-y-auto space-y-1">
             {activeGradientMesh.nodes.map((node, index) => (
-              <div key={index} className="grid grid-cols-[2rem_minmax(0,1fr)_3.25rem_3.25rem] items-center gap-1 text-[10px]">
+              <div key={index} className="grid grid-cols-[1.5rem_minmax(0,1fr)_2.75rem_2.75rem_2.5rem] items-center gap-1 text-[10px]">
                 <span className="text-muted-foreground">#{index + 1}</span>
                 <Input
                   type="color"
@@ -199,6 +199,12 @@ export function LayersPanel() {
                   aria-label={`Gradient mesh node ${index + 1} vertical position percent`}
                   className="h-6 px-1 text-[10px]" value={Math.round(node.v * 100)}
                   onChange={event => engine.setGradientMeshNode(activeLayer.id, index, { v: Number(event.target.value) / 100 })}
+                />
+                <Input
+                  type="number" min={0} max={100} step={1} disabled={activeLayer.locked}
+                  aria-label={`Gradient mesh node ${index + 1} opacity percent`}
+                  className="h-6 px-1 text-[10px]" value={Math.round(node.opacity)}
+                  onChange={event => engine.setGradientMeshNode(activeLayer.id, index, { opacity: Number(event.target.value) })}
                 />
               </div>
             ))}
