@@ -15,7 +15,7 @@ Chay's Photo Studio now has an initial editable gradient-mesh model for ordinary
 
 - Mesh rows and columns count nodes, not cells, and are constrained to 2–12.
 - Nodes are stored row-major with normalized local coordinates, a HEX color and 0–100 opacity.
-- Each quad is split into two triangles. Color and opacity are interpolated barycentrically in premultiplied-alpha space, preventing transparent-node RGB from creating coloured fringes, then clipped to the owning vector path.
+- Mesh cells retain piecewise-linear geometry for robust hit coverage, while their colour and opacity fields use bicubic Catmull–Rom sampling across a 4 × 4 node neighbourhood. Sampling is performed in premultiplied-alpha space to prevent transparent-node RGB fringes, then clipped to the owning vector path.
 - Moving or resizing the shape retains the normalized mesh node positions.
 - Numeric node edits and row/column insertion are committed through engine history and invalidate the layer/composite cache.
 - Direct Selection displays the mesh lattice and node handles; node drags update the composite during the gesture and create one history entry on release.
@@ -23,8 +23,8 @@ Chay's Photo Studio now has an initial editable gradient-mesh model for ordinary
 
 ## Current limitations
 
-This is an initial functional mesh foundation, not full Illustrator parity. It currently uses piecewise linear triangular interpolation rather than Illustrator's curved Coons-patch interpolation. Direct node dragging and row/column insertion are implemented. Tangent/handle editing, row/column deletion, arbitrary insertion at a user-picked interval, edge/corner constraints, mesh conversion, gradient-mesh import/export and verified AI/PDF/SVG mesh round trips are not implemented. Mesh fill currently takes precedence over a shape's ordinary solid fill. Stroke remains rendered from the owning shape path.
+This is an initial functional mesh foundation, not full Illustrator parity. The current renderer smooths colour and opacity with bicubic Catmull–Rom interpolation, but mesh geometry is still piecewise-linear and does not yet use Illustrator's curved Coons-patch surface or editable tangent handles. Direct node dragging and row/column insertion are implemented. Tangent/handle editing, row/column deletion, arbitrary insertion at a user-picked interval, edge/corner constraints, mesh conversion, gradient-mesh import/export and verified AI/PDF/SVG mesh round trips are not implemented. Mesh fill currently takes precedence over a shape's ordinary solid fill. Stroke remains rendered from the owning shape path.
 
 ## Validation status
 
-Run `bun run gradient-mesh:validate` for row/column insertion, interpolation, bounds and malformed-topology checks. CI now runs this validator alongside typecheck, lint and build-smoke. Rendering fixtures, native-project persistence and transform regressions still need dedicated coverage before release readiness.
+Run `bun run gradient-mesh:validate` for row/column insertion, interpolation, alpha handling, cell-edge continuity, bounds and malformed-topology checks. CI now runs this validator alongside typecheck, lint and build-smoke. Rendering fixtures, native-project persistence and transform regressions still need dedicated coverage before release readiness.
