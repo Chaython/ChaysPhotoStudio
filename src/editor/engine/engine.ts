@@ -4229,6 +4229,21 @@ export class Engine {
     return true
   }
 
+  /** Update a mesh node during a pointer drag without creating a History entry per frame. */
+  previewGradientMeshNode(layerId: string, nodeIndex: number, patch: { u: number; v: number }): boolean {
+    const doc = this.activeDoc
+    const layer = doc?.layers.find(item => item.id === layerId)
+    const node = layer?.shape?.gradientMesh?.nodes[nodeIndex]
+    if (!doc || !layer || layer.kind !== 'shape' || layer.locked || !node ||
+        !Number.isFinite(patch.u) || !Number.isFinite(patch.v)) return false
+    node.u = Math.max(-0.5, Math.min(1.5, patch.u))
+    node.v = Math.max(-0.5, Math.min(1.5, patch.v))
+    layer._v++
+    invalidateFlat(doc)
+    this.requestRender()
+    return true
+  }
+
   /** Change one Live Paint face fill while preserving its editable vector boundary. */
   setVectorPaintRegionColor(layerId: string, regionId: string, color: string): boolean {
     const doc = this.activeDoc
