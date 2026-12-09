@@ -30,8 +30,8 @@ const smoothMesh: GradientMeshSpec = {
 }
 const preparedSmooth = prepareGradientMeshSamples(smoothMesh)
 assert.equal(preparedSmooth.length, smoothMesh.nodes.length)
-const smoothCenter = interpolateGradientMeshCell(smoothMesh, 0, 0, 0.5, 0.5, preparedSmooth)
-assert.deepEqual(smoothCenter, interpolateGradientMeshCell(smoothMesh, 0, 0, 0.5, 0.5),
+const smoothCenter = interpolateGradientMeshCell(smoothMesh, 0, 0, 1, 1, preparedSmooth)
+assert.deepEqual(smoothCenter, interpolateGradientMeshCell(smoothMesh, 0, 0, 1, 1),
   'precomputed samples must exactly match the direct sampler')
 assert.deepEqual(smoothCenter, { color: [0, 0, 255], opacity: 100 },
   'bicubic sampling must pass exactly through the mesh node at a cell corner')
