@@ -205,6 +205,13 @@ export interface ShapeSpec {
   /** Arbitrary editable Bezier path when shape === 'path'. */
   pathAnchors?: PathAnchor[]
   pathClosed?: boolean
+  /** Editable Illustrator-style rectangular gradient mesh. Node colors are
+   * stored row-major; the mesh remains attached to this vector object's bounds. */
+  gradientMesh?: {
+    rows: number
+    columns: number
+    nodes: Array<{ color: string }>
+  }
   /** Illustrator-style Live Paint data: independently editable planar face fills
    * and original source boundaries, stored as vector geometry rather than pixels. */
   vectorPaint?: {
