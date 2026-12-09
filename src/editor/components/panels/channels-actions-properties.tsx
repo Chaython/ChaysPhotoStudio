@@ -1106,7 +1106,9 @@ function IllustratorShapeProperties({ layerId }: { layerId: string }) {
         <span className="text-[10px] uppercase tracking-wide text-muted-foreground flex-1">Object</span>
         <span className="text-[9px] text-muted-foreground">Vector</span>
       </div>
-      {gradientMesh ? (
+      {!shape.vectorPaint && (
+        <>
+          {gradientMesh ? (
         <div className="space-y-1.5 rounded border border-border p-2">
           <div className="flex items-center justify-between">
             <span className="text-[10px] font-medium">Gradient Mesh</span>
@@ -1139,6 +1141,8 @@ function IllustratorShapeProperties({ layerId }: { layerId: string }) {
         })} className="w-full rounded border border-dashed px-2 py-1.5 text-[10px] hover:bg-accent">
           Create 3 × 3 Gradient Mesh
         </button>
+          )}
+        </>
       )}
       <label className="flex items-center gap-2 text-[10px]">
         <span className="w-10 shrink-0 text-muted-foreground">Shape</span>
