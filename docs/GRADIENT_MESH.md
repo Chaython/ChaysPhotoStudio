@@ -8,7 +8,7 @@ Chay's Photo Studio now has an initial editable gradient-mesh model for ordinary
 2. In the Layers panel, choose **Create Gradient Mesh**. The initial mesh is a 3 × 3 regular grid.
 3. Edit each node's color and local position in the Gradient Mesh section. Positions are percentages of the shape's own bounds; values may extend from -50% to 150% so nodes can be pulled beyond the original edge.
 4. Use the **Direct Selection** tool and drag a visible mesh node on the canvas. The preview updates while dragging; release commits one undoable move. Press Escape during a drag to restore the node's starting position.
-5. Use **Insert Row** and **Insert Column** in the Layers panel to subdivide the central mesh interval. New nodes are initialized by averaging the adjacent nodes' positions, colors and opacity.
+5. Choose the exact adjacent row pair and column pair in the Layers panel, then use **Insert Row** or **Insert Column** to subdivide that interval. New nodes are initialized by averaging the adjacent nodes' positions, colors and opacity.
 6. The mesh is clipped to the original vector shape outline. The shape remains a vector object with editable mesh data in the native project model; the raster canvas is generated only for display/compositing.
 
 ## Model and rendering
@@ -19,7 +19,7 @@ Chay's Photo Studio now has an initial editable gradient-mesh model for ordinary
 - Moving or resizing the shape retains the normalized mesh node positions.
 - Numeric node edits and row/column insertion are committed through engine history and invalidate the layer/composite cache.
 - Direct Selection displays the mesh lattice and node handles; node drags update the composite during the gesture and create one history entry on release.
-- Row/column insertion splits the central interval and initializes new nodes with linear midpoint interpolation.
+- Row/column insertion can split any selected adjacent interval and initializes new nodes with linear midpoint interpolation. The central interval remains the default when no interval has been selected.
 
 ## Current limitations
 
@@ -27,4 +27,4 @@ This is an initial functional mesh foundation, not full Illustrator parity. The 
 
 ## Validation status
 
-Run `bun run gradient-mesh:validate` for row/column insertion, interpolation, alpha handling, cell-edge continuity, out-of-range/non-finite sample coordinates, invalid cell indices, bounds and malformed-topology checks. CI now runs this validator alongside typecheck, lint and build-smoke. Rendering fixtures, native-project persistence and transform regressions still need dedicated coverage before release readiness.
+Run `bun run gradient-mesh:validate` for targeted row/column insertion, interpolation, alpha handling, cell-edge continuity, out-of-range/non-finite sample coordinates, invalid cell indices, bounds and malformed-topology checks. CI now runs this validator alongside typecheck, lint and build-smoke. Rendering fixtures, native-project persistence and transform regressions still need dedicated coverage before release readiness.
