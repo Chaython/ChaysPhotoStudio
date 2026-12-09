@@ -176,6 +176,22 @@ export interface TextSpec {
   y: number
 }
 
+export interface GradientMeshNode {
+  /** Position in the owning shape's local normalized coordinate space (0..1). */
+  u: number
+  v: number
+  color: string
+  opacity: number
+}
+
+export interface GradientMeshSpec {
+  /** Node counts, not cell counts. Both dimensions are constrained to 2..12. */
+  rows: number
+  columns: number
+  /** Row-major nodes; index = row * columns + column. */
+  nodes: GradientMeshNode[]
+}
+
 export interface ShapeSpec {
   shape: 'rect' | 'rounded-rect' | 'ellipse' | 'triangle' | 'polygon' | 'star' | 'line' | 'path'
   x: number
@@ -205,6 +221,8 @@ export interface ShapeSpec {
   /** Arbitrary editable Bezier path when shape === 'path'. */
   pathAnchors?: PathAnchor[]
   pathClosed?: boolean
+  /** Editable Illustrator-style color mesh. Nodes are stored in shape-local normalized coordinates. */
+  gradientMesh?: GradientMeshSpec
   /** Illustrator-style Live Paint data: independently editable planar face fills
    * and original source boundaries, stored as vector geometry rather than pixels. */
   vectorPaint?: {
