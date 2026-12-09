@@ -176,6 +176,18 @@ export function LayersPanel() {
             <span className="text-[10px] font-medium">Gradient Mesh</span>
             <span className="text-[9px] text-muted-foreground">{activeGradientMesh.rows} × {activeGradientMesh.columns} nodes</span>
           </div>
+          <div className="grid grid-cols-2 gap-1">
+            <button
+              className="rounded border border-border px-1.5 py-1 text-[9px] hover:bg-accent disabled:opacity-40"
+              disabled={activeLayer.locked || activeGradientMesh.rows >= 12}
+              onClick={() => engine.insertGradientMeshRow(activeLayer.id)}
+            >+ Insert Row</button>
+            <button
+              className="rounded border border-border px-1.5 py-1 text-[9px] hover:bg-accent disabled:opacity-40"
+              disabled={activeLayer.locked || activeGradientMesh.columns >= 12}
+              onClick={() => engine.insertGradientMeshColumn(activeLayer.id)}
+            >+ Insert Column</button>
+          </div>
           <div className="max-h-48 overflow-y-auto space-y-1">
             {activeGradientMesh.nodes.map((node, index) => (
               <div key={index} className="grid grid-cols-[1.5rem_minmax(0,1fr)_2.75rem_2.75rem_2.5rem] items-center gap-1 text-[10px]">
