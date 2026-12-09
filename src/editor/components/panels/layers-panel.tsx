@@ -271,7 +271,7 @@ export function LayersPanel() {
               </div>
             ))}
           </div>
-          <div className="text-[9px] text-muted-foreground">Node positions are percentages of the shape bounds. Canvas drag handles and curved mesh patches are not yet implemented.</div>
+          <div className="text-[9px] text-muted-foreground">Node positions are percentages of the shape bounds. Use Direct Selection to drag nodes on the canvas; curved mesh patches and tangent handles are not yet implemented.</div>
         </div>
       )}
 
