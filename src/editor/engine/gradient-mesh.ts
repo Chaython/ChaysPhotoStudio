@@ -1,5 +1,30 @@
 import type { GradientMeshSpec, GradientMeshNode } from '../types'
 
+/** Interpolate in premultiplied-alpha space so transparent node RGB cannot
+ * create coloured fringes in the visible gradient. */
+export function interpolateGradientMeshTriangle(
+  a: GradientMeshNode,
+  b: GradientMeshNode,
+  c: GradientMeshNode,
+  weights: [number, number, number],
+): { color: [number, number, number]; opacity: number } {
+  const nodes = [a, b, c]
+  const alphas = nodes.map(node => Math.max(0, Math.min(100, node.opacity)) / 100)
+  const colors = nodes.map(node => {
+    const match = /^#([0-9a-f]{6})$/i.exec(node.color)
+    const hex = match?.[1] ?? '000000'
+    return [0, 2, 4].map(offset => parseInt(hex.slice(offset, offset + 2), 16))
+  })
+  const alpha = weights.reduce((sum, weight, index) => sum + weight * alphas[index], 0)
+  if (alpha <= 1e-8) return { color: [0, 0, 0], opacity: 0 }
+  const color = [0, 1, 2].map(channel => {
+    const premultiplied = weights.reduce((sum, weight, index) =>
+      sum + weight * alphas[index] * colors[index][channel], 0)
+    return Math.max(0, Math.min(255, Math.round(premultiplied / alpha)))
+  }) as [number, number, number]
+  return { color, opacity: Math.max(0, Math.min(100, alpha * 100)) }
+}
+
 function midpoint(a: GradientMeshNode, b: GradientMeshNode): GradientMeshNode {
   const ca = a.color.match(/[0-9a-f]{2}/gi)?.map(value => parseInt(value, 16)) ?? [255, 255, 255]
   const cb = b.color.match(/[0-9a-f]{2}/gi)?.map(value => parseInt(value, 16)) ?? [255, 255, 255]
