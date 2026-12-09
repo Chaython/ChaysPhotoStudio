@@ -3,6 +3,7 @@ import type { Layer, LayerKind, PsDocument, Rect, TextSpec, ShapeSpec, BlendIfSe
 import { BLEND_GCO } from '../constants/tools'
 import { createCanvas, ctx2d, cloneCanvas, uid, getImageData, putImageData, getProcessingPixelData, putProcessingPixelData, hexToRgb, clamp, canvasProfile, currentCanvasWorkingProfile } from '../utils/canvas'
 import * as imageOps from '../image-ops'
+import { renderGradientMeshPixels } from './gradient-mesh'
 import { validateWarpMesh, warpCanvasToMesh, warpCanvasToQuad, warpMeshDestinationPoints } from '../image-ops/transform'
 import { applyLayerFX, hasEnabledFX } from './layer-fx'
 import { glCompositeDocument } from './gl/gl-composite'
@@ -355,7 +356,20 @@ export function renderShapeCanvas(doc: PsDocument, spec: ShapeSpec): HTMLCanvasE
     strokeLineArrows(ctx, spec)
     ctx.restore()
   } else {
-    if (spec.fill) {
+    if (spec.gradientMesh) {
+      const meshWidth = Math.max(1, Math.ceil(Math.abs(spec.w)))
+      const meshHeight = Math.max(1, Math.ceil(Math.abs(spec.h)))
+      const meshCanvas = createCanvas(meshWidth, meshHeight)
+      const meshCtx = ctx2d(meshCanvas)
+      const meshImage = meshCtx.createImageData(meshWidth, meshHeight)
+      meshImage.data.set(renderGradientMeshPixels(spec.gradientMesh, meshWidth, meshHeight))
+      meshCtx.putImageData(meshImage, 0, 0)
+      ctx.save()
+      ctx.clip()
+      ctx.globalAlpha = Math.max(0, Math.min(1, (spec.fillOpacity ?? 100) / 100))
+      ctx.drawImage(meshCanvas, spec.x, spec.y, spec.w, spec.h)
+      ctx.restore()
+    } else if (spec.fill) {
       ctx.save()
       ctx.globalAlpha = Math.max(0, Math.min(1, (spec.fillOpacity ?? 100) / 100))
       ctx.fillStyle = spec.fill
