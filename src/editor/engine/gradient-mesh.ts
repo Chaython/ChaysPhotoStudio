@@ -35,20 +35,35 @@ function catmullRom(p0: number, p1: number, p2: number, p3: number, t: number): 
 
 /** Smoothly sample a mesh cell with a bicubic Catmull–Rom neighbourhood.
  * RGB is filtered premultiplied by alpha; output is clamped to valid RGBA. */
+export type PreparedGradientMeshSample = [number, number, number, number]
+
+/** Convert node HEX/opacity values once per render instead of once per pixel. */
+export function prepareGradientMeshSamples(mesh: GradientMeshSpec): PreparedGradientMeshSample[] {
+  return mesh.nodes.map(node => {
+    const hex = /^#([0-9a-f]{6})$/i.exec(node.color)?.[1] ?? '000000'
+    const alpha = Math.max(0, Math.min(100, node.opacity)) / 100
+    return [parseInt(hex.slice(0, 2), 16) * alpha, parseInt(hex.slice(2, 4), 16) * alpha,
+      parseInt(hex.slice(4, 6), 16) * alpha, alpha]
+  })
+}
+
 export function interpolateGradientMeshCell(
   mesh: GradientMeshSpec,
   row: number,
   column: number,
   u: number,
   v: number,
+  prepared?: PreparedGradientMeshSample[],
 ): { color: [number, number, number]; opacity: number } {
   if (mesh.rows < 2 || mesh.columns < 2 || mesh.nodes.length !== mesh.rows * mesh.columns ||
       row < 0 || row >= mesh.rows - 1 || column < 0 || column >= mesh.columns - 1) {
     return { color: [0, 0, 0], opacity: 0 }
   }
   const read = (r: number, c: number) => {
-    const node = mesh.nodes[Math.max(0, Math.min(mesh.rows - 1, r)) * mesh.columns +
-      Math.max(0, Math.min(mesh.columns - 1, c))]
+    const index = Math.max(0, Math.min(mesh.rows - 1, r)) * mesh.columns +
+      Math.max(0, Math.min(mesh.columns - 1, c))
+    if (prepared) return prepared[index]
+    const node = mesh.nodes[index]
     const hex = /^#([0-9a-f]{6})$/i.exec(node.color)?.[1] ?? '000000'
     const alpha = Math.max(0, Math.min(100, node.opacity)) / 100
     return [
