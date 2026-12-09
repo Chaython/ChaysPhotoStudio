@@ -15,7 +15,7 @@ Chay's Photo Studio now has an initial editable gradient-mesh model for ordinary
 
 - Mesh rows and columns count nodes, not cells, and are constrained to 2–12.
 - Nodes are stored row-major with normalized local coordinates, a HEX color and 0–100 opacity.
-- Each quad is split into two triangles. Color and opacity are interpolated barycentrically across the triangles, then clipped to the owning vector path.
+- Each quad is split into two triangles. Color and opacity are interpolated barycentrically in premultiplied-alpha space, preventing transparent-node RGB from creating coloured fringes, then clipped to the owning vector path.
 - Moving or resizing the shape retains the normalized mesh node positions.
 - Numeric node edits and row/column insertion are committed through engine history and invalidate the layer/composite cache.
 - Direct Selection displays the mesh lattice and node handles; node drags update the composite during the gesture and create one history entry on release.
