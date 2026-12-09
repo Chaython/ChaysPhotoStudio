@@ -1067,6 +1067,7 @@ function IllustratorShapeProperties({ layerId }: { layerId: string }) {
     }
   }, [])
   if (!shape) return null
+  const gradientMesh = shape.gradientMesh
   const update = (patch: Partial<typeof shape>) => {
     const current = engine.layerById(layerId)?.shape
     if (!current) return
@@ -1105,23 +1106,23 @@ function IllustratorShapeProperties({ layerId }: { layerId: string }) {
         <span className="text-[10px] uppercase tracking-wide text-muted-foreground flex-1">Object</span>
         <span className="text-[9px] text-muted-foreground">Vector</span>
       </div>
-      {shape.gradientMesh ? (
+      {gradientMesh ? (
         <div className="space-y-1.5 rounded border border-border p-2">
           <div className="flex items-center justify-between">
             <span className="text-[10px] font-medium">Gradient Mesh</span>
-            <span className="text-[9px] text-muted-foreground">{shape.gradientMesh.rows} × {shape.gradientMesh.columns}</span>
+            <span className="text-[9px] text-muted-foreground">{gradientMesh.rows} × {gradientMesh.columns}</span>
           </div>
-          <div className="grid gap-1" style={{ gridTemplateColumns: `repeat(${shape.gradientMesh.columns}, minmax(0, 1fr))` }}>
-            {shape.gradientMesh.nodes.map((node, index) => (
+          <div className="grid gap-1" style={{ gridTemplateColumns: `repeat(${gradientMesh.columns}, minmax(0, 1fr))` }}>
+            {gradientMesh.nodes.map((node, index) => (
               <label key={index} className="flex min-w-0 flex-col items-center gap-0.5 text-[9px] text-muted-foreground">
                 <input type="color" value={node.color}
                   onChange={e => update({ gradientMesh: {
-                    ...shape.gradientMesh!,
-                    nodes: shape.gradientMesh!.nodes.map((item, nodeIndex) =>
+                    ...gradientMesh!,
+                    nodes: gradientMesh!.nodes.map((item, nodeIndex) =>
                       nodeIndex === index ? { color: e.target.value } : item),
                   } })}
                   className="h-7 w-full min-w-0 cursor-pointer rounded border bg-transparent p-0"
-                  aria-label={`Gradient mesh row ${Math.floor(index / shape.gradientMesh.columns) + 1}, column ${index % shape.gradientMesh.columns + 1} color`} />
+                  aria-label={`Gradient mesh row ${Math.floor(index / gradientMesh.columns) + 1}, column ${index % gradientMesh.columns + 1} color`} />
                 <span>{index + 1}</span>
               </label>
             ))}
