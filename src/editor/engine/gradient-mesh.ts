@@ -42,3 +42,19 @@ export function insertGradientMeshColumn(mesh: GradientMeshSpec): GradientMeshSp
   }
   return { ...mesh, columns: mesh.columns + 1, nodes }
 }
+
+/** Remove the central interior row; the minimum supported row count is two. */
+export function removeGradientMeshRow(mesh: GradientMeshSpec): GradientMeshSpec | null {
+  if (mesh.rows <= 2 || mesh.nodes.length !== mesh.rows * mesh.columns) return null
+  const row = Math.floor(mesh.rows / 2)
+  const nodes = mesh.nodes.filter((_, index) => Math.floor(index / mesh.columns) !== row)
+  return { ...mesh, rows: mesh.rows - 1, nodes }
+}
+
+/** Remove the central interior column; the minimum supported column count is two. */
+export function removeGradientMeshColumn(mesh: GradientMeshSpec): GradientMeshSpec | null {
+  if (mesh.columns <= 2 || mesh.nodes.length !== mesh.rows * mesh.columns) return null
+  const col = Math.floor(mesh.columns / 2)
+  const nodes = mesh.nodes.filter((_, index) => index % mesh.columns !== col)
+  return { ...mesh, columns: mesh.columns - 1, nodes }
+}
