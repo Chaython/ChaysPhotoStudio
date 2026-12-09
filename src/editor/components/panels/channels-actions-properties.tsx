@@ -1105,6 +1105,40 @@ function IllustratorShapeProperties({ layerId }: { layerId: string }) {
         <span className="text-[10px] uppercase tracking-wide text-muted-foreground flex-1">Object</span>
         <span className="text-[9px] text-muted-foreground">Vector</span>
       </div>
+      {shape.gradientMesh ? (
+        <div className="space-y-1.5 rounded border border-border p-2">
+          <div className="flex items-center justify-between">
+            <span className="text-[10px] font-medium">Gradient Mesh</span>
+            <span className="text-[9px] text-muted-foreground">{shape.gradientMesh.rows} × {shape.gradientMesh.columns}</span>
+          </div>
+          <div className="grid gap-1" style={{ gridTemplateColumns: `repeat(${shape.gradientMesh.columns}, minmax(0, 1fr))` }}>
+            {shape.gradientMesh.nodes.map((node, index) => (
+              <label key={index} className="flex min-w-0 flex-col items-center gap-0.5 text-[9px] text-muted-foreground">
+                <input type="color" value={node.color}
+                  onChange={e => update({ gradientMesh: {
+                    ...shape.gradientMesh!,
+                    nodes: shape.gradientMesh!.nodes.map((item, nodeIndex) =>
+                      nodeIndex === index ? { color: e.target.value } : item),
+                  } })}
+                  className="h-7 w-full min-w-0 cursor-pointer rounded border bg-transparent p-0"
+                  aria-label={`Gradient mesh row ${Math.floor(index / shape.gradientMesh.columns) + 1}, column ${index % shape.gradientMesh.columns + 1} color`} />
+                <span>{index + 1}</span>
+              </label>
+            ))}
+          </div>
+          <button type="button" onClick={() => update({ gradientMesh: undefined })}
+            className="w-full rounded border px-2 py-1 text-[9px] hover:bg-accent">Remove Mesh Fill</button>
+        </div>
+      ) : (
+        <button type="button" onClick={() => update({
+          gradientMesh: {
+            rows: 3, columns: 3,
+            nodes: Array.from({ length: 9 }, () => ({ color: shape.fill ?? '#ffffff' })),
+          },
+        })} className="w-full rounded border border-dashed px-2 py-1.5 text-[10px] hover:bg-accent">
+          Create 3 × 3 Gradient Mesh
+        </button>
+      )}
       <label className="flex items-center gap-2 text-[10px]">
         <span className="w-10 shrink-0 text-muted-foreground">Shape</span>
         <select value={shape.shape} onChange={e => update({ shape: e.target.value as typeof shape.shape })}
