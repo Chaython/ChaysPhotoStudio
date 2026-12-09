@@ -113,10 +113,11 @@ function midpoint(a: GradientMeshNode, b: GradientMeshNode): GradientMeshNode {
 }
 
 /** Split the central horizontal mesh interval, preserving row-major ordering. */
-export function insertGradientMeshRow(mesh: GradientMeshSpec): GradientMeshSpec | null {
+export function insertGradientMeshRow(mesh: GradientMeshSpec, interval?: number): GradientMeshSpec | null {
   if (mesh.rows < 2 || mesh.rows >= 12 || mesh.columns < 2 ||
       mesh.nodes.length !== mesh.rows * mesh.columns) return null
-  const row = Math.max(0, Math.min(mesh.rows - 2, Math.floor((mesh.rows - 1) / 2)))
+  const row = interval ?? Math.floor((mesh.rows - 1) / 2)
+  if (!Number.isInteger(row) || row < 0 || row >= mesh.rows - 1) return null
   const nodes = [...mesh.nodes]
   for (let col = 0; col < mesh.columns; col++) {
     const a = mesh.nodes[row * mesh.columns + col]
@@ -127,10 +128,11 @@ export function insertGradientMeshRow(mesh: GradientMeshSpec): GradientMeshSpec 
 }
 
 /** Split the central vertical mesh interval, preserving row-major ordering. */
-export function insertGradientMeshColumn(mesh: GradientMeshSpec): GradientMeshSpec | null {
+export function insertGradientMeshColumn(mesh: GradientMeshSpec, interval?: number): GradientMeshSpec | null {
   if (mesh.rows < 2 || mesh.columns < 2 || mesh.columns >= 12 ||
       mesh.nodes.length !== mesh.rows * mesh.columns) return null
-  const col = Math.max(0, Math.min(mesh.columns - 2, Math.floor((mesh.columns - 1) / 2)))
+  const col = interval ?? Math.floor((mesh.columns - 1) / 2)
+  if (!Number.isInteger(col) || col < 0 || col >= mesh.columns - 1) return null
   const nodes: GradientMeshNode[] = []
   for (let row = 0; row < mesh.rows; row++) {
     const values = mesh.nodes.slice(row * mesh.columns, (row + 1) * mesh.columns)
