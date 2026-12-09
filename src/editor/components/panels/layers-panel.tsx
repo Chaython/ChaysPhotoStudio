@@ -37,6 +37,8 @@ export function LayersPanel() {
   const [kindFilter, setKindFilter] = useState('all')
   const [contextPreferences, updateContextPreferences] = useLayerContextMenuPreferences()
   const [editingContextMenu, setEditingContextMenu] = useState(false)
+  const [gradientMeshRowInterval, setGradientMeshRowInterval] = useState(-1)
+  const [gradientMeshColumnInterval, setGradientMeshColumnInterval] = useState(-1)
   const dragId = useRef<string | null>(null)
   const [dragOverArtboard, setDragOverArtboard] = useState<string | null>(null)
   const soloBackup = useRef<Record<string, boolean> | null>(null)
@@ -44,6 +46,12 @@ export function LayersPanel() {
   const doc = engine.activeDoc
   const activeLayer = doc?.layers.find(l => l.id === activeLayerId)
   const activeGradientMesh = activeLayer?.kind === 'shape' ? activeLayer.shape?.gradientMesh : undefined
+  const selectedMeshRowInterval = activeGradientMesh
+    ? Math.max(0, Math.min(activeGradientMesh.rows - 2, gradientMeshRowInterval < 0 ? Math.floor((activeGradientMesh.rows - 1) / 2) : gradientMeshRowInterval))
+    : 0
+  const selectedMeshColumnInterval = activeGradientMesh
+    ? Math.max(0, Math.min(activeGradientMesh.columns - 2, gradientMeshColumnInterval < 0 ? Math.floor((activeGradientMesh.columns - 1) / 2) : gradientMeshColumnInterval))
+    : 0
   const activeLivePaint = activeLayer?.kind === 'shape' ? activeLayer.shape?.vectorPaint : undefined
   const activeLivePaintLayerId = activeLivePaint ? activeLayer?.id : undefined
   const activeLivePaintLocked = activeLivePaint ? !!activeLayer?.locked : true
@@ -176,16 +184,48 @@ export function LayersPanel() {
             <span className="text-[10px] font-medium">Gradient Mesh</span>
             <span className="text-[9px] text-muted-foreground">{activeGradientMesh.rows} × {activeGradientMesh.columns} nodes</span>
           </div>
-          <div className="grid grid-cols-2 gap-1">
+          <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-1">
+            <Select
+              value={String(selectedMeshRowInterval)}
+              onValueChange={value => setGradientMeshRowInterval(Number(value))}
+              disabled={activeGradientMesh.rows >= 12}
+            >
+              <SelectTrigger className="h-7 px-1.5 text-[9px]" aria-label="Choose row interval to subdivide">
+                <SelectValue placeholder="Row interval" />
+              </SelectTrigger>
+              <SelectContent className="z-50">
+                {Array.from({ length: activeGradientMesh.rows - 1 }, (_, index) => (
+                  <SelectItem key={index} value={String(index)} className="text-[10px]">
+                    Between rows {index + 1}–{index + 2}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
             <button
-              className="rounded border border-border px-1.5 py-1 text-[9px] hover:bg-accent disabled:opacity-40"
+              className="rounded border border-border px-2 py-1 text-[9px] hover:bg-accent disabled:opacity-40"
               disabled={activeLayer.locked || activeGradientMesh.rows >= 12}
-              onClick={() => engine.insertGradientMeshRow(activeLayer.id)}
+              onClick={() => engine.insertGradientMeshRow(activeLayer.id, selectedMeshRowInterval)}
             >+ Insert Row</button>
+            <Select
+              value={String(selectedMeshColumnInterval)}
+              onValueChange={value => setGradientMeshColumnInterval(Number(value))}
+              disabled={activeGradientMesh.columns >= 12}
+            >
+              <SelectTrigger className="h-7 px-1.5 text-[9px]" aria-label="Choose column interval to subdivide">
+                <SelectValue placeholder="Column interval" />
+              </SelectTrigger>
+              <SelectContent className="z-50">
+                {Array.from({ length: activeGradientMesh.columns - 1 }, (_, index) => (
+                  <SelectItem key={index} value={String(index)} className="text-[10px]">
+                    Between columns {index + 1}–{index + 2}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
             <button
-              className="rounded border border-border px-1.5 py-1 text-[9px] hover:bg-accent disabled:opacity-40"
+              className="rounded border border-border px-2 py-1 text-[9px] hover:bg-accent disabled:opacity-40"
               disabled={activeLayer.locked || activeGradientMesh.columns >= 12}
-              onClick={() => engine.insertGradientMeshColumn(activeLayer.id)}
+              onClick={() => engine.insertGradientMeshColumn(activeLayer.id, selectedMeshColumnInterval)}
             >+ Insert Column</button>
             <button
               className="rounded border border-border px-1.5 py-1 text-[9px] hover:bg-accent disabled:opacity-40"
