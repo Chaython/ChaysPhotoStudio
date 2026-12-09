@@ -15,7 +15,7 @@ Chay's Photo Studio now has an initial editable gradient-mesh model for ordinary
 
 - Mesh rows and columns count nodes, not cells, and are constrained to 2–12.
 - Nodes are stored row-major with normalized local coordinates, a HEX color and 0–100 opacity.
-- Mesh cells retain piecewise-linear geometry for robust hit coverage, while their colour and opacity fields use bicubic Catmull–Rom sampling across a 4 × 4 node neighbourhood. Sampling is performed in premultiplied-alpha space to prevent transparent-node RGB fringes, then clipped to the owning vector path.
+- Mesh cells retain piecewise-linear geometry for robust hit coverage, while their colour and opacity fields use bicubic Catmull–Rom sampling across a 4 × 4 node neighbourhood. Sampling is performed in premultiplied-alpha space to prevent transparent-node RGB fringes, clamps local coordinates to the cell boundary, rejects invalid cell indices and falls back safely if a prepared sample is stale or malformed, then clips to the owning vector path.
 - Moving or resizing the shape retains the normalized mesh node positions.
 - Numeric node edits and row/column insertion are committed through engine history and invalidate the layer/composite cache.
 - Direct Selection displays the mesh lattice and node handles; node drags update the composite during the gesture and create one history entry on release.
@@ -27,4 +27,4 @@ This is an initial functional mesh foundation, not full Illustrator parity. The 
 
 ## Validation status
 
-Run `bun run gradient-mesh:validate` for row/column insertion, interpolation, alpha handling, cell-edge continuity, bounds and malformed-topology checks. CI now runs this validator alongside typecheck, lint and build-smoke. Rendering fixtures, native-project persistence and transform regressions still need dedicated coverage before release readiness.
+Run `bun run gradient-mesh:validate` for row/column insertion, interpolation, alpha handling, cell-edge continuity, out-of-range/non-finite sample coordinates, invalid cell indices, bounds and malformed-topology checks. CI now runs this validator alongside typecheck, lint and build-smoke. Rendering fixtures, native-project persistence and transform regressions still need dedicated coverage before release readiness.
