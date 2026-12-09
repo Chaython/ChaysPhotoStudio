@@ -3,7 +3,7 @@ import type { Layer, LayerKind, PsDocument, Rect, TextSpec, ShapeSpec, BlendIfSe
 import { BLEND_GCO } from '../constants/tools'
 import { createCanvas, ctx2d, cloneCanvas, uid, getImageData, putImageData, getProcessingPixelData, putProcessingPixelData, hexToRgb, clamp, canvasProfile, currentCanvasWorkingProfile } from '../utils/canvas'
 import * as imageOps from '../image-ops'
-import { renderGradientMeshPixels } from './gradient-mesh'
+import { renderGradientMeshTile } from './gradient-mesh'
 import { validateWarpMesh, warpCanvasToMesh, warpCanvasToQuad, warpMeshDestinationPoints } from '../image-ops/transform'
 import { applyLayerFX, hasEnabledFX } from './layer-fx'
 import { glCompositeDocument } from './gl/gl-composite'
@@ -359,15 +359,29 @@ export function renderShapeCanvas(doc: PsDocument, spec: ShapeSpec): HTMLCanvasE
     if (spec.gradientMesh) {
       const meshWidth = Math.max(1, Math.ceil(Math.abs(spec.w)))
       const meshHeight = Math.max(1, Math.ceil(Math.abs(spec.h)))
-      const meshCanvas = createCanvas(meshWidth, meshHeight)
-      const meshCtx = ctx2d(meshCanvas)
-      const meshImage = meshCtx.createImageData(meshWidth, meshHeight)
-      meshImage.data.set(renderGradientMeshPixels(spec.gradientMesh, meshWidth, meshHeight))
-      meshCtx.putImageData(meshImage, 0, 0)
+      const tileSize = 512
+      const tileCanvas = createCanvas(Math.min(tileSize, meshWidth), Math.min(tileSize, meshHeight))
+      const tileCtx = ctx2d(tileCanvas)
       ctx.save()
       ctx.clip()
       ctx.globalAlpha = Math.max(0, Math.min(1, (spec.fillOpacity ?? 100) / 100))
-      ctx.drawImage(meshCanvas, spec.x, spec.y, spec.w, spec.h)
+      for (let tileY = 0; tileY < meshHeight; tileY += tileSize) {
+        const tileHeight = Math.min(tileSize, meshHeight - tileY)
+        for (let tileX = 0; tileX < meshWidth; tileX += tileSize) {
+          const tileWidth = Math.min(tileSize, meshWidth - tileX)
+          const tileImage = tileCtx.createImageData(tileWidth, tileHeight)
+          renderGradientMeshTile(
+            spec.gradientMesh, meshWidth, meshHeight, tileX, tileY,
+            tileWidth, tileHeight, tileImage.data,
+          )
+          tileCtx.putImageData(tileImage, 0, 0)
+          const dx = spec.x + (tileX / meshWidth) * spec.w
+          const dy = spec.y + (tileY / meshHeight) * spec.h
+          const dw = (tileWidth / meshWidth) * spec.w
+          const dh = (tileHeight / meshHeight) * spec.h
+          ctx.drawImage(tileCanvas, 0, 0, tileWidth, tileHeight, dx, dy, dw, dh)
+        }
+      }
       ctx.restore()
     } else if (spec.fill) {
       ctx.save()
