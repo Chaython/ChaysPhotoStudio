@@ -23,7 +23,7 @@ Chay's Photo Studio now has an initial editable gradient-mesh model for ordinary
 
 ## Current limitations
 
-This is an initial functional mesh foundation, not full Illustrator parity. The current renderer smooths colour and opacity with bicubic Catmull–Rom interpolation, but mesh geometry is still piecewise-linear and does not yet use Illustrator's curved Coons-patch surface or editable tangent handles. Direct node dragging and row/column insertion are implemented. Tangent/handle editing, row/column deletion, arbitrary insertion at a user-picked interval, edge/corner constraints, mesh conversion, gradient-mesh import/export and verified AI/PDF/SVG mesh round trips are not implemented. Mesh fill currently takes precedence over a shape's ordinary solid fill. Stroke remains rendered from the owning shape path.
+This is an initial functional mesh foundation, not full Illustrator parity. The current renderer smooths colour and opacity with bicubic Catmull–Rom interpolation, but mesh geometry is still piecewise-linear and does not yet use Illustrator's curved Coons-patch surface or editable tangent handles. Direct node dragging and row/column insertion are implemented. Tangent/handle editing, edge/corner constraints, mesh conversion, gradient-mesh import/export and verified AI/PDF/SVG mesh round trips are not implemented. Row/column insertion can target a selected adjacent interval; row/column deletion is available but currently removes only the central interior row or column. Mesh fill currently takes precedence over a shape's ordinary solid fill. Stroke remains rendered from the owning shape path.
 
 ## Validation status
 
