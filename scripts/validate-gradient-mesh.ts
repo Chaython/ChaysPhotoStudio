@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { insertGradientMeshColumn, insertGradientMeshRow } from '../src/editor/engine/gradient-mesh'
+import { insertGradientMeshColumn, insertGradientMeshRow, removeGradientMeshColumn, removeGradientMeshRow } from '../src/editor/engine/gradient-mesh'
 import type { GradientMeshSpec } from '../src/editor/types'
 
 const mesh: GradientMeshSpec = {
@@ -41,4 +41,20 @@ assert.equal(insertGradientMeshRow({ ...mesh, nodes: mesh.nodes.slice(0, 3) }), 
 assert.equal(insertGradientMeshColumn({ ...mesh, nodes: mesh.nodes.slice(0, 3) }), null,
   'malformed row-major topology must be rejected')
 
-console.log('Gradient mesh topology insertion validation passed')
+const expanded = insertGradientMeshRow(insertGradientMeshColumn(mesh)!)!
+assert.equal(expanded.rows, 3)
+assert.equal(expanded.columns, 3)
+const reducedRow = removeGradientMeshRow(expanded)
+assert.ok(reducedRow)
+assert.equal(reducedRow.rows, 2)
+assert.equal(reducedRow.columns, 3)
+const reducedColumn = removeGradientMeshColumn(expanded)
+assert.ok(reducedColumn)
+assert.equal(reducedColumn.rows, 3)
+assert.equal(reducedColumn.columns, 2)
+assert.equal(removeGradientMeshRow(mesh), null, 'the minimum two-row topology cannot be reduced')
+assert.equal(removeGradientMeshColumn(mesh), null, 'the minimum two-column topology cannot be reduced')
+assert.equal(removeGradientMeshRow({ ...mesh, nodes: mesh.nodes.slice(0, 3) }), null)
+assert.equal(removeGradientMeshColumn({ ...mesh, nodes: mesh.nodes.slice(0, 3) }), null)
+
+console.log('Gradient mesh topology topology validation passed')
