@@ -8,7 +8,7 @@ import { applyLayerFX, hasEnabledFX } from './layer-fx'
 import { glCompositeDocument } from './gl/gl-composite'
 import { traceShapePath } from './shape-path'
 import { vectorMaskComponents } from './vector-mask'
-import { interpolateGradientMeshCell } from './gradient-mesh'
+import { interpolateGradientMeshCell, prepareGradientMeshSamples } from './gradient-mesh'
 
 // ---------- factories ----------
 export function newLayer(kind: LayerKind, name: string, w: number, h: number): Layer {
@@ -295,6 +295,7 @@ function renderGradientMeshPixels(width: number, height: number, spec: ShapeSpec
   const mesh = spec.gradientMesh
   if (!mesh || mesh.rows < 2 || mesh.columns < 2 || mesh.nodes.length !== mesh.rows * mesh.columns) return null
   const image = ctx2d(createCanvas(width, height)).createImageData(width, height)
+  const preparedSamples = prepareGradientMeshSamples(mesh)
   const points = mesh.nodes.map(node => ({
     x: spec.x + node.u * spec.w,
     y: spec.y + node.v * spec.h,
@@ -317,7 +318,7 @@ function renderGradientMeshPixels(width: number, height: number, spec: ShapeSpec
       const offset = (y * width + x) * 4
       const localU = first ? wb + wc : wb
       const localV = first ? wc : wb + wc
-      const sample = interpolateGradientMeshCell(mesh, row, col, localU, localV)
+      const sample = interpolateGradientMeshCell(mesh, row, col, localU, localV, preparedSamples)
       image.data[offset] = sample.color[0]
       image.data[offset + 1] = sample.color[1]
       image.data[offset + 2] = sample.color[2]
