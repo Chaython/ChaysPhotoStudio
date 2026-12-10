@@ -363,8 +363,8 @@ const fireworksDocumentBarSource = readFileSync(new URL('../src/editor/component
 for (const view of ['Original', 'Preview', '2-Up', '4-Up']) {
   assert.ok(fireworksDocumentBarSource.includes(`label: '${view}'`), `Fireworks document bar must expose the ${view} view`)
 }
-assert.ok(fireworksDocumentBarSource.includes('aria-label="Active page"'),
-  'Fireworks document bar must expose the page selector')
+assert.ok(fireworksDocumentBarSource.includes('aria-label="Active artboard"'),
+  'Fireworks document bar must expose the active artboard selector')
 const canvasWorkspaceSource = readFileSync(new URL('../src/editor/components/workspace/canvas-workspace.tsx', import.meta.url), 'utf8')
 assert.match(canvasWorkspaceSource, /workspacePreset === 'fireworks' && \(\s*<FireworksDocumentBar/,
   'Fireworks must render its view bar below the document tabs')
