@@ -105,6 +105,7 @@ import {
 } from './pdf-pages'
 import { safePdfLinkUrl, pdfStandardStampName } from './pdf-native'
 import { pdfLayerKey } from './pdf-layer-key'
+import { partitionLayersByPdfSourcePage } from './pdf-page-groups'
 import { pdfSourceFieldInfo, type PdfSourceFieldInfo } from './pdf-form-source'
 import { pdfCalculationRefs, writePdfCalculationOrder } from './pdf-form-order'
 import { raisePdfVersion } from './pdf-version'
@@ -772,6 +773,13 @@ interface PdfPageExport {
   layers: Layer[]
 }
 
+/** Preserve the PDF exporter's historical page-number coercion exactly. */
+function legacyPdfSourcePageNumber(layer: Layer): number | null {
+  const source = layer.pdfSource
+  const page = source?.sourceFormat === 'pdf' ? Number(source.pageNumber) : NaN
+  return Number.isFinite(page) && page > 0 ? page : null
+}
+
 /**
  * Group the document layers by the imported PDF page they belong to.
  *
@@ -789,20 +797,10 @@ function groupPdfPages(
   fallbackPointsPerPixel: number,
   preferStructure: boolean,
 ): PdfPageGroup[] {
-  const byPage = new Map<number, Layer[]>()
-  const own: Layer[] = []
-  for (const layer of layers) {
-    const source = layer.pdfSource
-    const page = source?.sourceFormat === 'pdf' ? Number(source.pageNumber) : NaN
-    if (!Number.isFinite(page) || page <= 0) {
-      own.push(layer)
-      continue
-    }
-    const group = byPage.get(page)
-    if (group) group.push(layer)
-    else byPage.set(page, [layer])
-  }
-  if (!byPage.size) {
+  const partition = partitionLayersByPdfSourcePage(layers, {
+    resolvePageNumber: legacyPdfSourcePageNumber,
+  })
+  if (!partition.sourcePages.length) {
     return [{
       pageNumber: 0,
       layers: [...layers],
@@ -813,10 +811,8 @@ function groupPdfPages(
       hasStructure: false,
     }]
   }
-  const groups: PdfPageGroup[] = [...byPage.keys()]
-    .sort((a, b) => a - b)
-    .map(pageNumber => {
-      const groupLayers = byPage.get(pageNumber)!
+  const groups: PdfPageGroup[] = partition.sourcePages
+    .map(({ pageNumber, layers: groupLayers }) => {
       const image = groupLayers.find(layer => layer.pdfSource?.visualReference === true)
       const rasterScale = Number(image?.pdfSource?.rasterScale)
       const userUnit = Number(image?.pdfSource?.sourceUserUnit)
@@ -845,7 +841,7 @@ function groupPdfPages(
   // the visible reference image, or the first page of the import.
   const target = groups.find(group => group.layers.some(layer =>
     layer.pdfSource?.visualReference === true && layer.visible)) ?? groups[0]
-  target.layers = [...target.layers, ...own]
+  target.layers = [...target.layers, ...partition.untaggedLayers]
   return groups
 }
 

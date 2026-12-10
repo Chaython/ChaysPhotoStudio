@@ -14,6 +14,7 @@ import { metadataResolutionPpi, readImageMetadata } from '../formats/metadata'
 import { mergePdfDocumentInfo } from '../formats/pdf-metadata'
 import { chooseImagePages } from '../formats/page-select'
 import { chooseRawDevelopSettings, makeBatchSafeRawSettings, type RawDevelopSettings } from '../formats/raw-develop'
+import { deserializeLayerPageMetadata, serializeLayerPageMetadata } from '../layer-page-metadata'
 import { cloneVectorMask, normalizeVectorMask } from './vector-mask'
 import { normalizeWebRegions } from '../web-assets'
 import { normalizeArtboards } from '../artboards'
@@ -738,7 +739,7 @@ function serializeLayer(l: Layer, toDataURL: (c: HTMLCanvasElement) => string): 
   return {
     props: {
       id: l.id, name: l.name, kind: l.kind, visible: l.visible, opacity: l.opacity,
-      pdfSource: l.pdfSource ? structuredClone(l.pdfSource) : undefined,
+      ...serializeLayerPageMetadata(l),
       blendMode: l.blendMode, locked: l.locked, clipped: l.clipped, maskEnabled: l.maskEnabled,
       transform: l.transform, smartFilters: l.smartFilters,
       adjustment: l.adjustment, text: l.text, shape: l.shape, frame: l.frame ? structuredClone(l.frame) : undefined, blendIf: l.blendIf, fx: l.fx,
@@ -918,11 +919,7 @@ async function deserializeHistoryLayer(sl: SerializedLayer, width: number, heigh
     text: sl.props.text ?? null, shape: sl.props.shape ? { sides: 5, starInset: 45, ...sl.props.shape } : null,
     frame: sl.props.frame && ['rect', 'ellipse', 'rounded-rect'].includes(sl.props.frame.shape) && [sl.props.frame.x, sl.props.frame.y, sl.props.frame.width, sl.props.frame.height].every(Number.isFinite) && sl.props.frame.width > 0 && sl.props.frame.height > 0 ? structuredClone(sl.props.frame) as Layer['frame'] : null,
     linkedDesignStyles: normalizeLayerStyleReferences(sl.props.linkedDesignStyles),
-    pdfSource: sl.props.pdfSource?.sourceFormat === 'pdf' &&
-      typeof sl.props.pdfSource?.pageNumber === 'number' &&
-      Number.isSafeInteger(sl.props.pdfSource.pageNumber) && sl.props.pdfSource.pageNumber > 0 &&
-      JSON.stringify(sl.props.pdfSource).length < 8192
-      ? structuredClone(sl.props.pdfSource) : undefined,
+    ...deserializeLayerPageMetadata(sl.props),
     blendIf: sl.props.blendIf ?? null,
     fx: sl.props.fx ?? null,
     vectorMask: normalizeVectorMask(sl.props.vectorMask),
@@ -1169,6 +1166,7 @@ export async function openSerializedProject(project: SerializedProject, label = 
       text: sl.props.text ?? null, shape: sl.props.shape ? { sides: 5, starInset: 45, ...sl.props.shape } : null,
       frame: sl.props.frame && ['rect', 'ellipse', 'rounded-rect'].includes(sl.props.frame.shape) && [sl.props.frame.x, sl.props.frame.y, sl.props.frame.width, sl.props.frame.height].every(Number.isFinite) && sl.props.frame.width > 0 && sl.props.frame.height > 0 ? structuredClone(sl.props.frame) as Layer['frame'] : null,
       linkedDesignStyles: normalizeLayerStyleReferences(sl.props.linkedDesignStyles),
+      ...deserializeLayerPageMetadata(sl.props),
       blendIf: sl.props.blendIf ?? null,
       fx: sl.props.fx ?? null,
       vectorMask: normalizeVectorMask(sl.props.vectorMask),

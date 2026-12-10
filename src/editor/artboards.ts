@@ -1,6 +1,6 @@
 /** Document-space artboards. They share one underlying compositor/layer stack.
- * This is a first step toward independent Illustrator/Fireworks artboard groups,
- * NOT separate layer trees or editable Illustrator page interchange.
+ * The Pages tree derives Canvas, artboard and source-page views from that stack;
+ * it never creates separate layer trees or editable Illustrator page interchange.
  */
 export interface Artboard {
   id: string
@@ -22,6 +22,13 @@ export interface Artboard {
   }
 }
 export const MAX_ARTBOARDS = 64
+
+/** Preserve a bounded artboard id even when its artboard no longer exists. */
+export function normalizeLayerArtboardId(value: unknown): string | undefined {
+  return typeof value === 'string' && value.length > 0 && value.length <= 100
+    ? value
+    : undefined
+}
 
 export function normalizeArtboards(input: unknown, width: number, height: number): Artboard[] {
   if (!Array.isArray(input) || !Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width < 1 || height < 1) return []
@@ -164,6 +171,66 @@ export function layersForArtboard<T extends { id: string; artboardId?: string }>
   if (artboard.visibleLayerIds === undefined) return result
   const include = new Set(artboard.visibleLayerIds)
   return result.filter(layer => include.has(layer.id))
+}
+
+export interface ArtboardLayerGroup<T> {
+  artboard: Artboard
+  /** Effective layers rendered by this artboard. */
+  layers: T[]
+  includedLayers: T[]
+  /** Eligible shared/direct layers excluded by an explicit visible-layer list. */
+  excludedLayers: T[]
+  /** Shared layers eligible for this artboard, before visible-list filtering. */
+  sharedLayers: T[]
+  /** Layers assigned directly to this artboard, before visible-list filtering. */
+  directlyAssignedLayers: T[]
+}
+
+export interface ArtboardLayerPartition<T> {
+  /** Artboard groups in document order. */
+  artboards: ArtboardLayerGroup<T>[]
+  /** Layers that intentionally appear in every artboard. */
+  sharedLayers: T[]
+  /** Layers assigned to an artboard that no longer exists. */
+  staleLayers: T[]
+}
+
+/**
+ * Derive artboard views from one shared layer stack.
+ *
+ * Artboard children follow `layersForArtboard`, including shared layers and
+ * explicit visible-layer lists. Shared, directly assigned, included, excluded
+ * and stale assignments remain distinguishable without changing the source
+ * layers or creating page-local stacks.
+ */
+export function partitionLayersByArtboard<T extends { id: string; artboardId?: string }>(
+  layers: readonly T[],
+  artboards: readonly Artboard[],
+): ArtboardLayerPartition<T> {
+  const boardIds = new Set(artboards.map(board => board.id))
+  const sharedLayers = layers.filter(layer => layer.artboardId === undefined)
+  const staleLayers = layers.filter(layer =>
+    layer.artboardId !== undefined && !boardIds.has(layer.artboardId)
+  )
+  return {
+    artboards: artboards.map(artboard => {
+      const eligible = layers.filter(layer =>
+        layer.artboardId === undefined || layer.artboardId === artboard.id
+      )
+      const includedLayers = layersForArtboard(layers, artboard)
+      const includedIds = new Set(includedLayers.map(layer => layer.id))
+      return {
+        artboard,
+        layers: includedLayers,
+        includedLayers,
+        excludedLayers: eligible.filter(layer => !includedIds.has(layer.id)),
+        sharedLayers: eligible.filter(layer => layer.artboardId === undefined),
+        directlyAssignedLayers: eligible.filter(layer => layer.artboardId === artboard.id),
+      }
+    }),
+    sharedLayers,
+    staleLayers,
+  }
 }
 
 

@@ -44,6 +44,7 @@ import { mapVectorPaintGeometry } from './vector-live-paint'
 import { extractShapeBuilderFaces } from './shape-builder-topology'
 import { insertGradientMeshColumn, insertGradientMeshRow, removeGradientMeshColumn, removeGradientMeshRow } from './gradient-mesh'
 import { scaleArtboards, translateArtboards } from '../artboards'
+import { selectLayerInOrder, type LayerSelectionModifiers } from '../layer-selection'
 import { embedRasterMetadata } from '../formats/metadata-write'
 import { affineHdrPixels, cropHdrPixels, flipHdrPixels, resampleHdrPixels, rotateHdrPixels } from '../image-ops/hdr-geometry'
 import { splitHdrSelectionPixels } from '../image-ops/selection-pixels'
@@ -398,6 +399,39 @@ export class Engine {
     doc.activeLayerId = id
     this.emit()
   }
+
+  /** Select a layer from any ordered view, such as the flat Layers panel or a
+   *  page-tree branch, while retaining the same modifier behavior. */
+  selectLayerInView(
+    id: string,
+    view: { order?: readonly string[] } & LayerSelectionModifiers = {},
+  ): void {
+    const doc = this.activeDoc
+    if (!doc || !doc.layers.some(layer => layer.id === id)) return
+    const order = view.order?.length
+      ? view.order
+      : doc.layers.slice().reverse().map(layer => layer.id)
+    const selection = selectLayerInOrder({
+      activeLayerId: doc.activeLayerId,
+      selectedLayerIds: doc.selectedLayerIds?.filter(layerId => doc.layers.some(layer => layer.id === layerId))
+        ?? (doc.activeLayerId ? [doc.activeLayerId] : []),
+    }, id, order, view)
+    doc.activeLayerId = selection.activeLayerId
+    doc.selectedLayerIds = selection.selectedLayerIds
+    this.emit()
+  }
+
+  /** Activate the shared canvas or one document artboard. */
+  setActiveArtboard(id: string | null): void {
+    const doc = this.activeDoc
+    if (!doc) return
+    if (id && !doc.artboards?.some(board => board.id === id)) return
+    doc.activeArtboardId = id
+    invalidateFlat(doc)
+    this.emitOverlay()
+    this.emit()
+  }
+
   layerCanvas(layerId: string): HTMLCanvasElement | null {
     const l = this.layerById(layerId)
     if (!l) return null
@@ -681,6 +715,12 @@ export class Engine {
         } : undefined,
       }
     })
+    // Layers assigned to an artboard must follow that artboard's new identity.
+    // A genuinely stale source assignment remains visible as stale in the Pages
+    // tree instead of being silently turned into a shared layer.
+    for (const layer of layers) {
+      if (layer.artboardId) layer.artboardId = artboardIds.get(layer.artboardId) ?? layer.artboardId
+    }
     const frames = src.frames?.map(frame => ({
       ...structuredClone(frame),
       id: uid(),
@@ -1557,6 +1597,7 @@ export class Engine {
         ? structuredClone(src.psdPreservedMaskChannels) : undefined,
       psdNativeOrigin: src.psdNativeOrigin ? structuredClone(src.psdNativeOrigin) : undefined,
       psdGroupPath: src.psdGroupPath ? [...src.psdGroupPath] : undefined,
+      pdfSource: src.pdfSource ? structuredClone(src.pdfSource) : undefined,
       _v: src._v + 1,
       _mv: src._mv + 1,
     }

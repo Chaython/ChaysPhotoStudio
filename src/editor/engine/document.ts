@@ -1211,7 +1211,7 @@ export function getFlatComposite(doc: PsDocument): HTMLCanvasElement {
 }
 
 function flatKey(doc: PsDocument): string {
-  let k = `${doc._epoch}|${doc.channelView}|${doc.channelTarget}|${doc.previewAdjustment ? JSON.stringify(doc.previewAdjustment) : ''}|${doc._strokeLayerId ?? ''}.${doc._strokeV ?? 0}|${doc.layers.map(l => `${l._v}.${l._mv}.${l.visible ? 1 : 0}.${l.opacity}.${l.blendMode}.${l.maskEnabled ? 1 : 0}${l.clipped ? 'c' : ''}`).join(',')}`
+  let k = `${doc._epoch}|${doc.activeArtboardId ?? ''}|${doc.channelView}|${doc.channelTarget}|${doc.previewAdjustment ? JSON.stringify(doc.previewAdjustment) : ''}|${doc._strokeLayerId ?? ''}.${doc._strokeV ?? 0}|${doc.layers.map(l => `${l._v}.${l._mv}.${l.visible ? 1 : 0}.${l.opacity}.${l.blendMode}.${l.maskEnabled ? 1 : 0}${l.clipped ? 'c' : ''}`).join(',')}`
   return k
 }
 

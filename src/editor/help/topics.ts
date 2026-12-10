@@ -872,21 +872,25 @@ export const HELP_TOPICS: readonly HelpTopic[] =
   },
   {
     "id": "artboards-pages",
-    "title": "Artboards, page layers and export",
+    "title": "Artboards, the Pages tree and export",
     "category": "Color & files",
-    "path": "File → Artboards / Pages…",
-    "summary": "Define multiple named artboards in one editable document and export artboard-specific compositions.",
+    "path": "File → Artboards / Pages… / Fireworks-style Pages panel",
+    "summary": "Define named artboards, inspect their layers in the Pages tree and export artboard-specific compositions.",
     "steps": [
       "Open a document, then choose File → Artboards / Pages… to open the artboard editor.",
       "Drag over the artwork to create a named rectangle, or use Add canvas, Split 2, and Grid 2×2. Click an artboard to edit its name and bounds.",
+      "In the Fireworks-style Pages panel, expand Canvas or a named artboard to inspect the layers it includes. Artboard labels activate that artboard; the Canvas label returns to the shared master canvas. Diagnostic groups identify layers excluded by an artboard's inclusion list and layers assigned to a missing artboard.",
+      "For a PDF import, expand PDF source page 1, PDF source page 3, and other one-based source-page groups to inspect their original provenance. These groups are read-only views, not editable page stacks; their rows still refer to the shared editable layers, and layers without a valid source page stay under Untagged PDF layers.",
+      "Select, hide/show, rename or right-click a layer in the Pages tree. Reorder layers and change artboard assignments from the flat Layers panel so the global stack remains authoritative.",
       "For the selected artboard, use Layers on this artboard to choose the subset of document layers included in that artboard's preview and raster export. All layers uses the original document stack; Hide all exports an empty region.",
       "Choose All artboards or Selected artboard and PNG, WebP, or JPEG, then click Export Artboards. Compatible browsers save into a selected folder; other browsers download files individually.",
-      "Choose Show on canvas to toggle non-exporting artboard outlines. Save Project retains artboards and their layer-inclusion lists; History restores edits.",
+      "Choose Show on canvas to toggle non-exporting artboard outlines. Save Project retains artboards, layer assignments and PDF source provenance; History restores edits.",
       "For basic Fireworks-style rollovers, select an artboard and link Normal, Hover and Pressed states to existing Layer Comps, or use Capture to create a new snapshot of the current layer appearance. Export Artboards writes state images and a CSS-only HTML rollover prototype when Hover or Pressed is configured."
     ],
     "tips": [
-      "Artboards share the original editable layer stack and canvas. Layer inclusion changes artboard exports without changing document-wide layer visibility or deleting source layers.",
-      "Globally hidden layers remain hidden even when listed on an artboard; newly created layers may need to be included in artboards with custom layer lists.",
+      "The Pages tree derives Canvas, artboard and PDF-source-page branches from one shared editable layer stack. The same layer can appear in more than one branch, and a branch never owns a separate copy.",
+      "Artboard inclusion changes artboard exports without changing document-wide layer visibility or deleting source layers. Globally hidden layers remain hidden even when listed on an artboard.",
+      "PDF source-page numbers are the original one-based page numbers, so a non-contiguous import can show source pages 1 and 3. Their provenance is read-only and cannot be changed by dragging in the tree.",
       "Artboards cannot extend beyond the existing document. CSS rollover previews reuse Layer Comps; native Fireworks page/state/symbol objects, editable Illustrator AI round trips and independent page-layer trees remain unsupported."
     ]
   },

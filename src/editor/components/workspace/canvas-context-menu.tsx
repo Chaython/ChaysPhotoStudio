@@ -24,12 +24,14 @@ const kindIcon: Record<string, typeof ImageIcon> = {
  *  active layer). Re-resolves the layer from the engine at render time so
  *  item state (kind/locked/index) is always current. */
 export function CanvasLayerMenuContent({
-  layerId, preferences, onCustomize, onRename,
+  layerId, preferences, onCustomize, onRename, allowOrdering = true,
 }: {
   layerId: string
   preferences: LayerContextMenuPreferences
   onCustomize: () => void
   onRename?: () => void
+  /** Keep derived views from changing the document's global stack order. */
+  allowOrdering?: boolean
 }) {
   const openDialog = useEditorStore(s => s.openDialog)
   const setRightPanelTab = useEditorStore(s => s.setRightPanelTab)
@@ -155,7 +157,7 @@ export function CanvasLayerMenuContent({
         {useGroup ? `Delete ${selectedGroup.length} Layers` : 'Delete Layer'}
       </ContextMenuItem>
     ),
-    'arrange': (
+    'arrange': allowOrdering ? (
       <ContextMenuSub>
         <ContextMenuSubTrigger>
           <ArrowUpDown />
@@ -169,7 +171,7 @@ export function CanvasLayerMenuContent({
           <ContextMenuItem onClick={act(() => arrangeTarget('back'))}><ArrowDownToLine /> {useGroup ? 'Send Selection to Back' : 'Send to Back'}</ContextMenuItem>
         </ContextMenuSubContent>
       </ContextMenuSub>
-    ),
+    ) : null,
     'flip-h': (
       <ContextMenuItem disabled={!canEdit} onClick={act(() => engine.flipLayer(layer.id, 'horizontal'))}>
         <FlipHorizontal />
@@ -182,13 +184,13 @@ export function CanvasLayerMenuContent({
         Flip Layer Vertical
       </ContextMenuItem>
     ),
-    'merge-down': (
-      <ContextMenuItem disabled={!notBottom} onClick={act(() => engine.mergeDown(layer.id))}>
+    'merge-down': allowOrdering && notBottom ? (
+      <ContextMenuItem onClick={act(() => engine.mergeDown(layer.id))}>
         <Combine />
         Merge Down
         <ContextMenuShortcut>Ctrl+E</ContextMenuShortcut>
       </ContextMenuItem>
-    ),
+    ) : null,
     'rename': (
       <ContextMenuItem onClick={onRename ?? rename}><Pencil /> Rename…</ContextMenuItem>
     ),

@@ -1,6 +1,6 @@
 'use client'
 // Fireworks Expanded Mode document bar: the Original/Preview/2-Up/4-Up view
-// switch plus the Fireworks page selector. It sits below the shared document
+// switch plus the Fireworks artboard selector. It sits below the shared document
 // tabs and above the canvas.
 import { engine } from '../../engine/engine'
 import { useEditorStore } from '../../store'
@@ -24,13 +24,11 @@ export function FireworksDocumentBar({ view, onView }: {
   const doc = engine.activeDoc
   void tick
   const boards = doc ? normalizeArtboards(doc.artboards, doc.width, doc.height) : []
-  const activePage = doc?.activeArtboardId ?? ''
+  const activeArtboard = doc?.activeArtboardId ?? ''
 
-  const selectPage = (id: string) => {
+  const selectArtboard = (id: string) => {
     if (!doc) return
-    doc.activeArtboardId = id || null
-    engine.emitOverlay()
-    engine.emit()
+    engine.setActiveArtboard(id || null)
   }
 
   return (
@@ -63,17 +61,17 @@ export function FireworksDocumentBar({ view, onView }: {
 
       <span aria-hidden className="mx-1 h-4 w-px bg-border/80" />
 
-      <span className="text-[9px] uppercase tracking-wide text-muted-foreground">Page</span>
+      <span className="text-[9px] uppercase tracking-wide text-muted-foreground">Active artboard</span>
       <select
         className="h-5 max-w-40 rounded-sm border border-border bg-background px-1 text-[10px]"
-        value={activePage}
-        onChange={event => selectPage(event.target.value)}
-        aria-label="Active page"
+        value={activeArtboard}
+        onChange={event => selectArtboard(event.target.value)}
+        aria-label="Active artboard"
         disabled={!doc}
       >
-        <option value="">Page 1 · Canvas</option>
-        {boards.map((board, index) => (
-          <option key={board.id} value={board.id}>Page {index + 2} · {board.name}</option>
+        <option value="">Canvas</option>
+        {boards.map(board => (
+          <option key={board.id} value={board.id}>{board.name}</option>
         ))}
       </select>
 

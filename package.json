@@ -45,6 +45,7 @@
     "web-assets:validate": "bun scripts/validate-web-assets.ts",
     "web-hotspots:validate": "bun scripts/validate-web-hotspot-shapes.ts",
     "artboards:validate": "bun scripts/validate-artboards.ts",
+    "page-tree:validate": "bun scripts/validate-page-tree.ts",
     "design-library:validate": "bun scripts/validate-design-library.ts",
     "design-merge:validate": "bun scripts/validate-design-merge.ts",
     "linked-styles:validate": "bun scripts/validate-linked-design-styles.ts",

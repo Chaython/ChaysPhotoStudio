@@ -53,6 +53,8 @@ const layer: Layer = {
   transform: null, smartFilters: [{ id: 'f1', type: 'gaussian-blur', params: { settings: { radius: 4 } }, enabled: true }],
   maskEnabled: true, vectorMask: null, adjustment: null, text: null, shape: null,
   blendIf: null, fx: null, _v: 1, _mv: 1,
+  artboardId: 'board-1',
+  pdfSource: { sourceFormat: 'pdf', pageNumber: 2, editableObject: 'text' },
 }
 const doc = {
   id: 'doc1', name: 'Test', width: 2, height: 2, activeLayerId: layer.id,
@@ -74,6 +76,9 @@ assert.notEqual(frozen.layers[0].canvas, layer.canvas)
 assert.notEqual(frozen.layers[0].mask, layer.mask)
 assert.notEqual(frozen.selection?.mask, doc.selection?.mask)
 assert.notEqual(frozen.savedChannels[0].mask, doc.savedChannels[0].mask)
+assert.equal(frozen.layers[0].artboardId, 'board-1')
+assert.deepEqual(frozen.layers[0].pdfSource, layer.pdfSource)
+assert.notEqual(frozen.layers[0].pdfSource, layer.pdfSource, 'History detaches PDF provenance metadata')
 
 draw(layer.canvas, 101)
 draw(layer.source, 102)
@@ -92,6 +97,8 @@ assert.equal(frozen.layers[0].smartFilters[0].params.settings.radius, 4)
 
 engine.restoreState(doc, frozen)
 assert.notEqual(doc.layers[0].canvas, frozen.layers[0].canvas)
+assert.equal(doc.layers[0].artboardId, 'board-1')
+assert.deepEqual(doc.layers[0].pdfSource, layer.pdfSource)
 draw(doc.layers[0].canvas, 106)
 draw(doc.selection?.mask, 107)
 assert.equal(value(frozen.layers[0].canvas), 10)
@@ -132,6 +139,8 @@ const originalDoc: PsDocument = {
   }],
   activeLayerCompId: 'comp1',
   frames: [{ id: 'frame1', name: 'Frame', delayMs: 100, layers: { l1: { visible: false } } }],
+  artboards: [{ id: 'board-1', name: 'Artboard 1', x: 0, y: 0, width: 2, height: 2 }],
+  activeArtboardId: 'board-1',
   _stroke: null, _strokeLayerId: null, _strokeErase: false, _strokeOpacity: 1,
   _strokeBlendMode: 'normal', _strokeBbox: null, _strokeV: 0, _liveDrag: null,
   dirty: false,
@@ -152,6 +161,13 @@ assert.notEqual(duplicated!.metadata, originalDoc.metadata)
 assert.notEqual(duplicated!.activeLayerId, originalDoc.activeLayerId)
 assert.equal(duplicated!.selectedLayerIds?.[0], duplicated!.activeLayerId)
 assert.notEqual(duplicated!.activeLayerCompId, originalDoc.activeLayerCompId)
+assert.notEqual(duplicated!.artboards?.[0].id, originalDoc.artboards?.[0].id)
+assert.equal(duplicated!.activeArtboardId, duplicated!.artboards?.[0].id)
+assert.equal(duplicated!.layers[0].artboardId, duplicated!.artboards?.[0].id,
+  'duplicated layers follow their artboard into the new identity')
+assert.deepEqual(duplicated!.layers[0].pdfSource, originalDoc.layers[0].pdfSource)
+assert.notEqual(duplicated!.layers[0].pdfSource, originalDoc.layers[0].pdfSource,
+  'duplicated PDF provenance is detached')
 assert.equal(duplicated!.layerComps?.[0].layers[duplicated!.layers[0].id]?.visible, true)
 assert.equal(duplicated!.frames?.[0].layers[duplicated!.layers[0].id]?.visible, false)
 assert.equal(duplicated!.history.index, 0)

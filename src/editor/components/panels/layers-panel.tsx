@@ -65,29 +65,12 @@ export function LayersPanel() {
 
   const setActive = (id: string, e: ReactMouseEvent) => {
     if (!doc) return
-    const order = layers.map(l => l.id) // display order: top → bottom
-    const current = doc.selectedLayerIds?.filter(x => doc.layers.some(l => l.id === x))
-      ?? (doc.activeLayerId ? [doc.activeLayerId] : [])
-
-    if (e.shiftKey && doc.activeLayerId) {
-      const a = order.indexOf(doc.activeLayerId)
-      const b = order.indexOf(id)
-      if (a >= 0 && b >= 0) {
-        const lo = Math.min(a, b), hi = Math.max(a, b)
-        doc.selectedLayerIds = order.slice(lo, hi + 1)
-      } else doc.selectedLayerIds = [id]
-      doc.activeLayerId = id
-    } else if (e.ctrlKey || e.metaKey) {
-      const set = new Set(current)
-      if (set.has(id) && set.size > 1) set.delete(id)
-      else set.add(id)
-      doc.selectedLayerIds = [...set]
-      doc.activeLayerId = set.has(id) ? id : (doc.selectedLayerIds[doc.selectedLayerIds.length - 1] ?? null)
-    } else {
-      doc.activeLayerId = id
-      doc.selectedLayerIds = [id]
-    }
-    engine.emit()
+    engine.selectLayerInView(id, {
+      order: layers.map(layer => layer.id), // display order: top → bottom
+      shiftKey: e.shiftKey,
+      ctrlKey: e.ctrlKey,
+      metaKey: e.metaKey,
+    })
   }
 
   // Right-click targets the row under the pointer, not a previously
