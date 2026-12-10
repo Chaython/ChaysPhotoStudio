@@ -27,8 +27,8 @@ if (!directSelectSource.includes('u: current.startU,\n          v: current.start
 }
 if (!directSelectSource.includes('const nextU = Math.max(-0.5, Math.min(1.5, u))') ||
     !directSelectSource.includes('const nextV = Math.max(-0.5, Math.min(1.5, v))') ||
-    !directSelectSource.includes('meshDrag.changed = Math.abs(nextU - meshDrag.startU)')) {
-  fail('Gradient mesh drag history must compare clamped coordinates to avoid no-op boundary edits')
+    !directSelectSource.includes('meshDrag.changed = applied && (nextU !== meshDrag.startU || nextV !== meshDrag.startV)')) {
+  fail('Gradient mesh drag history must track every applied coordinate change without tolerance-based orphan edits')
 }
 
 const toolIdBlock = typesSource.match(/export type ToolId\s*=([\s\S]*?)(?:\r?\n){2}export type SelectionCombine/)
