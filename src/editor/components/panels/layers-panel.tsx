@@ -37,12 +37,24 @@ export function LayersPanel() {
   const [kindFilter, setKindFilter] = useState('all')
   const [contextPreferences, updateContextPreferences] = useLayerContextMenuPreferences()
   const [editingContextMenu, setEditingContextMenu] = useState(false)
+  const [gradientMeshRowInterval, setGradientMeshRowInterval] = useState(-1)
+  const [gradientMeshColumnInterval, setGradientMeshColumnInterval] = useState(-1)
   const dragId = useRef<string | null>(null)
   const [dragOverArtboard, setDragOverArtboard] = useState<string | null>(null)
   const soloBackup = useRef<Record<string, boolean> | null>(null)
 
   const doc = engine.activeDoc
   const activeLayer = doc?.layers.find(l => l.id === activeLayerId)
+  const activeGradientMesh = activeLayer?.kind === 'shape' ? activeLayer.shape?.gradientMesh : undefined
+  const selectedMeshRowInterval = activeGradientMesh
+    ? Math.max(0, Math.min(activeGradientMesh.rows - 2, gradientMeshRowInterval < 0 ? Math.floor((activeGradientMesh.rows - 1) / 2) : gradientMeshRowInterval))
+    : 0
+  const selectedMeshColumnInterval = activeGradientMesh
+    ? Math.max(0, Math.min(activeGradientMesh.columns - 2, gradientMeshColumnInterval < 0 ? Math.floor((activeGradientMesh.columns - 1) / 2) : gradientMeshColumnInterval))
+    : 0
+  const activeLivePaint = activeLayer?.kind === 'shape' ? activeLayer.shape?.vectorPaint : undefined
+  const activeLivePaintLayerId = activeLivePaint ? activeLayer?.id : undefined
+  const activeLivePaintLocked = activeLivePaint ? !!activeLayer?.locked : true
   const artboards = doc?.artboards ?? []
   const selectedSet = new Set(selectedLayerIds)
   const selectedLayers = doc?.layers.filter(l => selectedSet.has(l.id)) ?? []
@@ -153,6 +165,166 @@ export function LayersPanel() {
         <span className="font-mono w-9 text-right">{Math.round(activeLayer?.opacity ?? 100)}%</span>
       </div>
 
+      {activeLayer?.kind === 'shape' && activeLayer.shape && !activeLayer.shape.vectorPaint && !activeGradientMesh && (
+        <div className="border-b px-2 py-1.5">
+          <button
+            className="w-full rounded border border-border px-2 py-1 text-[10px] hover:bg-accent disabled:opacity-40"
+            disabled={activeLayer.locked}
+            onClick={() => engine.createGradientMesh(activeLayer.id, 3, 3)}
+            title="Add a 3 × 3 editable color mesh to this vector shape."
+          >
+            Create Gradient Mesh
+          </button>
+        </div>
+      )}
+
+      {activeGradientMesh && activeLayer && (
+        <div className="border-b px-2 py-2 space-y-1.5" aria-label="Gradient mesh nodes">
+          <div className="flex items-center justify-between">
+            <span className="text-[10px] font-medium">Gradient Mesh</span>
+            <span className="text-[9px] text-muted-foreground">{activeGradientMesh.rows} × {activeGradientMesh.columns} nodes</span>
+          </div>
+          <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-1">
+            <Select
+              value={String(selectedMeshRowInterval)}
+              onValueChange={value => setGradientMeshRowInterval(Number(value))}
+              disabled={activeGradientMesh.rows >= 12}
+            >
+              <SelectTrigger className="h-7 px-1.5 text-[9px]" aria-label="Choose row interval to subdivide">
+                <SelectValue placeholder="Row interval" />
+              </SelectTrigger>
+              <SelectContent className="z-50">
+                {Array.from({ length: activeGradientMesh.rows - 1 }, (_, index) => (
+                  <SelectItem key={index} value={String(index)} className="text-[10px]">
+                    Between rows {index + 1}–{index + 2}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <button
+              className="rounded border border-border px-2 py-1 text-[9px] hover:bg-accent disabled:opacity-40"
+              disabled={activeLayer.locked || activeGradientMesh.rows >= 12}
+              onClick={() => engine.insertGradientMeshRow(activeLayer.id, selectedMeshRowInterval)}
+            >+ Insert Row</button>
+            <Select
+              value={String(selectedMeshColumnInterval)}
+              onValueChange={value => setGradientMeshColumnInterval(Number(value))}
+              disabled={activeGradientMesh.columns >= 12}
+            >
+              <SelectTrigger className="h-7 px-1.5 text-[9px]" aria-label="Choose column interval to subdivide">
+                <SelectValue placeholder="Column interval" />
+              </SelectTrigger>
+              <SelectContent className="z-50">
+                {Array.from({ length: activeGradientMesh.columns - 1 }, (_, index) => (
+                  <SelectItem key={index} value={String(index)} className="text-[10px]">
+                    Between columns {index + 1}–{index + 2}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <button
+              className="rounded border border-border px-2 py-1 text-[9px] hover:bg-accent disabled:opacity-40"
+              disabled={activeLayer.locked || activeGradientMesh.columns >= 12}
+              onClick={() => engine.insertGradientMeshColumn(activeLayer.id, selectedMeshColumnInterval)}
+            >+ Insert Column</button>
+            <button
+              className="rounded border border-border px-1.5 py-1 text-[9px] hover:bg-accent disabled:opacity-40"
+              disabled={activeLayer.locked || activeGradientMesh.rows <= 2}
+              onClick={() => engine.removeGradientMeshRow(activeLayer.id)}
+            >− Remove Row</button>
+            <button
+              className="rounded border border-border px-1.5 py-1 text-[9px] hover:bg-accent disabled:opacity-40"
+              disabled={activeLayer.locked || activeGradientMesh.columns <= 2}
+              onClick={() => engine.removeGradientMeshColumn(activeLayer.id)}
+            >− Remove Column</button>
+          </div>
+          <div className="max-h-48 overflow-y-auto space-y-1">
+            <div className="grid grid-cols-[1.5rem_minmax(0,1fr)_2.75rem_2.75rem_2.5rem] items-center gap-1 text-[9px] text-muted-foreground">
+              <span />
+              <span>Color</span>
+              <span className="text-center">X %</span>
+              <span className="text-center">Y %</span>
+              <span className="text-center">Alpha</span>
+            </div>
+            {activeGradientMesh.nodes.map((node, index) => (
+              <div key={index} className="grid grid-cols-[1.5rem_minmax(0,1fr)_2.75rem_2.75rem_2.5rem] items-center gap-1 text-[10px]">
+                <span className="text-muted-foreground">#{index + 1}</span>
+                <Input
+                  type="color"
+                  value={node.color}
+                  disabled={activeLayer.locked}
+                  aria-label={`Gradient mesh node ${index + 1} color`}
+                  className="h-6 w-full cursor-pointer p-0.5"
+                  onChange={event => engine.setGradientMeshNode(activeLayer.id, index, { color: event.target.value })}
+                />
+                <Input
+                  key={`${index}-u-${node.u}`}
+                  type="number" min={-50} max={150} step={1} disabled={activeLayer.locked}
+                  aria-label={`Gradient mesh node ${index + 1} horizontal position percent`}
+                  className="h-6 px-1 text-[10px]" defaultValue={Math.round(node.u * 100)}
+                  onBlur={event => {
+                    const raw = event.currentTarget.value.trim()
+                    const value = Number(raw)
+                    if (raw && Number.isFinite(value)) engine.setGradientMeshNode(activeLayer.id, index, { u: value / 100 })
+                    else event.currentTarget.value = String(Math.round(node.u * 100))
+                  }}
+                />
+                <Input
+                  key={`${index}-v-${node.v}`}
+                  type="number" min={-50} max={150} step={1} disabled={activeLayer.locked}
+                  aria-label={`Gradient mesh node ${index + 1} vertical position percent`}
+                  className="h-6 px-1 text-[10px]" defaultValue={Math.round(node.v * 100)}
+                  onBlur={event => {
+                    const raw = event.currentTarget.value.trim()
+                    const value = Number(raw)
+                    if (raw && Number.isFinite(value)) engine.setGradientMeshNode(activeLayer.id, index, { v: value / 100 })
+                    else event.currentTarget.value = String(Math.round(node.v * 100))
+                  }}
+                />
+                <Input
+                  key={`${index}-opacity-${node.opacity}`}
+                  type="number" min={0} max={100} step={1} disabled={activeLayer.locked}
+                  aria-label={`Gradient mesh node ${index + 1} opacity percent`}
+                  className="h-6 px-1 text-[10px]" defaultValue={Math.round(node.opacity)}
+                  onBlur={event => {
+                    const raw = event.currentTarget.value.trim()
+                    const value = Number(raw)
+                    if (raw && Number.isFinite(value)) engine.setGradientMeshNode(activeLayer.id, index, { opacity: value })
+                    else event.currentTarget.value = String(Math.round(node.opacity))
+                  }}
+                />
+              </div>
+            ))}
+          </div>
+          <div className="text-[9px] text-muted-foreground">Node positions are percentages of the shape bounds. Use Direct Selection to drag nodes on the canvas; curved mesh patches and tangent handles are not yet implemented.</div>
+        </div>
+      )}
+
+      {activeLivePaint && activeLivePaintLayerId && (
+        <div className="border-b px-2 py-2 space-y-1.5" aria-label="Live Paint regions">
+          <div className="flex items-center justify-between">
+            <span className="text-[10px] font-medium">Live Paint Regions</span>
+            <span className="text-[9px] text-muted-foreground">{activeLivePaint.regions.length} editable</span>
+          </div>
+          <div className="max-h-40 overflow-y-auto space-y-1">
+            {activeLivePaint.regions.map((region, index) => (
+              <label key={region.id} className="flex items-center gap-2 text-[10px]">
+                <span className="w-8 shrink-0 text-muted-foreground">#{index + 1}</span>
+                <span className="flex-1 truncate">{region.sourceIndices.length > 1 ? 'Intersection' : 'Face'}</span>
+                <Input
+                  type="color"
+                  value={region.fill}
+                  disabled={activeLivePaintLocked}
+                  aria-label={`Live Paint region ${index + 1} color`}
+                  className="h-6 w-9 cursor-pointer p-0.5"
+                  onChange={event => engine.setVectorPaintRegionColor(activeLivePaintLayerId, region.id, event.target.value)}
+                />
+              </label>
+            ))}
+          </div>
+        </div>
+      )}
+
       {selectedLayers.length > 0 && selectedLayers.every(layer => layer.kind === 'shape' && !!layer.shape && !layer.locked) && (
         <div className="flex items-center gap-1 px-2 py-1.5 border-b" role="group" aria-label="Shape layer Pathfinder">
           <span className="text-[10px] text-muted-foreground shrink-0">Pathfinder</span>
@@ -178,6 +350,14 @@ export function LayersPanel() {
             title="Merge matching-appearance shapes into one editable union, removing internal seams. Original layers are retained but hidden."
           >
             Merge
+          </button>
+          <button
+            disabled={selectedLayers.length < 2}
+            className="flex-1 min-w-0 rounded border border-border px-1 py-1 text-[9px] hover:bg-accent disabled:opacity-40 disabled:pointer-events-none"
+            onClick={() => engine.createVectorLivePaint(selectedLayers.map(layer => layer.id))}
+            title="Create an editable Live Paint object with independently recolorable vector regions. Original layers are retained but hidden."
+          >
+            Live Paint
           </button>
 
           {([

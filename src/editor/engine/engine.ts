@@ -40,7 +40,9 @@ import {
 import { mapVectorMask, type VectorMaskOp } from './vector-mask'
 import { buildCompoundVectorMask } from './compound-paths'
 import { shapeSpecToClosedAnchors } from './shape-path-anchors'
+import { mapVectorPaintGeometry } from './vector-live-paint'
 import { extractShapeBuilderFaces } from './shape-builder-topology'
+import { insertGradientMeshColumn, insertGradientMeshRow, removeGradientMeshColumn, removeGradientMeshRow } from './gradient-mesh'
 import { scaleArtboards, translateArtboards } from '../artboards'
 import { embedRasterMetadata } from '../formats/metadata-write'
 import { affineHdrPixels, cropHdrPixels, flipHdrPixels, resampleHdrPixels, rotateHdrPixels } from '../image-ops/hdr-geometry'
@@ -2385,9 +2387,13 @@ export class Engine {
           x: layer.shape.x + dx,
           y: layer.shape.y + dy,
           pathAnchors: layer.shape.pathAnchors.map(a => ({ ...a, x: a.x + dx, y: a.y + dy })),
+          vectorPaint: layer.shape.vectorPaint ? mapVectorPaintGeometry(layer.shape.vectorPaint, a => ({ ...a, x: a.x + dx, y: a.y + dy })) : undefined,
         }
       } else {
-        layer.shape = { ...layer.shape, x: layer.shape.x + dx, y: layer.shape.y + dy }
+        layer.shape = {
+          ...layer.shape, x: layer.shape.x + dx, y: layer.shape.y + dy,
+          vectorPaint: layer.shape.vectorPaint ? mapVectorPaintGeometry(layer.shape.vectorPaint, a => ({ ...a, x: a.x + dx, y: a.y + dy })) : undefined,
+        }
       }
     } else return
     layer._v++
@@ -3016,7 +3022,28 @@ export class Engine {
     let mutated = false
     const baseKind = layer.kind
 
-    if (baseKind === 'shape' && layer.shape?.shape === 'path' && layer.shape.pathAnchors?.length) {
+    if (baseKind === 'shape' && layer.shape?.vectorPaint) {
+      const mapAnchor = (a: PathAnchor): PathAnchor => {
+        const [x, y] = map(a.x, a.y)
+        const [ix, iy] = map(a.x + a.inX, a.y + a.inY)
+        const [ox, oy] = map(a.x + a.outX, a.y + a.outY)
+        return { ...a, x, y, inX: ix - x, inY: iy - y, outX: ox - x, outY: oy - y }
+      }
+      const paint = mapVectorPaintGeometry(layer.shape.vectorPaint, mapAnchor, Math.sqrt(Math.abs(sx * sy * shearDet)))
+      const anchors = [
+        ...paint.regions.flatMap(region => [...region.anchors, ...(region.holes ?? []).flat()]),
+        ...paint.boundaries.flatMap(boundary => boundary.anchors),
+      ]
+      const points = anchors.flatMap(anchor => [
+        { x: anchor.x, y: anchor.y },
+        { x: anchor.x + anchor.inX, y: anchor.y + anchor.inY },
+        { x: anchor.x + anchor.outX, y: anchor.y + anchor.outY },
+      ])
+      const minX = Math.min(...points.map(point => point.x)), maxX = Math.max(...points.map(point => point.x))
+      const minY = Math.min(...points.map(point => point.y)), maxY = Math.max(...points.map(point => point.y))
+      layer.shape = { ...layer.shape, vectorPaint: paint, x: minX, y: minY, w: Math.max(1, maxX - minX), h: Math.max(1, maxY - minY) }
+      mutated = true
+    } else if (baseKind === 'shape' && layer.shape?.shape === 'path' && layer.shape.pathAnchors?.length) {
       // Arbitrary path shapes remain vectors for every affine transform.
       const mapped = layer.shape.pathAnchors.map(a => {
         const [x, y] = map(a.x, a.y)
@@ -4033,6 +4060,272 @@ export class Engine {
     this.pushHistory('Pathfinder Merge')
     this.emit()
     return layer
+  }
+
+  /** Convert selected closed Shape layers into one editable Live Paint object.
+   * Every bounded face retains independent vector fill data; source layers are
+   * kept hidden below the result so the original geometry remains recoverable. */
+  createVectorLivePaint(layerIds: string[]): Layer | null {
+    const doc = this.activeDoc
+    if (!doc) return null
+    const ids = new Set(layerIds)
+    const sources = doc.layers.filter(layer => ids.has(layer.id))
+    if (ids.size < 2 || sources.length !== ids.size || sources.some(layer =>
+      layer.kind !== 'shape' || !layer.shape || layer.locked,
+    )) {
+      this.ui?.toast('Live Paint requires at least two unlocked editable Shape layers', 'error')
+      return null
+    }
+    if (sources.some(layer => !layer.shape?.fill || (layer.shape.fillOpacity ?? 100) <= 0 ||
+      !/^#[0-9a-f]{6}$/i.test(layer.shape.fill))) {
+      this.ui?.toast('Live Paint currently requires visible shapes with solid HEX fill colors', 'error')
+      return null
+    }
+    const sourceIndices = sources.map(layer => doc.layers.indexOf(layer))
+    if (sourceIndices.some((index, i) => i > 0 && index !== sourceIndices[i - 1] + 1)) {
+      this.ui?.toast('Live Paint requires adjacent selected layers to preserve compositing order', 'error')
+      return null
+    }
+    if (sources.some(layer => layer.opacity !== 100 || layer.blendMode !== 'normal' || layer.fx ||
+      (layer.shape!.fillOpacity ?? 100) !== 100 || layer.artboardId !== sources[0].artboardId ||
+      layer.mask || layer.clipped ||
+      (layer.shape!.stroke && layer.shape!.strokeAlign && layer.shape!.strokeAlign !== 'center'))) {
+      this.ui?.toast('Live Paint currently requires fully opaque normal-blend fills, no layer effects/masks/clipping, and centered vector strokes', 'error')
+      return null
+    }
+    if (sources.some(layer => layer.vectorMask?.paths && layer.vectorMask.paths.length > 1)) {
+      this.ui?.toast('Live Paint does not yet accept nested compound masks; simplify the source paths first', 'error')
+      return null
+    }
+    const contours = sources.map(layer => {
+      const masked = layer.vectorMask?.enabled !== false && !!layer.vectorMask
+      const anchors = masked
+        ? (layer.vectorMask!.paths?.[0]?.anchors ?? layer.vectorMask!.anchors).map(anchor => ({ ...anchor }))
+        : shapeSpecToClosedAnchors(layer.shape!)
+      const closed = masked
+        ? (layer.vectorMask!.paths?.[0]?.closed ?? layer.vectorMask!.closed)
+        : layer.shape!.shape === 'line' ? false
+          : layer.shape!.shape === 'path' ? !!layer.shape!.pathClosed : true
+      return anchors ? { anchors, closed } : null
+    })
+    if (contours.some(contour => !contour || !contour.closed || contour.anchors.length < 3)) {
+      this.ui?.toast('Live Paint needs closed shapes with at least three anchors', 'error')
+      return null
+    }
+    const topology = extractShapeBuilderFaces(contours as Array<{ anchors: PathAnchor[]; closed: boolean }>, { tolerance: 0.75 })
+    if (!topology || !topology.faces.length) {
+      this.ui?.toast('Could not safely build Live Paint regions from these contours', 'error')
+      return null
+    }
+    const toAnchors = (points: Array<{ x: number; y: number }>): PathAnchor[] =>
+      points.map(point => ({ x: point.x, y: point.y, inX: 0, inY: 0, outX: 0, outY: 0, pair: true }))
+    const regions = topology.faces.map(face => {
+      const ownerIndex = face.sourceIndices[face.sourceIndices.length - 1]
+      const owner = sources[ownerIndex]!
+      return {
+        id: uid(),
+        anchors: toAnchors(face.points),
+        holes: face.holes?.map(toAnchors),
+        fill: owner.shape!.fill!,
+        opacity: owner.shape!.fillOpacity ?? 100,
+        sourceIndices: [...face.sourceIndices],
+      }
+    })
+    const boundaries = sources.map((source, index) => ({
+      anchors: contours[index]!.anchors.map(anchor => ({ ...anchor })),
+      closed: true,
+      stroke: source.shape!.stroke,
+      strokeWidth: source.shape!.strokeWidth,
+      strokeOpacity: source.shape!.strokeOpacity ?? 100,
+      lineCap: source.shape!.lineCap ?? 'round',
+      dash: source.shape!.dash ?? 'solid',
+      dashLength: source.shape!.dashLength,
+      gapLength: source.shape!.gapLength,
+    }))
+    const top = sources[sources.length - 1]
+    const paintAnchors = [
+      ...regions.flatMap(region => [...region.anchors, ...(region.holes ?? []).flat()]),
+      ...boundaries.flatMap(boundary => boundary.anchors),
+    ]
+    const paintPoints = paintAnchors.flatMap(anchor => [
+      { x: anchor.x, y: anchor.y },
+      { x: anchor.x + anchor.inX, y: anchor.y + anchor.inY },
+      { x: anchor.x + anchor.outX, y: anchor.y + anchor.outY },
+    ])
+    const minX = Math.min(...paintPoints.map(point => point.x)), maxX = Math.max(...paintPoints.map(point => point.x))
+    const minY = Math.min(...paintPoints.map(point => point.y)), maxY = Math.max(...paintPoints.map(point => point.y))
+    const layer = newLayer('shape', 'Live Paint', doc.width, doc.height)
+    layer.shape = {
+      shape: 'rect', x: minX, y: minY, w: Math.max(1, maxX - minX), h: Math.max(1, maxY - minY), radius: 0,
+      fill: null, stroke: null, strokeWidth: 0, sides: 5, starInset: 45,
+      vectorPaint: { regions, boundaries },
+    }
+    layer.opacity = top.opacity
+    layer.blendMode = top.blendMode
+    layer.fx = top.fx ? structuredClone(top.fx) : null
+    layer.artboardId = top.artboardId
+    const insertAt = sourceIndices[0]
+    for (const source of sources) source.visible = false
+    doc.layers.splice(insertAt, 0, layer)
+    doc.activeLayerId = layer.id
+    doc.selectedLayerIds = [layer.id]
+    invalidateFlat(doc)
+    this.pushHistory(`Create Live Paint Object (${regions.length} Regions)`)
+    this.emit()
+    return layer
+  }
+
+  /** Attach a regular editable color mesh to a closed vector shape. */
+  createGradientMesh(layerId: string, rows = 3, columns = 3): boolean {
+    const doc = this.activeDoc
+    const layer = doc?.layers.find(item => item.id === layerId)
+    if (!doc || !layer || layer.kind !== 'shape' || !layer.shape || layer.locked || layer.shape.vectorPaint || layer.shape.shape === 'line' || (layer.shape.shape === 'path' && !layer.shape.pathClosed)) return false
+    const r = Math.max(2, Math.min(12, Math.round(rows)))
+    const c = Math.max(2, Math.min(12, Math.round(columns)))
+    const base = /^#[0-9a-f]{6}$/i.test(layer.shape.fill ?? '') ? layer.shape.fill! : '#ffffff'
+    layer.shape.gradientMesh = {
+      rows: r, columns: c,
+      nodes: Array.from({ length: r * c }, (_, index) => ({
+        u: (index % c) / (c - 1),
+        v: Math.floor(index / c) / (r - 1),
+        color: base.toLowerCase(),
+        opacity: 100,
+      })),
+    }
+    layer._v++
+    invalidateFlat(doc)
+    this.pushHistory('Create Gradient Mesh')
+    this.emit()
+    return true
+  }
+
+  /** Update one mesh node's color and/or local position as a single undoable edit. */
+  setGradientMeshNode(layerId: string, nodeIndex: number, patch: { color?: string; u?: number; v?: number; opacity?: number }): boolean {
+    const doc = this.activeDoc
+    const layer = doc?.layers.find(item => item.id === layerId)
+    const mesh = layer?.shape?.gradientMesh
+    if (!doc || !layer || layer.kind !== 'shape' || layer.locked || !mesh || !Number.isInteger(nodeIndex)) return false
+    const node = mesh.nodes[nodeIndex]
+    if (!node) return false
+    // Validate the complete patch before mutating so a rejected multi-field
+    // update can never leave the node partially changed.
+    if (patch.color !== undefined && !/^#[0-9a-f]{6}$/i.test(patch.color)) return false
+    if (patch.u !== undefined && !Number.isFinite(patch.u)) return false
+    if (patch.v !== undefined && !Number.isFinite(patch.v)) return false
+    if (patch.opacity !== undefined && !Number.isFinite(patch.opacity)) return false
+    const nextColor = patch.color?.toLowerCase() ?? node.color
+    const nextU = patch.u === undefined ? node.u : Math.max(-0.5, Math.min(1.5, patch.u))
+    const nextV = patch.v === undefined ? node.v : Math.max(-0.5, Math.min(1.5, patch.v))
+    const nextOpacity = patch.opacity === undefined ? node.opacity : Math.max(0, Math.min(100, patch.opacity))
+    if (nextColor === node.color && nextU === node.u && nextV === node.v && nextOpacity === node.opacity) return false
+    node.color = nextColor
+    node.u = nextU
+    node.v = nextV
+    node.opacity = nextOpacity
+    layer._v++
+    invalidateFlat(doc)
+    this.pushHistory('Edit Gradient Mesh Node')
+    this.emit()
+    return true
+  }
+
+  /** Insert a mesh row into the selected interval (defaults to the central interval). */
+  insertGradientMeshRow(layerId: string, interval?: number): boolean {
+    const doc = this.activeDoc
+    const layer = doc?.layers.find(item => item.id === layerId)
+    const mesh = layer?.shape?.gradientMesh
+    if (!doc || !layer || layer.kind !== 'shape' || layer.locked || !mesh) return false
+    const updated = insertGradientMeshRow(mesh, interval)
+    if (!updated) return false
+    layer.shape!.gradientMesh = updated
+    layer._v++
+    invalidateFlat(doc)
+    this.pushHistory('Insert Gradient Mesh Row')
+    this.emit()
+    return true
+  }
+
+  /** Insert a mesh column into the selected interval (defaults to the central interval). */
+  insertGradientMeshColumn(layerId: string, interval?: number): boolean {
+    const doc = this.activeDoc
+    const layer = doc?.layers.find(item => item.id === layerId)
+    const mesh = layer?.shape?.gradientMesh
+    if (!doc || !layer || layer.kind !== 'shape' || layer.locked || !mesh) return false
+    const updated = insertGradientMeshColumn(mesh, interval)
+    if (!updated) return false
+    layer.shape!.gradientMesh = updated
+    layer._v++
+    invalidateFlat(doc)
+    this.pushHistory('Insert Gradient Mesh Column')
+    this.emit()
+    return true
+  }
+
+  /** Remove the central interior row while retaining at least two rows. */
+  removeGradientMeshRow(layerId: string): boolean {
+    const doc = this.activeDoc
+    const layer = doc?.layers.find(item => item.id === layerId)
+    const mesh = layer?.shape?.gradientMesh
+    if (!doc || !layer || layer.kind !== 'shape' || layer.locked || !mesh) return false
+    const updated = removeGradientMeshRow(mesh)
+    if (!updated) return false
+    layer.shape!.gradientMesh = updated
+    layer._v++
+    invalidateFlat(doc)
+    this.pushHistory('Remove Gradient Mesh Row')
+    this.emit()
+    return true
+  }
+
+  /** Remove the central interior column while retaining at least two columns. */
+  removeGradientMeshColumn(layerId: string): boolean {
+    const doc = this.activeDoc
+    const layer = doc?.layers.find(item => item.id === layerId)
+    const mesh = layer?.shape?.gradientMesh
+    if (!doc || !layer || layer.kind !== 'shape' || layer.locked || !mesh) return false
+    const updated = removeGradientMeshColumn(mesh)
+    if (!updated) return false
+    layer.shape!.gradientMesh = updated
+    layer._v++
+    invalidateFlat(doc)
+    this.pushHistory('Remove Gradient Mesh Column')
+    this.emit()
+    return true
+  }
+
+  /** Update a mesh node during a pointer drag without creating a History entry per frame. */
+  previewGradientMeshNode(layerId: string, nodeIndex: number, patch: { u: number; v: number }): boolean {
+    const doc = this.activeDoc
+    const layer = doc?.layers.find(item => item.id === layerId)
+    const node = layer?.shape?.gradientMesh?.nodes[nodeIndex]
+    if (!doc || !layer || layer.kind !== 'shape' || layer.locked || !node ||
+        !Number.isFinite(patch.u) || !Number.isFinite(patch.v)) return false
+    const nextU = Math.max(-0.5, Math.min(1.5, patch.u))
+    const nextV = Math.max(-0.5, Math.min(1.5, patch.v))
+    if (node.u === nextU && node.v === nextV) return true
+    node.u = nextU
+    node.v = nextV
+    layer._v++
+    invalidateFlat(doc)
+    this.requestRender()
+    return true
+  }
+
+  /** Change one Live Paint face fill while preserving its editable vector boundary. */
+  setVectorPaintRegionColor(layerId: string, regionId: string, color: string): boolean {
+    const doc = this.activeDoc
+    const layer = doc?.layers.find(item => item.id === layerId)
+    const regions = layer?.shape?.vectorPaint?.regions
+    if (!doc || !layer || layer.kind !== 'shape' || layer.locked || !regions) return false
+    if (!/^#[0-9a-f]{6}$/i.test(color)) return false
+    const region = regions.find(item => item.id === regionId)
+    if (!region || region.fill.toLowerCase() === color.toLowerCase()) return false
+    region.fill = color.toLowerCase()
+    layer._v++
+    invalidateFlat(doc)
+    this.pushHistory('Recolor Live Paint Region')
+    this.emit()
+    return true
   }
 
   createCompoundShapeFromLayers(
@@ -5818,6 +6111,11 @@ export class Engine {
             outX: a.outX * sx, outY: a.outY * sy,
           }))
         }
+        if (l.shape.vectorPaint) l.shape.vectorPaint = mapVectorPaintGeometry(l.shape.vectorPaint, a => ({
+          ...a, x: a.x * sx, y: a.y * sy,
+          inX: a.inX * sx, inY: a.inY * sy,
+          outX: a.outX * sx, outY: a.outY * sy,
+        }), smin)
         l.shape.radius *= smin
         l.shape.strokeWidth *= smin
         if (l.shape.dashLength) l.shape.dashLength *= smin
@@ -6067,6 +6365,7 @@ export class Engine {
         if (l.shape.shape === 'path' && l.shape.pathAnchors?.length) {
           l.shape.pathAnchors = l.shape.pathAnchors.map(a => ({ ...a, x: a.x - x, y: a.y - y }))
         }
+        if (l.shape.vectorPaint) l.shape.vectorPaint = mapVectorPaintGeometry(l.shape.vectorPaint, a => ({ ...a, x: a.x - x, y: a.y - y }))
       }
       if (l.vectorMask) {
         l.vectorMask = mapVectorMask(l.vectorMask, a => ({ ...a, x: a.x - x, y: a.y - y }))
@@ -6237,6 +6536,7 @@ export class Engine {
         if (l.shape.shape === 'path' && l.shape.pathAnchors?.length) {
           l.shape.pathAnchors = l.shape.pathAnchors.map(a => ({ ...a, x: a.x + dx, y: a.y + dy }))
         }
+        if (l.shape.vectorPaint) l.shape.vectorPaint = mapVectorPaintGeometry(l.shape.vectorPaint, a => ({ ...a, x: a.x + dx, y: a.y + dy }))
       }
       if (l.vectorMask) {
         l.vectorMask = mapVectorMask(l.vectorMask, a => ({ ...a, x: a.x + dx, y: a.y + dy }))
