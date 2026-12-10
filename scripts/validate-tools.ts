@@ -20,10 +20,12 @@ const typesSource = readFileSync(new URL('../src/editor/types.ts', import.meta.u
 const registrySource = readFileSync(new URL('../src/editor/tools/registry.ts', import.meta.url), 'utf8')
 const directSelectSource = readFileSync(new URL('../src/editor/tools/direct-select.ts', import.meta.url), 'utf8')
 const layersPanelSource = readFileSync(new URL('../src/editor/components/panels/layers-panel.tsx', import.meta.url), 'utf8')
-if (!directSelectSource.includes("if (e.key === 'Escape') {\n      if (meshDrag)")) {
+if (!directSelectSource.includes("if (e.key === 'Escape') {\n      if (meshDrag)".replace('\n', '\r\n')) &&
+    !directSelectSource.includes("if (e.key === 'Escape') {\n      if (meshDrag)")) {
   fail('Direct Selection must handle Escape while a gradient mesh node is being dragged')
 }
-if (!directSelectSource.includes('u: current.startU,\n          v: current.startV,')) {
+if (!directSelectSource.includes('u: current.startU,\n          v: current.startV,'.replace('\n', '\r\n')) &&
+    !directSelectSource.includes('u: current.startU,\n          v: current.startV,')) {
   fail('Cancelling a gradient mesh drag must restore its original node coordinates')
 }
 if (!directSelectSource.includes('const nextU = Math.max(-0.5, Math.min(1.5, u))') ||
