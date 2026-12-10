@@ -18,6 +18,18 @@ const duplicates = <T>(items: T[]): T[] => {
 
 const typesSource = readFileSync(new URL('../src/editor/types.ts', import.meta.url), 'utf8')
 const registrySource = readFileSync(new URL('../src/editor/tools/registry.ts', import.meta.url), 'utf8')
+const directSelectSource = readFileSync(new URL('../src/editor/tools/direct-select.ts', import.meta.url), 'utf8')
+if (!directSelectSource.includes("if (e.key === 'Escape') {\n      if (meshDrag)")) {
+  fail('Direct Selection must handle Escape while a gradient mesh node is being dragged')
+}
+if (!directSelectSource.includes('u: current.startU,\n          v: current.startV,')) {
+  fail('Cancelling a gradient mesh drag must restore its original node coordinates')
+}
+if (!directSelectSource.includes('const nextU = Math.max(-0.5, Math.min(1.5, u))') ||
+    !directSelectSource.includes('const nextV = Math.max(-0.5, Math.min(1.5, v))') ||
+    !directSelectSource.includes('meshDrag.changed = Math.abs(nextU - meshDrag.startU)')) {
+  fail('Gradient mesh drag history must compare clamped coordinates to avoid no-op boundary edits')
+}
 
 const toolIdBlock = typesSource.match(/export type ToolId\s*=([\s\S]*?)(?:\r?\n){2}export type SelectionCombine/)
 if (!toolIdBlock) fail('could not parse ToolId union')
