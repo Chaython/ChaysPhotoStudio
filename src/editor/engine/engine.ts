@@ -4300,8 +4300,11 @@ export class Engine {
     const node = layer?.shape?.gradientMesh?.nodes[nodeIndex]
     if (!doc || !layer || layer.kind !== 'shape' || layer.locked || !node ||
         !Number.isFinite(patch.u) || !Number.isFinite(patch.v)) return false
-    node.u = Math.max(-0.5, Math.min(1.5, patch.u))
-    node.v = Math.max(-0.5, Math.min(1.5, patch.v))
+    const nextU = Math.max(-0.5, Math.min(1.5, patch.u))
+    const nextV = Math.max(-0.5, Math.min(1.5, patch.v))
+    if (node.u === nextU && node.v === nextV) return true
+    node.u = nextU
+    node.v = nextV
     layer._v++
     invalidateFlat(doc)
     this.requestRender()
