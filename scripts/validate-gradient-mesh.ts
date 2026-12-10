@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { insertGradientMeshColumn, insertGradientMeshRow, removeGradientMeshColumn, removeGradientMeshRow, interpolateGradientMeshTriangle, interpolateGradientMeshCell, prepareGradientMeshSamples } from '../src/editor/engine/gradient-mesh'
+import { insertGradientMeshColumn, insertGradientMeshRow, removeGradientMeshColumn, removeGradientMeshRow, interpolateGradientMeshTriangle, interpolateGradientMeshCell, isValidGradientMeshSpec, prepareGradientMeshSamples } from '../src/editor/engine/gradient-mesh'
 import type { GradientMeshSpec } from '../src/editor/types'
 
 const transparentBlue = { u: 0, v: 0, color: '#0000ff', opacity: 0 }
@@ -28,6 +28,17 @@ const smoothMesh: GradientMeshSpec = {
     { u: 1, v: 1, color: '#000000', opacity: 100 },
   ],
 }
+assert.equal(isValidGradientMeshSpec(smoothMesh), true)
+assert.equal(isValidGradientMeshSpec({ ...smoothMesh, nodes: smoothMesh.nodes.slice(0, -1) }), false,
+  'malformed node counts must be rejected before rendering')
+assert.equal(isValidGradientMeshSpec({ ...smoothMesh, nodes: smoothMesh.nodes.map((node, index) => index === 4 ? { ...node, u: Number.NaN } : node) }), false,
+  'non-finite node positions must be rejected before rendering')
+assert.equal(isValidGradientMeshSpec({ ...smoothMesh, nodes: smoothMesh.nodes.map((node, index) => index === 4 ? { ...node, color: 'not-a-color' } : node) }), false,
+  'invalid node colors must be rejected before rendering')
+assert.equal(isValidGradientMeshSpec({ ...smoothMesh, nodes: smoothMesh.nodes.map((node, index) => index === 4 ? { ...node, opacity: Number.NaN } : node) }), false,
+  'non-finite node opacity must be rejected before rendering')
+assert.deepEqual(prepareGradientMeshSamples({ ...smoothMesh, nodes: smoothMesh.nodes.slice(0, -1) }), [],
+  'prepared samples must be empty for malformed mesh topology')
 const preparedSmooth = prepareGradientMeshSamples(smoothMesh)
 assert.equal(preparedSmooth.length, smoothMesh.nodes.length)
 const smoothCenter = interpolateGradientMeshCell(smoothMesh, 0, 0, 1, 1, preparedSmooth)
