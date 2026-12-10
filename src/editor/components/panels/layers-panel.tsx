@@ -239,6 +239,13 @@ export function LayersPanel() {
             >− Remove Column</button>
           </div>
           <div className="max-h-48 overflow-y-auto space-y-1">
+            <div className="grid grid-cols-[1.5rem_minmax(0,1fr)_2.75rem_2.75rem_2.5rem] items-center gap-1 text-[9px] text-muted-foreground">
+              <span />
+              <span>Color</span>
+              <span className="text-center">X %</span>
+              <span className="text-center">Y %</span>
+              <span className="text-center">Alpha</span>
+            </div>
             {activeGradientMesh.nodes.map((node, index) => (
               <div key={index} className="grid grid-cols-[1.5rem_minmax(0,1fr)_2.75rem_2.75rem_2.5rem] items-center gap-1 text-[10px]">
                 <span className="text-muted-foreground">#{index + 1}</span>
@@ -251,22 +258,40 @@ export function LayersPanel() {
                   onChange={event => engine.setGradientMeshNode(activeLayer.id, index, { color: event.target.value })}
                 />
                 <Input
+                  key={`${index}-u-${node.u}`}
                   type="number" min={-50} max={150} step={1} disabled={activeLayer.locked}
                   aria-label={`Gradient mesh node ${index + 1} horizontal position percent`}
-                  className="h-6 px-1 text-[10px]" value={Math.round(node.u * 100)}
-                  onChange={event => engine.setGradientMeshNode(activeLayer.id, index, { u: Number(event.target.value) / 100 })}
+                  className="h-6 px-1 text-[10px]" defaultValue={Math.round(node.u * 100)}
+                  onBlur={event => {
+                    const raw = event.currentTarget.value.trim()
+                    const value = Number(raw)
+                    if (raw && Number.isFinite(value)) engine.setGradientMeshNode(activeLayer.id, index, { u: value / 100 })
+                    else event.currentTarget.value = String(Math.round(node.u * 100))
+                  }}
                 />
                 <Input
+                  key={`${index}-v-${node.v}`}
                   type="number" min={-50} max={150} step={1} disabled={activeLayer.locked}
                   aria-label={`Gradient mesh node ${index + 1} vertical position percent`}
-                  className="h-6 px-1 text-[10px]" value={Math.round(node.v * 100)}
-                  onChange={event => engine.setGradientMeshNode(activeLayer.id, index, { v: Number(event.target.value) / 100 })}
+                  className="h-6 px-1 text-[10px]" defaultValue={Math.round(node.v * 100)}
+                  onBlur={event => {
+                    const raw = event.currentTarget.value.trim()
+                    const value = Number(raw)
+                    if (raw && Number.isFinite(value)) engine.setGradientMeshNode(activeLayer.id, index, { v: value / 100 })
+                    else event.currentTarget.value = String(Math.round(node.v * 100))
+                  }}
                 />
                 <Input
+                  key={`${index}-opacity-${node.opacity}`}
                   type="number" min={0} max={100} step={1} disabled={activeLayer.locked}
                   aria-label={`Gradient mesh node ${index + 1} opacity percent`}
-                  className="h-6 px-1 text-[10px]" value={Math.round(node.opacity)}
-                  onChange={event => engine.setGradientMeshNode(activeLayer.id, index, { opacity: Number(event.target.value) })}
+                  className="h-6 px-1 text-[10px]" defaultValue={Math.round(node.opacity)}
+                  onBlur={event => {
+                    const raw = event.currentTarget.value.trim()
+                    const value = Number(raw)
+                    if (raw && Number.isFinite(value)) engine.setGradientMeshNode(activeLayer.id, index, { opacity: value })
+                    else event.currentTarget.value = String(Math.round(node.opacity))
+                  }}
                 />
               </div>
             ))}
