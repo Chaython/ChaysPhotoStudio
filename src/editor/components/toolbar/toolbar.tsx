@@ -75,6 +75,7 @@ export function Toolbar({ compact = false, embedded = false, clusterWindows = fa
   const activeTool = useEditorStore(s => s.activeTool)
   const setTool = useEditorStore(s => s.setTool)
   const setToolOption = useEditorStore(s => s.setToolOption)
+  const shapeOptions = useEditorStore(s => s.toolOptions.shape)
   const setToolbarLayout = useEditorStore(s => s.setToolbarLayout)
   const pushToast = useEditorStore(s => s.pushToast)
   const layout = useToolbarLayout()
@@ -241,7 +242,7 @@ export function Toolbar({ compact = false, embedded = false, clusterWindows = fa
                       type="button"
                       title={label}
                       aria-label={label}
-                      aria-pressed={activeTool === 'shape' && (useEditorStore.getState().toolOptions.shape?.shape ?? 'rect') === shape}
+                      aria-pressed={activeTool === 'shape' && (shapeOptions?.shape ?? 'rect') === shape}
                       onClick={() => {
                         setToolOption('shape', 'shape', shape)
                         selectTool('shape')
