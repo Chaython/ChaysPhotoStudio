@@ -1,14 +1,19 @@
 // ---------- Document model: layer factories, layer preparation (content/mask/filters), full composite ----------
 import type { Layer, LayerKind, PsDocument, Rect, TextSpec, ShapeSpec, BlendIfSettings, AdjustmentType, FilterType, LiveLayerDrag } from '../types'
 import { BLEND_GCO } from '../constants/tools'
-import { createCanvas, ctx2d, cloneCanvas, uid, getImageData, putImageData, getProcessingPixelData, putProcessingPixelData, hexToRgb, clamp, canvasProfile, currentCanvasWorkingProfile } from '../utils/canvas'
+import { createCanvas, ctx2d, cloneCanvas, uid, getImageData, getProcessingPixelData, putProcessingPixelData, hexToRgb, clamp, canvasProfile, currentCanvasWorkingProfile } from '../utils/canvas'
 import * as imageOps from '../image-ops'
 import { validateWarpMesh, warpCanvasToMesh, warpCanvasToQuad, warpMeshDestinationPoints } from '../image-ops/transform'
 import { applyLayerFX, hasEnabledFX } from './layer-fx'
 import { glCompositeDocument } from './gl/gl-composite'
 import { traceShapePath } from './shape-path'
 import { vectorMaskComponents } from './vector-mask'
-import { interpolateGradientMeshCell, isValidGradientMeshSpec, prepareGradientMeshSamples } from './gradient-mesh'
+import {
+  GRADIENT_MESH_TILE_SIZE,
+  gradientMeshBounds,
+  prepareGradientMeshSamples,
+  renderGradientMeshTile,
+} from './gradient-mesh'
 
 // ---------- factories ----------
 export function newLayer(kind: LayerKind, name: string, w: number, h: number): Layer {
@@ -291,63 +296,63 @@ function strokeLineArrows(ctx: CanvasRenderingContext2D, spec: ShapeSpec) {
   if (spec.arrowStart) draw(x0, y0, angle + Math.PI)
 }
 
-function renderGradientMeshPixels(width: number, height: number, spec: ShapeSpec): ImageData | null {
+function renderGradientMeshShape(
+  ctx: CanvasRenderingContext2D,
+  doc: PsDocument,
+  spec: ShapeSpec,
+): boolean {
   const mesh = spec.gradientMesh
-  if (!isValidGradientMeshSpec(mesh)) return null
-  const image = ctx2d(createCanvas(width, height)).createImageData(width, height)
+  if (!mesh) return false
+  const frame = { x: spec.x, y: spec.y, width: spec.w, height: spec.h }
+  const bounds = gradientMeshBounds(mesh, frame)
+  if (!bounds) return false
+  const left = Math.max(0, Math.floor(bounds.left))
+  const top = Math.max(0, Math.floor(bounds.top))
+  const right = Math.min(doc.width, Math.ceil(bounds.right))
+  const bottom = Math.min(doc.height, Math.ceil(bounds.bottom))
+  if (right <= left || bottom <= top) return false
+
+  const tileCanvas = createCanvas(GRADIENT_MESH_TILE_SIZE, GRADIENT_MESH_TILE_SIZE)
+  const tileContext = ctx2d(tileCanvas)
   const preparedSamples = prepareGradientMeshSamples(mesh)
-  const points = mesh.nodes.map(node => ({
-    x: spec.x + node.u * spec.w,
-    y: spec.y + node.v * spec.h,
-    node,
-  }))
-  const drawTriangle = (ia: number, ib: number, ic: number, row: number, col: number, first: boolean) => {
-    const a = points[ia], b = points[ib], c = points[ic]
-    const minX = Math.max(0, Math.floor(Math.min(a.x, b.x, c.x)))
-    const maxX = Math.min(width - 1, Math.ceil(Math.max(a.x, b.x, c.x)))
-    const minY = Math.max(0, Math.floor(Math.min(a.y, b.y, c.y)))
-    const maxY = Math.min(height - 1, Math.ceil(Math.max(a.y, b.y, c.y)))
-    const den = (b.y - c.y) * (a.x - c.x) + (c.x - b.x) * (a.y - c.y)
-    if (Math.abs(den) < 1e-8) return
-    for (let y = minY; y <= maxY; y++) for (let x = minX; x <= maxX; x++) {
-      const px = x + .5, py = y + .5
-      const wa = ((b.y - c.y) * (px - c.x) + (c.x - b.x) * (py - c.y)) / den
-      const wb = ((c.y - a.y) * (px - c.x) + (a.x - c.x) * (py - c.y)) / den
-      const wc = 1 - wa - wb
-      if (wa < -1e-5 || wb < -1e-5 || wc < -1e-5) continue
-      const offset = (y * width + x) * 4
-      const localU = first ? wb + wc : wb
-      const localV = first ? wc : wb + wc
-      const sample = interpolateGradientMeshCell(mesh, row, col, localU, localV, preparedSamples)
-      image.data[offset] = sample.color[0]
-      image.data[offset + 1] = sample.color[1]
-      image.data[offset + 2] = sample.color[2]
-      image.data[offset + 3] = Math.round(sample.opacity / 100 * 255)
+  ctx.save()
+  traceShapePath(ctx, spec)
+  ctx.clip()
+  let rendered = true
+  renderTiles: for (let tileY = Math.floor(top / GRADIENT_MESH_TILE_SIZE) * GRADIENT_MESH_TILE_SIZE;
+    tileY < bottom; tileY += GRADIENT_MESH_TILE_SIZE) {
+    const tileHeight = Math.min(GRADIENT_MESH_TILE_SIZE, bottom - tileY)
+    for (let tileX = Math.floor(left / GRADIENT_MESH_TILE_SIZE) * GRADIENT_MESH_TILE_SIZE;
+      tileX < right; tileX += GRADIENT_MESH_TILE_SIZE) {
+      const tileWidth = Math.min(GRADIENT_MESH_TILE_SIZE, right - tileX)
+      const image = tileContext.createImageData(tileWidth, tileHeight)
+      if (!renderGradientMeshTile(
+        mesh,
+        frame,
+        { x: tileX, y: tileY, width: tileWidth, height: tileHeight },
+        image.data,
+        preparedSamples,
+      )) {
+        rendered = false
+        break renderTiles
+      }
+      tileContext.putImageData(image, 0, 0)
+      ctx.drawImage(
+        tileCanvas,
+        0, 0, tileWidth, tileHeight,
+        tileX, tileY, tileWidth, tileHeight,
+      )
     }
   }
-  for (let row = 0; row < mesh.rows - 1; row++) for (let col = 0; col < mesh.columns - 1; col++) {
-    const a = row * mesh.columns + col, b = a + 1
-    const c = a + mesh.columns, e = c + 1
-    drawTriangle(a, b, e, row, col, true)
-    drawTriangle(a, e, c, row, col, false)
-  }
-  return image
+  ctx.restore()
+  return rendered
 }
 
 export function renderShapeCanvas(doc: PsDocument, spec: ShapeSpec): HTMLCanvasElement {
   const c = createCanvas(doc.width, doc.height)
   const ctx = ctx2d(c)
   if (spec.gradientMesh) {
-    const pixels = renderGradientMeshPixels(doc.width, doc.height, spec)
-    if (pixels) {
-      const meshCanvas = createCanvas(doc.width, doc.height)
-      putImageData(meshCanvas, pixels)
-      ctx.save()
-      traceShapePath(ctx, spec)
-      ctx.clip()
-      ctx.drawImage(meshCanvas, 0, 0)
-      ctx.restore()
-    }
+    renderGradientMeshShape(ctx, doc, spec)
     if (spec.stroke && spec.strokeWidth > 0) {
       ctx.save()
       ctx.strokeStyle = spec.stroke
