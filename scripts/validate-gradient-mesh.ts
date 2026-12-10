@@ -138,7 +138,12 @@ assert.equal(column.rows, 2)
 assert.equal(column.columns, 3)
 assert.equal(column.nodes.length, 6)
 assert.deepEqual(column.nodes[1], { u: 0.5, v: 0, color: '#ffffff', opacity: 50 })
-assert.deepEqual(column.nodes[4], { u: 0.5, v: 1, color: '#5500aa', opacity: 60 })
+assert.deepEqual(
+  { u: column.nodes[4].u, v: column.nodes[4].v, color: column.nodes[4].color },
+  { u: 0.5, v: 1, color: '#5500aa' },
+)
+assert.ok(Math.abs(column.nodes[4].opacity - 60) < 1e-9,
+  'column midpoint opacity must average translucent endpoint alpha within floating-point tolerance')
 
 assert.equal(insertGradientMeshRow({ ...mesh, rows: 12, nodes: Array.from({ length: 24 }, () => mesh.nodes[0]) }), null,
   'row insertion must respect the 12-row limit')
