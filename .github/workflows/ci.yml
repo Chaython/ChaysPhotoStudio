@@ -65,6 +65,11 @@ jobs:
 
       - name: Validate Shape Builder planar face extraction
         run: bun run shape-builder:validate
+      - name: Validate editable vector Live Paint regions
+        run: bun run vector-live-paint:validate
+
+      - name: Validate editable gradient mesh topology
+        run: bun run gradient-mesh:validate
 
       - name: Validate web slices, hotspots and safe HTML image maps
         run: bun run web-assets:validate

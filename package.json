@@ -41,6 +41,7 @@
     "vector-trace:validate": "bun scripts/validate-vector-trace.ts",
     "compound-paths:validate": "bun scripts/validate-compound-paths.ts",
     "shape-pathfinder:validate": "bun scripts/validate-shape-layer-pathfinder.ts",
+    "vector-live-paint:validate": "bun scripts/validate-vector-live-paint.ts",
     "web-assets:validate": "bun scripts/validate-web-assets.ts",
     "web-hotspots:validate": "bun scripts/validate-web-hotspot-shapes.ts",
     "artboards:validate": "bun scripts/validate-artboards.ts",
@@ -101,7 +102,8 @@
     "artboard-layer-assignment:validate": "node --import ./scripts/runner.mjs --experimental-strip-types scripts/validate-artboard-layer-assignment.ts",
     "sw:precache": "node scripts/generate-sw-precache.mjs build/webapp-export-pages",
     "sw:validate": "node scripts/validate-sw-precache.mjs build/webapp-export-pages",
-    "shape-builder:validate": "bun scripts/validate-shape-builder-topology.ts"
+    "shape-builder:validate": "bun scripts/validate-shape-builder-topology.ts",
+    "gradient-mesh:validate": "bun scripts/validate-gradient-mesh.ts"
   },
   "dependencies": {
     "@dnd-kit/core": "^6.3.1",

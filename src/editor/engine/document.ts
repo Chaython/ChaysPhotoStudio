@@ -8,6 +8,7 @@ import { applyLayerFX, hasEnabledFX } from './layer-fx'
 import { glCompositeDocument } from './gl/gl-composite'
 import { traceShapePath } from './shape-path'
 import { vectorMaskComponents } from './vector-mask'
+import { interpolateGradientMeshCell, isValidGradientMeshSpec, prepareGradientMeshSamples } from './gradient-mesh'
 
 // ---------- factories ----------
 export function newLayer(kind: LayerKind, name: string, w: number, h: number): Layer {
@@ -290,9 +291,122 @@ function strokeLineArrows(ctx: CanvasRenderingContext2D, spec: ShapeSpec) {
   if (spec.arrowStart) draw(x0, y0, angle + Math.PI)
 }
 
+function renderGradientMeshPixels(width: number, height: number, spec: ShapeSpec): ImageData | null {
+  const mesh = spec.gradientMesh
+  if (!isValidGradientMeshSpec(mesh)) return null
+  const image = ctx2d(createCanvas(width, height)).createImageData(width, height)
+  const preparedSamples = prepareGradientMeshSamples(mesh)
+  const points = mesh.nodes.map(node => ({
+    x: spec.x + node.u * spec.w,
+    y: spec.y + node.v * spec.h,
+    node,
+  }))
+  const drawTriangle = (ia: number, ib: number, ic: number, row: number, col: number, first: boolean) => {
+    const a = points[ia], b = points[ib], c = points[ic]
+    const minX = Math.max(0, Math.floor(Math.min(a.x, b.x, c.x)))
+    const maxX = Math.min(width - 1, Math.ceil(Math.max(a.x, b.x, c.x)))
+    const minY = Math.max(0, Math.floor(Math.min(a.y, b.y, c.y)))
+    const maxY = Math.min(height - 1, Math.ceil(Math.max(a.y, b.y, c.y)))
+    const den = (b.y - c.y) * (a.x - c.x) + (c.x - b.x) * (a.y - c.y)
+    if (Math.abs(den) < 1e-8) return
+    for (let y = minY; y <= maxY; y++) for (let x = minX; x <= maxX; x++) {
+      const px = x + .5, py = y + .5
+      const wa = ((b.y - c.y) * (px - c.x) + (c.x - b.x) * (py - c.y)) / den
+      const wb = ((c.y - a.y) * (px - c.x) + (a.x - c.x) * (py - c.y)) / den
+      const wc = 1 - wa - wb
+      if (wa < -1e-5 || wb < -1e-5 || wc < -1e-5) continue
+      const offset = (y * width + x) * 4
+      const localU = first ? wb + wc : wb
+      const localV = first ? wc : wb + wc
+      const sample = interpolateGradientMeshCell(mesh, row, col, localU, localV, preparedSamples)
+      image.data[offset] = sample.color[0]
+      image.data[offset + 1] = sample.color[1]
+      image.data[offset + 2] = sample.color[2]
+      image.data[offset + 3] = Math.round(sample.opacity / 100 * 255)
+    }
+  }
+  for (let row = 0; row < mesh.rows - 1; row++) for (let col = 0; col < mesh.columns - 1; col++) {
+    const a = row * mesh.columns + col, b = a + 1
+    const c = a + mesh.columns, e = c + 1
+    drawTriangle(a, b, e, row, col, true)
+    drawTriangle(a, e, c, row, col, false)
+  }
+  return image
+}
+
 export function renderShapeCanvas(doc: PsDocument, spec: ShapeSpec): HTMLCanvasElement {
   const c = createCanvas(doc.width, doc.height)
   const ctx = ctx2d(c)
+  if (spec.gradientMesh) {
+    const pixels = renderGradientMeshPixels(doc.width, doc.height, spec)
+    if (pixels) {
+      const meshCanvas = createCanvas(doc.width, doc.height)
+      putImageData(meshCanvas, pixels)
+      ctx.save()
+      traceShapePath(ctx, spec)
+      ctx.clip()
+      ctx.drawImage(meshCanvas, 0, 0)
+      ctx.restore()
+    }
+    if (spec.stroke && spec.strokeWidth > 0) {
+      ctx.save()
+      ctx.strokeStyle = spec.stroke
+      ctx.globalAlpha = clamp((spec.strokeOpacity ?? 100) / 100, 0, 1)
+      ctx.lineWidth = spec.strokeWidth
+      traceShapePath(ctx, spec)
+      ctx.stroke()
+      ctx.restore()
+    }
+    return c
+  }
+  if (spec.vectorPaint) {
+    const tracePaintPath = (anchors: import('../types').PathAnchor[], closed: boolean) => {
+      if (anchors.length < 2) return
+      ctx.moveTo(anchors[0].x, anchors[0].y)
+      for (let i = 1; i < anchors.length; i++) {
+        const p0 = anchors[i - 1], p1 = anchors[i]
+        ctx.bezierCurveTo(p0.x + p0.outX, p0.y + p0.outY, p1.x + p1.inX, p1.y + p1.inY, p1.x, p1.y)
+      }
+      if (closed) {
+        const p0 = anchors[anchors.length - 1], p1 = anchors[0]
+        ctx.bezierCurveTo(p0.x + p0.outX, p0.y + p0.outY, p1.x + p1.inX, p1.y + p1.inY, p1.x, p1.y)
+        ctx.closePath()
+      }
+    }
+    for (const region of spec.vectorPaint.regions) {
+      ctx.save()
+      ctx.beginPath()
+      ctx.globalAlpha = Math.max(0, Math.min(1, region.opacity / 100))
+      tracePaintPath(region.anchors, true)
+      for (const hole of region.holes ?? []) tracePaintPath(hole, true)
+      ctx.fillStyle = region.fill
+      ctx.fill('evenodd')
+      ctx.restore()
+    }
+    for (const boundary of spec.vectorPaint.boundaries) {
+      if (!boundary.stroke || boundary.strokeWidth <= 0) continue
+      ctx.save()
+      ctx.beginPath()
+      ctx.globalAlpha = Math.max(0, Math.min(1, boundary.strokeOpacity / 100))
+      ctx.strokeStyle = boundary.stroke
+      ctx.lineWidth = boundary.strokeWidth
+      ctx.lineJoin = 'round'
+      ctx.lineCap = boundary.lineCap ?? 'round'
+      const dash = boundary.dash === 'dashed'
+        ? [boundary.dashLength ?? boundary.strokeWidth * 3, boundary.gapLength ?? boundary.strokeWidth * 2]
+        : boundary.dash === 'dotted'
+          ? [Math.max(1, boundary.strokeWidth * 0.25), boundary.gapLength ?? boundary.strokeWidth * 1.5]
+          : boundary.dash === 'custom'
+            ? [boundary.dashLength ?? boundary.strokeWidth * 3, boundary.gapLength ?? boundary.strokeWidth * 2]
+            : []
+      ctx.setLineDash(dash)
+      tracePaintPath(boundary.anchors, boundary.closed)
+      ctx.stroke()
+      ctx.setLineDash([])
+      ctx.restore()
+    }
+    return c
+  }
   const { shape } = spec
   traceShapePath(ctx, spec)
   if (shape === 'line' || shape === 'curve') {

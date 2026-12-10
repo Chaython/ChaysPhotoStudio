@@ -28,7 +28,7 @@ const WORKSPACE_TOOL_ICONS: Record<string, Record<string, string>> = {
     pencil: 'Pencil', eraser: 'Eraser', pen: 'PenTool', 'pen-freeform': 'PenLine',
     'pen-curvature': 'Spline', text: 'Type', 'path-select': 'MousePointer2',
     'direct-select': 'MousePointer', shape: 'Shapes', gradient: 'Blend',
-    'paint-bucket': 'PaintBucket', hand: 'Hand', zoom: 'ZoomIn',
+    'paint-bucket': 'PaintBucket', 'live-paint-bucket': 'PaintBucket', hand: 'Hand', zoom: 'ZoomIn',
   },
   gimp: {
     move: 'Move', 'marquee-rect': 'Square', 'marquee-ellipse': 'Circle',

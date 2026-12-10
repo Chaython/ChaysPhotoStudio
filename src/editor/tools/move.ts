@@ -7,6 +7,7 @@ import { useEditorStore } from '../store'
 import { clamp } from '../utils/canvas'
 import type { LiveLayerDrag } from '../types'
 import { cloneVectorMask } from '../engine/vector-mask'
+import { mapVectorPaintGeometry } from '../engine/vector-live-paint'
 import { inferOneSidedSpacing } from './smart-spacing'
 import { formatMoveDistance } from './move-distance-utils'
 import { moveNudgeDelta } from './move-nudge-utils'
@@ -198,6 +199,9 @@ function snapshotTransformLayer(layer: Layer): Layer {
     shape: layer.shape ? {
       ...layer.shape,
       pathAnchors: layer.shape.pathAnchors?.map(a => ({ ...a })),
+      vectorPaint: layer.shape.vectorPaint
+        ? mapVectorPaintGeometry(layer.shape.vectorPaint, a => ({ ...a }))
+        : undefined,
     } : null,
     smartFilters: layer.smartFilters.map(sf => ({ ...sf, params: { ...sf.params } })),
     vectorMask: cloneVectorMask(layer.vectorMask),

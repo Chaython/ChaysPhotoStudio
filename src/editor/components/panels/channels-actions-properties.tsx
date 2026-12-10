@@ -727,7 +727,7 @@ export function PropertiesPanel() {
       </div>
 
       {workspacePreset === 'fireworks' && <FireworksLayerProperties layerId={layer.id} />}
-      {workspacePreset === 'illustrator' && layer.kind === 'shape' && layer.shape && (
+      {workspacePreset === 'illustrator' && layer.kind === 'shape' && layer.shape && !layer.shape.vectorPaint && (
         <IllustratorShapeProperties layerId={layer.id} />
       )}
 

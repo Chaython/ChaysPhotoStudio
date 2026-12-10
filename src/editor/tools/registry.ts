@@ -21,6 +21,7 @@ import { penTool } from './pen'
 import { pathSelectTool } from './path-select'
 import { directSelectTool } from './direct-select'
 import { shapeBuilderTool } from './shape-builder'
+import { livePaintBucketTool } from './live-paint-bucket'
 import { eraserTool } from './eraser'
 import { backgroundEraserTool } from './background-eraser'
 import { magicEraserTool } from './magic-eraser'
@@ -105,6 +106,7 @@ export const TOOLS: Record<ToolId, Tool> = {
   'path-select': pathSelectTool,
   'direct-select': directSelectTool,
   'shape-builder': shapeBuilderTool,
+  'live-paint-bucket': livePaintBucketTool,
   'shape': shapeTool,
   'hand': handTool,
   'zoom': zoomTool,

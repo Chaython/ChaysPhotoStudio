@@ -77,7 +77,7 @@ for (const preset of presetList) {
     assert.deepEqual(layout.slice(0, 11).map(section => section.kind === 'single' ? [section.tool] : section.tools), [
       ['move', 'artboard'], ['path-select', 'direct-select'], ['lasso', 'polygon-lasso', 'magic-wand'],
       ['pen', 'pen-freeform', 'pen-curvature'], ['text'], ['shape'], ['brush', 'pencil'],
-      ['eyedropper'], ['gradient', 'paint-bucket'], ['hand'], ['zoom'],
+      ['eyedropper'], ['gradient', 'paint-bucket', 'live-paint-bucket'], ['hand'], ['zoom'],
     ], 'Illustrator primary rail must prioritize vector selection, drawing, type and navigation tools')
   }
   // The sanitizer is the authority on structure; templates must already comply.
@@ -138,7 +138,7 @@ assert.deepEqual(defaultToolbarLayout('photoshop').map(s => s.kind === 'single' 
   ['hand', 'rotate-view'],
   ['zoom'],
   // GIMP-style tools appended by the sanitizer when new tools register
-  ['alignment', 'rotate', 'scale', 'shear', 'perspective', 'unified-transform', 'handle-transform', 'flip', 'cage-transform', 'warp-transform', 'scissors-select', 'foreground-select', 'airbrush', 'ink', 'mypaint-brush', 'shape-builder'],
+  ['alignment', 'rotate', 'scale', 'shear', 'perspective', 'unified-transform', 'handle-transform', 'flip', 'cage-transform', 'warp-transform', 'scissors-select', 'foreground-select', 'airbrush', 'ink', 'mypaint-brush', 'shape-builder', 'live-paint-bucket'],
 ], 'photoshop toolbar template must stay stable')
 
 // --- Inspector templates: valid, non-overlapping, well-formed ------------------

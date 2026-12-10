@@ -654,7 +654,7 @@ export function defaultToolbarLayout(preset: WorkspacePreset = 'classic'): Toolb
       ['shape'],
       ['brush', 'pencil'],
       ['eyedropper'],
-      ['gradient', 'paint-bucket'],
+      ['gradient', 'paint-bucket', 'live-paint-bucket'],
       ['hand'],
       ['zoom'],
       // Additional selection tools.
