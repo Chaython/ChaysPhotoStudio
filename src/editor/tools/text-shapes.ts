@@ -369,7 +369,7 @@ let shapeVec: { x0: number; y0: number; x1: number; y1: number } | null = null
 
 function currentShapeSpec(p: PointerInfo, live: boolean): ShapeSpec | null {
   const opts = getOptions('shape')
-  const isLine = opts.shape === 'line'
+  const isLine = opts.shape === 'line' || opts.shape === 'curve'
   let r = rectFromPoints(drag.startX, drag.startY, p.docX, p.docY)
   let vec = { x0: drag.startX, y0: drag.startY, x1: p.docX, y1: p.docY }
   if (p.alt && !isLine) {
@@ -400,7 +400,7 @@ function currentShapeSpec(p: PointerInfo, live: boolean): ShapeSpec | null {
     // committed shapes snap to integers
     if (isLine) {
       return {
-        shape: 'line',
+        shape: opts.shape === 'curve' ? 'curve' : 'line',
         x: Math.round(vec.x0), y: Math.round(vec.y0),
         w: Math.round(vec.x1 - vec.x0), h: Math.round(vec.y1 - vec.y0),
         radius: 0,
@@ -442,7 +442,7 @@ function currentShapeSpec(p: PointerInfo, live: boolean): ShapeSpec | null {
   }
   // live preview path
   if (isLine) {
-    return { shape: 'line', x: vec.x0, y: vec.y0, w: vec.x1 - vec.x0, h: vec.y1 - vec.y0, radius: 0, fill: null, fillOpacity: 0, stroke: opts.stroke ?? '#ffffff', strokeWidth: opts.strokeWidth ?? 4, strokeOpacity: opts.strokeOpacity ?? 100, lineCap: opts.lineCap ?? 'round', strokeAlign: opts.strokeAlign ?? 'center', dash: opts.dash ?? 'solid', dashLength: opts.dashLength ?? 12, gapLength: opts.gapLength ?? 8, arrowStart: opts.arrowStart === true, arrowEnd: opts.arrowEnd === true, sides: opts.sides ?? 5, starInset: opts.starInset ?? 45 }
+    return { shape: opts.shape === 'curve' ? 'curve' : 'line', x: vec.x0, y: vec.y0, w: vec.x1 - vec.x0, h: vec.y1 - vec.y0, radius: 0, fill: null, fillOpacity: 0, stroke: opts.stroke ?? '#ffffff', strokeWidth: opts.strokeWidth ?? 4, strokeOpacity: opts.strokeOpacity ?? 100, lineCap: opts.lineCap ?? 'round', strokeAlign: opts.strokeAlign ?? 'center', dash: opts.dash ?? 'solid', dashLength: opts.dashLength ?? 12, gapLength: opts.gapLength ?? 8, arrowStart: opts.arrowStart === true, arrowEnd: opts.arrowEnd === true, sides: opts.sides ?? 5, starInset: opts.starInset ?? 45 }
   }
   return { shape: opts.shape ?? 'rect', x: r.x, y: r.y, w: r.w, h: r.h, radius: opts.radius ?? 12, fill: opts.fill ?? '#e8a33d', fillOpacity: opts.fillOpacity ?? 100, stroke: opts.strokeEnabled ? (opts.stroke ?? '#ffffff') : null, strokeWidth: opts.strokeWidth ?? 4, strokeOpacity: opts.strokeOpacity ?? 100, lineCap: opts.lineCap ?? 'round', strokeAlign: opts.strokeAlign ?? 'center', dash: opts.dash ?? 'solid', dashLength: opts.dashLength ?? 12, gapLength: opts.gapLength ?? 8, arrowStart: false, arrowEnd: false, sides: opts.sides ?? 5, starInset: opts.starInset ?? 45 }
 }
@@ -474,7 +474,7 @@ function drawShapePreview(
   viewportW: number,
   viewportH: number,
 ) {
-  if (spec.shape === 'line') {
+  if (spec.shape === 'line' || spec.shape === 'curve') {
     ctx.save()
     ctx.translate(view.panX, view.panY)
     ctx.scale(view.zoom, view.zoom)
