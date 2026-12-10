@@ -4593,6 +4593,9 @@ export function shapePathData(spec: ShapeSpec): string {
   if (shape === 'line') {
     return `M ${point(x, y)} L ${point(x + w, y + h)}`
   }
+  if (shape === 'curve') {
+    return `M ${point(x, y + h)} C ${point(x + w * .18, y + h * .05)} ${point(x + w * .42, y + h * .05)} ${point(x + w * .5, y + h * .5)} C ${point(x + w * .58, y + h * .95)} ${point(x + w * .82, y + h * .95)} ${point(x + w, y)}`
+  }
   if (shape === 'rounded-rect') {
     return roundedRectPath(x, y, w, h, spec.radius)
   }
