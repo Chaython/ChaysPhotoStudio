@@ -8,7 +8,7 @@ import { applyLayerFX, hasEnabledFX } from './layer-fx'
 import { glCompositeDocument } from './gl/gl-composite'
 import { traceShapePath } from './shape-path'
 import { vectorMaskComponents } from './vector-mask'
-import { interpolateGradientMeshCell, prepareGradientMeshSamples } from './gradient-mesh'
+import { interpolateGradientMeshCell, isValidGradientMeshSpec, prepareGradientMeshSamples } from './gradient-mesh'
 
 // ---------- factories ----------
 export function newLayer(kind: LayerKind, name: string, w: number, h: number): Layer {
@@ -293,7 +293,7 @@ function strokeLineArrows(ctx: CanvasRenderingContext2D, spec: ShapeSpec) {
 
 function renderGradientMeshPixels(width: number, height: number, spec: ShapeSpec): ImageData | null {
   const mesh = spec.gradientMesh
-  if (!mesh || mesh.rows < 2 || mesh.columns < 2 || mesh.nodes.length !== mesh.rows * mesh.columns) return null
+  if (!isValidGradientMeshSpec(mesh)) return null
   const image = ctx2d(createCanvas(width, height)).createImageData(width, height)
   const preparedSamples = prepareGradientMeshSamples(mesh)
   const points = mesh.nodes.map(node => ({
