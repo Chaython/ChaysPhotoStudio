@@ -17,6 +17,8 @@ type PathTarget =
 let selectedTarget: PathTarget | null = null
 let activeAnchor = -1
 let drag: Drag | null = null
+let meshDrag: { layerId: string; index: number; startU: number; startV: number; changed: boolean } | null = null
+const MESH_HIT_PX = 10
 const HIT_PX = 8
 
 type EditablePath = { anchors: PathAnchor[]; closed: boolean }
@@ -149,6 +151,27 @@ export const directSelectTool: Tool = {
 
   onPointerDown(p: PointerInfo) {
     if (p.button !== 0) return
+    const meshLayer = engine.activeLayer
+    const meshShape = meshLayer?.kind === 'shape' ? meshLayer.shape : null
+    const mesh = meshShape?.gradientMesh
+    if (meshLayer && meshShape && mesh && !meshLayer.locked) {
+      const zoom = Math.max(.02, engine.activeDoc?.view.zoom ?? 1)
+      let nearest = -1, best = MESH_HIT_PX / zoom
+      mesh.nodes.forEach((node, index) => {
+        const x = meshShape.x + node.u * meshShape.w
+        const y = meshShape.y + node.v * meshShape.h
+        const distance = Math.hypot(p.docX - x, p.docY - y)
+        if (distance <= best) { best = distance; nearest = index }
+      })
+      if (nearest >= 0) {
+        const node = mesh.nodes[nearest]
+        meshDrag = { layerId: meshLayer.id, index: nearest, startU: node.u, startV: node.v, changed: false }
+        drag = null
+        engine.pokeOverlay()
+        return
+      }
+    }
+    meshDrag = null
     const candidate = hitPath(p)
     // The active layer's compound mask takes precedence over its source paths.
     if (candidate?.kind === 'mask') selectedTarget = candidate
@@ -180,6 +203,21 @@ export const directSelectTool: Tool = {
   },
 
   onPointerMove(p: PointerInfo) {
+    if (meshDrag) {
+      const layer = engine.layerById(meshDrag.layerId)
+      const shape = layer?.shape
+      if (!shape) return
+      const u = shape.w ? (p.docX - shape.x) / shape.w : meshDrag.startU
+      const v = shape.h ? (p.docY - shape.y) / shape.h : meshDrag.startV
+      const nextU = Math.max(-0.5, Math.min(1.5, u))
+      const nextV = Math.max(-0.5, Math.min(1.5, v))
+      const applied = engine.previewGradientMeshNode(meshDrag.layerId, meshDrag.index, { u: nextU, v: nextV })
+      // History must track every actual model change, including sub-pixel drags.
+      // A tolerance here would leave tiny preview edits committed but un-undoable.
+      meshDrag.changed = applied && (nextU !== meshDrag.startU || nextV !== meshDrag.startV)
+      engine.pokeOverlay()
+      return
+    }
     const path = selectedPath()
     if (!path || !drag) return
     const a = path.anchors[drag.index]
@@ -214,6 +252,15 @@ export const directSelectTool: Tool = {
   },
 
   onPointerUp() {
+    if (meshDrag) {
+      const current = meshDrag
+      meshDrag = null
+      if (current.changed) {
+        engine.pushHistory('Move Gradient Mesh Node')
+        engine.emit()
+      } else engine.pokeOverlay()
+      return
+    }
     if (!drag) return
     const path = selectedPath()
     if (!path) { drag = null; return }
@@ -248,6 +295,16 @@ export const directSelectTool: Tool = {
       return true
     }
     if (e.key === 'Escape') {
+      if (meshDrag) {
+        const current = meshDrag
+        meshDrag = null
+        engine.previewGradientMeshNode(current.layerId, current.index, {
+          u: current.startU,
+          v: current.startV,
+        })
+        engine.pokeOverlay()
+        return true
+      }
       if (drag) {
         const path = selectedPath()
         if (path) path.anchors = drag.original.map(a => ({ ...a }))
@@ -267,6 +324,11 @@ export const directSelectTool: Tool = {
   },
 
   onDeactivate() {
+    if (meshDrag) {
+      const current = meshDrag
+      meshDrag = null
+      if (current.changed) { engine.pushHistory('Move Gradient Mesh Node'); engine.emit() }
+    }
     if (drag) {
       const path = selectedPath()
       const changed = path && JSON.stringify(path.anchors) !== JSON.stringify(drag.original)
@@ -277,6 +339,50 @@ export const directSelectTool: Tool = {
 
   renderOverlay(ctx, view, w, h) {
     void w; void h
+    const layer = engine.activeLayer
+    const shape = layer?.kind === 'shape' ? layer.shape : null
+    const mesh = shape?.gradientMesh
+    if (shape && mesh) {
+      const zoom = Math.max(.02, view.zoom)
+      ctx.save()
+      ctx.translate(view.panX, view.panY)
+      ctx.scale(zoom, zoom)
+      ctx.strokeStyle = 'rgba(255,255,255,.85)'
+      ctx.lineWidth = 1 / zoom
+      ctx.setLineDash([4 / zoom, 3 / zoom])
+      for (let row = 0; row < mesh.rows; row++) {
+        ctx.beginPath()
+        for (let col = 0; col < mesh.columns; col++) {
+          const node = mesh.nodes[row * mesh.columns + col]
+          const x = shape.x + node.u * shape.w, y = shape.y + node.v * shape.h
+          if (col === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y)
+        }
+        ctx.stroke()
+      }
+      for (let col = 0; col < mesh.columns; col++) {
+        ctx.beginPath()
+        for (let row = 0; row < mesh.rows; row++) {
+          const node = mesh.nodes[row * mesh.columns + col]
+          const x = shape.x + node.u * shape.w, y = shape.y + node.v * shape.h
+          if (row === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y)
+        }
+        ctx.stroke()
+      }
+      ctx.setLineDash([])
+      mesh.nodes.forEach((node, index) => {
+        const x = shape.x + node.u * shape.w, y = shape.y + node.v * shape.h
+        const selected = meshDrag?.index === index
+        const radius = (selected ? 6 : 4.5) / zoom
+        ctx.beginPath()
+        ctx.arc(x, y, radius, 0, Math.PI * 2)
+        ctx.fillStyle = node.color
+        ctx.fill()
+        ctx.lineWidth = 1.5 / zoom
+        ctx.strokeStyle = selected ? '#22c55e' : '#ffffff'
+        ctx.stroke()
+      })
+      ctx.restore()
+    }
     const path = selectedPath()
     if (!path) return
     const z = Math.max(.02, view.zoom)

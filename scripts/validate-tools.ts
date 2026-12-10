@@ -18,6 +18,31 @@ const duplicates = <T>(items: T[]): T[] => {
 
 const typesSource = readFileSync(new URL('../src/editor/types.ts', import.meta.url), 'utf8')
 const registrySource = readFileSync(new URL('../src/editor/tools/registry.ts', import.meta.url), 'utf8')
+const directSelectSource = readFileSync(new URL('../src/editor/tools/direct-select.ts', import.meta.url), 'utf8')
+const layersPanelSource = readFileSync(new URL('../src/editor/components/panels/layers-panel.tsx', import.meta.url), 'utf8')
+if (!directSelectSource.includes("if (e.key === 'Escape') {\n      if (meshDrag)")) {
+  fail('Direct Selection must handle Escape while a gradient mesh node is being dragged')
+}
+if (!directSelectSource.includes('u: current.startU,\n          v: current.startV,')) {
+  fail('Cancelling a gradient mesh drag must restore its original node coordinates')
+}
+if (!directSelectSource.includes('const nextU = Math.max(-0.5, Math.min(1.5, u))') ||
+    !directSelectSource.includes('const nextV = Math.max(-0.5, Math.min(1.5, v))') ||
+    !directSelectSource.includes('meshDrag.changed = applied && (nextU !== meshDrag.startU || nextV !== meshDrag.startV)')) {
+  fail('Gradient mesh drag history must track every applied coordinate change without tolerance-based orphan edits')
+}
+
+if (!layersPanelSource.includes('defaultValue={Math.round(node.u * 100)}') ||
+    !layersPanelSource.includes('defaultValue={Math.round(node.v * 100)}') ||
+    !layersPanelSource.includes('defaultValue={Math.round(node.opacity)}') ||
+    !layersPanelSource.includes('onBlur={event => {')) {
+  fail('Gradient mesh numeric fields must allow intermediate typing and commit validated values on blur')
+}
+if (layersPanelSource.includes('onChange={event => engine.setGradientMeshNode(activeLayer.id, index, { u:') ||
+    layersPanelSource.includes('onChange={event => engine.setGradientMeshNode(activeLayer.id, index, { v:') ||
+    layersPanelSource.includes('onChange={event => engine.setGradientMeshNode(activeLayer.id, index, { opacity:')) {
+  fail('Gradient mesh numeric fields must not create a history entry for every keystroke')
+}
 
 const toolIdBlock = typesSource.match(/export type ToolId\s*=([\s\S]*?)(?:\r?\n){2}export type SelectionCombine/)
 if (!toolIdBlock) fail('could not parse ToolId union')

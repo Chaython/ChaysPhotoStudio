@@ -42,6 +42,7 @@ import { buildCompoundVectorMask } from './compound-paths'
 import { shapeSpecToClosedAnchors } from './shape-path-anchors'
 import { mapVectorPaintGeometry } from './vector-live-paint'
 import { extractShapeBuilderFaces } from './shape-builder-topology'
+import { insertGradientMeshColumn, insertGradientMeshRow, removeGradientMeshColumn, removeGradientMeshRow } from './gradient-mesh'
 import { scaleArtboards, translateArtboards } from '../artboards'
 import { embedRasterMetadata } from '../formats/metadata-write'
 import { affineHdrPixels, cropHdrPixels, flipHdrPixels, resampleHdrPixels, rotateHdrPixels } from '../image-ops/hdr-geometry'
@@ -4172,6 +4173,142 @@ export class Engine {
     this.pushHistory(`Create Live Paint Object (${regions.length} Regions)`)
     this.emit()
     return layer
+  }
+
+  /** Attach a regular editable color mesh to a closed vector shape. */
+  createGradientMesh(layerId: string, rows = 3, columns = 3): boolean {
+    const doc = this.activeDoc
+    const layer = doc?.layers.find(item => item.id === layerId)
+    if (!doc || !layer || layer.kind !== 'shape' || !layer.shape || layer.locked || layer.shape.vectorPaint || layer.shape.shape === 'line' || (layer.shape.shape === 'path' && !layer.shape.pathClosed)) return false
+    const r = Math.max(2, Math.min(12, Math.round(rows)))
+    const c = Math.max(2, Math.min(12, Math.round(columns)))
+    const base = /^#[0-9a-f]{6}$/i.test(layer.shape.fill ?? '') ? layer.shape.fill! : '#ffffff'
+    layer.shape.gradientMesh = {
+      rows: r, columns: c,
+      nodes: Array.from({ length: r * c }, (_, index) => ({
+        u: (index % c) / (c - 1),
+        v: Math.floor(index / c) / (r - 1),
+        color: base.toLowerCase(),
+        opacity: 100,
+      })),
+    }
+    layer._v++
+    invalidateFlat(doc)
+    this.pushHistory('Create Gradient Mesh')
+    this.emit()
+    return true
+  }
+
+  /** Update one mesh node's color and/or local position as a single undoable edit. */
+  setGradientMeshNode(layerId: string, nodeIndex: number, patch: { color?: string; u?: number; v?: number; opacity?: number }): boolean {
+    const doc = this.activeDoc
+    const layer = doc?.layers.find(item => item.id === layerId)
+    const mesh = layer?.shape?.gradientMesh
+    if (!doc || !layer || layer.kind !== 'shape' || layer.locked || !mesh || !Number.isInteger(nodeIndex)) return false
+    const node = mesh.nodes[nodeIndex]
+    if (!node) return false
+    // Validate the complete patch before mutating so a rejected multi-field
+    // update can never leave the node partially changed.
+    if (patch.color !== undefined && !/^#[0-9a-f]{6}$/i.test(patch.color)) return false
+    if (patch.u !== undefined && !Number.isFinite(patch.u)) return false
+    if (patch.v !== undefined && !Number.isFinite(patch.v)) return false
+    if (patch.opacity !== undefined && !Number.isFinite(patch.opacity)) return false
+    const nextColor = patch.color?.toLowerCase() ?? node.color
+    const nextU = patch.u === undefined ? node.u : Math.max(-0.5, Math.min(1.5, patch.u))
+    const nextV = patch.v === undefined ? node.v : Math.max(-0.5, Math.min(1.5, patch.v))
+    const nextOpacity = patch.opacity === undefined ? node.opacity : Math.max(0, Math.min(100, patch.opacity))
+    if (nextColor === node.color && nextU === node.u && nextV === node.v && nextOpacity === node.opacity) return false
+    node.color = nextColor
+    node.u = nextU
+    node.v = nextV
+    node.opacity = nextOpacity
+    layer._v++
+    invalidateFlat(doc)
+    this.pushHistory('Edit Gradient Mesh Node')
+    this.emit()
+    return true
+  }
+
+  /** Insert a mesh row into the selected interval (defaults to the central interval). */
+  insertGradientMeshRow(layerId: string, interval?: number): boolean {
+    const doc = this.activeDoc
+    const layer = doc?.layers.find(item => item.id === layerId)
+    const mesh = layer?.shape?.gradientMesh
+    if (!doc || !layer || layer.kind !== 'shape' || layer.locked || !mesh) return false
+    const updated = insertGradientMeshRow(mesh, interval)
+    if (!updated) return false
+    layer.shape!.gradientMesh = updated
+    layer._v++
+    invalidateFlat(doc)
+    this.pushHistory('Insert Gradient Mesh Row')
+    this.emit()
+    return true
+  }
+
+  /** Insert a mesh column into the selected interval (defaults to the central interval). */
+  insertGradientMeshColumn(layerId: string, interval?: number): boolean {
+    const doc = this.activeDoc
+    const layer = doc?.layers.find(item => item.id === layerId)
+    const mesh = layer?.shape?.gradientMesh
+    if (!doc || !layer || layer.kind !== 'shape' || layer.locked || !mesh) return false
+    const updated = insertGradientMeshColumn(mesh, interval)
+    if (!updated) return false
+    layer.shape!.gradientMesh = updated
+    layer._v++
+    invalidateFlat(doc)
+    this.pushHistory('Insert Gradient Mesh Column')
+    this.emit()
+    return true
+  }
+
+  /** Remove the central interior row while retaining at least two rows. */
+  removeGradientMeshRow(layerId: string): boolean {
+    const doc = this.activeDoc
+    const layer = doc?.layers.find(item => item.id === layerId)
+    const mesh = layer?.shape?.gradientMesh
+    if (!doc || !layer || layer.kind !== 'shape' || layer.locked || !mesh) return false
+    const updated = removeGradientMeshRow(mesh)
+    if (!updated) return false
+    layer.shape!.gradientMesh = updated
+    layer._v++
+    invalidateFlat(doc)
+    this.pushHistory('Remove Gradient Mesh Row')
+    this.emit()
+    return true
+  }
+
+  /** Remove the central interior column while retaining at least two columns. */
+  removeGradientMeshColumn(layerId: string): boolean {
+    const doc = this.activeDoc
+    const layer = doc?.layers.find(item => item.id === layerId)
+    const mesh = layer?.shape?.gradientMesh
+    if (!doc || !layer || layer.kind !== 'shape' || layer.locked || !mesh) return false
+    const updated = removeGradientMeshColumn(mesh)
+    if (!updated) return false
+    layer.shape!.gradientMesh = updated
+    layer._v++
+    invalidateFlat(doc)
+    this.pushHistory('Remove Gradient Mesh Column')
+    this.emit()
+    return true
+  }
+
+  /** Update a mesh node during a pointer drag without creating a History entry per frame. */
+  previewGradientMeshNode(layerId: string, nodeIndex: number, patch: { u: number; v: number }): boolean {
+    const doc = this.activeDoc
+    const layer = doc?.layers.find(item => item.id === layerId)
+    const node = layer?.shape?.gradientMesh?.nodes[nodeIndex]
+    if (!doc || !layer || layer.kind !== 'shape' || layer.locked || !node ||
+        !Number.isFinite(patch.u) || !Number.isFinite(patch.v)) return false
+    const nextU = Math.max(-0.5, Math.min(1.5, patch.u))
+    const nextV = Math.max(-0.5, Math.min(1.5, patch.v))
+    if (node.u === nextU && node.v === nextV) return true
+    node.u = nextU
+    node.v = nextV
+    layer._v++
+    invalidateFlat(doc)
+    this.requestRender()
+    return true
   }
 
   /** Change one Live Paint face fill while preserving its editable vector boundary. */
