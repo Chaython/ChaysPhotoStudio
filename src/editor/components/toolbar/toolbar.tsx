@@ -74,6 +74,7 @@ function useToolKeys(): Record<ToolId, string> {
 export function Toolbar({ compact = false, embedded = false, clusterWindows = false }: { compact?: boolean; embedded?: boolean; clusterWindows?: boolean }) {
   const activeTool = useEditorStore(s => s.activeTool)
   const setTool = useEditorStore(s => s.setTool)
+  const setToolOption = useEditorStore(s => s.setToolOption)
   const setToolbarLayout = useEditorStore(s => s.setToolbarLayout)
   const pushToast = useEditorStore(s => s.pushToast)
   const layout = useToolbarLayout()
@@ -217,6 +218,46 @@ export function Toolbar({ compact = false, embedded = false, clusterWindows = fa
                   </button>
                 ))}
               </div>
+              {group.id === 'shapes' && (
+                <div
+                  className="mt-1 grid grid-cols-6 gap-0.5 border-t border-border/60 pt-1"
+                  role="group"
+                  aria-label="Microsoft Paint shape gallery"
+                  data-shape-gallery="paint"
+                >
+                  {[
+                    ['line', '╱', 'Line'], ['curve', '∿', 'Curve'], ['ellipse', '○', 'Oval'],
+                    ['rect', '□', 'Rectangle'], ['rounded-rect', '▢', 'Rounded rectangle'],
+                    ['triangle', '△', 'Triangle'], ['right-triangle', '◢', 'Right triangle'],
+                    ['diamond', '◇', 'Diamond'], ['pentagon', '⬠', 'Pentagon'], ['hexagon', '⬡', 'Hexagon'],
+                    ['right-arrow', '➜', 'Right arrow'], ['left-arrow', '⬅', 'Left arrow'],
+                    ['up-arrow', '⬆', 'Up arrow'], ['down-arrow', '⬇', 'Down arrow'],
+                    ['star-4', '✦', '4-point star'], ['star-5', '☆', '5-point star'], ['star-6', '✶', '6-point star'],
+                    ['rounded-rect-callout', '▱', 'Rounded callout'], ['oval-callout', '☏', 'Oval callout'],
+                    ['cloud-callout', '☁', 'Cloud callout'], ['lightning-bolt', 'ϟ', 'Lightning bolt'],
+                  ].map(([shape, glyph, label]) => (
+                    <button
+                      key={shape}
+                      type="button"
+                      title={label}
+                      aria-label={label}
+                      aria-pressed={activeTool === 'shape' && (useEditorStore.getState().toolOptions.shape?.shape ?? 'rect') === shape}
+                      onClick={() => {
+                        setToolOption('shape', 'shape', shape)
+                        selectTool('shape')
+                      }}
+                      className={cn(
+                        'flex h-6 w-6 items-center justify-center rounded-sm text-[16px] leading-none',
+                        activeTool === 'shape' && (useEditorStore.getState().toolOptions.shape?.shape ?? 'rect') === shape
+                          ? 'bg-primary/20 text-primary ring-1 ring-primary/60'
+                          : 'text-foreground/80 hover:bg-accent',
+                      )}
+                    >
+                      {glyph}
+                    </button>
+                  ))}
+                </div>
+              )}
             </RibbonClusterGroup>
           )
         })}
