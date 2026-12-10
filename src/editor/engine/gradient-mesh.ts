@@ -26,10 +26,22 @@ export function interpolateGradientMeshTriangle(
 }
 
 
-function hasValidGradientMeshTopology(mesh: GradientMeshSpec): boolean {
-  return Number.isInteger(mesh.rows) && Number.isInteger(mesh.columns) &&
+/** Reject malformed persisted mesh data before it reaches pixel sampling.
+ * Imported or older project files must never make the renderer dereference
+ * missing nodes or propagate NaN values into ImageData. */
+export function isValidGradientMeshSpec(mesh: GradientMeshSpec | null | undefined): mesh is GradientMeshSpec {
+  return !!mesh &&
+    Number.isInteger(mesh.rows) && Number.isInteger(mesh.columns) &&
     mesh.rows >= 2 && mesh.rows <= 12 && mesh.columns >= 2 && mesh.columns <= 12 &&
-    mesh.nodes.length === mesh.rows * mesh.columns
+    Array.isArray(mesh.nodes) && mesh.nodes.length === mesh.rows * mesh.columns &&
+    mesh.nodes.every(node => !!node &&
+      Number.isFinite(node.u) && Number.isFinite(node.v) &&
+      typeof node.color === 'string' && /^#[0-9a-f]{6}$/i.test(node.color) &&
+      Number.isFinite(node.opacity))
+}
+
+function hasValidGradientMeshTopology(mesh: GradientMeshSpec): boolean {
+  return isValidGradientMeshSpec(mesh)
 }
 
 function catmullRom(p0: number, p1: number, p2: number, p3: number, t: number): number {
@@ -45,6 +57,7 @@ export type PreparedGradientMeshSample = [number, number, number, number]
 
 /** Convert node HEX/opacity values once per render instead of once per pixel. */
 export function prepareGradientMeshSamples(mesh: GradientMeshSpec): PreparedGradientMeshSample[] {
+  if (!isValidGradientMeshSpec(mesh)) return []
   return mesh.nodes.map(node => {
     const hex = /^#([0-9a-f]{6})$/i.exec(node.color)?.[1] ?? '000000'
     const alpha = Math.max(0, Math.min(100, node.opacity)) / 100
