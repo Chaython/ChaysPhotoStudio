@@ -177,7 +177,7 @@ export interface TextSpec {
 }
 
 export interface ShapeSpec {
-  shape: 'rect' | 'rounded-rect' | 'ellipse' | 'triangle' | 'polygon' | 'star' | 'line' | 'path'
+  shape: 'rect' | 'rounded-rect' | 'ellipse' | 'triangle' | 'polygon' | 'star' | 'line' | 'path' | 'curve' | 'right-triangle' | 'diamond' | 'pentagon' | 'hexagon' | 'right-arrow' | 'left-arrow' | 'up-arrow' | 'down-arrow' | 'star-4' | 'star-5' | 'star-6' | 'rounded-rect-callout' | 'oval-callout' | 'cloud-callout' | 'lightning-bolt'
   x: number
   y: number
   w: number
