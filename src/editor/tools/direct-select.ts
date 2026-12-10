@@ -291,6 +291,16 @@ export const directSelectTool: Tool = {
       return true
     }
     if (e.key === 'Escape') {
+      if (meshDrag) {
+        const current = meshDrag
+        meshDrag = null
+        engine.previewGradientMeshNode(current.layerId, current.index, {
+          u: current.startU,
+          v: current.startV,
+        })
+        engine.pokeOverlay()
+        return true
+      }
       if (drag) {
         const path = selectedPath()
         if (path) path.anchors = drag.original.map(a => ({ ...a }))
