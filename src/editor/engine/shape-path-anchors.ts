@@ -8,7 +8,7 @@ function anchor(x: number, y: number, inX = 0, inY = 0, outX = 0, outY = 0): Pat
 
 /** Convert editable closed shape geometry to document-space Bézier anchors. */
 export function shapeSpecToClosedAnchors(spec: ShapeSpec): PathAnchor[] | null {
-  if (spec.shape === 'line') return null
+  if (spec.shape === 'line' || spec.shape === 'curve') return null
   if (spec.shape === 'path') {
     return spec.pathClosed && (spec.pathAnchors?.length ?? 0) >= 3
       ? spec.pathAnchors!.map(a => ({ ...a }))
