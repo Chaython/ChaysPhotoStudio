@@ -211,8 +211,10 @@ export const directSelectTool: Tool = {
       const v = shape.h ? (p.docY - shape.y) / shape.h : meshDrag.startV
       const nextU = Math.max(-0.5, Math.min(1.5, u))
       const nextV = Math.max(-0.5, Math.min(1.5, v))
-      meshDrag.changed = Math.abs(nextU - meshDrag.startU) > .0001 || Math.abs(nextV - meshDrag.startV) > .0001
-      engine.previewGradientMeshNode(meshDrag.layerId, meshDrag.index, { u: nextU, v: nextV })
+      const applied = engine.previewGradientMeshNode(meshDrag.layerId, meshDrag.index, { u: nextU, v: nextV })
+      // History must track every actual model change, including sub-pixel drags.
+      // A tolerance here would leave tiny preview edits committed but un-undoable.
+      meshDrag.changed = applied && (nextU !== meshDrag.startU || nextV !== meshDrag.startV)
       engine.pokeOverlay()
       return
     }
