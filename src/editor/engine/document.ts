@@ -295,7 +295,7 @@ export function renderShapeCanvas(doc: PsDocument, spec: ShapeSpec): HTMLCanvasE
   const ctx = ctx2d(c)
   const { shape } = spec
   traceShapePath(ctx, spec)
-  if (shape === 'line') {
+  if (shape === 'line' || shape === 'curve') {
     ctx.save()
     ctx.globalAlpha = Math.max(0, Math.min(1, (spec.strokeOpacity ?? 100) / 100))
     ctx.strokeStyle = spec.stroke || spec.fill || '#ffffff'
