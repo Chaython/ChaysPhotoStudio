@@ -209,8 +209,10 @@ export const directSelectTool: Tool = {
       if (!shape) return
       const u = shape.w ? (p.docX - shape.x) / shape.w : meshDrag.startU
       const v = shape.h ? (p.docY - shape.y) / shape.h : meshDrag.startV
-      meshDrag.changed = Math.abs(u - meshDrag.startU) > .0001 || Math.abs(v - meshDrag.startV) > .0001
-      engine.previewGradientMeshNode(meshDrag.layerId, meshDrag.index, { u, v })
+      const nextU = Math.max(-0.5, Math.min(1.5, u))
+      const nextV = Math.max(-0.5, Math.min(1.5, v))
+      meshDrag.changed = Math.abs(nextU - meshDrag.startU) > .0001 || Math.abs(nextV - meshDrag.startV) > .0001
+      engine.previewGradientMeshNode(meshDrag.layerId, meshDrag.index, { u: nextU, v: nextV })
       engine.pokeOverlay()
       return
     }
