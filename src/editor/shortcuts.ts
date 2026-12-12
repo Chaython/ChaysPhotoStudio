@@ -35,7 +35,7 @@ export type CommandId =
   | 'newDoc' | 'open' | 'save' | 'saveAs' | 'export'
   // Edit
   | 'undo' | 'redo' | 'redoAlt' | 'copy' | 'copyMerged' | 'cut' | 'paste' | 'pasteInto' | 'pasteInPlace'
-  | 'clear' | 'fillFg' | 'fillBg' | 'fillWithFg' | 'fillWithBg' | 'clearSelection' | 'deleteLayer' | 'invert'
+  | 'fillFg' | 'fillBg' | 'fillWithFg' | 'fillWithBg' | 'clearSelection' | 'deleteLayer' | 'invert'
   | 'duplicateLayer' | 'layerViaCut' | 'newLayer' | 'transform' | 'mergeDown' | 'mergeVisible' | 'flatten'
   | 'layerToImageSize' | 'scaleLayer' | 'layerBoundarySize' | 'transparency' | 'addAlpha' | 'mask'
   // Image
@@ -102,21 +102,20 @@ export const COMMANDS: CommandDef[] = [
   { id: 'fillBg', label: 'Fill with Background', section: 'Edit', defaultCombo: 'ctrl+backspace', run: () => engine.fillSelection(store().bgColor) },
   { id: 'fillWithFg', label: 'Fill with Foreground Color', section: 'Edit', defaultCombo: 'ctrl+,', run: () => engine.fillSelection(store().fgColor) },
   { id: 'fillWithBg', label: 'Fill with Background Color', section: 'Edit', defaultCombo: 'ctrl+.', run: () => engine.fillSelection(store().bgColor) },
-  { id: 'clear', label: 'Clear', section: 'Edit', defaultCombo: 'delete', run: () => { if (engine.activeDoc) engine.deleteSelectionPixels() } },
-  { id: 'deleteLayer', label: 'Delete Layer', section: 'Edit', defaultCombo: 'delete', run: () => engine.deleteSelectedLayers() },
+  { id: 'deleteLayer', label: 'Delete Layer', section: 'Edit', defaultCombo: 'delete', run: () => engine.deleteSelectedLayers({ scope: 'global' }) },
   { id: 'clearSelection', label: 'Clear Selected Pixels', section: 'Edit', defaultCombo: 'backspace', run: () => { if (engine.activeDoc) engine.deleteSelectionPixels() } },
   { id: 'invert', label: 'Invert (Adjustment)', section: 'Edit', defaultCombo: 'ctrl+i', run: () => { const l = engine.activeLayer; if (l) engine.applyAdjustmentToLayer(l.id, 'invert', {}) } },
   { id: 'duplicateLayer', label: 'Layer via Copy / Duplicate Layer', section: 'Edit', defaultCombo: 'ctrl+j',
-    run: () => engine.duplicateLayerOrSelection() },
+    run: () => engine.duplicateLayerOrSelection({ scope: 'global' }) },
   { id: 'layerViaCut', label: 'Layer via Cut', section: 'Edit', defaultCombo: 'ctrl+shift+j',
     run: () => engine.layerViaSelection('cut') },
   { id: 'newLayer', label: 'New Layer', section: 'Edit', defaultCombo: 'ctrl+shift+n', run: () => engine.addRasterLayer() },
-  { id: 'transform', label: 'Free Transform…', section: 'Edit', defaultCombo: 'ctrl+t', run: () => { const doc = engine.activeDoc; const ids = doc?.selectedLayerIds ?? []; const group = ids.length > 1 && ids.includes(doc?.activeLayerId ?? '') ? ids : undefined; openDlg('transform', { layerId: engine.activeLayer?.id, ...(group ? { layerIds: group } : {}) }) } },
-  { id: 'mergeDown', label: 'Merge Down', section: 'Edit', defaultCombo: 'ctrl+e', run: () => engine.mergeDown() },
-  { id: 'mergeVisible', label: 'Merge Visible', section: 'Edit', defaultCombo: 'ctrl+shift+e', run: () => engine.mergeVisible() },
-  { id: 'flatten', label: 'Flatten Image', section: 'Edit', defaultCombo: 'ctrl+shift+f', run: () => engine.mergeVisible() },
+  { id: 'transform', label: 'Free Transform…', section: 'Edit', defaultCombo: 'ctrl+t', run: () => { const ids = engine.selectedLayers('view').map(layer => layer.id); if (!ids.length) return; openDlg('transform', { layerId: ids[0], layerIds: ids, scope: 'view' }) } },
+  { id: 'mergeDown', label: 'Merge Down', section: 'Edit', defaultCombo: 'ctrl+e', run: () => engine.mergeDown(undefined, { scope: 'view' }) },
+  { id: 'mergeVisible', label: 'Merge Visible', section: 'Edit', defaultCombo: 'ctrl+shift+e', run: () => engine.mergeVisible({ scope: 'view' }) },
+  { id: 'flatten', label: 'Flatten Image', section: 'Edit', defaultCombo: 'ctrl+shift+f', run: () => engine.flatten({ scope: 'view' }) },
   { id: 'layerToImageSize', label: 'Layer to Image Size', section: 'Edit', defaultCombo: 'ctrl+shift+i', run: () => {} },
-  { id: 'scaleLayer', label: 'Scale Layer', section: 'Edit', defaultCombo: 'ctrl+shift+t', run: () => openDlg('transform') },
+  { id: 'scaleLayer', label: 'Scale Layer', section: 'Edit', defaultCombo: 'ctrl+shift+t', run: () => { const ids = engine.selectedLayers('view').map(layer => layer.id); if (!ids.length) return; openDlg('transform', { layerId: ids[0], layerIds: ids, mode: 'scale', scope: 'view' }) } },
   { id: 'layerBoundarySize', label: 'Layer Boundary Size', section: 'Edit', defaultCombo: 'ctrl+shift+b', run: () => {} },
   { id: 'transparency', label: 'Transparency', section: 'Edit', defaultCombo: 'ctrl+shift+o', run: () => {} },
   { id: 'addAlpha', label: 'Add Alpha Channel', section: 'Edit', defaultCombo: 'ctrl+shift+a', run: () => {} },
@@ -142,11 +141,11 @@ export const COMMANDS: CommandDef[] = [
   { id: 'threshold', label: 'Threshold…', section: 'Image', defaultCombo: 'ctrl+shift+t', run: () => {} },
   // ---- Layer ----
   { id: 'deselectLayer', label: 'Deselect Layer', section: 'Layer', defaultCombo: 'ctrl+alt+d', run: () => engine.deselectActiveLayer() },
-  { id: 'toggleClipping', label: 'Create / Release Clipping Mask', section: 'Layer', defaultCombo: 'ctrl+alt+g', run: () => { const l = engine.activeLayer; if (l) engine.toggleClipping(l.id) } },
-  { id: 'bringToFront', label: 'Bring Layers to Front', section: 'Layer', defaultCombo: 'ctrl+shift+]', run: () => engine.reorderSelectedLayers('front') },
-  { id: 'bringForward', label: 'Bring Layers Forward', section: 'Layer', defaultCombo: 'ctrl+]', run: () => engine.moveSelectedLayersBy(1) },
-  { id: 'sendBackward', label: 'Send Layers Backward', section: 'Layer', defaultCombo: 'ctrl+[', run: () => engine.moveSelectedLayersBy(-1) },
-  { id: 'sendToBack', label: 'Send Layers to Back', section: 'Layer', defaultCombo: 'ctrl+shift+[', run: () => engine.reorderSelectedLayers('back') },
+  { id: 'toggleClipping', label: 'Create / Release Clipping Mask', section: 'Layer', defaultCombo: 'ctrl+alt+g', run: () => { const l = engine.activeLayer; if (l) engine.toggleClipping(l.id, { scope: 'view' }) } },
+  { id: 'bringToFront', label: 'Bring Layers to Front', section: 'Layer', defaultCombo: 'ctrl+shift+]', run: () => engine.reorderSelectedLayers('front', { scope: 'view' }) },
+  { id: 'bringForward', label: 'Bring Layers Forward', section: 'Layer', defaultCombo: 'ctrl+]', run: () => engine.moveSelectedLayersBy(1, { scope: 'view' }) },
+  { id: 'sendBackward', label: 'Send Layers Backward', section: 'Layer', defaultCombo: 'ctrl+[', run: () => engine.moveSelectedLayersBy(-1, { scope: 'view' }) },
+  { id: 'sendToBack', label: 'Send Layers to Back', section: 'Layer', defaultCombo: 'ctrl+shift+[', run: () => engine.reorderSelectedLayers('back', { scope: 'view' }) },
   // ---- Select ----
   { id: 'selectAll', label: 'Select All', section: 'Select', defaultCombo: 'ctrl+a', run: () => engine.selectAll() },
   { id: 'deselect', label: 'Deselect', section: 'Select', defaultCombo: 'ctrl+d', run: () => engine.deselect() },
@@ -337,7 +336,8 @@ export function findComboConflicts(combo: string, exclude: { command?: CommandId
 /**
  * Plain keys that tool bindings may never take (structural helpers):
  * digits = layer opacity, [ ] = brush size, X / D = colors,
- * arrows = nudge, Backspace/Delete = clear, Esc/Enter/Tab/Space = UI.
+ * arrows = nudge, Backspace = clear selected pixels, Delete = delete layer,
+ * Esc/Enter/Tab/Space = UI.
  */
 export const RESERVED_TOOL_KEYS = new Set([
   'x', 'd', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9',

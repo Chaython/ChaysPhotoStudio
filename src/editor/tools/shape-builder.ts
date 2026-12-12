@@ -2,6 +2,7 @@ import type { Tool, PointerInfo, PathAnchor, Layer } from '../types'
 import { engine } from '../engine/engine'
 import { extractShapeBuilderFaces, type ShapeBuilderFace } from '../engine/shape-builder-topology'
 import { shapeSpecToClosedAnchors } from '../engine/shape-path-anchors'
+import { layersForActiveArtboard } from '../artboards'
 
 let sourceIds: string[] = []
 let sourceVersions: string[] = []
@@ -14,11 +15,23 @@ function sourceVersion(layer: Layer) {
   return `${layer._v}:${layer._mv}:${layer.vectorMask ? (layer.vectorMask.enabled === false ? 0 : 1) : -1}`
 }
 
+function selectedViewLayerIds(): string[] {
+  const doc = engine.activeDoc
+  if (!doc) return []
+  const selected = doc.selectedLayerIds === undefined
+    ? (doc.activeLayerId ? [doc.activeLayerId] : [])
+    : (doc.selectedLayerIds ?? [])
+  const eligible = new Set(layersForActiveArtboard(
+    doc.layers, doc.artboards ?? [], doc.activeArtboardId,
+  ).map(layer => layer.id))
+  return selected.filter(id => eligible.has(id))
+}
+
 function readFaces() {
   const doc = engine.activeDoc
   readIssue = ''
   if (!doc) return []
-  const ids = doc.selectedLayerIds?.length ? doc.selectedLayerIds : (doc.activeLayerId ? [doc.activeLayerId] : [])
+  const ids = selectedViewLayerIds()
   const sources = doc.layers.filter(layer => ids.includes(layer.id) && layer.kind === 'shape' && layer.shape && !layer.locked)
   if (!sources.length || sources.length !== ids.length) {
     readIssue = 'Select only unlocked editable Shape layers to use Shape Builder'
@@ -56,7 +69,7 @@ function readFaces() {
 function sourcesChanged() {
   const doc = engine.activeDoc
   if (!doc) return true
-  const ids = doc.selectedLayerIds?.length ? doc.selectedLayerIds : (doc.activeLayerId ? [doc.activeLayerId] : [])
+  const ids = selectedViewLayerIds()
   if (ids.length !== sourceIds.length) return true
   for (const id of ids) {
     const index = sourceIds.indexOf(id)

@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { engine } from '../../engine/engine'
-import { compositeDocument, getFlatComposite } from '../../engine/document'
+import { compositeDocument, getFlatComposite, invalidateFlat } from '../../engine/document'
 import { useEditorStore } from '../../store'
 import { createCanvas, ctx2d, downloadBlob, uid } from '../../utils/canvas'
 import { encodeCanvas } from '../../formats'
@@ -26,8 +26,10 @@ function previewArtboard(
   const id = slot === 'hover' ? rollover?.hoverCompId : slot === 'pressed' ? rollover?.pressedCompId : rollover?.normalCompId
   const defaultId = rollover?.normalCompId
   const comp = doc.layerComps?.find(item => item.id === (id ?? defaultId))
-  if (board.visibleLayerIds === undefined && !comp) return getFlatComposite(doc)
 
+  // Always isolate this artboard's effective layer subset. In particular, do
+  // not reuse the document's active-board composite: exporting all artboards
+  // must not leak the currently active board's directly assigned layers.
   const selected = layersForArtboard(doc.layers, board)
   const layers = !comp ? selected : selected.map(layer => {
     const st = comp.layers[layer.id]
@@ -50,9 +52,9 @@ function previewArtboard(
     return next
   })
   return compositeDocument({
-    ...doc, layers, _liveDrag: null, previewFilter: null, previewAdjustment: null,
-    _stroke: null, _strokeLayerId: null, channelView: 'rgb',
-  })
+    ...doc, layers, activeArtboardId: null, _liveDrag: null, previewFilter: null, previewAdjustment: null,
+    _stroke: null, _strokeLayerId: null, channelView: 'rgb', channelTarget: 'composite',
+  }, undefined, { layers, applyChannelTarget: false })
 }
 
 export function ArtboardsDialog({ onClose }: DialogProps) {
@@ -95,11 +97,13 @@ export function ArtboardsDialog({ onClose }: DialogProps) {
   }, [doc, thumb, boards, selectedId, previewSlot])
 
   const active = boards.find(b => b.id === selectedId) ?? null
+  const eligibleLayers = active
+    ? (doc?.layers ?? []).filter(layer => layer.artboardId === undefined || layer.artboardId === active.id).reverse()
+    : []
   const select = (id: string | null) => {
     setSelectedId(id)
     if (doc && engine.activeDoc?.id === sourceId) {
-      doc.activeArtboardId = id
-      engine.emitOverlay()
+      engine.setActiveArtboard(id)
     }
   }
   const save = (items: Artboard[], focus: string | null = selectedId) => {
@@ -109,7 +113,8 @@ export function ArtboardsDialog({ onClose }: DialogProps) {
     setBoards(valid)
     setSelectedId(nextFocus)
     doc.artboards = valid.map(a => structuredClone(a))
-    doc.activeArtboardId = nextFocus
+    engine.setActiveArtboard(nextFocus, { emit: false })
+    invalidateFlat(doc)
     // Commit document layout edits to History just like other editable geometry.
     engine.pushHistory('Edit Artboards', doc)
     engine.emit()
@@ -167,11 +172,11 @@ export function ArtboardsDialog({ onClose }: DialogProps) {
       tiles[0]?.id ?? selectedId)
   }
   const cloneActive = () => {
-    if (!active || !doc || boards.length >= MAX_ARTBOARDS) return
-    const id = uid()
-    const x = Math.min(doc.width - active.width, active.x + 20)
-    const y = Math.min(doc.height - active.height, active.y + 20)
-    save([...boards, { ...active, id, name: active.name + ' copy', x, y }], id)
+    if (!active || !doc || engine.activeDoc?.id !== sourceId || boards.length >= MAX_ARTBOARDS) return
+    const duplicate = engine.duplicateArtboard(active.id)
+    if (!duplicate) return
+    setBoards(normalizeArtboards(doc.artboards, doc.width, doc.height))
+    setSelectedId(duplicate.id)
   }
   const exportArtboards = async () => {
     if (!doc || busy || engine.activeDoc?.id !== sourceId) return
@@ -309,7 +314,7 @@ export function ArtboardsDialog({ onClose }: DialogProps) {
             <div className="flex flex-wrap gap-1.5 items-center">
               <Label className="text-[11px]">Layers on this artboard</Label>
               <span className="text-[10px] text-muted-foreground">
-                {active.visibleLayerIds === undefined ? 'All document layers' : active.visibleLayerIds.length + ' assigned'}
+                {active.visibleLayerIds === undefined ? 'All eligible layers' : active.visibleLayerIds.length + ' assigned'}
               </span>
               <Button size="sm" variant="secondary" disabled={busy || active.visibleLayerIds === undefined}
                 onClick={() => modify({ visibleLayerIds: undefined })}>All layers</Button>
@@ -317,12 +322,12 @@ export function ArtboardsDialog({ onClose }: DialogProps) {
                 onClick={() => modify({ visibleLayerIds: [] })}>Hide all</Button>
             </div>
             <div className="max-h-32 overflow-y-auto space-y-1 rounded border border-border/60 p-1.5">
-              {[...doc.layers].reverse().map(layer => <label key={layer.id}
+              {eligibleLayers.map(layer => <label key={layer.id}
                 className="flex items-center gap-2 text-[11px] cursor-pointer">
                 <input type="checkbox" disabled={busy}
                   checked={active.visibleLayerIds === undefined || active.visibleLayerIds.includes(layer.id)}
                   onChange={event => {
-                    const ids = active.visibleLayerIds ?? doc.layers.map(l => l.id)
+                    const ids = active.visibleLayerIds ?? eligibleLayers.map(l => l.id)
                     const next = new Set(ids)
                     if (event.target.checked) next.add(layer.id)
                     else next.delete(layer.id)
@@ -331,9 +336,9 @@ export function ArtboardsDialog({ onClose }: DialogProps) {
                 <span className={layer.visible ? '' : 'text-muted-foreground'}>{layer.name}</span>
                 {!layer.visible && <span className="text-[9px] text-muted-foreground">(hidden in document)</span>}
               </label>)}
-              {!doc.layers.length && <div className="text-muted-foreground">No editable layers.</div>}
+              {!eligibleLayers.length && <div className="text-muted-foreground">No eligible editable layers.</div>}
             </div>
-            <p className="text-[10px] text-muted-foreground">Artboard-only layer inclusion affects its preview and export; it does not remove layers from the main canvas or change their global visibility. Hidden document layers remain hidden.</p>
+            <p className="text-[10px] text-muted-foreground">Artboard-only layer inclusion affects the active artboard view, preview and export; it does not remove layers from the shared Canvas or change their global visibility. Hidden document layers remain hidden.</p>
           </div>
           <div className="space-y-2 border-t border-border/60 pt-2">
             <div className="flex flex-wrap items-center gap-2">

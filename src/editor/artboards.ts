@@ -1,6 +1,6 @@
 /** Document-space artboards. They share one underlying compositor/layer stack.
- * This is a first step toward independent Illustrator/Fireworks artboard groups,
- * NOT separate layer trees or editable Illustrator page interchange.
+ * The Pages tree derives Canvas, artboard and source-page views from that stack;
+ * it never creates separate layer trees or editable Illustrator page interchange.
  */
 export interface Artboard {
   id: string
@@ -22,6 +22,13 @@ export interface Artboard {
   }
 }
 export const MAX_ARTBOARDS = 64
+
+/** Preserve a bounded artboard id even when its artboard no longer exists. */
+export function normalizeLayerArtboardId(value: unknown): string | undefined {
+  return typeof value === 'string' && value.length > 0 && value.length <= 100
+    ? value
+    : undefined
+}
 
 export function normalizeArtboards(input: unknown, width: number, height: number): Artboard[] {
   if (!Array.isArray(input) || !Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width < 1 || height < 1) return []
@@ -153,17 +160,153 @@ export function normalizeArtboardLayerIds(value: unknown): string[] | undefined 
   return ids
 }
 
+/** Remove clipped children whose nearest global clipping base is absent. */
+function excludeOrphanedClippedChildren<T extends { id: string; clipped?: boolean }>(
+  layers: readonly T[], included: readonly T[],
+): T[] {
+  const includedIds = new Set(included.map(layer => layer.id))
+
+  // A clipped layer belongs to the nearest unclipped base in the global
+  // stack. If that base is not part of this view, the child must not be
+  // promoted to an independent base and show pixels that should stay clipped.
+  let baseId: string | null = null
+  const clippingBases = new Map<string, string | null>()
+  for (const layer of layers) {
+    if (!layer.clipped) baseId = layer.id
+    clippingBases.set(layer.id, layer.clipped ? baseId : layer.id)
+  }
+  return included.filter(layer => {
+    if (!layer.clipped) return true
+    const base = clippingBases.get(layer.id)
+    return !!base && includedIds.has(base)
+  })
+}
+
 /** Preserve the document's z-order and layer metadata while selecting only
  * page-specific content. This function must not mutate source layer objects. */
-export function layersForArtboard<T extends { id: string; artboardId?: string }>(
+export function layersForArtboard<T extends { id: string; artboardId?: string; clipped?: boolean }>(
   layers: readonly T[], artboard: Artboard,
 ): T[] {
-  let result = layers.filter(layer =>
+  const eligible = layers.filter(layer =>
     layer.artboardId === undefined || layer.artboardId === artboard.id
   )
-  if (artboard.visibleLayerIds === undefined) return result
-  const include = new Set(artboard.visibleLayerIds)
-  return result.filter(layer => include.has(layer.id))
+  const include = artboard.visibleLayerIds === undefined
+    ? null
+    : new Set(artboard.visibleLayerIds)
+  const included = include
+    ? eligible.filter(layer => include.has(layer.id))
+    : eligible
+  return excludeOrphanedClippedChildren(layers, included)
+}
+
+/**
+ * Resolve the effective layer stack for the active artboard.
+ *
+ * A null active id shows the shared Canvas stack. A valid artboard shows its
+ * shared/direct layers plus its explicit inclusion list. If the active id is
+ * stale, only shared layers remain visible; a layer assigned to some other
+ * board must never leak into that view merely because its pixels overlap.
+ */
+export function layersForActiveArtboard<T extends { id: string; artboardId?: string; clipped?: boolean }>(
+  layers: readonly T[], artboards: readonly Artboard[], activeArtboardId?: string | null,
+): T[] {
+  if (!activeArtboardId) return [...layers]
+  const artboard = artboards.find(board => board.id === activeArtboardId)
+  if (artboard) return layersForArtboard(layers, artboard)
+  // A stale artboard context has no explicit inclusion list. It can show
+  // shared layers only, but must still reject a shared clipped child whose
+  // global base is assigned to a different (or missing) artboard.
+  const shared = layers.filter(layer => layer.artboardId === undefined)
+  return excludeOrphanedClippedChildren(layers, shared)
+}
+
+export interface ArtboardLayerGroup<T> {
+  artboard: Artboard
+  /** Effective layers rendered by this artboard. */
+  layers: T[]
+  includedLayers: T[]
+  /** Eligible shared/direct layers excluded by an explicit visible-layer list. */
+  excludedLayers: T[]
+  /** Shared layers eligible for this artboard, before visible-list filtering. */
+  sharedLayers: T[]
+  /** Layers assigned directly to this artboard, before visible-list filtering. */
+  directlyAssignedLayers: T[]
+}
+
+export interface ArtboardLayerPartition<T> {
+  /** Artboard groups in document order. */
+  artboards: ArtboardLayerGroup<T>[]
+  /** Layers that intentionally appear in every artboard. */
+  sharedLayers: T[]
+  /** Layers assigned to an artboard that no longer exists. */
+  staleLayers: T[]
+}
+
+/**
+ * Derive artboard views from one shared layer stack.
+ *
+ * Artboard children follow `layersForArtboard`, including shared layers and
+ * explicit visible-layer lists. Shared, directly assigned, included, excluded
+ * and stale assignments remain distinguishable without changing the source
+ * layers or creating page-local stacks.
+ */
+export function partitionLayersByArtboard<T extends { id: string; artboardId?: string }>(
+  layers: readonly T[],
+  artboards: readonly Artboard[],
+): ArtboardLayerPartition<T> {
+  const boardIds = new Set(artboards.map(board => board.id))
+  const sharedLayers = layers.filter(layer => layer.artboardId === undefined)
+  const staleLayers = layers.filter(layer =>
+    layer.artboardId !== undefined && !boardIds.has(layer.artboardId)
+  )
+  return {
+    artboards: artboards.map(artboard => {
+      const eligible = layers.filter(layer =>
+        layer.artboardId === undefined || layer.artboardId === artboard.id
+      )
+      const includedLayers = layersForArtboard(layers, artboard)
+      const includedIds = new Set(includedLayers.map(layer => layer.id))
+      return {
+        artboard,
+        layers: includedLayers,
+        includedLayers,
+        excludedLayers: eligible.filter(layer => !includedIds.has(layer.id)),
+        sharedLayers: eligible.filter(layer => layer.artboardId === undefined),
+        directlyAssignedLayers: eligible.filter(layer => layer.artboardId === artboard.id),
+      }
+    }),
+    sharedLayers,
+    staleLayers,
+  }
+}
+
+/**
+ * Derive artboard views for a top-to-bottom user interface.
+ *
+ * The authoritative document stack is bottom-to-top, which is required to
+ * resolve clipping bases. The Pages tree displays the reverse order, so it
+ * must partition the authoritative stack first and reverse only the resulting
+ * presentation arrays. Passing the already-reversed UI array to the clipping
+ * logic would treat a clipped child as its own base.
+ */
+export function partitionLayersByArtboardForDisplay<T extends { id: string; artboardId?: string }>(
+  layers: readonly T[],
+  artboards: readonly Artboard[],
+): ArtboardLayerPartition<T> {
+  const partition = partitionLayersByArtboard(layers, artboards)
+  const reverse = <U>(values: readonly U[]): U[] => [...values].reverse()
+  return {
+    sharedLayers: reverse(partition.sharedLayers),
+    staleLayers: reverse(partition.staleLayers),
+    artboards: partition.artboards.map(group => ({
+      ...group,
+      layers: reverse(group.layers),
+      includedLayers: reverse(group.includedLayers),
+      excludedLayers: reverse(group.excludedLayers),
+      sharedLayers: reverse(group.sharedLayers),
+      directlyAssignedLayers: reverse(group.directlyAssignedLayers),
+    })),
+  }
 }
 
 

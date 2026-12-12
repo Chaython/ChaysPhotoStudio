@@ -30,11 +30,15 @@ function boundedDrag(x: number, y: number, endX: number, endY: number, square: b
   const xx = x+dx, yy = y+dy
   return { x: Math.min(x,xx), y: Math.min(y,yy), width: Math.abs(xx-x)+1, height: Math.abs(yy-y)+1 }
 }
-function commit(docId: string, boards: Artboard[], focused: string | null, label: string) {
+function commit(docId: string, boards: Artboard[], focused: string | null | undefined, label: string) {
   const doc = engine.activeDoc
   if (!doc || doc.id !== docId) return
   doc.artboards = normalizeArtboards(boards, doc.width, doc.height)
-  doc.activeArtboardId = focused && doc.artboards.some(a => a.id === focused) ? focused : null
+  const requestedFocus = focused === undefined ? doc.activeArtboardId : focused
+  const nextFocus = requestedFocus && doc.artboards.some(a => a.id === requestedFocus)
+    ? requestedFocus
+    : null
+  engine.setActiveArtboard(nextFocus, { emit: false })
   doc.showArtboardOutlines = true
   engine.pushHistory(label, doc)
   engine.emit()
@@ -48,13 +52,14 @@ export const artboardTool: Tool = {
     const boards = normalizeArtboards(doc.artboards, doc.width, doc.height)
     const hit = p.ctrl || p.meta ? undefined : boardAt(boards,p.docX,p.docY)
     if (p.alt && hit) {
-      commit(doc.id, boards.filter(b=>b.id!==hit.id), null, 'Delete Artboard')
+      const nextFocus = doc.activeArtboardId === hit.id ? null : undefined
+      commit(doc.id, boards.filter(b=>b.id!==hit.id), nextFocus, 'Delete Artboard')
       return
     }
     const x=point(p.docX,doc.width), y=point(p.docY,doc.height)
     const tol=8 / Math.max(0.05,doc.view.zoom)
     const resize=!!hit && Math.hypot(p.docX-(hit.x+hit.width-1),p.docY-(hit.y+hit.height-1))<tol
-    doc.activeArtboardId=hit?.id ?? null
+    engine.setActiveArtboard(hit?.id ?? null)
     drag={docId:doc.id,kind:hit ? (resize?'resize':'move'):'new',
       id:hit?.id??null,x,y,
       original:hit?{x:hit.x,y:hit.y,width:hit.width,height:hit.height}:undefined,
@@ -94,7 +99,7 @@ export const artboardTool: Tool = {
   onKeyDown(e:KeyboardEvent){
     const doc=engine.activeDoc
     if(!doc)return false
-    if(e.key==='Escape'){drag=null;doc.activeArtboardId=null;engine.pokeOverlay();return true}
+    if(e.key==='Escape'){drag=null;engine.setActiveArtboard(null);engine.pokeOverlay();return true}
     const id=doc.activeArtboardId
     if(!id||e.ctrlKey||e.metaKey)return false
     if(e.key==='Enter'){useEditorStore.getState().openDialog('artboards');return true}

@@ -257,20 +257,77 @@ function assertSound(pdf: PDFDocument, pages: number, label: string): void {
 
 // ---------- the export of an imported PDF is sound ----------
 const source = await richSource()
-const layers = [1, 2].map(pageNumber => makeLayer({
-  kind: 'raster',
-  name: `PDF Page ${pageNumber} · Visual reference`,
-  visible: true,
-  canvas: fakeCanvas(200, 100),
-  pdfSource: {
-    sourceFormat: 'pdf', pageNumber, visualReference: true, rasterScale: 1,
-    sourceUserUnit: 1,
-  },
-}))
-const doc = makeDoc(layers, {
+const richSourcePdfId = 'rich-source'
+// The import recovers the form control, the link and the mark of the source as
+// layers of their own. A control and a link are semantic state, so an export
+// that did not recover them would fail closed instead of losing them.
+const recoveredLayers = [
+  ...[1, 2].map(pageNumber => makeLayer({
+    kind: 'raster',
+    name: `PDF Page ${pageNumber} · Visual reference`,
+    visible: true,
+    canvas: fakeCanvas(200, 100),
+    pdfSource: {
+      sourceFormat: 'pdf', pageNumber, visualReference: true, rasterScale: 1,
+      sourceUserUnit: 1, sourcePdfId: richSourcePdfId,
+    },
+  })),
+  makeLayer({
+    kind: 'text',
+    name: 'PDF P1 · Field: Name',
+    visible: false,
+    text: {
+      content: 'Ada', fontFamily: 'Arial', fontSize: 12, color: '#000000',
+      bold: false, italic: false, align: 'left', lineHeight: 1.2, tracking: 0,
+      x: 22, y: 42,
+    },
+    pdfSource: {
+      sourceFormat: 'pdf', pageNumber: 1, editableObject: 'formText',
+      sourceObjectKey: 'pdf:p1:widget:0', sourceFieldName: 'Name',
+      sourceText: 'Ada', sourceWidgetRect: [20, 40, 100, 20],
+      sourcePdfRect: [20, 40, 120, 60], defaultHidden: true,
+      sourcePdfId: richSourcePdfId,
+    },
+  }),
+  makeLayer({
+    kind: 'shape',
+    name: 'PDF P1 · Link: second page',
+    visible: false,
+    shape: {
+      shape: 'rect', x: 10, y: 70, w: 50, h: 20,
+      fill: '#00000000', fillOpacity: 0, stroke: null, strokeWidth: 0,
+      strokeOpacity: 0, radius: 0, sides: 5, starInset: 45,
+    },
+    pdfSource: {
+      sourceFormat: 'pdf', pageNumber: 1, editableObject: 'link',
+      sourceAnnotationSubtype: 'Link', sourceObjectKey: 'pdf:p1:link:0',
+      sourceWidgetRect: [10, 70, 50, 20], sourcePdfRect: [10, 10, 60, 30],
+      defaultHidden: true, sourcePdfId: richSourcePdfId,
+    },
+  }),
+  makeLayer({
+    kind: 'shape',
+    name: 'PDF P1 · Highlight: A note',
+    visible: false,
+    shape: {
+      shape: 'rect', x: 10, y: 16, w: 70, h: 14,
+      fill: '#ffff00', fillOpacity: 100, stroke: null, strokeWidth: 0,
+      strokeOpacity: 0, radius: 0, sides: 5, starInset: 45,
+    },
+    pdfSource: {
+      sourceFormat: 'pdf', pageNumber: 1, editableObject: 'annotationMarkup',
+      sourceAnnotationSubtype: 'Highlight', sourceObjectKey: 'pdf:p1:annot:0:0',
+      sourceWidgetRect: [10, 16, 70, 14], sourcePdfRect: [10, 70, 80, 84],
+      sourceContents: 'A note', sourceTitle: 'Reviewer', defaultHidden: true,
+      sourcePdfId: richSourcePdfId,
+    },
+  }),
+]
+const doc = makeDoc(recoveredLayers, {
   pdfSource: {
     bytes: source,
     fileName: 'rich.pdf',
+    sourcePdfId: richSourcePdfId,
     pageCount: 2,
     importedPages: [0, 1],
   },

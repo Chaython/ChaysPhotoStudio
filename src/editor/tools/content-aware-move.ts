@@ -462,6 +462,7 @@ async function commitMove() {
         doc.width,
         doc.height,
       )
+      engine.assignLayerToActiveArtboard(out, doc)
       out.canvas = outCanvas
       out.opacity = layer.opacity
       out.blendMode = layer.blendMode

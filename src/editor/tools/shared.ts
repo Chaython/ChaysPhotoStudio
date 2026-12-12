@@ -3,6 +3,7 @@ import { useEditorStore } from '../store'
 import { engine } from '../engine/engine'
 import type { SelectionCombine, ToolId, BrushSettings, PointerInfo } from '../types'
 import { createCanvas, ctx2d, clamp, hexToRgb } from '../utils/canvas'
+import { layersForActiveArtboard } from '../artboards'
 
 export function getOptions(tool: ToolId): Record<string, any> {
   const opts = useEditorStore.getState().toolOptions[tool]
@@ -211,8 +212,9 @@ export function pickLayerAt(docX: number, docY: number): string | null {
   const doc = engine.activeDoc
   if (!doc) return null
   const x = Math.round(docX), y = Math.round(docY)
-  for (let i = doc.layers.length - 1; i >= 0; i--) {
-    const l = doc.layers[i]
+  const layers = layersForActiveArtboard(doc.layers, doc.artboards ?? [], doc.activeArtboardId)
+  for (let i = layers.length - 1; i >= 0; i--) {
+    const l = layers[i]
     if (!l.visible || l.kind === 'adjustment') continue
     const c = engine.layerCanvas(l.id)
     if (!c) continue

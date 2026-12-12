@@ -1,12 +1,15 @@
 import { strict as assert } from 'node:assert'
+import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import sharp from 'sharp'
 import {
   PDFArray, PDFBool, PDFDict, PDFDocument, PDFHexString, PDFName, PDFNumber, PDFPageLeaf,
   PDFRawStream, PDFRef, PDFStream, PDFString, StandardFonts, TextAlignment,
-  TextRenderingMode, beginText, decodePDFRawStream, degrees, endText, rgb,
-  rotateAndSkewTextRadiansAndTranslate, setFontAndSize, setTextRenderingMode,
-  showText, type PDFPage,
+  TextRenderingMode, beginText, concatTransformationMatrix, decodePDFRawStream, degrees,
+  endText, LineCapStyle, LineJoinStyle, lineTo, moveTo, popGraphicsState, pushGraphicsState,
+  rgb, rotateAndSkewTextRadiansAndTranslate, setFontAndSize, setLineCap, setLineJoin,
+  setLineWidth, setTextRenderingMode, showText, stroke, type PDFPage,
 } from 'pdf-lib'
 import {
   documentToVectorPdf, isStructuredTextLayer, pdfBlendModeFor, shapePathData,
@@ -14,9 +17,17 @@ import {
 } from '../src/editor/formats/pdf-export'
 import {
   pdfEditableChoiceWidgets, pdfEditableLinkAnnotations, pdfEditableMarkupAnnotations,
-  pdfEditableText, pdfEditableTextWidgets, pdfInvisibleTextIndexes, type PdfTextItem,
+  pdfEditableText, pdfEditableTextWidgets, pdfEditableVectors, pdfInvisibleTextIndexes,
+  type PdfTextItem,
 } from '../src/editor/formats/pdf-native'
 import { pdfLayerKey } from '../src/editor/formats/pdf-layer-key'
+import { normalizePdfAnnotationId } from '../src/editor/formats/pdf-annotation-identity'
+import {
+  pdfRasterFingerprint,
+  pdfSourcePageFingerprint,
+} from '../src/editor/formats/pdf-raster-fingerprint'
+import { PdfSourceIndex } from '../src/editor/formats/pdf-source-index'
+import { pdfSourcePageNumberForExport } from '../src/editor/formats/pdf-page-groups'
 import { DEFAULT_SHAPE } from '../src/editor/engine/defaults'
 import type { BlendIfSettings, Layer, PsDocument, ShapeSpec, TextSpec } from '../src/editor/types'
 
@@ -32,41 +43,211 @@ const png = Uint8Array.from(Buffer.from(
 
 let opaqueFill = false
 let opaqueDraw = false
-const opaqueCanvas = {
-  width: 0,
-  height: 0,
-  getContext: () => ({
-    set fillStyle(_: string) {},
-    fillRect: () => { opaqueFill = true },
-    drawImage: () => { opaqueDraw = true },
-  }),
-  toBlob(cb: (blob: Blob) => void, type: string) {
-    assert.equal(type, 'image/jpeg')
-    cb(new Blob([jpeg], { type: 'image/jpeg' }))
+
+/** A small deterministic canvas used to verify exported pixel redaction. */
+class PixelCanvas {
+  private _width = 1
+  private _height = 1
+  private pixels = new Uint8ClampedArray(4)
+
+  constructor(width = 1, height = 1) {
+    this.width = width
+    this.height = height
+  }
+
+  get width(): number { return this._width }
+  set width(value: number) {
+    this._width = Math.max(1, Math.round(value))
+    this.pixels = new Uint8ClampedArray(this._width * this._height * 4)
+  }
+
+  get height(): number { return this._height }
+  set height(value: number) {
+    this._height = Math.max(1, Math.round(value))
+    this.pixels = new Uint8ClampedArray(this._width * this._height * 4)
+  }
+
+  fill(color: readonly [number, number, number, number]): void {
+    for (let index = 0; index < this.pixels.length; index += 4) {
+      this.pixels[index] = color[0]
+      this.pixels[index + 1] = color[1]
+      this.pixels[index + 2] = color[2]
+      this.pixels[index + 3] = color[3]
+    }
+  }
+
+  pixel(x: number, y: number): readonly [number, number, number, number] {
+    const offset = (y * this.width + x) * 4
+    return [
+      this.pixels[offset], this.pixels[offset + 1],
+      this.pixels[offset + 2], this.pixels[offset + 3],
+    ]
+  }
+
+  rawPixels(): Uint8ClampedArray {
+    return this.pixels
+  }
+
+  getContext(kind: string): CanvasRenderingContext2D | null {
+    if (kind !== '2d') return null
+    const canvas = this
+    const context = {
+      globalCompositeOperation: 'source-over',
+      fillStyle: '#000000',
+      save: () => {},
+      restore: () => {},
+      drawImage: (source: PixelCanvas) => {
+        opaqueDraw = true
+        if (!(source instanceof PixelCanvas)) return
+        const width = Math.min(canvas.width, source.width)
+        const height = Math.min(canvas.height, source.height)
+        for (let y = 0; y < height; y++) {
+          for (let x = 0; x < width; x++) {
+            const destination = (y * canvas.width + x) * 4
+            const sourceOffset = (y * source.width + x) * 4
+            const sourceAlpha = source.pixels[sourceOffset + 3] / 255
+            const destinationAlpha = canvas.pixels[destination + 3] / 255
+            const outputAlpha = sourceAlpha + destinationAlpha * (1 - sourceAlpha)
+            for (let channel = 0; channel < 3; channel++) {
+              const sourceValue = source.pixels[sourceOffset + channel]
+              const destinationValue = canvas.pixels[destination + channel]
+              canvas.pixels[destination + channel] = outputAlpha > 0
+                ? (sourceValue * sourceAlpha + destinationValue * destinationAlpha * (1 - sourceAlpha)) / outputAlpha
+                : 0
+            }
+            canvas.pixels[destination + 3] = outputAlpha * 255
+          }
+        }
+      },
+      fillRect: (x: number, y: number, width: number, height: number) => {
+        const normalized = context.fillStyle.toLowerCase()
+        const white = normalized === '#fff' || normalized === '#ffffff'
+        if (white) opaqueFill = true
+        const left = Math.max(0, Math.floor(x))
+        const top = Math.max(0, Math.floor(y))
+        const right = Math.min(canvas.width, Math.ceil(x + width))
+        const bottom = Math.min(canvas.height, Math.ceil(y + height))
+        for (let row = top; row < bottom; row++) {
+          for (let column = left; column < right; column++) {
+            const offset = (row * canvas.width + column) * 4
+            if (context.globalCompositeOperation === 'destination-out') {
+              canvas.pixels[offset + 3] = 0
+            } else {
+              canvas.pixels[offset] = white ? 255 : 0
+              canvas.pixels[offset + 1] = white ? 255 : 0
+              canvas.pixels[offset + 2] = white ? 255 : 0
+              canvas.pixels[offset + 3] = 255
+            }
+          }
+        }
+      },
+      getContextAttributes: () => ({ colorType: 'unorm8', colorSpace: 'srgb' }),
+      getImageData: () => canvas.getImageData(),
+    }
+    return context as unknown as CanvasRenderingContext2D
+  }
+
+  getImageData(): { data: Uint8ClampedArray; width: number; height: number } {
+    return {
+      data: new Uint8ClampedArray(this.pixels),
+      width: this.width,
+      height: this.height,
+    }
+  }
+
+  toBlob(callback: (blob: Blob) => void, type: string, quality?: number): void {
+    void (async () => {
+      const image = sharp(Buffer.from(this.pixels), {
+        raw: { width: this.width, height: this.height, channels: 4 },
+      })
+      const bytes = type === 'image/jpeg'
+        ? await image.jpeg({ quality: Math.round((quality ?? 0.92) * 100) }).toBuffer()
+        : await image.png().toBuffer()
+      const blobBytes = new Uint8Array(bytes.byteLength)
+      blobBytes.set(bytes)
+      callback(new Blob([blobBytes.buffer], { type }))
+    })()
+  }
+}
+
+/** Present the deterministic canvas through the browser canvas type. */
+function asHtmlCanvas(canvas: PixelCanvas): HTMLCanvasElement {
+  return canvas as unknown as HTMLCanvasElement
+}
+
+const fakeDocument = {
+  createElement: (tag: string) => {
+    assert.equal(tag, 'canvas')
+    return new PixelCanvas(1, 1)
   },
 }
 Object.defineProperty(globalThis, 'document', {
   configurable: true,
-  value: {
-    createElement: (tag: string) => {
-      assert.equal(tag, 'canvas')
-      return opaqueCanvas
-    },
-  },
+  value: fakeDocument,
 })
 
 function fakeCanvas(width: number, height: number): HTMLCanvasElement {
+  const canvas = new PixelCanvas(width, height)
+  canvas.toBlob = (cb: (blob: Blob) => void, type: string) => {
+    assert.equal(type, 'image/png')
+    cb(new Blob([png], { type: 'image/png' }))
+  }
+  return asHtmlCanvas(canvas)
+}
+
+/** The production SHA-256 fingerprint of a deterministic validator canvas. */
+function testRasterFingerprint(canvas: HTMLCanvasElement): string | undefined {
+  if (!(canvas instanceof PixelCanvas)) return undefined
+  const digest = createHash('sha256')
+    .update(`${canvas.width}x${canvas.height}:`)
+    .update(canvas.rawPixels())
+    .digest('hex')
+  return `sha256-v1:${digest}`
+}
+
+/** The production source-page fingerprint, computed synchronously by Node. */
+function testSourcePageFingerprint(
+  sourcePdfId: string,
+  pageNumber: number,
+  rasterFingerprint: string,
+): string {
+  const digest = createHash('sha256')
+    .update(`pdf-page-v1:${sourcePdfId}:${pageNumber}:${rasterFingerprint}`)
+    .digest('hex')
+  return `sha256-v1:${digest}`
+}
+
+/** Bind a visual-reference layer to its retained source container and page. */
+async function bindPdfVisualReference(
+  layer: Layer,
+  sourcePdfId: string,
+  pageNumber = 1,
+): Promise<Layer> {
+  const rasterFingerprint = typeof layer.pdfSource?.sourceRasterFingerprint === 'string'
+    ? layer.pdfSource.sourceRasterFingerprint
+    : layer.canvas ? await pdfRasterFingerprint(layer.canvas) : undefined
+  assert.ok(typeof rasterFingerprint === 'string')
   return {
-    width,
-    height,
-    toBlob(cb: (blob: Blob) => void, type: string) {
-      assert.equal(type, 'image/png')
-      cb(new Blob([png], { type: 'image/png' }))
+    ...layer,
+    pdfSource: {
+      ...layer.pdfSource,
+      sourcePdfId,
+      sourcePageFingerprint: await pdfSourcePageFingerprint(
+        sourcePdfId, pageNumber, rasterFingerprint),
     },
-  } as unknown as HTMLCanvasElement
+  }
 }
 
 function makeLayer(partial: Partial<Layer>): Layer {
+  const source = partial.pdfSource
+  let pdfSource = source && source.sourceFormat === 'pdf' && source.pageNumber === undefined
+    ? { pageNumber: 1, ...source }
+    : source
+  if (pdfSource?.sourceFormat === 'pdf' && pdfSource.visualReference === true &&
+      typeof pdfSource.sourceRasterFingerprint !== 'string' && partial.canvas) {
+    const fingerprint = testRasterFingerprint(partial.canvas)
+    if (fingerprint) pdfSource = { ...pdfSource, sourceRasterFingerprint: fingerprint }
+  }
   return {
     id: `layer-${Math.random()}`,
     name: 'Layer',
@@ -90,6 +271,7 @@ function makeLayer(partial: Partial<Layer>): Layer {
     fx: null,
     _v: 1,
     ...partial,
+    ...(pdfSource ? { pdfSource } : {}),
   } as unknown as Layer
 }
 
@@ -131,10 +313,56 @@ const pdfFontLoader: PdfFontLoader = async (_role, _style, fileName) => {
 }
 
 function makeDoc(layers: Layer[], extra: Partial<PsDocument> = {}): PsDocument {
+  const liveSource = extra.pdfSource
+  const durableOwnership = extra.pdfSourceOwnership
+  const validSourceId = (value: unknown): string | undefined => {
+    if (typeof value !== 'string') return undefined
+    const text = value.trim()
+    return text && text.length <= 200 && !/[\u0000-\u001f\u007f]/.test(text)
+      ? text
+      : undefined
+  }
+  const liveSourceId = validSourceId(liveSource?.sourcePdfId)
+  const durableSourceId = validSourceId(durableOwnership?.sourcePdfId)
+  const bytes = liveSource?.bytes
+  const derivedSourceId = bytes?.byteLength
+    ? `validator-${createHash('sha256').update(bytes).digest('hex').slice(0, 24)}`
+    : undefined
+  // A retained source without explicit container evidence gets a deterministic
+  // fixture identity. Explicit malformed or disagreeing evidence is preserved
+  // so the production fail-closed paths remain observable.
+  const sourcePdfId = liveSourceId ?? durableSourceId ??
+    (!durableOwnership ? derivedSourceId : undefined)
+  const boundLayers = sourcePdfId ? layers.map(layer => {
+    const source = layer.pdfSource
+    if (!source || source.sourceFormat !== 'pdf') return layer
+    const hasSourceId = Object.prototype.hasOwnProperty.call(source, 'sourcePdfId')
+    let pdfSource = hasSourceId ? source : { ...source, sourcePdfId }
+    if (pdfSource.visualReference === true &&
+        !Object.prototype.hasOwnProperty.call(pdfSource, 'sourcePageFingerprint') &&
+        layer.canvas) {
+      const rasterFingerprint = typeof pdfSource.sourceRasterFingerprint === 'string'
+        ? pdfSource.sourceRasterFingerprint
+        : testRasterFingerprint(layer.canvas)
+      const pageNumber = pdfSource.pageNumber
+      if (rasterFingerprint && Number.isSafeInteger(pageNumber) && (pageNumber as number) > 0) {
+        pdfSource = {
+          ...pdfSource,
+          sourcePageFingerprint: testSourcePageFingerprint(
+            sourcePdfId, pageNumber as number, rasterFingerprint),
+        }
+      }
+    }
+    return pdfSource === source ? layer : { ...layer, pdfSource }
+  }) : layers
+  const boundExtra = liveSource && sourcePdfId &&
+      !Object.prototype.hasOwnProperty.call(liveSource, 'sourcePdfId')
+    ? { ...extra, pdfSource: { ...liveSource, sourcePdfId } }
+    : extra
   return {
     width: 200,
     height: 100,
-    layers,
+    layers: boundLayers,
     resolutionPpi: 100,
     channelView: 'rgb',
     channelTarget: 'composite',
@@ -143,7 +371,7 @@ function makeDoc(layers: Layer[], extra: Partial<PsDocument> = {}): PsDocument {
     _stroke: null,
     _liveDrag: null,
     activeArtboardId: null,
-    ...extra,
+    ...boundExtra,
   } as unknown as PsDocument
 }
 
@@ -152,7 +380,9 @@ async function loadPdf(blob: Blob): Promise<PDFDocument> {
 }
 
 async function pdfjsAnnotations(blob: Blob): Promise<Array<{
+  id?: string
   subtype?: string
+  annotationFlags?: number
   fieldType?: string
   fieldName?: string
   fieldValue?: string | string[]
@@ -301,6 +531,67 @@ function imageXObjectCount(page: PDFPage): number {
   return count
 }
 
+/** The alpha masks of the image XObjects embedded in a PDF page. */
+function imageAlphaMasks(page: PDFPage): Array<{ width: number; height: number; alpha: Uint8Array }> {
+  const resources = page.node.Resources()
+  if (!resources) return []
+  const xobjects = resources.lookupMaybe(PDFName.of('XObject'), PDFDict)
+  if (!xobjects) return []
+  const masks: Array<{ width: number; height: number; alpha: Uint8Array }> = []
+  for (const [, ref] of xobjects.entries()) {
+    const image = page.doc.context.lookup(ref)
+    if (!(image instanceof PDFRawStream) ||
+        image.dict.lookup(PDFName.of('Subtype'))?.toString() !== '/Image') continue
+    const width = image.dict.lookupMaybe(PDFName.of('Width'), PDFNumber)?.asNumber() ?? 0
+    const height = image.dict.lookupMaybe(PDFName.of('Height'), PDFNumber)?.asNumber() ?? 0
+    const maskRef = image.dict.get(PDFName.of('SMask'))
+    const mask = maskRef ? page.doc.context.lookup(maskRef) : null
+    if (!(mask instanceof PDFRawStream) || width < 1 || height < 1) continue
+    const decoded = decodePDFRawStream(mask).decode()
+    // PDF image masks may be grayscale or RGBA. Normalize them to one alpha
+    // byte per pixel so the assertions do not depend on the encoder's choice.
+    const alpha = new Uint8Array(width * height)
+    if (decoded.length === alpha.length * 4) {
+      for (let index = 0; index < alpha.length; index++) alpha[index] = decoded[index * 4]
+    } else {
+      alpha.set(decoded.subarray(0, alpha.length))
+    }
+    masks.push({ width, height, alpha })
+  }
+  return masks
+}
+
+/** Decode the JPEG image XObjects of a page into raw RGBA pixels. */
+async function pageJpegPixels(page: PDFPage): Promise<Array<{
+  width: number
+  height: number
+  data: Buffer
+}>> {
+  const resources = page.node.Resources()
+  if (!resources) return []
+  const xobjects = resources.lookupMaybe(PDFName.of('XObject'), PDFDict)
+  if (!xobjects) return []
+  const images: Array<{ width: number; height: number; data: Buffer }> = []
+  for (const [, ref] of xobjects.entries()) {
+    const image = page.doc.context.lookup(ref)
+    if (!(image instanceof PDFRawStream) ||
+        image.dict.lookup(PDFName.of('Subtype'))?.toString() !== '/Image') continue
+    const filter = image.dict.lookup(PDFName.of('Filter'))
+    const filters = filter instanceof PDFArray
+      ? filter.asArray().map(value => value.toString())
+      : filter instanceof PDFName ? [filter.toString()] : []
+    if (!filters.includes('/DCTDecode')) continue
+    const decoded = await sharp(Buffer.from(image.getContents())).raw()
+      .toBuffer({ resolveWithObject: true })
+    images.push({
+      width: decoded.info.width,
+      height: decoded.info.height,
+      data: decoded.data,
+    })
+  }
+  return images
+}
+
 /** The form XObjects of a page: the original content of an imported page. */
 function formXObjects(page: PDFPage): PDFRawStream[] {
   const resources = page.node.Resources()
@@ -397,6 +688,7 @@ const options = (prepareLayer: VectorPdfOptions['prepareLayer'] = () => null): V
   metadata: { title: 'Vector Page', author: 'Studio' },
   prepareLayer,
   flatten: () => fakeCanvas(200, 100),
+  flattenPage: (_layers, width, height) => fakeCanvas(width, height),
   fontLoader: pdfFontLoader,
 })
 
@@ -771,7 +1063,10 @@ orderPage.drawText('Order', { x: 20, y: 85, size: 10, font: orderFont })
 const orderFields = ['First', 'Second'].map(name => orderSource.context.register(
   orderSource.context.obj({
     Type: 'Annot', Subtype: 'Widget', FT: 'Tx', T: PDFString.of(name),
-    Rect: [20, 40, 120, 60], V: PDFString.of('value'),
+    // Distinct source rectangles keep the two widgets distinguishable by
+    // geometry as well as by their exact source identity.
+    Rect: [20, name === 'First' ? 40 : 60, 120, name === 'First' ? 60 : 80],
+    V: PDFString.of('value'),
   })))
 orderPage.node.set(PDFName.of('Annots'), orderSource.context.obj(orderFields))
 orderSource.catalog.set(PDFName.of('AcroForm'), orderSource.context.register(
@@ -782,6 +1077,19 @@ orderSource.catalog.set(PDFName.of('AcroForm'), orderSource.context.register(
     CO: orderSource.context.obj([orderFields[1], orderFields[0]]),
   })))
 const orderBytes = await orderSource.save()
+// Saving may renumber indirect objects. Resolve the identities from the bytes
+// that the exporter will actually read.
+const orderIndexed = await PDFDocument.load(orderBytes, { updateMetadata: false })
+const orderIndexedAnnots = orderIndexed.getPage(0).node.Annots()
+assert.ok(orderIndexedAnnots)
+const orderIndexedFields = orderIndexedAnnots.asArray().map(entry => {
+  const dict = orderIndexed.context.lookup(entry, PDFDict)
+  const name = dict.lookupMaybe(PDFName.of('T'), PDFString)?.decodeText() ?? ''
+  return { name, id: normalizePdfAnnotationId(entry.toString()) }
+})
+const orderFirstId = orderIndexedFields.find(field => field.name === 'First')?.id
+const orderSecondId = orderIndexedFields.find(field => field.name === 'Second')?.id
+assert.ok(orderFirstId && orderSecondId)
 const orderResult = await documentToVectorPdf(makeDoc([
   makeLayer({
     kind: 'text',
@@ -791,6 +1099,8 @@ const orderResult = await documentToVectorPdf(makeDoc([
       sourceFormat: 'pdf',
       editableObject: 'formText',
       sourceFieldName: 'First',
+      sourceAnnotationId: orderFirstId,
+      sourcePdfRect: [20, 40, 120, 60],
       sourceWidgetRect: [20, 30, 100, 20],
     },
   }),
@@ -802,6 +1112,8 @@ const orderResult = await documentToVectorPdf(makeDoc([
       sourceFormat: 'pdf',
       editableObject: 'formText',
       sourceFieldName: 'Second',
+      sourceAnnotationId: orderSecondId,
+      sourcePdfRect: [20, 60, 120, 80],
       sourceWidgetRect: [20, 60, 100, 20],
     },
   }),
@@ -859,6 +1171,7 @@ const mappingResult = await documentToVectorPdf(makeDoc([
       editableObject: 'formText',
       sourceFieldName: 'Contact.Name',
       sourceWidgetRect: [20, 40, 100, 20],
+      sourcePdfRect: [20, 40, 120, 60],
     },
   }),
 ], {
@@ -909,6 +1222,7 @@ const namedChoiceResult = await documentToVectorPdf(makeDoc([
       editableObject: 'formChoice',
       sourceFieldName: 'Plan',
       sourceWidgetRect: [20, 40, 100, 20],
+      sourcePdfRect: [20, 40, 120, 60],
       sourceChoiceCombo: true,
       sourceChoiceOptions: [{ value: 'basic', display: 'basic' }],
       sourceFieldValue: ['basic'],
@@ -1108,7 +1422,14 @@ const scriptedRoundTrip = await documentToVectorPdf(makeDoc([
       editableObject: 'formText',
     },
   }),
-]), { ...options(), textFields: true, formActions: true })
+], {
+  pdfSource: {
+    bytes: new Uint8Array(scriptedSourceBytes),
+    fileName: 'scripted.pdf',
+    pageCount: 1,
+    importedPages: [0],
+  },
+}), { ...options(), textFields: true, formActions: true })
 const scriptedRoundTripField = (await loadPdf(scriptedRoundTrip.blob)).getForm()
   .getTextField('Total')
 const scriptedRoundTripActions = scriptedRoundTripField.acroField.dict.lookup(PDFName.of('AA'), PDFDict)
@@ -1138,6 +1459,8 @@ const richLayer = makeLayer({
     editableObject: 'formText',
     sourceFieldName: 'Bio',
     sourceWidgetRect: [20, 70, 100, 20],
+    // pdf-lib keeps the border of the widget inside its rectangle.
+    sourcePdfRect: [19.5, 69.5, 120.5, 90.5],
   },
 })
 const richResult = await documentToVectorPdf(makeDoc([richLayer], {
@@ -1173,6 +1496,7 @@ const editedRichResult = await documentToVectorPdf(makeDoc([
       editableObject: 'formText',
       sourceFieldName: 'Bio',
       sourceWidgetRect: [20, 70, 100, 20],
+      sourcePdfRect: [19.5, 69.5, 120.5, 90.5],
     },
   }),
 ], {
@@ -1618,7 +1942,14 @@ const borderedResult = await documentToVectorPdf(makeDoc([
       editableObject: 'formText',
     },
   }),
-]), { ...options(), textFields: true })
+], {
+  pdfSource: {
+    bytes: new Uint8Array(borderedBytes),
+    fileName: 'bordered.pdf',
+    pageCount: 1,
+    importedPages: [0],
+  },
+}), { ...options(), textFields: true })
 const borderedExport = (await loadPdf(borderedResult.blob)).getForm().getTextField('Bordered')
 const borderedExportWidget = borderedExport.acroField.getWidgets()[0]
 const exportedBorder = borderedExportWidget.dict.lookup(PDFName.of('BS'), PDFDict)
@@ -1668,7 +1999,21 @@ const detailedLayer = makeLayer({
     sourceFieldValue: ['Canada'],
   },
 })
-const detailedResult = await documentToVectorPdf(makeDoc([detailedLayer], {
+const detailedTextLayer = makeLayer({
+  kind: 'text',
+  name: 'PDF P1 · Field: Total',
+  text: makeText({ content: '42', x: 22, y: 42, fontSize: 14 }),
+  pdfSource: {
+    sourceFormat: 'pdf',
+    editableObject: 'formText',
+    sourceFieldName: 'Total',
+    sourceWidgetRect: [20, 40, 100, 20],
+  },
+})
+// The source holds both fields, so an export that keeps one of them has to
+// account for the other one as well. A form control is semantic state, so an
+// export that drops it without a deletion record fails closed.
+const detailedResult = await documentToVectorPdf(makeDoc([detailedLayer, detailedTextLayer], {
   pdfSource: {
     bytes: new Uint8Array(detailedBytes),
     fileName: 'detailed.pdf',
@@ -1681,17 +2026,8 @@ assert.equal(detailedChoiceField.acroField.dict.lookup(PDFName.of('Q'), PDFNumbe
   1, 'the quadding of the source field is written back')
 
 const detailedActionResult = await documentToVectorPdf(makeDoc([
-  makeLayer({
-    kind: 'text',
-    name: 'PDF P1 · Field: Total',
-    text: makeText({ content: '42', x: 22, y: 42, fontSize: 14 }),
-    pdfSource: {
-      sourceFormat: 'pdf',
-      editableObject: 'formText',
-      sourceFieldName: 'Total',
-      sourceWidgetRect: [20, 40, 100, 20],
-    },
-  }),
+  detailedTextLayer,
+  detailedLayer,
 ], {
   pdfSource: {
     bytes: new Uint8Array(detailedBytes),
@@ -1707,17 +2043,8 @@ assert.equal(detailedAction?.lookup(PDFName.of('S'), PDFName)?.decodeText(), 'Ja
 assert.equal(detailedAction?.lookup(PDFName.of('JS'), PDFHexString)?.decodeText(),
   'event.value = "changed";', 'the field action keeps its script')
 const plainActionResult = await documentToVectorPdf(makeDoc([
-  makeLayer({
-    kind: 'text',
-    name: 'PDF P1 · Field: Total',
-    text: makeText({ content: '42', x: 22, y: 42, fontSize: 14 }),
-    pdfSource: {
-      sourceFormat: 'pdf',
-      editableObject: 'formText',
-      sourceFieldName: 'Total',
-      sourceWidgetRect: [20, 40, 100, 20],
-    },
-  }),
+  detailedTextLayer,
+  detailedLayer,
 ], {
   pdfSource: {
     bytes: new Uint8Array(detailedBytes),
@@ -2136,6 +2463,68 @@ assert.ok(Math.abs(importedPushRect.height - 20) < 0.01, 'push button height mat
 const staticPushResult = await documentToVectorPdf(makeDoc([importedPushLayer]), options())
 assert.equal(staticPushResult.buttonFields, 0)
 assert.equal(staticPushResult.vectorLayers, 1)
+
+// A push button is a form control, so the export writes it exactly once. The
+// button is not recovered as a link as well, so the reader sees one control.
+const importedPushAnnots = importedPushDoc.getPage(0).node.Annots()
+assert.equal(importedPushAnnots?.size() ?? 0, 1,
+  'the push button is written once, without a second link annotation')
+const importedPushSubtypes = (importedPushAnnots?.asArray() ?? []).map(entry => {
+  const dict = importedPushDoc.context.lookup(entry)
+  return dict instanceof PDFDict ? dict.get(PDFName.of('Subtype'))?.toString() : ''
+})
+assert.deepEqual(importedPushSubtypes, ['/Widget'],
+  'the export holds the widget of the button and no link annotation')
+
+// The web address of the action of a button survives the export even when the
+// bytes of the source are gone, because the import recovered it.
+const pushUrlLayer = makeLayer({
+  kind: 'shape',
+  name: 'PDF P1 · Push button: Send',
+  shape: makeShape({
+    shape: 'rect', x: 20, y: 40, w: 100, h: 20,
+    fill: '#e6e6e6', stroke: '#333333', strokeWidth: 1,
+  }),
+  pdfSource: {
+    sourceFormat: 'pdf',
+    pageNumber: 1,
+    editableObject: 'formPushButton',
+    sourceFieldName: 'Send',
+    sourceButtonLabel: 'Send',
+    sourceWidgetRect: [20, 40, 100, 20],
+    sourcePdfRect: [20, 40, 120, 60],
+    sourceUrl: 'https://example.com/send',
+  },
+})
+const pushUrlResult = await documentToVectorPdf(makeDoc([pushUrlLayer]), {
+  ...options(), textFields: true,
+})
+const pushUrlDoc = await loadPdf(pushUrlResult.blob)
+const pushUrlWidget = pushUrlDoc.getForm().getFields()[0]?.acroField.getWidgets()[0]
+assert.equal(pushUrlWidget?.dict.lookup(PDFName.of('A'), PDFDict)
+  ?.lookup(PDFName.of('URI'), PDFString)?.decodeText(), 'https://example.com/send',
+  'the action of a push button survives without the bytes of the source')
+const pushUrlAnnots = pushUrlDoc.getPage(0).node.Annots()
+assert.equal(pushUrlAnnots?.size() ?? 0, 1,
+  'the button is written once even without the bytes of the source')
+
+// A button that cannot become a field keeps its place and its action: the
+// export writes the web address as a link over the button.
+const staticPushUrlResult = await documentToVectorPdf(makeDoc([pushUrlLayer]), options())
+const staticPushUrlDoc = await loadPdf(staticPushUrlResult.blob)
+const staticPushUrlAnnots = staticPushUrlDoc.getPage(0).node.Annots()
+assert.equal(staticPushUrlAnnots?.size() ?? 0, 1,
+  'a static push button keeps one link annotation')
+const staticPushUrlDict = staticPushUrlAnnots
+  ? staticPushUrlDoc.context.lookup(staticPushUrlAnnots.get(0))
+  : undefined
+assert.equal(staticPushUrlDict instanceof PDFDict
+  ? staticPushUrlDict.get(PDFName.of('Subtype'))?.toString() : '', '/Link',
+  'the action of a static push button is written as a link')
+assert.equal(staticPushUrlDict instanceof PDFDict
+  ? staticPushUrlDict.lookup(PDFName.of('A'), PDFDict)
+    ?.lookup(PDFName.of('URI'), PDFString)?.decodeText() : undefined,
+  'https://example.com/send', 'the link of a static push button opens the same place')
 
 // Revealed imported dropdown/list widgets become real AcroForm choice fields.
 const importedDropdownLayer = makeLayer({
@@ -2632,8 +3021,14 @@ assert.deepEqual(stampAnnotations[0].rect?.map(value => Math.round(value * 100) 
   [14.4, 21.6, 86.4, 50.4])
 
 // A hidden stamp layer is not re-emitted; its pixels stay in the reference.
-const hiddenStampResult = await documentToVectorPdf(
-  makeDoc([{ ...importedStampLayer, visible: false }]), options())
+const hiddenStampResult = await documentToVectorPdf(makeDoc([
+  makeLayer({
+    kind: 'raster', name: 'PDF Page 1 · Visual reference', visible: true,
+    canvas: fakeCanvas(200, 100),
+    pdfSource: { sourceFormat: 'pdf', pageNumber: 1, visualReference: true },
+  }),
+  { ...importedStampLayer, visible: false },
+]), options())
 assert.equal(hiddenStampResult.stampAnnotations, 0)
 
 // Layer opacity and creation dates carry over to the stamp annotation.
@@ -3015,7 +3410,7 @@ const openResult = await documentToVectorPdf(makeDoc([
     pageCount: 1,
     importedPages: [0],
   },
-}), options())
+}), { ...options(), ppi: 72 })
 assert.equal(openResult.openAction, true, 'the export reports the open action it kept')
 assert.equal(openResult.pageTransitions, 2,
   'the export reports the transition and the duration it kept')
@@ -3090,10 +3485,12 @@ docScriptSource.catalog.set(PDFName.of('Names'), docScriptSource.context.obj({
   },
 }))
 const docScriptBytes = await docScriptSource.save()
+const docScriptSourcePdfId = 'document-script-source'
 const docScriptDoc = {
   pdfSource: {
     bytes: new Uint8Array(docScriptBytes),
     fileName: 'document-script.pdf',
+    sourcePdfId: docScriptSourcePdfId,
     pageCount: 1,
     importedPages: [0],
   },
@@ -3108,6 +3505,17 @@ const docScriptLayer = makeLayer({
     sourceUserUnit: 1,
   },
 })
+assert.equal(await pdfRasterFingerprint(docScriptLayer.canvas!),
+  docScriptLayer.pdfSource?.sourceRasterFingerprint,
+  'the validator raster fingerprint matches the production fingerprint')
+const docScriptRasterFingerprint = docScriptLayer.pdfSource?.sourceRasterFingerprint
+assert.ok(typeof docScriptRasterFingerprint === 'string')
+docScriptLayer.pdfSource = {
+  ...docScriptLayer.pdfSource,
+  sourcePdfId: docScriptSourcePdfId,
+  sourcePageFingerprint: await pdfSourcePageFingerprint(
+    docScriptSourcePdfId, 1, docScriptRasterFingerprint),
+}
 const quietResult = await documentToVectorPdf(makeDoc([docScriptLayer], docScriptDoc), options())
 assert.equal(quietResult.documentActions, false,
   'the actions of the document are not kept without the script option')
@@ -3642,8 +4050,14 @@ assert.equal(drawingLineReaders[0].lineCoordinates?.length, 4,
   'readers recover the line endpoints')
 
 // A hidden drawing layer is not re-emitted; its pixels stay in the reference.
-const hiddenInkResult = await documentToVectorPdf(
-  makeDoc([{ ...importedInkLayer, visible: false }]), options())
+const hiddenInkResult = await documentToVectorPdf(makeDoc([
+  makeLayer({
+    kind: 'raster', name: 'PDF Page 1 · Visual reference', visible: true,
+    canvas: fakeCanvas(200, 100),
+    pdfSource: { sourceFormat: 'pdf', pageNumber: 1, visualReference: true },
+  }),
+  { ...importedInkLayer, visible: false },
+]), options())
 assert.equal(hiddenInkResult.drawingAnnotations, 0)
 
 // Layer opacity carries over to the drawing annotation.
@@ -3667,8 +4081,14 @@ const oddIconAnnot = oddIconDoc.context.lookup(oddIconDoc.getPage(0).node.Annots
 assert.equal(oddIconAnnot?.get(PDFName.of('Name'))?.toString(), '/Note')
 
 // A hidden note layer is not re-emitted; its pixels stay in the reference.
-const hiddenNoteResult = await documentToVectorPdf(
-  makeDoc([{ ...importedNoteLayer, visible: false }]), options())
+const hiddenNoteResult = await documentToVectorPdf(makeDoc([
+  makeLayer({
+    kind: 'raster', name: 'PDF Page 1 · Visual reference', visible: true,
+    canvas: fakeCanvas(200, 100),
+    pdfSource: { sourceFormat: 'pdf', pageNumber: 1, visualReference: true },
+  }),
+  { ...importedNoteLayer, visible: false },
+]), options())
 assert.equal(hiddenNoteResult.noteAnnotations, 0)
 
 // Layer opacity carries over to the note annotation.
@@ -3809,6 +4229,11 @@ assert.equal(underlineResources?.get(PDFName.of('ExtGState')), undefined,
 
 // A hidden markup layer is not re-emitted; its pixels stay in the reference.
 const hiddenMarkupResult = await documentToVectorPdf(makeDoc([
+  makeLayer({
+    kind: 'raster', name: 'PDF Page 1 · Visual reference', visible: true,
+    canvas: fakeCanvas(200, 100),
+    pdfSource: { sourceFormat: 'pdf', pageNumber: 1, visualReference: true },
+  }),
   { ...importedMarkupLayer, visible: false },
   makeLayer({ kind: 'shape', shape: makeShape({ x: 10, y: 10, w: 20, h: 20 }) }),
 ]), options())
@@ -4071,6 +4496,7 @@ const importedPageText = makeLayer({
   text: makeText({ content: 'Searchable PDF text', x: 10, y: 20, fontSize: 12 }),
   pdfSource: {
     sourceFormat: 'pdf', editableObject: 'text', sourceObjectKey: 'pdf:p1:text:0',
+    defaultHidden: true, sourceCanvasRect: [10, 20, 120, 12],
   },
 })
 const importedPageResult = await documentToVectorPdf(
@@ -4105,7 +4531,8 @@ contentPage.drawText('Original page content', {
 })
 contentPage.drawRectangle({ x: 10, y: 10, width: 40, height: 20, color: rgb(0.2, 0.4, 0.8) })
 const contentBytes = await contentSource.save()
-const contentPageImage = makeLayer({
+const contentSourcePdfId = 'content-source'
+const contentPageImage = await bindPdfVisualReference(makeLayer({
   kind: 'raster',
   name: 'PDF Page 1 · Visual reference',
   visible: true,
@@ -4114,7 +4541,7 @@ const contentPageImage = makeLayer({
     sourceFormat: 'pdf', pageNumber: 1, visualReference: true, rasterScale: 1,
     sourceUserUnit: 1,
   },
-})
+}), contentSourcePdfId)
 const contentRecoveredText = makeLayer({
   kind: 'text',
   name: 'PDF P1 · Text: Recovered',
@@ -4123,6 +4550,7 @@ const contentRecoveredText = makeLayer({
   pdfSource: {
     sourceFormat: 'pdf', pageNumber: 1, editableObject: 'text',
     sourceObjectKey: 'pdf:p1:text:0', defaultHidden: true,
+    sourcePdfId: contentSourcePdfId,
   },
 })
 const contentResult = await documentToVectorPdf(makeDoc(
@@ -4130,6 +4558,7 @@ const contentResult = await documentToVectorPdf(makeDoc(
     pdfSource: {
       bytes: new Uint8Array(contentBytes),
       fileName: 'content.pdf',
+      sourcePdfId: contentSourcePdfId,
       pageCount: 1,
       importedPages: [0],
     },
@@ -4178,12 +4607,14 @@ const changedPageResult = await documentToVectorPdf(makeDoc([
     pdfSource: {
       sourceFormat: 'pdf', pageNumber: 1, editableObject: 'text',
       sourceObjectKey: 'pdf:p1:text:0', defaultHidden: true,
+      sourcePdfId: contentSourcePdfId,
     },
   }),
 ], {
   pdfSource: {
     bytes: new Uint8Array(contentBytes),
     fileName: 'content.pdf',
+    sourcePdfId: contentSourcePdfId,
     pageCount: 1,
     importedPages: [0],
   },
@@ -4200,6 +4631,7 @@ const formWidget = formSource.getForm().createTextField('name')
 formWidget.addToPage(formPage, { x: 20, y: 60, width: 80, height: 20 })
 formWidget.setText('Ada')
 const formBytes = await formSource.save()
+const formWidgetRect = formWidget.acroField.getWidgets()[0].getRectangle()
 const formPageResult = await documentToVectorPdf(makeDoc([
   makeLayer({
     kind: 'raster',
@@ -4209,6 +4641,23 @@ const formPageResult = await documentToVectorPdf(makeDoc([
     pdfSource: {
       sourceFormat: 'pdf', pageNumber: 1, visualReference: true, rasterScale: 1,
       sourceUserUnit: 1,
+    },
+  }),
+  makeLayer({
+    kind: 'text',
+    name: 'PDF P1 · Field: name',
+    visible: false,
+    text: makeText({ content: 'Ada', x: 20, y: 62, fontSize: 12 }),
+    pdfSource: {
+      sourceFormat: 'pdf',
+      editableObject: 'formText',
+      sourceFieldName: 'name',
+      sourceWidgetRect: [20, 60, 80, 20],
+      sourcePdfRect: [
+        formWidgetRect.x, formWidgetRect.y,
+        formWidgetRect.x + formWidgetRect.width,
+        formWidgetRect.y + formWidgetRect.height,
+      ],
     },
   }),
 ], {
@@ -4245,8 +4694,9 @@ const formContentCanvasRect = [
   formContentRect.x, 100 - (formContentRect.y + formContentRect.height),
   formContentRect.width, formContentRect.height,
 ]
+const formContentSourcePdfId = 'form-content-source'
 const formContentResult = await documentToVectorPdf(makeDoc([
-  makeLayer({
+  await bindPdfVisualReference(makeLayer({
     kind: 'raster',
     name: 'PDF Page 1 · Visual reference',
     visible: true,
@@ -4255,7 +4705,7 @@ const formContentResult = await documentToVectorPdf(makeDoc([
       sourceFormat: 'pdf', pageNumber: 1, visualReference: true, rasterScale: 1,
       sourceUserUnit: 1,
     },
-  }),
+  }), formContentSourcePdfId),
   makeLayer({
     kind: 'text',
     name: 'PDF P1 · Field: full name',
@@ -4266,12 +4716,14 @@ const formContentResult = await documentToVectorPdf(makeDoc([
       sourceObjectKey: 'pdf:p1:widget:0', sourceFieldName: 'full name',
       sourceText: 'Ada Lovelace', sourceWidgetRect: formContentCanvasRect,
       sourcePdfRect: formContentPdfRect, defaultHidden: true,
+      sourcePdfId: formContentSourcePdfId,
     },
   }),
 ], {
   pdfSource: {
     bytes: new Uint8Array(formContentBytes),
     fileName: 'form.pdf',
+    sourcePdfId: formContentSourcePdfId,
     pageCount: 1,
     importedPages: [0],
   },
@@ -4309,7 +4761,7 @@ assert.match(formContentStreamText, /416461204C6F76656C616365/,
 // Without fillable fields the form page keeps its image, because the fields
 // of the source cannot be written as real fields.
 const formImageResult = await documentToVectorPdf(makeDoc([
-  makeLayer({
+  await bindPdfVisualReference(makeLayer({
     kind: 'raster',
     name: 'PDF Page 1 · Visual reference',
     visible: true,
@@ -4318,7 +4770,7 @@ const formImageResult = await documentToVectorPdf(makeDoc([
       sourceFormat: 'pdf', pageNumber: 1, visualReference: true, rasterScale: 1,
       sourceUserUnit: 1,
     },
-  }),
+  }), formContentSourcePdfId),
   makeLayer({
     kind: 'text',
     name: 'PDF P1 · Field: full name',
@@ -4329,12 +4781,14 @@ const formImageResult = await documentToVectorPdf(makeDoc([
       sourceObjectKey: 'pdf:p1:widget:0', sourceFieldName: 'full name',
       sourceText: 'Ada Lovelace', sourceWidgetRect: formContentCanvasRect,
       sourcePdfRect: formContentPdfRect, defaultHidden: true,
+      sourcePdfId: formContentSourcePdfId,
     },
   }),
 ], {
   pdfSource: {
     bytes: new Uint8Array(formContentBytes),
     fileName: 'form.pdf',
+    sourcePdfId: formContentSourcePdfId,
     pageCount: 1,
     importedPages: [0],
   },
@@ -4362,7 +4816,7 @@ assert.match(formImageContent, /1 0 0 1 19\.5 59\.5 cm/,
 // A field whose text the bundled fonts cannot lay out keeps the appearance of
 // the imported widget, so the page does not lose the control.
 const cjkResult = await documentToVectorPdf(makeDoc([
-  makeLayer({
+  await bindPdfVisualReference(makeLayer({
     kind: 'raster',
     name: 'PDF Page 1 · Visual reference',
     visible: true,
@@ -4371,7 +4825,7 @@ const cjkResult = await documentToVectorPdf(makeDoc([
       sourceFormat: 'pdf', pageNumber: 1, visualReference: true, rasterScale: 1,
       sourceUserUnit: 1,
     },
-  }),
+  }), formContentSourcePdfId),
   makeLayer({
     kind: 'text',
     name: 'PDF P1 · Field: full name',
@@ -4382,12 +4836,14 @@ const cjkResult = await documentToVectorPdf(makeDoc([
       sourceObjectKey: 'pdf:p1:widget:0', sourceFieldName: 'full name',
       sourceText: 'Ada Lovelace', sourceWidgetRect: formContentCanvasRect,
       sourcePdfRect: formContentPdfRect, defaultHidden: true,
+      sourcePdfId: formContentSourcePdfId,
     },
   }),
 ], {
   pdfSource: {
     bytes: new Uint8Array(formContentBytes),
     fileName: 'form.pdf',
+    sourcePdfId: formContentSourcePdfId,
     pageCount: 1,
     importedPages: [0],
   },
@@ -4416,8 +4872,9 @@ const popup = popupSource.context.obj({
 popupPage.node.addAnnot(popupSource.context.register(popupNote))
 popupPage.node.addAnnot(popupSource.context.register(popup))
 const popupBytes = await popupSource.save()
+const popupSourcePdfId = 'popup-source'
 const popupResult = await documentToVectorPdf(makeDoc([
-  makeLayer({
+  await bindPdfVisualReference(makeLayer({
     kind: 'raster',
     name: 'PDF Page 1 · Visual reference',
     visible: true,
@@ -4426,7 +4883,7 @@ const popupResult = await documentToVectorPdf(makeDoc([
       sourceFormat: 'pdf', pageNumber: 1, visualReference: true, rasterScale: 1,
       sourceUserUnit: 1,
     },
-  }),
+  }), popupSourcePdfId),
   makeLayer({
     kind: 'shape',
     name: 'PDF P1 · Note',
@@ -4437,13 +4894,14 @@ const popupResult = await documentToVectorPdf(makeDoc([
       sourceObjectKey: 'pdf:p1:note:0', sourcePdfRect: [20, 60, 40, 80],
       sourceAnnotationSubtype: 'Text',
       sourceContents: 'A note on the page', sourceTitle: 'Reviewer',
-      defaultHidden: true,
+      defaultHidden: true, sourcePdfId: popupSourcePdfId,
     },
   }),
 ], {
   pdfSource: {
     bytes: new Uint8Array(popupBytes),
     fileName: 'popup.pdf',
+    sourcePdfId: popupSourcePdfId,
     pageCount: 1,
     importedPages: [0],
   },
@@ -4458,6 +4916,92 @@ const popupOut = popupAnnots?.asArray().map(ref => popupDoc.context.lookup(ref, 
   .find(dict => dict?.lookupMaybe(PDFName.of('Subtype'), PDFName)?.decodeText() === 'Text')
 assert.equal(popupOut?.lookupMaybe(PDFName.of('H'), PDFName)?.decodeText(), 'N',
   'the highlighting mode of an imported note survives')
+
+// An explicit user hide clears the import marker. A normal export must not
+// bring the hidden annotation or form control back when it reuses source
+// content, because the original page content cannot remove those objects.
+const explicitHiddenSource = await PDFDocument.create()
+const explicitHiddenPage = explicitHiddenSource.addPage([200, 100])
+const explicitHiddenFont = await explicitHiddenSource.embedFont(StandardFonts.Helvetica)
+explicitHiddenPage.drawText('Page with hidden objects', {
+  x: 20, y: 85, size: 10, font: explicitHiddenFont,
+})
+const explicitHiddenWidget = explicitHiddenSource.getForm().createTextField('private name')
+explicitHiddenWidget.addToPage(explicitHiddenPage, { x: 20, y: 60, width: 120, height: 20 })
+explicitHiddenWidget.setText('Ada Lovelace')
+explicitHiddenPage.node.addAnnot(explicitHiddenSource.context.register(explicitHiddenSource.context.obj({
+  Type: 'Annot', Subtype: 'Text', Rect: [160, 60, 180, 80], F: 4,
+  Contents: PDFString.of('Hidden note'), T: PDFString.of('Reviewer'),
+})))
+const explicitHiddenBytes = await explicitHiddenSource.save()
+const explicitHiddenWidgetRect = explicitHiddenWidget.acroField.getWidgets()[0].getRectangle()
+const explicitHiddenPdfRect = [
+  explicitHiddenWidgetRect.x, explicitHiddenWidgetRect.y,
+  explicitHiddenWidgetRect.x + explicitHiddenWidgetRect.width,
+  explicitHiddenWidgetRect.y + explicitHiddenWidgetRect.height,
+]
+const explicitHiddenResult = await documentToVectorPdf(makeDoc([
+  makeLayer({
+    kind: 'raster',
+    name: 'PDF Page 1 · Visual reference',
+    visible: true,
+    canvas: fakeCanvas(200, 100),
+    pdfSource: {
+      sourceFormat: 'pdf', pageNumber: 1, visualReference: true,
+      rasterScale: 1, sourceUserUnit: 1,
+    },
+  }),
+  makeLayer({
+    kind: 'text',
+    name: 'PDF P1 · Field: private name',
+    visible: false,
+    text: makeText({ content: 'Ada Lovelace', x: 22, y: 22, fontSize: 14 }),
+    pdfSource: {
+      sourceFormat: 'pdf', pageNumber: 1, editableObject: 'formText',
+      sourceObjectKey: 'pdf:p1:widget:0', sourceFieldName: 'private name',
+      sourceText: 'Ada Lovelace', sourceWidgetRect: [20, 20, 120, 20],
+      sourcePdfRect: explicitHiddenPdfRect, defaultHidden: false,
+    },
+  }),
+  makeLayer({
+    kind: 'shape',
+    name: 'PDF P1 · Note',
+    visible: false,
+    shape: makeShape({
+      shape: 'rect', x: 160, y: 20, w: 20, h: 20,
+      fill: '#ffff00', fillOpacity: 100, stroke: null, strokeWidth: 0,
+    }),
+    pdfSource: {
+      sourceFormat: 'pdf', pageNumber: 1, editableObject: 'annotationNote',
+      sourceObjectKey: 'pdf:p1:note:0', sourceAnnotationSubtype: 'Text',
+      sourceAnnotationRect: [160, 20, 20, 20],
+      sourcePdfRect: [160, 60, 180, 80], sourceContents: 'Hidden note',
+      sourceTitle: 'Reviewer', defaultHidden: false,
+    },
+  }),
+], {
+  pdfSource: {
+    bytes: new Uint8Array(explicitHiddenBytes),
+    fileName: 'explicitly-hidden.pdf',
+    pageCount: 1,
+    importedPages: [0],
+  },
+}), { ...options(), textFields: true })
+assert.equal(explicitHiddenResult.sourcePages, 0,
+  'a page with an explicitly hidden recovered object does not reuse the original content')
+assert.equal(explicitHiddenResult.textFields, 0,
+  'an explicitly hidden recovered form field is not restored')
+assert.equal(explicitHiddenResult.noteAnnotations, 0,
+  'an explicitly hidden recovered annotation is not restored')
+const explicitHiddenDoc = await loadPdf(explicitHiddenResult.blob)
+assert.equal(explicitHiddenDoc.getForm().getFields().length, 0,
+  'the export has no hidden form field')
+const explicitHiddenAnnots = explicitHiddenDoc.getPage(0).node.Annots()?.asArray() ?? []
+assert.equal(explicitHiddenAnnots.filter(entry => {
+  const dict = explicitHiddenDoc.context.lookup(entry)
+  return dict instanceof PDFDict &&
+    dict.get(PDFName.of('Subtype'))?.toString() === '/Text'
+}).length, 0, 'the export has no hidden note annotation')
 
 // An annotation that the import did not recover is written back as an
 // annotation of the export, so it keeps its own appearance and its own place.
@@ -4476,8 +5020,9 @@ markPage.node.addAnnot(markSource.context.register(markSource.context.obj({
   AP: { N: markSource.context.register(markAppearance) },
 })))
 const markBytes = await markSource.save()
+const markSourcePdfId = 'mark-source'
 const markResult = await documentToVectorPdf(makeDoc([
-  makeLayer({
+  await bindPdfVisualReference(makeLayer({
     kind: 'raster',
     name: 'PDF Page 1 · Visual reference',
     visible: true,
@@ -4486,11 +5031,12 @@ const markResult = await documentToVectorPdf(makeDoc([
       sourceFormat: 'pdf', pageNumber: 1, visualReference: true, rasterScale: 1,
       sourceUserUnit: 1,
     },
-  }),
+  }), markSourcePdfId),
 ], {
   pdfSource: {
     bytes: new Uint8Array(markBytes),
     fileName: 'mark.pdf',
+    sourcePdfId: markSourcePdfId,
     pageCount: 1,
     importedPages: [0],
   },
@@ -4518,7 +5064,7 @@ assert.match(await extractedText(markResult.blob), /Page with a printer mark/,
 // The page is a picture then, but the annotation stays an annotation of the
 // page, so a multimedia annotation or a redaction is not lost.
 const markFlatResult = await documentToVectorPdf(makeDoc([
-  makeLayer({
+  await bindPdfVisualReference(makeLayer({
     kind: 'raster',
     name: 'PDF Page 1 · Visual reference',
     visible: true,
@@ -4527,11 +5073,12 @@ const markFlatResult = await documentToVectorPdf(makeDoc([
       sourceFormat: 'pdf', pageNumber: 1, visualReference: true, rasterScale: 1,
       sourceUserUnit: 1,
     },
-  }),
+  }), markSourcePdfId),
 ], {
   pdfSource: {
     bytes: new Uint8Array(markBytes),
     fileName: 'mark.pdf',
+    sourcePdfId: markSourcePdfId,
     pageCount: 1,
     importedPages: [0],
   },
@@ -5271,8 +5818,9 @@ caretPage.node.addAnnot(caretSource.context.register(caretSource.context.obj({
   Type: 'Annot', Subtype: 'Caret', Rect: [20, 40, 80, 60], F: 4,
 })))
 const caretBytes = await caretSource.save()
+const caretSourcePdfId = 'caret-source'
 const caretResult = await documentToVectorPdf(makeDoc([
-  makeLayer({
+  await bindPdfVisualReference(makeLayer({
     kind: 'raster',
     name: 'PDF Page 1 · Visual reference',
     visible: true,
@@ -5281,7 +5829,7 @@ const caretResult = await documentToVectorPdf(makeDoc([
       sourceFormat: 'pdf', pageNumber: 1, visualReference: true, rasterScale: 1,
       sourceUserUnit: 1,
     },
-  }),
+  }), caretSourcePdfId),
   makeLayer({
     kind: 'shape',
     name: 'Editor shape',
@@ -5292,6 +5840,7 @@ const caretResult = await documentToVectorPdf(makeDoc([
   pdfSource: {
     bytes: new Uint8Array(caretBytes),
     fileName: 'caret.pdf',
+    sourcePdfId: caretSourcePdfId,
     pageCount: 1,
     importedPages: [0],
   },
@@ -5313,8 +5862,9 @@ rotatedPage.drawText('Rotated page content', {
   x: 20, y: 60, size: 12, font: rotatedFont,
 })
 const rotatedBytes = await rotatedSource.save()
+const rotatedSourcePdfId = 'rotated-source'
 const rotatedResult = await documentToVectorPdf(makeDoc([
-  makeLayer({
+  await bindPdfVisualReference(makeLayer({
     kind: 'raster',
     name: 'PDF Page 1 · Visual reference',
     visible: true,
@@ -5323,11 +5873,12 @@ const rotatedResult = await documentToVectorPdf(makeDoc([
       sourceFormat: 'pdf', pageNumber: 1, visualReference: true, rasterScale: 1,
       sourceUserUnit: 1,
     },
-  }),
+  }), rotatedSourcePdfId),
 ], {
   pdfSource: {
     bytes: new Uint8Array(rotatedBytes),
     fileName: 'rotated.pdf',
+    sourcePdfId: rotatedSourcePdfId,
     pageCount: 1,
     importedPages: [0],
   },
@@ -5379,8 +5930,9 @@ assert.equal(linkContentRecovered[0]?.metadata?.sourceContents, 'Documentation l
   'the comment of the link is recovered')
 // PDF.js does not report the title of this link; the export reads it from the
 // retained source bytes instead.
+const linkContentSourcePdfId = 'link-content-source'
 const linkContentResult = await documentToVectorPdf(makeDoc([
-  makeLayer({
+  await bindPdfVisualReference(makeLayer({
     kind: 'raster',
     name: 'PDF Page 1 · Visual reference',
     visible: true,
@@ -5389,18 +5941,22 @@ const linkContentResult = await documentToVectorPdf(makeDoc([
       sourceFormat: 'pdf', pageNumber: 1, visualReference: true, rasterScale: 1,
       sourceUserUnit: 1,
     },
-  }),
+  }), linkContentSourcePdfId),
   makeLayer({
     kind: 'shape',
     name: linkContentRecovered[0].name,
     visible: true,
     shape: makeShape(linkContentRecovered[0].shape ?? {}),
-    pdfSource: linkContentRecovered[0].metadata,
+    pdfSource: {
+      ...linkContentRecovered[0].metadata,
+      sourcePdfId: linkContentSourcePdfId,
+    },
   }),
 ], {
   pdfSource: {
     bytes: new Uint8Array(linkContentBytes),
     fileName: 'link.pdf',
+    sourcePdfId: linkContentSourcePdfId,
     pageCount: 1,
     importedPages: [0],
   },
@@ -5439,6 +5995,7 @@ const structureContentResult = await documentToVectorPdf(makeDoc(
     pdfSource: {
       bytes: new Uint8Array(contentBytes),
       fileName: 'content.pdf',
+      sourcePdfId: contentSourcePdfId,
       pageCount: 1,
       importedPages: [0],
     },
@@ -5502,6 +6059,7 @@ const userHiddenText = makeLayer({
   pdfSource: {
     sourceFormat: 'pdf', pageNumber: 1, editableObject: 'text',
     sourceObjectKey: 'pdf:p1:text:1', defaultHidden: false,
+    sourceCanvasRect: [10, 40, 100, 12],
   },
 })
 const userHiddenResult = await documentToVectorPdf(
@@ -5729,8 +6287,9 @@ const twoPageFont = await twoPageSource.embedFont(StandardFonts.Helvetica)
 twoPageFirst.drawText('First page text', { x: 10, y: 40, size: 12, font: twoPageFont })
 twoPageSecond.drawText('Second page text', { x: 10, y: 40, size: 12, font: twoPageFont })
 const twoPageBytes = await twoPageSource.save()
+const twoPageSourcePdfId = 'two-page-source'
 const perPageResult = await documentToVectorPdf(makeDoc([
-  makeLayer({
+  await bindPdfVisualReference(makeLayer({
     kind: 'raster',
     name: 'PDF Page 1 · Visual reference',
     visible: true,
@@ -5739,14 +6298,14 @@ const perPageResult = await documentToVectorPdf(makeDoc([
       sourceFormat: 'pdf', pageNumber: 1, visualReference: true,
       rasterScale: 1, sourceUserUnit: 1,
     },
-  }),
+  }), twoPageSourcePdfId, 1),
   makeLayer({
     kind: 'adjustment',
     name: 'Curves 1',
     visible: true,
-    pdfSource: { sourceFormat: 'pdf', pageNumber: 1 },
+    pdfSource: { sourceFormat: 'pdf', pageNumber: 1, sourcePdfId: twoPageSourcePdfId },
   }),
-  makeLayer({
+  await bindPdfVisualReference(makeLayer({
     kind: 'raster',
     name: 'PDF Page 2 · Visual reference',
     visible: false,
@@ -5755,11 +6314,12 @@ const perPageResult = await documentToVectorPdf(makeDoc([
       sourceFormat: 'pdf', pageNumber: 2, visualReference: true, defaultHidden: true,
       rasterScale: 1, sourceUserUnit: 1,
     },
-  }),
+  }), twoPageSourcePdfId, 2),
 ], {
   pdfSource: {
     bytes: new Uint8Array(twoPageBytes),
     fileName: 'two-pages.pdf',
+    sourcePdfId: twoPageSourcePdfId,
     pageCount: 2,
     importedPages: [0, 1],
   },
@@ -5800,7 +6360,8 @@ const objectHighlight = objectSource.context.obj({
   T: PDFHexString.fromText('Reviewer'),
   C: [1, 1, 0],
 })
-objectFirst.node.addAnnot(objectSource.context.register(objectHighlight))
+const objectHighlightRef = objectSource.context.register(objectHighlight)
+objectFirst.node.addAnnot(objectHighlightRef)
 // A multimedia annotation has no editable form in the editor, so it is carried
 // into the export as an annotation of its own.
 objectFirst.node.addAnnot(objectSource.context.register(objectSource.context.obj({
@@ -5821,8 +6382,44 @@ const objectCanvasRect = [
   objectRect.x, 100 - (objectRect.y + objectRect.height),
   objectRect.width, objectRect.height,
 ]
+const objectSourcePdfId = 'object-source'
+// The control of the source is recovered by the import, so every export of
+// this document has to account for it. A form control is semantic state, so an
+// export that drops it without a deletion record fails closed.
+const makeObjectWidgetLayer = (sourcePdfId: string) => makeLayer({
+  id: `object-widget-${sourcePdfId}`,
+  kind: 'text',
+  name: 'PDF P1 · Field: customer name',
+  visible: false,
+  text: makeText({ content: 'Ada Lovelace', x: 22, y: 22, fontSize: 14 }),
+  pdfSource: {
+    sourceFormat: 'pdf', pageNumber: 1, editableObject: 'formText',
+    sourceObjectKey: 'pdf:p1:widget:0', sourceFieldName: 'customer name',
+    sourceText: 'Ada Lovelace', sourceWidgetRect: objectCanvasRect,
+    sourcePdfRect: objectPdfRect, defaultHidden: true,
+    sourcePdfId,
+  },
+})
+const objectWidgetLayer = makeObjectWidgetLayer(objectSourcePdfId)
+/**
+ * A visual reference of one page of the shared object source.
+ *
+ * A document that owns an imported page keeps a layer for that page, so the
+ * export writes one page group per owned page.
+ */
+const makeObjectPageLayer = (pageNumber: number, sourcePdfId: string) => makeLayer({
+  id: `object-page-${pageNumber}-${sourcePdfId}`,
+  kind: 'raster',
+  name: `PDF Page ${pageNumber} · Visual reference`,
+  visible: false,
+  canvas: fakeCanvas(200, 100),
+  pdfSource: {
+    sourceFormat: 'pdf', pageNumber, visualReference: true,
+    rasterScale: 1, sourceUserUnit: 1, defaultHidden: true, sourcePdfId,
+  },
+})
 const objectResult = await documentToVectorPdf(makeDoc([
-  makeLayer({
+  await bindPdfVisualReference(makeLayer({
     kind: 'raster',
     name: 'PDF Page 1 · Visual reference',
     visible: true,
@@ -5831,7 +6428,7 @@ const objectResult = await documentToVectorPdf(makeDoc([
       sourceFormat: 'pdf', pageNumber: 1, visualReference: true,
       rasterScale: 1, sourceUserUnit: 1,
     },
-  }),
+  }), objectSourcePdfId, 1),
   makeLayer({
     kind: 'shape',
     name: 'PDF P1 · Highlight: Important',
@@ -5845,28 +6442,17 @@ const objectResult = await documentToVectorPdf(makeDoc([
       sourceObjectKey: 'pdf:p1:annot:0:0', sourceAnnotationSubtype: 'Highlight',
       sourceWidgetRect: [20, 48, 100, 12], sourcePdfRect: [20, 40, 120, 52],
       sourceColor: '#ffff00', sourceContents: 'Important', sourceTitle: 'Reviewer',
-      defaultHidden: true,
+      defaultHidden: true, sourcePdfId: objectSourcePdfId,
     },
   }),
-  makeLayer({
-    kind: 'text',
-    name: 'PDF P1 · Field: customer name',
-    visible: false,
-    text: makeText({ content: 'Ada Lovelace', x: 22, y: 22, fontSize: 14 }),
-    pdfSource: {
-      sourceFormat: 'pdf', pageNumber: 1, editableObject: 'formText',
-      sourceObjectKey: 'pdf:p1:widget:0', sourceFieldName: 'customer name',
-      sourceText: 'Ada Lovelace', sourceWidgetRect: objectCanvasRect,
-      sourcePdfRect: objectPdfRect, defaultHidden: true,
-    },
-  }),
+  objectWidgetLayer,
   makeLayer({
     kind: 'adjustment',
     name: 'Curves 1',
     visible: true,
-    pdfSource: { sourceFormat: 'pdf', pageNumber: 1 },
+    pdfSource: { sourceFormat: 'pdf', pageNumber: 1, sourcePdfId: objectSourcePdfId },
   }),
-  makeLayer({
+  await bindPdfVisualReference(makeLayer({
     kind: 'raster',
     name: 'PDF Page 2 · Visual reference',
     visible: false,
@@ -5875,11 +6461,12 @@ const objectResult = await documentToVectorPdf(makeDoc([
       sourceFormat: 'pdf', pageNumber: 2, visualReference: true, defaultHidden: true,
       rasterScale: 1, sourceUserUnit: 1,
     },
-  }),
+  }), objectSourcePdfId, 2),
 ], {
   pdfSource: {
     bytes: new Uint8Array(objectBytes),
     fileName: 'objects.pdf',
+    sourcePdfId: objectSourcePdfId,
     pageCount: 2,
     importedPages: [0, 1],
   },
@@ -5978,6 +6565,7 @@ const editorPageResult = await documentToVectorPdf(makeDoc([
       rasterScale: 1, sourceUserUnit: 1,
     },
   }),
+  objectWidgetLayer,
   makeLayer({
     kind: 'text', name: 'Caption',
     text: makeText({ content: 'Editor words', x: 10, y: 20, fontSize: 12 }),
@@ -5995,6 +6583,7 @@ const editorPageResult = await documentToVectorPdf(makeDoc([
   pdfSource: {
     bytes: new Uint8Array(objectBytes),
     fileName: 'objects.pdf',
+    sourcePdfId: objectSourcePdfId,
     pageCount: 2,
     importedPages: [0, 1],
   },
@@ -6029,6 +6618,42 @@ for (const mode of ['hue', 'saturation', 'color', 'luminosity'] as const) {
     `${mode} is written as a PDF blend mode`)
 }
 
+// Import-hidden recovered structure remains available to a structure export.
+// An explicit user hide clears that import marker and removes the structure.
+const importHiddenTextResult = await documentToVectorPdf(makeDoc([
+  makeLayer({
+    kind: 'text', name: 'PDF P1 · Hidden text',
+    visible: false,
+    text: makeText({ content: 'Import hidden structure', x: 10, y: 20, fontSize: 12 }),
+    pdfSource: {
+      sourceFormat: 'pdf', pageNumber: 1, editableObject: 'text',
+      defaultHidden: true,
+    },
+  }),
+]), { ...options(), preferPdfStructure: true })
+assert.equal(importHiddenTextResult.textLayers, 1,
+  'import-hidden recovered text is available to a structure export')
+assert.match(await extractedText(importHiddenTextResult.blob), /Import hidden structure/)
+
+const explicitlyHiddenTextResult = await documentToVectorPdf(makeDoc([
+  makeLayer({
+    kind: 'raster', name: 'PDF Page 1 · Visual reference', visible: true,
+    canvas: fakeCanvas(200, 100),
+    pdfSource: { sourceFormat: 'pdf', pageNumber: 1, visualReference: true },
+  }),
+  makeLayer({
+    kind: 'text', name: 'PDF P1 · Explicitly hidden text',
+    visible: false,
+    text: makeText({ content: 'Explicit hidden structure', x: 10, y: 20, fontSize: 12 }),
+    pdfSource: {
+      sourceFormat: 'pdf', pageNumber: 1, editableObject: 'text',
+      defaultHidden: false, sourceCanvasRect: [10, 20, 100, 12],
+    },
+  }),
+]), { ...options(), preferPdfStructure: true })
+assert.doesNotMatch(await extractedText(explicitlyHiddenTextResult.blob), /Explicit hidden structure/,
+  'an explicitly hidden recovered layer is not restored by a structure export')
+
 // ---------- hidden/artboard-excluded shapes do not keep a page vector ----------
 const hiddenResult = await documentToVectorPdf(makeDoc([
   makeLayer({ kind: 'shape', shape: makeShape(), visible: false }),
@@ -6041,6 +6666,170 @@ const artboardResult = await documentToVectorPdf(makeDoc([
 ], { activeArtboardId: 'current' }), options())
 assert.equal(artboardResult.flattened, true)
 assert.match(artboardResult.reason ?? '', /no visible layer/)
+
+// An explicit artboard inclusion list is the same filter in the Pages tree and
+// in the exporter. Both layers are shared; only the included one is written.
+const includedArtboardLayer = makeLayer({
+  id: 'included-artboard-layer', kind: 'shape', name: 'Included artboard layer',
+  shape: makeShape(),
+})
+const excludedArtboardLayer = makeLayer({
+  id: 'excluded-artboard-layer', kind: 'shape', name: 'Excluded artboard layer',
+  shape: makeShape({ fill: '#00ff00', stroke: null }),
+})
+const includedArtboardResult = await documentToVectorPdf(makeDoc([
+  includedArtboardLayer,
+  excludedArtboardLayer,
+], {
+  artboards: [{
+    id: 'active-board', name: 'Active board', x: 0, y: 0, width: 200, height: 100,
+    visibleLayerIds: [includedArtboardLayer.id],
+  }],
+  activeArtboardId: 'active-board',
+}), options())
+assert.equal(includedArtboardResult.flattened, false)
+assert.equal(includedArtboardResult.vectorLayers, 1,
+  'the active artboard exports only its included vector layer')
+assert.deepEqual(await pdfjsLayerNames(includedArtboardResult.blob),
+  ['Included artboard layer'],
+  'the excluded shared layer is absent from the exported layer groups')
+
+// PDF source pages are grouped before the active artboard is applied. The
+// excluded visual reference still supplies the source page's canvas size and
+// raster scale.
+const scopedSourceResult = await documentToVectorPdf(makeDoc([
+  makeLayer({
+    id: 'scoped-visual-reference', kind: 'raster', name: 'PDF Page 2 · Visual reference',
+    canvas: fakeCanvas(300, 150),
+    pdfSource: {
+      sourceFormat: 'pdf', pageNumber: 2, visualReference: true,
+      rasterScale: 2, sourceUserUnit: 1,
+    },
+  }),
+  makeLayer({
+    id: 'scoped-source-shape', kind: 'shape', name: 'PDF Page 2 · Shape',
+    shape: makeShape(),
+    pdfSource: { sourceFormat: 'pdf', pageNumber: 2 },
+  }),
+], {
+  artboards: [{
+    id: 'scoped-board', name: 'Scoped board', x: 0, y: 0, width: 200, height: 100,
+    visibleLayerIds: ['scoped-source-shape'],
+  }],
+  activeArtboardId: 'scoped-board',
+}), options())
+assert.equal(scopedSourceResult.pages, 1)
+assert.equal(scopedSourceResult.vectorLayers, 1)
+assert.deepEqual((await loadPdf(scopedSourceResult.blob)).getPage(0).getSize(),
+  { width: 150, height: 75 },
+  'the excluded visual reference still supplies PDF source-page geometry')
+
+// A layer copied from another PDF keeps its provenance in the editor, but its
+// source identity must not let it match a same-named field in the destination
+// PDF. The foreign layer becomes ordinary editor text for this export.
+const foreignFieldResult = await documentToVectorPdf(makeDoc([
+  makeLayer({
+    id: 'foreign-field', kind: 'text', name: 'Foreign field',
+    text: makeText({ content: 'Ada Lovelace', x: 22, y: 22, fontSize: 14 }),
+    pdfSource: {
+      sourceFormat: 'pdf', pageNumber: 1, editableObject: 'formText',
+      sourceObjectKey: 'pdf:p1:widget:foreign', sourceFieldName: 'customer name',
+      sourceText: 'Ada Lovelace', sourceWidgetRect: objectCanvasRect,
+      sourcePdfRect: objectPdfRect, defaultHidden: true, sourcePdfId: 'foreign',
+    },
+  }),
+], {
+  pdfSource: {
+    bytes: new Uint8Array(objectBytes),
+    fileName: 'objects.pdf',
+    sourcePdfId: 'destination',
+    pageCount: 2,
+    // The document owns no imported page of this PDF: every layer of it is
+    // foreign. The export therefore writes the foreign layer as ordinary
+    // artwork instead of matching it against the fields of the destination.
+    importedPages: [],
+  },
+}), {
+  ...options(),
+  textFields: true,
+})
+assert.equal(foreignFieldResult.textFields, 1,
+  'a foreign PDF layer remains ordinary editable text when fields are enabled')
+assert.equal(foreignFieldResult.textLayers, 1,
+  'a foreign PDF layer remains ordinary editable text')
+const foreignFieldDoc = await loadPdf(foreignFieldResult.blob)
+assert.equal(foreignFieldDoc.getForm().getFields().some(field =>
+  field.getName() === 'customer name'), false,
+  'the destination PDF field is not attached to foreign provenance')
+
+// An active artboard may omit a recovered annotation. The original source
+// content cannot be selectively removed, and the omitted annotation must not
+// be carried back as an unplaced object. An unrelated, unrecovered annotation
+// is still carried normally.
+const excludedRecoveredResult = await documentToVectorPdf(makeDoc([
+  makeLayer({
+    id: 'excluded-reference', kind: 'raster', name: 'PDF Page 1 · Visual reference',
+    visible: true, canvas: fakeCanvas(200, 100),
+    pdfSource: {
+      sourceFormat: 'pdf', pageNumber: 1, visualReference: true,
+      rasterScale: 1, sourceUserUnit: 1, sourcePdfId: 'destination',
+    },
+  }),
+  makeLayer({
+    id: 'included-marker', kind: 'shape', name: 'Included marker',
+    shape: makeShape(),
+  }),
+  makeObjectWidgetLayer('destination'),
+  makeLayer({
+    id: 'second-reference', kind: 'raster', name: 'PDF Page 2 · Visual reference',
+    visible: false, canvas: fakeCanvas(200, 100),
+    pdfSource: {
+      sourceFormat: 'pdf', pageNumber: 2, visualReference: true,
+      rasterScale: 1, sourceUserUnit: 1, defaultHidden: true, sourcePdfId: 'destination',
+    },
+  }),
+  makeLayer({
+    id: 'excluded-highlight', kind: 'shape', name: 'PDF P1 · Highlight: Important',
+    visible: false,
+    shape: makeShape({
+      shape: 'rect', x: 20, y: 48, w: 100, h: 12,
+      fill: '#ffff00', fillOpacity: 100, stroke: null, strokeWidth: 0, strokeOpacity: 0,
+    }),
+    pdfSource: {
+      sourceFormat: 'pdf', pageNumber: 1, editableObject: 'annotationMarkup',
+      sourceObjectKey: 'pdf:p1:annot:0:0', sourceAnnotationSubtype: 'Highlight',
+      sourceWidgetRect: [20, 48, 100, 12], sourcePdfRect: [20, 40, 120, 52],
+      sourceColor: '#ffff00', sourceContents: 'Important', sourceTitle: 'Reviewer',
+      defaultHidden: true, sourcePdfId: 'destination',
+    },
+  }),
+], {
+  artboards: [{
+    id: 'annotation-board', name: 'Annotation board', x: 0, y: 0, width: 200, height: 100,
+    visibleLayerIds: ['excluded-reference', 'included-marker'],
+  }],
+  activeArtboardId: 'annotation-board',
+  pdfSource: {
+    bytes: new Uint8Array(objectBytes),
+    fileName: 'objects.pdf',
+    sourcePdfId: 'destination',
+    pageCount: 2,
+    importedPages: [0, 1],
+  },
+}), options())
+assert.equal(excludedRecoveredResult.carriedAnnotations, 1,
+  'only the genuinely unrecovered source annotation is carried')
+const excludedRecoveredDoc = await loadPdf(excludedRecoveredResult.blob)
+const excludedRecoveredAnnots = excludedRecoveredDoc.getPage(0).node.Annots()
+assert.ok(excludedRecoveredAnnots, 'the output page has annotations')
+const excludedRecoveredDicts = excludedRecoveredAnnots!.asArray().map(entry =>
+  entry instanceof PDFDict ? entry : excludedRecoveredDoc.context.lookup(entry))
+assert.equal(excludedRecoveredDicts.some(dict =>
+  dict instanceof PDFDict && dict.get(PDFName.of('Subtype'))?.toString() === '/Highlight'), false,
+  'the excluded recovered annotation is not carried back')
+assert.equal(excludedRecoveredDicts.some(dict =>
+  dict instanceof PDFDict && dict.get(PDFName.of('Subtype'))?.toString() === '/RichMedia'), true,
+  'an unrelated unrecovered annotation is still carried')
 
 // ---------- the structure tree of an imported PDF is copied into the export ----------
 const taggedSource = await PDFDocument.create()
@@ -6089,9 +6878,10 @@ taggedSource.catalog.set(PDFName.of('StructTreeRoot'), taggedSource.context.regi
 taggedSource.catalog.set(PDFName.of('MarkInfo'), taggedSource.context.obj({ Marked: true }))
 taggedPage.node.set(PDFName.of('StructParents'), taggedSource.context.obj(0))
 const taggedBytes = await taggedSource.save()
+const taggedSourcePdfId = 'tagged-source'
 
 const taggedResult = await documentToVectorPdf(makeDoc([
-  makeLayer({
+  await bindPdfVisualReference(makeLayer({
     kind: 'raster',
     name: 'PDF Page 1 · Visual reference',
     visible: true,
@@ -6100,11 +6890,12 @@ const taggedResult = await documentToVectorPdf(makeDoc([
       sourceFormat: 'pdf', pageNumber: 1, visualReference: true, rasterScale: 1,
       sourceUserUnit: 1,
     },
-  }),
+  }), taggedSourcePdfId),
 ], {
   pdfSource: {
     bytes: new Uint8Array(taggedBytes),
     fileName: 'tagged.pdf',
+    sourcePdfId: taggedSourcePdfId,
     pageCount: 1,
     importedPages: [0],
   },
@@ -6205,9 +6996,10 @@ markedSource.catalog.set(PDFName.of('StructTreeRoot'), markedSource.context.regi
 markedSource.catalog.set(PDFName.of('MarkInfo'), markedSource.context.obj({ Marked: true }))
 markedPage.node.set(PDFName.of('StructParents'), markedSource.context.obj(0))
 const markedBytes = await markedSource.save()
+const markedSourcePdfId = 'marked-source'
 
 const markedResult = await documentToVectorPdf(makeDoc([
-  makeLayer({
+  await bindPdfVisualReference(makeLayer({
     kind: 'raster',
     name: 'PDF Page 1 · Visual reference',
     visible: true,
@@ -6216,11 +7008,12 @@ const markedResult = await documentToVectorPdf(makeDoc([
       sourceFormat: 'pdf', pageNumber: 1, visualReference: true, rasterScale: 1,
       sourceUserUnit: 1,
     },
-  }),
+  }), markedSourcePdfId),
 ], {
   pdfSource: {
     bytes: new Uint8Array(markedBytes),
     fileName: 'marked.pdf',
+    sourcePdfId: markedSourcePdfId,
     pageCount: 1,
     importedPages: [0],
   },
@@ -6561,8 +7354,9 @@ layeredPage.node.set(PDFName.of('Contents'),
   layeredSource.context.obj([layeredSource.context.register(layeredStream)]))
 const layeredBytes = await layeredSource.save()
 
+const layeredSourcePdfId = 'layered-source'
 const layeredResult = await documentToVectorPdf(makeDoc([
-  makeLayer({
+  await bindPdfVisualReference(makeLayer({
     kind: 'raster',
     name: 'PDF Page 1 · Visual reference',
     visible: true,
@@ -6571,12 +7365,13 @@ const layeredResult = await documentToVectorPdf(makeDoc([
       sourceFormat: 'pdf', pageNumber: 1, visualReference: true, rasterScale: 1,
       sourceUserUnit: 1,
     },
-  }),
+  }), layeredSourcePdfId),
   makeLayer({ kind: 'shape', shape: makeShape({ x: 150, y: 10, w: 40, h: 20 }) }),
 ], {
   pdfSource: {
     bytes: new Uint8Array(layeredBytes),
     fileName: 'layered.pdf',
+    sourcePdfId: layeredSourcePdfId,
     pageCount: 1,
     importedPages: [0],
   },
@@ -6634,8 +7429,9 @@ revealedPage.node.addAnnot(revealedSource.context.register(revealedSource.contex
   AP: { N: revealedSource.context.register(revealedAppearance) },
 })))
 const revealedBytes = await revealedSource.save()
+const revealedSourcePdfId = 'revealed-source'
 const revealedStampResult = await documentToVectorPdf(makeDoc([
-  makeLayer({
+  await bindPdfVisualReference(makeLayer({
     kind: 'raster',
     name: 'PDF Page 1 · Visual reference',
     visible: true,
@@ -6644,7 +7440,7 @@ const revealedStampResult = await documentToVectorPdf(makeDoc([
       sourceFormat: 'pdf', pageNumber: 1, visualReference: true, rasterScale: 1,
       sourceUserUnit: 1,
     },
-  }),
+  }), revealedSourcePdfId),
   makeLayer({
     kind: 'shape',
     name: 'PDF P1 · Stamp: APPROVED',
@@ -6658,13 +7454,14 @@ const revealedStampResult = await documentToVectorPdf(makeDoc([
       sourcePdfRect: [20, 60, 120, 100],
       sourceColor: '#00ff00',
       sourceContents: 'APPROVED',
-      defaultHidden: true,
+      defaultHidden: true, sourcePdfId: revealedSourcePdfId,
     },
   }),
 ], {
   pdfSource: {
     bytes: new Uint8Array(revealedBytes),
     fileName: 'revealed.pdf',
+    sourcePdfId: revealedSourcePdfId,
     pageCount: 1,
     importedPages: [0],
   },
@@ -6696,35 +7493,31 @@ scriptedLinkPage.node.addAnnot(scriptedLinkSource.context.register(scriptedLinkS
   A: { S: 'JavaScript', JS: scriptedLinkSource.context.obj('app.alert("hello")') },
 })))
 const scriptedLinkBytes = await scriptedLinkSource.save()
-const scriptedLinkResult = await documentToVectorPdf(makeDoc([
-  makeLayer({
-    kind: 'raster',
-    name: 'PDF Page 1 · Visual reference',
-    visible: true,
-    canvas: fakeCanvas(200, 100),
+const scriptedLinkSourcePdfId = 'scripted-link-source'
+await assert.rejects(
+  documentToVectorPdf(makeDoc([
+    await bindPdfVisualReference(makeLayer({
+      kind: 'raster',
+      name: 'PDF Page 1 · Visual reference',
+      visible: true,
+      canvas: fakeCanvas(200, 100),
+      pdfSource: {
+        sourceFormat: 'pdf', pageNumber: 1, visualReference: true, rasterScale: 1,
+        sourceUserUnit: 1,
+      },
+    }), scriptedLinkSourcePdfId),
+  ], {
     pdfSource: {
-      sourceFormat: 'pdf', pageNumber: 1, visualReference: true, rasterScale: 1,
-      sourceUserUnit: 1,
+      bytes: new Uint8Array(scriptedLinkBytes),
+      fileName: 'scripted-link.pdf',
+      sourcePdfId: scriptedLinkSourcePdfId,
+      pageCount: 1,
+      importedPages: [0],
     },
-  }),
-], {
-  pdfSource: {
-    bytes: new Uint8Array(scriptedLinkBytes),
-    fileName: 'scripted-link.pdf',
-    pageCount: 1,
-    importedPages: [0],
-  },
-}), options())
-assert.equal(scriptedLinkResult.flattened, false, 'a lost link does not flatten the page')
-assert.equal(scriptedLinkResult.sourcePages, 1,
-  'a page with a lost link keeps the original content of the source')
-assert.equal(scriptedLinkResult.rasterLayers, 0,
-  'the page image is not embedded when a link is lost')
-assert.match(await extractedText(scriptedLinkResult.blob), /Page with a link/,
-  'the text of the page stays selectable')
-const scriptedLinkDoc = await loadPdf(scriptedLinkResult.blob)
-assert.equal(scriptedLinkDoc.getPage(0).node.Annots()?.size() ?? 0, 0,
-  'the script of the lost link is not written into the export')
+  }), options()),
+  /source Link on page 1 was not recovered/,
+  'a link that cannot be recovered safely fails PDF export closed',
+)
 
 // ---------- a signed signature keeps the page out of the raster ----------
 // A signed field cannot be re-registered, because its signature covers the
@@ -6745,8 +7538,9 @@ signedMarkPage.node.addAnnot(signedMarkSource.context.register(signedMarkSource.
   AP: { N: signedMarkSource.context.register(signedAppearance) },
 })))
 const signedBytes = await signedMarkSource.save()
+const signedSourcePdfId = 'signed-source'
 const signedMarkResult = await documentToVectorPdf(makeDoc([
-  makeLayer({
+  await bindPdfVisualReference(makeLayer({
     kind: 'raster',
     name: 'PDF Page 1 · Visual reference',
     visible: true,
@@ -6755,11 +7549,27 @@ const signedMarkResult = await documentToVectorPdf(makeDoc([
       sourceFormat: 'pdf', pageNumber: 1, visualReference: true, rasterScale: 1,
       sourceUserUnit: 1,
     },
+  }), signedSourcePdfId),
+  // The import recovers the signed field as a signature layer. The signature
+  // itself cannot travel into a new document, but its mark is copied.
+  makeLayer({
+    kind: 'shape',
+    name: 'PDF P1 · Signature (signed): Approval',
+    visible: false,
+    shape: makeShape({ shape: 'rect', x: 20, y: 50, w: 60, h: 20 }),
+    pdfSource: {
+      sourceFormat: 'pdf', pageNumber: 1, editableObject: 'formSignature',
+      sourceObjectClass: 'form', sourceObjectKey: 'pdf:p1:widget:0',
+      sourceFieldName: 'Approval', sourceWidgetRect: [20, 50, 60, 20],
+      sourcePdfRect: [20, 30, 80, 50], sourceSignedSignature: true,
+      defaultHidden: true, sourcePdfId: signedSourcePdfId,
+    },
   }),
 ], {
   pdfSource: {
     bytes: new Uint8Array(signedBytes),
     fileName: 'signed.pdf',
+    sourcePdfId: signedSourcePdfId,
     pageCount: 1,
     importedPages: [0],
   },
@@ -6774,7 +7584,7 @@ assert.match(await extractedText(signedMarkResult.blob), /Signed page/,
 const signedMarkDoc = await loadPdf(signedMarkResult.blob)
 assert.equal(formXObjects(signedMarkDoc.getPage(0)).length, 2,
   'the page keeps the original content and the mark of the signature')
-assert.match(contentStream(signedMarkDoc.getPage(0)), /SourceAnnotation/,
+assert.match(contentStream(signedMarkDoc.getPage(0)), /SourceWidget/,
   'the mark of the signature is drawn on the page')
 
 // ---------- a signed signature of an imported PDF can be signed again ----------
@@ -6797,11 +7607,11 @@ const signedFieldLayer = makeLayer({
     sourceWidgetRect: [20, 50, 60, 20],
     sourcePdfRect: [20, 30, 80, 50],
     sourceSignedSignature: true,
-    defaultHidden: true,
+    defaultHidden: true, sourcePdfId: signedSourcePdfId,
   },
 })
 const signedFieldResult = await documentToVectorPdf(makeDoc([
-  makeLayer({
+  await bindPdfVisualReference(makeLayer({
     kind: 'raster',
     name: 'PDF Page 1 · Visual reference',
     visible: true,
@@ -6810,12 +7620,13 @@ const signedFieldResult = await documentToVectorPdf(makeDoc([
       sourceFormat: 'pdf', pageNumber: 1, visualReference: true, rasterScale: 1,
       sourceUserUnit: 1,
     },
-  }),
+  }), signedSourcePdfId),
   signedFieldLayer,
 ], {
   pdfSource: {
     bytes: new Uint8Array(signedBytes),
     fileName: 'signed.pdf',
+    sourcePdfId: signedSourcePdfId,
     pageCount: 1,
     importedPages: [0],
   },
@@ -7007,8 +7818,9 @@ multimediaPage.node.addAnnot(multimediaSource.context.register(multimediaSource.
   AP: { N: multimediaSource.context.register(multimediaAppearance) },
 })))
 const multimediaBytes = await multimediaSource.save()
+const multimediaSourcePdfId = 'multimedia-source'
 const multimediaResult = await documentToVectorPdf(makeDoc([
-  makeLayer({
+  await bindPdfVisualReference(makeLayer({
     kind: 'raster',
     name: 'PDF Page 1 · Visual reference',
     visible: true,
@@ -7017,11 +7829,12 @@ const multimediaResult = await documentToVectorPdf(makeDoc([
       sourceFormat: 'pdf', pageNumber: 1, visualReference: true, rasterScale: 1,
       sourceUserUnit: 1,
     },
-  }),
+  }), multimediaSourcePdfId),
 ], {
   pdfSource: {
     bytes: new Uint8Array(multimediaBytes),
     fileName: 'multimedia.pdf',
+    sourcePdfId: multimediaSourcePdfId,
     pageCount: 1,
     importedPages: [0],
   },
@@ -7765,6 +8578,1429 @@ assert.equal(lookAnnot.lookup(PDFName.of('CA'), PDFNumber)?.asNumber(), 0.7,
 assert.equal(lookAnnot.lookup(PDFName.of('IC'), PDFArray)?.asArray()
   .map(value => Number(value.toString())).join(','), '0,1,0',
   'the interior colour of the source survives the export')
+
+// ---------- durable PDF ownership and strict source-page membership ----------
+// A reopened project keeps the identity and the imported-page set even when
+// the original PDF bytes are gone. A foreign identity or a page that was not
+// imported must not be treated as source content of the destination document.
+assert.equal(pdfSourcePageNumberForExport({ sourceFormat: 'pdf', pageNumber: 3 }), 3,
+  'a canonical one-based source page is accepted')
+for (const invalidPage of ['3', 3.5, Number.MAX_SAFE_INTEGER + 1, 0, -1, NaN, Infinity]) {
+  assert.equal(pdfSourcePageNumberForExport({ sourceFormat: 'pdf', pageNumber: invalidPage }), null,
+    `the non-canonical source page ${String(invalidPage)} is rejected`)
+}
+
+const ownershipPixelCanvas = (): HTMLCanvasElement => {
+  const canvas = new PixelCanvas(40, 20)
+  canvas.fill([30, 90, 210, 255])
+  return asHtmlCanvas(canvas)
+}
+const ownershipLayers = [
+  makeLayer({
+    id: 'owned-page', kind: 'raster', name: 'Owned page',
+    canvas: ownershipPixelCanvas(), mask: fakeCanvas(40, 20),
+    pdfSource: {
+      sourceFormat: 'pdf', pageNumber: 1, visualReference: true,
+      sourcePdfId: 'destination', rasterScale: 1, sourceUserUnit: 1,
+    },
+  }),
+  makeLayer({
+    id: 'foreign-page', kind: 'raster', name: 'Foreign page',
+    canvas: ownershipPixelCanvas(), mask: fakeCanvas(40, 20),
+    pdfSource: {
+      sourceFormat: 'pdf', pageNumber: 1, sourcePdfId: 'foreign',
+    },
+  }),
+  makeLayer({
+    id: 'unimported-page', kind: 'raster', name: 'Unimported page',
+    canvas: ownershipPixelCanvas(), mask: fakeCanvas(40, 20),
+    pdfSource: {
+      sourceFormat: 'pdf', pageNumber: 2, sourcePdfId: 'destination',
+    },
+  }),
+  makeLayer({
+    id: 'ordinary-shape', kind: 'shape', name: 'Ordinary shape',
+    shape: makeShape(),
+  }),
+]
+const preparedOwnershipLayers = new Map<string, Layer>()
+const ownershipResult = await documentToVectorPdf(makeDoc(ownershipLayers, {
+  pdfSourceOwnership: { sourcePdfId: 'destination', importedPages: [0] },
+}), {
+  ...options(),
+  prepareLayer: layer => {
+    preparedOwnershipLayers.set(layer.name, layer)
+    return layer.canvas
+  },
+})
+assert.equal(ownershipResult.pages, 1,
+  'ownership-only reopen does not create pages for foreign or unimported provenance')
+assert.equal(ownershipResult.flattened, false,
+  'ownership-only reopen can still write the ordinary artwork structurally')
+assert.equal(ownershipResult.vectorLayers, 1,
+  'ordinary artwork remains a vector layer')
+assert.equal(preparedOwnershipLayers.size, 3,
+  'every raster layer reaches the exporter')
+assert.equal(preparedOwnershipLayers.get('Owned page')?.pdfSource?.sourcePdfId, 'destination',
+  'an imported page with the owned identity keeps its provenance')
+for (const detachedName of ['Foreign page', 'Unimported page']) {
+  assert.equal(preparedOwnershipLayers.get(detachedName)?.pdfSource, undefined,
+    `${detachedName} is exporter-neutral after ownership is resolved`)
+}
+assert.equal((await loadPdf(ownershipResult.blob)).getPageCount(), 1,
+  'the reopened project writes one owned PDF page')
+
+// ---------- a deletion tombstone is handled by the destination source ----------
+// The tombstone belongs to the destination PDF, so the matching source
+// annotation is not carried back. A tombstone from another PDF cannot hide an
+// annotation of the destination.
+const tombstoneVisual = new PixelCanvas(40, 20)
+tombstoneVisual.fill([30, 90, 210, 255])
+const tombstoneLayer = makeLayer({
+  id: 'tombstone-reference', kind: 'raster', name: 'PDF Page 1 · Visual reference',
+  visible: true, canvas: asHtmlCanvas(tombstoneVisual),
+  pdfSource: {
+    sourceFormat: 'pdf', pageNumber: 1, visualReference: true,
+    sourcePdfId: 'destination', rasterScale: 1, sourceUserUnit: 1,
+  },
+})
+const tombstoneDocument = {
+  pdfSource: {
+    bytes: new Uint8Array(objectBytes),
+    fileName: 'objects.pdf',
+    sourcePdfId: 'destination',
+    pageCount: 2,
+    importedPages: [0, 1],
+  },
+  pdfSourceOwnership: { sourcePdfId: 'destination', importedPages: [0, 1] },
+}
+const ownedTombstoneResult = await documentToVectorPdf(makeDoc([
+  tombstoneLayer, makeObjectWidgetLayer('destination'), makeObjectPageLayer(2, 'destination'),
+], {
+  ...tombstoneDocument,
+  pdfHandledAnnotations: [{
+    pageNumber: 1,
+    subtype: 'Highlight',
+    rect: [20, 40, 120, 52],
+    form: false,
+    sourcePdfId: 'destination',
+    canvasRect: [15, 7, 10, 6],
+  }],
+}), options())
+assert.equal(ownedTombstoneResult.carriedAnnotations, 1,
+  'the matching deleted annotation is not carried back')
+const ownedTombstoneDoc = await loadPdf(ownedTombstoneResult.blob)
+const ownedTombstoneAnnots = ownedTombstoneDoc.getPage(0).node.Annots()
+assert.equal(ownedTombstoneAnnots?.size() ?? 0, 1,
+  'only the unrelated source annotation is carried')
+const ownedTombstoneDicts = (ownedTombstoneAnnots?.asArray() ?? []).map(entry =>
+  entry instanceof PDFDict ? entry : ownedTombstoneDoc.context.lookup(entry))
+assert.equal(ownedTombstoneDicts.some(dict =>
+  dict instanceof PDFDict && dict.get(PDFName.of('Subtype'))?.toString() === '/Highlight'), false,
+  'the deleted source annotation is absent from the export')
+assert.equal(ownedTombstoneDicts.some(dict =>
+  dict instanceof PDFDict && dict.get(PDFName.of('Subtype'))?.toString() === '/RichMedia'), true,
+  'an unrelated source annotation still survives')
+
+// PDF.js and pdf-lib spell the same indirect annotation reference
+// differently. Their canonical identities must match, and an exact identity
+// must resolve the source annotation without a geometry fallback.
+const canonicalHighlightId = `${objectHighlightRef.objectNumber}R${objectHighlightRef.generationNumber}`
+const pdfJsHighlightId = `${objectHighlightRef.objectNumber}R`
+const pdfLibHighlightId = objectHighlightRef.toString()
+assert.equal(normalizePdfAnnotationId(pdfJsHighlightId), canonicalHighlightId,
+  'the PDF.js annotation identity is canonicalized with its generation')
+assert.equal(normalizePdfAnnotationId(pdfLibHighlightId), canonicalHighlightId,
+  'the pdf-lib annotation identity is canonicalized to the same stable key')
+const exactIdentityTombstoneResult = await documentToVectorPdf(makeDoc([tombstoneLayer, makeObjectWidgetLayer('destination'), makeObjectPageLayer(2, 'destination')], {
+  ...tombstoneDocument,
+  pdfHandledAnnotations: [{
+    pageNumber: 1,
+    subtype: 'Highlight',
+    rect: [20, 40, 120, 52],
+    form: false,
+    sourcePdfId: 'destination',
+    sourceAnnotationId: pdfJsHighlightId,
+    sourceIdentityState: 'exact',
+    canvasRect: [15, 7, 10, 6],
+  }],
+}), options())
+const exactIdentityTombstoneDoc = await loadPdf(exactIdentityTombstoneResult.blob)
+const exactIdentityTombstoneAnnots = exactIdentityTombstoneDoc.getPage(0).node.Annots()
+const exactIdentityTombstoneDicts = (exactIdentityTombstoneAnnots?.asArray() ?? []).map(entry =>
+  entry instanceof PDFDict ? entry : exactIdentityTombstoneDoc.context.lookup(entry))
+assert.equal(exactIdentityTombstoneDicts.some(dict =>
+  dict instanceof PDFDict && dict.get(PDFName.of('Subtype'))?.toString() === '/Highlight'), false,
+  'an exact PDF.js annotation identity removes the matching source annotation')
+assert.equal(exactIdentityTombstoneDicts.some(dict =>
+  dict instanceof PDFDict && dict.get(PDFName.of('Subtype'))?.toString() === '/RichMedia'), true,
+  'an exact annotation identity leaves an unrelated source annotation intact')
+
+// Direct annotations have no indirect object identity. Their durable fallback
+// is a display ordinal local to one subtype/rectangle tuple, so deleting the
+// second of two identical highlights must not delete the first one.
+const tupleOrdinalSource = await PDFDocument.create()
+const tupleOrdinalPage = tupleOrdinalSource.addPage([200, 100])
+const tupleOrdinalAnnotations: PDFDict[] = []
+for (let index = 0; index < 2; index++) {
+  tupleOrdinalAnnotations.push(tupleOrdinalSource.context.obj({
+    Type: 'Annot', Subtype: 'Highlight', Rect: [20, 40, 120, 52],
+    QuadPoints: [20, 52, 120, 52, 20, 40, 120, 40],
+    Contents: PDFHexString.fromText(`Ordinal ${index}`),
+    AP: { N: tupleOrdinalSource.context.register(tupleOrdinalSource.context.flateStream(
+      new TextEncoder().encode('1 0 0 rg 0 0 100 12 re f'),
+      { Type: 'XObject', Subtype: 'Form', FormType: 1, BBox: [0, 0, 100, 12], Resources: {} })) },
+  }))
+}
+// Keep both dictionaries direct in the page's annotation array. Direct
+// annotations have no indirect object identity, so the durable tuple-local
+// display ordinal is the only safe fallback.
+tupleOrdinalPage.node.set(PDFName.of('Annots'), tupleOrdinalSource.context.obj(
+  tupleOrdinalAnnotations,
+))
+const tupleOrdinalBytes = await tupleOrdinalSource.save()
+const ordinalTombstoneResult = await documentToVectorPdf(makeDoc([tombstoneLayer], {
+  pdfSource: {
+    bytes: new Uint8Array(tupleOrdinalBytes),
+    fileName: 'ordinal-annotations.pdf',
+    sourcePdfId: 'destination',
+    pageCount: 1,
+    importedPages: [0],
+  },
+  pdfSourceOwnership: { sourcePdfId: 'destination', importedPages: [0] },
+  pdfHandledAnnotations: [{
+    pageNumber: 1,
+    subtype: 'Highlight',
+    rect: [20, 40, 120, 52],
+    form: false,
+    sourcePdfId: 'destination',
+    sourceAnnotationOrdinal: 1,
+    sourceIdentityState: 'exact',
+    canvasRect: [15, 7, 10, 6],
+  }],
+}), options())
+assert.equal(ordinalTombstoneResult.carriedAnnotations, 1,
+  'a tuple-local ordinal tombstone suppresses exactly one identical annotation')
+const ordinalTombstoneDoc = await loadPdf(ordinalTombstoneResult.blob)
+const ordinalTombstoneAnnots = ordinalTombstoneDoc.getPage(0).node.Annots()
+assert.equal(ordinalTombstoneAnnots?.size() ?? 0, 1,
+  'the identical annotation outside the tombstoned ordinal remains in the export')
+
+// Annotation-recovery overflow is durable export-critical provenance. An
+// affected source page cannot be written as though every link and form
+// semantic had been recovered.
+await assert.rejects(
+  documentToVectorPdf(makeDoc([tombstoneLayer, makeObjectWidgetLayer('destination'), makeObjectPageLayer(2, 'destination')], {
+    ...tombstoneDocument,
+    pdfSource: {
+      ...tombstoneDocument.pdfSource,
+      annotationOverflowPages: [1],
+    },
+    pdfSourceOwnership: {
+      sourcePdfId: 'destination',
+      importedPages: [0, 1],
+      annotationOverflowPages: [1],
+    },
+  }), options()),
+  /annotation recovery was incomplete/,
+  'PDF export fails closed on a page whose annotation recovery overflowed',
+)
+
+// The navigation of the source is document-wide. A failure or a limit during
+// its recovery loses a target that no editor layer represents, so the marker
+// is durable and the export fails closed for the whole document.
+await assert.rejects(
+  documentToVectorPdf(makeDoc([tombstoneLayer, makeObjectWidgetLayer('destination'), makeObjectPageLayer(2, 'destination')], {
+    ...tombstoneDocument,
+    pdfSource: {
+      ...tombstoneDocument.pdfSource,
+      navigationIncomplete: true,
+    },
+    pdfSourceOwnership: {
+      sourcePdfId: 'destination',
+      importedPages: [0, 1],
+      navigationIncomplete: true,
+    },
+  }), options()),
+  /navigation recovery was incomplete/,
+  'PDF export fails closed when the navigation of the source was not recovered completely',
+)
+
+// Malformed navigation evidence is not a missing marker: it fails closed.
+await assert.rejects(
+  documentToVectorPdf(makeDoc([tombstoneLayer, makeObjectWidgetLayer('destination'), makeObjectPageLayer(2, 'destination')], {
+    ...tombstoneDocument,
+    pdfSourceOwnership: {
+      sourcePdfId: 'destination',
+      importedPages: [0, 1],
+      navigationIncomplete: 'yes',
+    } as unknown as PsDocument['pdfSourceOwnership'],
+  }), options()),
+  /malformed durable navigation ownership/,
+  'a malformed navigation marker fails closed',
+)
+
+// The durable and the retained evidence of the navigation must agree.
+await assert.rejects(
+  documentToVectorPdf(makeDoc([tombstoneLayer, makeObjectWidgetLayer('destination'), makeObjectPageLayer(2, 'destination')], {
+    ...tombstoneDocument,
+    pdfSourceOwnership: {
+      sourcePdfId: 'destination',
+      importedPages: [0, 1],
+      navigationIncomplete: true,
+    },
+  }), options()),
+  /reconcile durable and retained navigation ownership/,
+  'durable and retained navigation evidence that disagree fail closed',
+)
+
+// Every page the document owns becomes a page of the export. A page without a
+// group would disappear from the result without a trace.
+await assert.rejects(
+  documentToVectorPdf(makeDoc([tombstoneLayer], {
+    ...tombstoneDocument,
+    pdfSourceOwnership: { sourcePdfId: 'destination', importedPages: [0, 1] },
+  }), options()),
+  /has no group/,
+  'an owned page without a page group fails closed',
+)
+
+// Tombstone identity evidence is strict. A malformed identity, an identity
+// that names no source annotation and a content record without its explicit
+// discriminator all fail closed instead of being downgraded to geometry.
+await assert.rejects(
+  documentToVectorPdf(makeDoc([tombstoneLayer, makeObjectWidgetLayer('destination'), makeObjectPageLayer(2, 'destination')], {
+    ...tombstoneDocument,
+    pdfHandledAnnotations: [{
+      pageNumber: 1,
+      subtype: 'Highlight',
+      rect: [20, 40, 120, 52],
+      form: false,
+      sourcePdfId: 'destination',
+      sourceAnnotationId: 'not-a-pdf-object',
+      sourceIdentityState: 'exact',
+      canvasRect: [15, 7, 10, 6],
+    }],
+  }), options()),
+  /unresolved deletion tombstone/,
+  'a malformed tombstone identity fails PDF export closed',
+)
+await assert.rejects(
+  documentToVectorPdf(makeDoc([tombstoneLayer, makeObjectWidgetLayer('destination'), makeObjectPageLayer(2, 'destination')], {
+    ...tombstoneDocument,
+    pdfHandledAnnotations: [{
+      pageNumber: 1,
+      subtype: 'Highlight',
+      rect: [20, 40, 120, 52],
+      form: false,
+      sourcePdfId: 'destination',
+      sourceAnnotationId: '999R0',
+      sourceIdentityState: 'exact',
+      canvasRect: [15, 7, 10, 6],
+    }],
+  }), options()),
+  /cannot be resolved exactly/,
+  'an unmatched owned tombstone fails PDF export closed',
+)
+await assert.rejects(
+  documentToVectorPdf(makeDoc([tombstoneLayer, makeObjectWidgetLayer('destination'), makeObjectPageLayer(2, 'destination')], {
+    ...tombstoneDocument,
+    pdfHandledAnnotations: [{
+      pageNumber: 1,
+      subtype: 'Highlight',
+      rect: [20, 40, 120, 52],
+      form: false,
+      sourceIdentityState: 'exact',
+      canvasRect: [15, 7, 10, 6],
+    }],
+  }), options()),
+  /cannot prove that a deletion tombstone/,
+  'a tombstone without proven source ownership fails PDF export closed',
+)
+await assert.rejects(
+  documentToVectorPdf(makeDoc([tombstoneLayer, makeObjectWidgetLayer('destination'), makeObjectPageLayer(2, 'destination')], {
+    ...tombstoneDocument,
+    pdfHandledAnnotations: [{
+      pageNumber: 1,
+      subtype: 'Text',
+      rect: [15, 7, 25, 13],
+      form: false,
+      sourcePdfId: 'destination',
+      sourceObjectKey: 'pdf:p1:text:0',
+      canvasRect: [15, 7, 10, 6],
+    }],
+  }), options()),
+  /without an identity discriminator/,
+  'recovered content without an explicit discriminator fails PDF export closed',
+)
+await assert.rejects(
+  documentToVectorPdf(makeDoc([tombstoneLayer, makeObjectWidgetLayer('destination'), makeObjectPageLayer(2, 'destination')], {
+    ...tombstoneDocument,
+    pdfHandledAnnotations: [{
+      pageNumber: 1,
+      subtype: 'Text',
+      rect: [15, 7, 25, 13],
+      form: false,
+      sourcePdfId: 'destination',
+      sourceObjectKind: 'text',
+      sourceObjectKey: 'pdf:p2:text:wrong-page',
+      sourceIdentityState: 'exact',
+      canvasRect: [15, 7, 10, 6],
+    }],
+  }), options()),
+  /unresolved identity/,
+  'recovered content with a page-mismatched key fails PDF export closed',
+)
+await assert.rejects(
+  documentToVectorPdf(makeDoc([tombstoneLayer, makeObjectWidgetLayer('destination'), makeObjectPageLayer(2, 'destination')], {
+    ...tombstoneDocument,
+    pdfHandledAnnotations: [{
+      pageNumber: 1,
+      subtype: 'Text',
+      rect: [15, 7, 25, 13],
+      form: false,
+      sourcePdfId: 'destination',
+      sourceObjectKind: 'text',
+      sourceObjectKey: 'pdf:p1:vector:wrong-kind',
+      sourceIdentityState: 'exact',
+      canvasRect: [15, 7, 10, 6],
+    }],
+  }), options()),
+  /unresolved identity/,
+  'recovered content with a kind-mismatched key fails PDF export closed',
+)
+await assert.rejects(
+  documentToVectorPdf(makeDoc([tombstoneLayer, makeObjectWidgetLayer('destination'), makeObjectPageLayer(2, 'destination')], {
+    ...tombstoneDocument,
+    pdfHandledAnnotations: [{
+      pageNumber: 1,
+      subtype: 'Text',
+      rect: [15, 7, 25, 13],
+      form: false,
+      sourcePdfId: 'destination',
+      sourceObjectKind: 'text',
+      sourceIdentityState: 'exact',
+      canvasRect: [15, 7, 10, 6],
+    }],
+  }), options()),
+  /unresolved identity/,
+  'recovered content without a stable key fails PDF export closed',
+)
+
+const foreignTombstoneResult = await documentToVectorPdf(makeDoc([tombstoneLayer, makeObjectWidgetLayer('destination'), makeObjectPageLayer(2, 'destination')], {
+  ...tombstoneDocument,
+  pdfHandledAnnotations: [{
+    pageNumber: 1,
+    subtype: 'Highlight',
+    rect: [20, 40, 120, 52],
+    form: false,
+    sourcePdfId: 'foreign',
+    canvasRect: [15, 7, 10, 6],
+  }],
+}), options())
+assert.equal(foreignTombstoneResult.carriedAnnotations, 2,
+  'a foreign tombstone does not suppress an annotation of the destination')
+const foreignTombstoneDoc = await loadPdf(foreignTombstoneResult.blob)
+const foreignTombstoneAnnots = foreignTombstoneDoc.getPage(0).node.Annots()
+const foreignTombstoneDicts = (foreignTombstoneAnnots?.asArray() ?? []).map(entry =>
+  entry instanceof PDFDict ? entry : foreignTombstoneDoc.context.lookup(entry))
+assert.equal(foreignTombstoneDicts.some(dict =>
+  dict instanceof PDFDict && dict.get(PDFName.of('Subtype'))?.toString() === '/Highlight'), true,
+  'the destination annotation remains when only a foreign tombstone matches')
+
+// ---------- explicit hiding redacts a structured visual reference ----------
+const structuredRedactionCanvas = new PixelCanvas(40, 20)
+structuredRedactionCanvas.fill([30, 90, 210, 255])
+let structuredPreparedCanvas: PixelCanvas | null = null
+const structuredRedactionResult = await documentToVectorPdf(makeDoc([
+  makeLayer({
+    id: 'structured-reference', kind: 'raster', name: 'PDF Page 1 · Visual reference',
+    visible: true, canvas: asHtmlCanvas(structuredRedactionCanvas),
+    mask: fakeCanvas(40, 20),
+    pdfSource: {
+      sourceFormat: 'pdf', pageNumber: 1, visualReference: true,
+      rasterScale: 1, sourceUserUnit: 1,
+    },
+  }),
+  makeLayer({
+    id: 'explicitly-hidden-annotation', kind: 'shape',
+    name: 'PDF P1 · Highlight: Hidden',
+    visible: false,
+    shape: makeShape({
+      shape: 'rect', x: 15, y: 7, w: 10, h: 6,
+      fill: '#ffff00', fillOpacity: 100, stroke: null, strokeWidth: 0, strokeOpacity: 0,
+    }),
+    pdfSource: {
+      sourceFormat: 'pdf', pageNumber: 1, editableObject: 'annotationMarkup',
+      sourceAnnotationSubtype: 'Highlight',
+      sourceAnnotationRect: [15, 7, 10, 6],
+      sourcePdfRect: [15, 7, 25, 13],
+      defaultHidden: false,
+    },
+  }),
+  makeLayer({
+    id: 'structured-vector', kind: 'shape', name: 'Structured vector',
+    shape: makeShape(),
+  }),
+]), {
+  ...options(),
+  prepareLayer: layer => {
+    if (layer.id === 'structured-reference' && layer.canvas instanceof PixelCanvas) {
+      structuredPreparedCanvas = layer.canvas
+    }
+    return layer.canvas
+  },
+})
+assert.equal(structuredRedactionResult.flattened, false,
+  'the redacted visual reference remains in a structured export')
+assert.equal(structuredRedactionResult.markupAnnotations, 0,
+  'an explicitly hidden annotation does not return structurally')
+assert.ok(structuredPreparedCanvas,
+  'the structured exporter receives the redacted visual reference')
+assert.equal((structuredPreparedCanvas as PixelCanvas).pixel(19, 9)[3], 0,
+  'the hidden annotation is redacted from the cloned visual reference')
+assert.equal(structuredRedactionCanvas.pixel(19, 9)[3], 255,
+  'redaction does not mutate the live visual-reference canvas')
+const structuredRedactionDoc = await loadPdf(structuredRedactionResult.blob)
+const structuredRedactionPage = structuredRedactionDoc.getPage(0)
+assert.equal(imageXObjectCount(structuredRedactionPage), 1,
+  'the structured export embeds the visual reference once')
+const structuredMasks = imageAlphaMasks(structuredRedactionPage)
+assert.equal(structuredMasks.length, 1,
+  'the structured visual reference carries its transparency mask')
+const structuredMask = structuredMasks[0]
+const structuredMaskOffset = 9 * structuredMask.width + 19
+assert.equal(structuredMask.alpha[structuredMaskOffset], 0,
+  'the exported image has a transparent hole where the annotation was hidden')
+assert.equal(structuredMask.alpha[2 * structuredMask.width + 2], 255,
+  'the rest of the exported image stays opaque')
+
+// A link is a transparent hit area, not a painted mark. Hiding it must remove
+// the link without punching a hole through the artwork underneath it.
+const linkRedactionCanvas = new PixelCanvas(40, 20)
+linkRedactionCanvas.fill([30, 90, 210, 255])
+let linkPreparedCanvas: PixelCanvas | null = null
+const linkRedactionResult = await documentToVectorPdf(makeDoc([
+  makeLayer({
+    id: 'link-redaction-reference', kind: 'raster', name: 'PDF Page 1 · Visual reference',
+    visible: true, canvas: asHtmlCanvas(linkRedactionCanvas),
+    mask: fakeCanvas(40, 20),
+    pdfSource: {
+      sourceFormat: 'pdf', pageNumber: 1, visualReference: true,
+      rasterScale: 1, sourceUserUnit: 1,
+    },
+  }),
+  makeLayer({
+    id: 'explicitly-hidden-link', kind: 'shape', name: 'PDF P1 · Link: Hidden',
+    visible: false,
+    shape: makeShape({
+      shape: 'rect', x: 15, y: 7, w: 10, h: 6,
+      fill: '#00000000', fillOpacity: 0, stroke: null, strokeWidth: 0, strokeOpacity: 0,
+    }),
+    pdfSource: {
+      sourceFormat: 'pdf', pageNumber: 1, editableObject: 'link',
+      sourceAnnotationSubtype: 'Link',
+      sourceAnnotationRect: [15, 7, 10, 6], sourcePdfRect: [15, 7, 25, 13],
+      defaultHidden: false,
+    },
+  }),
+  makeLayer({
+    id: 'link-redaction-vector', kind: 'shape', name: 'Structured vector',
+    shape: makeShape(),
+  }),
+]), {
+  ...options(),
+  prepareLayer: layer => {
+    if (layer.id === 'link-redaction-reference' && layer.canvas instanceof PixelCanvas) {
+      linkPreparedCanvas = layer.canvas
+    }
+    return layer.canvas
+  },
+})
+assert.equal(linkRedactionResult.flattened, false,
+  'the link test remains a structured export')
+assert.equal(linkRedactionResult.linkAnnotations, 0,
+  'an explicitly hidden link does not return structurally')
+assert.ok(linkPreparedCanvas,
+  'the structured exporter receives the visual reference for the link test')
+assert.equal((linkPreparedCanvas as PixelCanvas).pixel(19, 9)[3], 255,
+  'hiding a link does not erase the artwork beneath its hit area')
+assert.equal(linkRedactionCanvas.pixel(19, 9)[3], 255,
+  'the live visual reference under a hidden link stays untouched')
+
+// ---------- deletion redacts a flattened one-page visual reference ----------
+const flattenedRedactionCanvas = new PixelCanvas(40, 20)
+flattenedRedactionCanvas.fill([30, 90, 210, 255])
+let flattenedPreparedCanvas: PixelCanvas | null = null
+let flattenedCompositeCalls = 0
+const flattenedRedactionResult = await documentToVectorPdf(makeDoc([
+  makeLayer({
+    id: 'flattened-reference', kind: 'raster', name: 'PDF Page 1 · Visual reference',
+    visible: true, canvas: asHtmlCanvas(flattenedRedactionCanvas),
+    pdfSource: {
+      sourceFormat: 'pdf', pageNumber: 1, visualReference: true,
+      sourcePdfId: 'destination', rasterScale: 1, sourceUserUnit: 1,
+    },
+  }),
+], {
+  channelTarget: 'r',
+  pdfSourceOwnership: { sourcePdfId: 'destination', importedPages: [0] },
+  pdfHandledAnnotations: [{
+    pageNumber: 1,
+    subtype: 'Highlight',
+    rect: [20, 40, 120, 52],
+    form: false,
+    sourcePdfId: 'destination',
+    canvasRect: [15, 7, 10, 6],
+  }],
+}), {
+  ...options(),
+  flatten: () => {
+    flattenedCompositeCalls++
+    return asHtmlCanvas(new PixelCanvas(40, 20))
+  },
+  flattenPage: layers => {
+    const reference = layers.find(layer => layer.id === 'flattened-reference')
+    if (reference?.canvas instanceof PixelCanvas) flattenedPreparedCanvas = reference.canvas
+    return reference?.canvas ?? null
+  },
+})
+assert.equal(flattenedRedactionResult.flattened, true,
+  'the channel-target fallback flattens the page')
+assert.equal(flattenedCompositeCalls, 0,
+  'a one-page PDF uses the per-page renderer instead of the document composite')
+assert.ok(flattenedPreparedCanvas,
+  'the per-page renderer receives the redacted visual reference')
+assert.equal((flattenedPreparedCanvas as PixelCanvas).pixel(19, 9)[3], 0,
+  'the deleted object is redacted before the page is flattened')
+assert.equal(flattenedRedactionCanvas.pixel(19, 9)[3], 255,
+  'the flattened redactor does not mutate the live canvas')
+const flattenedRedactionDoc = await loadPdf(flattenedRedactionResult.blob)
+const flattenedJpegs = await pageJpegPixels(flattenedRedactionDoc.getPage(0))
+assert.equal(flattenedJpegs.length, 1,
+  'the flattened page has one embedded image')
+const flattenedJpeg = flattenedJpegs[0]
+const flattenedRedactedOffset = (9 * flattenedJpeg.width + 19) * 3
+const flattenedOutsideOffset = (2 * flattenedJpeg.width + 2) * 3
+assert.ok(flattenedJpeg.data[flattenedRedactedOffset] > 245 &&
+  flattenedJpeg.data[flattenedRedactedOffset + 1] > 245 &&
+  flattenedJpeg.data[flattenedRedactedOffset + 2] > 245,
+  'the flattened image paints the redacted area as the white page background')
+assert.ok(flattenedJpeg.data[flattenedOutsideOffset] < 70 &&
+  flattenedJpeg.data[flattenedOutsideOffset + 1] < 120 &&
+  flattenedJpeg.data[flattenedOutsideOffset + 2] > 170,
+  'the flattened image keeps the visible artwork outside the redacted area')
+
+// ---------- recovered page content is removed safely in every output path ------
+// Text, vectors and images are baked into the imported page raster. Hiding,
+// excluding or deleting one therefore has to redact its original rendered
+// bounds as well as omit its structure. A moved layer must not move the
+// redaction area: the baked mark stayed at its import-time location.
+const recoveredContentKinds = ['text', 'vector', 'image'] as const
+const recoveredSourceObjectKey = (
+  kind: typeof recoveredContentKinds[number],
+): string => kind === 'image' ? 'pdf:p1:image:0:0' : `pdf:p1:${kind}:0`
+const recoveredContentLayer = (
+  kind: typeof recoveredContentKinds[number],
+  id: string,
+  visible: boolean,
+  defaultHidden: boolean,
+  sourceCanvasRect?: number[],
+): Layer => {
+  const common = {
+    id,
+    name: `Recovered ${kind}`,
+    visible,
+    opacity: 100,
+    pdfSource: {
+      sourceFormat: 'pdf' as const,
+      pageNumber: 1,
+      sourcePdfId: 'destination',
+      editableObject: kind,
+      sourceObjectKey: recoveredSourceObjectKey(kind),
+      defaultHidden,
+      ...(sourceCanvasRect ? { sourceCanvasRect } : {}),
+    },
+  }
+  if (kind === 'text') {
+    return makeLayer({
+      ...common,
+      kind: 'text',
+      text: makeText({ content: `Recovered ${kind}`, x: 30, y: 20 }),
+    })
+  }
+  if (kind === 'vector') {
+    return makeLayer({
+      ...common,
+      kind: 'shape',
+      shape: makeShape({ x: 30, y: 20, w: 10, h: 6 }),
+    })
+  }
+  return makeLayer({
+    ...common,
+    kind: 'raster',
+    canvas: fakeCanvas(10, 6),
+    offsetX: 30,
+    offsetY: 20,
+  })
+}
+
+const recoveredStructuredShape = () => makeLayer({
+  id: 'recovered-content-structured-shape',
+  kind: 'shape',
+  name: 'Structured shape',
+  shape: makeShape({ x: 80, y: 10, w: 20, h: 10 }),
+})
+
+const recoveredExportOptions = (
+  referenceId: string,
+  capture: { canvas: PixelCanvas | null },
+  flattened: boolean,
+): VectorPdfOptions => ({
+  ...options(),
+  prepareLayer: layer => {
+    if (layer.id === referenceId && layer.canvas instanceof PixelCanvas) {
+      capture.canvas = layer.canvas
+    }
+    return layer.canvas
+  },
+  flattenPage: layers => {
+    const reference = layers.find(layer => layer.id === referenceId)
+    if (reference?.canvas instanceof PixelCanvas) capture.canvas = reference.canvas
+    return reference?.canvas ?? null
+  },
+})
+
+for (const kind of recoveredContentKinds) {
+  // Explicitly hidden recovered content is omitted structurally and redacted
+  // from the visual reference in both structured and flattened exports.
+  for (const flattened of [false, true]) {
+    const liveCanvas = new PixelCanvas(40, 30)
+    liveCanvas.fill([30, 90, 210, 255])
+    const capture = { canvas: null as PixelCanvas | null }
+    const referenceId = `recovered-${kind}-${flattened ? 'flat' : 'structured'}-reference`
+    const result = await documentToVectorPdf(makeDoc([
+      makeLayer({
+        id: referenceId,
+        kind: 'raster',
+        name: 'Recovered content reference',
+        visible: true,
+        canvas: asHtmlCanvas(liveCanvas),
+        mask: fakeCanvas(40, 30),
+        pdfSource: {
+          sourceFormat: 'pdf', pageNumber: 1, visualReference: true,
+          sourcePdfId: 'destination', rasterScale: 1, sourceUserUnit: 1,
+        },
+      }),
+      recoveredContentLayer(kind, `recovered-${kind}-hidden`, false, false, [15, 7, 10, 6]),
+      recoveredStructuredShape(),
+    ], {
+      channelTarget: flattened ? 'r' : 'composite',
+      pdfSourceOwnership: { sourcePdfId: 'destination', importedPages: [0] },
+    }), recoveredExportOptions(referenceId, capture, flattened))
+    assert.equal(result.flattened, flattened,
+      `a hidden recovered ${kind} uses the requested ${flattened ? 'flattened' : 'structured'} export path`)
+    assert.ok(capture.canvas,
+      `the ${flattened ? 'flattened' : 'structured'} exporter receives the redacted reference for hidden ${kind}`)
+    assert.equal(capture.canvas.pixel(19, 9)[3], 0,
+      `hidden recovered ${kind} is redacted at its original rendered-page bounds`)
+    assert.equal(capture.canvas.pixel(34, 24)[3], 255,
+      `hidden recovered ${kind} redaction does not follow the layer's moved geometry`)
+    assert.equal(liveCanvas.pixel(19, 9)[3], 255,
+      `hidden recovered ${kind} redaction does not mutate the live visual reference`)
+  }
+
+  // An artboard-excluded recovered object must be redacted from the shared
+  // page raster even though the import itself kept the layer hidden.
+  for (const flattened of [false, true]) {
+    const liveCanvas = new PixelCanvas(40, 30)
+    liveCanvas.fill([30, 90, 210, 255])
+    const capture = { canvas: null as PixelCanvas | null }
+    const referenceId = `recovered-${kind}-${flattened ? 'flat' : 'structured'}-excluded-reference`
+    const shape = recoveredStructuredShape()
+    const content = recoveredContentLayer(
+      kind, `recovered-${kind}-excluded`, false, true, [15, 7, 10, 6])
+    const result = await documentToVectorPdf(makeDoc([
+      makeLayer({
+        id: referenceId,
+        kind: 'raster',
+        name: 'Recovered content reference',
+        visible: true,
+        canvas: asHtmlCanvas(liveCanvas),
+        mask: fakeCanvas(40, 30),
+        pdfSource: {
+          sourceFormat: 'pdf', pageNumber: 1, visualReference: true,
+          sourcePdfId: 'destination', rasterScale: 1, sourceUserUnit: 1,
+        },
+      }),
+      content,
+      shape,
+    ], {
+      channelTarget: flattened ? 'r' : 'composite',
+      pdfSourceOwnership: { sourcePdfId: 'destination', importedPages: [0] },
+      activeArtboardId: 'recovered-board',
+      artboards: [{
+        id: 'recovered-board', name: 'Recovered board', x: 0, y: 0,
+        width: 200, height: 100,
+        visibleLayerIds: [referenceId, shape.id],
+      }],
+    }), recoveredExportOptions(referenceId, capture, flattened))
+    assert.equal(result.flattened, flattened,
+      `an excluded recovered ${kind} uses the requested ${flattened ? 'flattened' : 'structured'} export path`)
+    assert.ok(capture.canvas,
+      `the exporter receives the redacted reference for excluded ${kind}`)
+    assert.equal(capture.canvas.pixel(19, 9)[3], 0,
+      `artboard-excluded recovered ${kind} is redacted from the visual reference`)
+    assert.equal(liveCanvas.pixel(19, 9)[3], 255,
+      `excluded recovered ${kind} redaction does not mutate the live visual reference`)
+  }
+
+  // A deletion tombstone keeps the original source page from being reused and
+  // redacts the deleted object's baked appearance.
+  for (const flattened of [false, true]) {
+    const liveCanvas = new PixelCanvas(40, 30)
+    liveCanvas.fill([30, 90, 210, 255])
+    const capture = { canvas: null as PixelCanvas | null }
+    const referenceId = `recovered-${kind}-${flattened ? 'flat' : 'structured'}-deleted-reference`
+    const result = await documentToVectorPdf(makeDoc([
+      makeLayer({
+        id: referenceId,
+        kind: 'raster',
+        name: 'Recovered content reference',
+        visible: true,
+        canvas: asHtmlCanvas(liveCanvas),
+        mask: fakeCanvas(40, 30),
+        pdfSource: {
+          sourceFormat: 'pdf', pageNumber: 1, visualReference: true,
+          sourcePdfId: 'destination', rasterScale: 1, sourceUserUnit: 1,
+        },
+      }),
+      recoveredStructuredShape(),
+    ], {
+      channelTarget: flattened ? 'r' : 'composite',
+      pdfSourceOwnership: { sourcePdfId: 'destination', importedPages: [0] },
+      pdfHandledAnnotations: [{
+        pageNumber: 1,
+        subtype: kind === 'text' ? 'Text' : kind === 'vector' ? 'Vector' : 'Image',
+        rect: [15, 7, 10, 6],
+        form: false,
+        sourcePdfId: 'destination',
+        sourceObjectKey: recoveredSourceObjectKey(kind),
+        sourceObjectKind: kind,
+        sourceIdentityState: 'exact',
+        canvasRect: [15, 7, 10, 6],
+      }],
+    }), recoveredExportOptions(referenceId, capture, flattened))
+    assert.equal(result.flattened, flattened,
+      `a deleted recovered ${kind} uses the requested ${flattened ? 'flattened' : 'structured'} export path`)
+    assert.equal(result.sourcePages, 0,
+      `a deleted recovered ${kind} never reuses the original source-page content`)
+    assert.ok(capture.canvas,
+      `the exporter receives the redacted reference for deleted ${kind}`)
+    assert.equal(capture.canvas.pixel(19, 9)[3], 0,
+      `deleted recovered ${kind} is redacted from the visual reference`)
+    assert.equal(liveCanvas.pixel(19, 9)[3], 255,
+      `deleted recovered ${kind} redaction does not mutate the live visual reference`)
+  }
+}
+
+// A recovered-content tombstone without safe original bounds is an explicit
+// fail-closed marker. It must not disappear silently in either output path.
+for (const malformedCanvasRect of [
+  undefined,
+  [15, 7, 10],
+  [15, 7, Number.NaN, 6],
+  [15, 7, 0, 6],
+  [15, 7, 10, -1],
+] as unknown[]) {
+  for (const flattened of [false, true]) {
+    const referenceId = `malformed-content-${flattened ? 'flat' : 'structured'}-reference`
+    await assert.rejects(
+      documentToVectorPdf(makeDoc([
+        makeLayer({
+          id: referenceId,
+          kind: 'raster',
+          name: 'Recovered content reference',
+          visible: true,
+          canvas: fakeCanvas(40, 20),
+          pdfSource: {
+            sourceFormat: 'pdf', pageNumber: 1, visualReference: true,
+            sourcePdfId: 'destination', rasterScale: 1, sourceUserUnit: 1,
+          },
+        }),
+        recoveredStructuredShape(),
+      ], {
+        channelTarget: flattened ? 'r' : 'composite',
+        pdfSourceOwnership: { sourcePdfId: 'destination', importedPages: [0] },
+        pdfHandledAnnotations: [{
+          pageNumber: 1,
+          subtype: 'Text',
+          rect: [],
+          form: false,
+          sourcePdfId: 'destination',
+          sourceObjectKey: 'pdf:p1:text:0',
+          sourceObjectKind: 'text',
+          sourceIdentityState: 'exact',
+          ...(malformedCanvasRect !== undefined
+            ? { canvasRect: malformedCanvasRect as number[] }
+            : {}),
+        }],
+      }), recoveredExportOptions(referenceId, { canvas: null }, flattened)),
+      /missing original rendered-page bounds/,
+      `malformed recovered-content bounds fail the ${flattened ? 'flattened' : 'structured'} export`,
+    )
+  }
+}
+
+// Hidden and artboard-excluded recovered objects without their original
+// bounds are equally unsafe: the exporter cannot remove their baked marks.
+for (const flattened of [false, true]) {
+  const referenceId = `missing-hidden-bounds-${flattened ? 'flat' : 'structured'}-reference`
+  await assert.rejects(
+    documentToVectorPdf(makeDoc([
+      makeLayer({
+        id: referenceId,
+        kind: 'raster',
+        name: 'Recovered content reference',
+        visible: true,
+        canvas: fakeCanvas(40, 20),
+        pdfSource: {
+          sourceFormat: 'pdf', pageNumber: 1, visualReference: true,
+          sourcePdfId: 'destination', rasterScale: 1, sourceUserUnit: 1,
+        },
+      }),
+      recoveredContentLayer('text', 'missing-hidden-content', false, false),
+      recoveredStructuredShape(),
+    ], {
+      channelTarget: flattened ? 'r' : 'composite',
+      pdfSourceOwnership: { sourcePdfId: 'destination', importedPages: [0] },
+    }), recoveredExportOptions(referenceId, { canvas: null }, flattened)),
+    /missing original rendered-page bounds/,
+    `hidden recovered content without bounds fails the ${flattened ? 'flattened' : 'structured'} export`,
+  )
+
+  const excludedReferenceId = `missing-excluded-bounds-${flattened ? 'flat' : 'structured'}-reference`
+  const excludedShape = recoveredStructuredShape()
+  await assert.rejects(
+    documentToVectorPdf(makeDoc([
+      makeLayer({
+        id: excludedReferenceId,
+        kind: 'raster',
+        name: 'Recovered content reference',
+        visible: true,
+        canvas: fakeCanvas(40, 20),
+        pdfSource: {
+          sourceFormat: 'pdf', pageNumber: 1, visualReference: true,
+          sourcePdfId: 'destination', rasterScale: 1, sourceUserUnit: 1,
+        },
+      }),
+      recoveredContentLayer('text', 'missing-excluded-content', false, true),
+      excludedShape,
+    ], {
+      channelTarget: flattened ? 'r' : 'composite',
+      pdfSourceOwnership: { sourcePdfId: 'destination', importedPages: [0] },
+      activeArtboardId: 'missing-bounds-board',
+      artboards: [{
+        id: 'missing-bounds-board', name: 'Missing bounds board', x: 0, y: 0,
+        width: 200, height: 100,
+        visibleLayerIds: [excludedReferenceId, excludedShape.id],
+      }],
+    }), recoveredExportOptions(excludedReferenceId, { canvas: null }, flattened)),
+    /missing original rendered-page bounds/,
+    `excluded recovered content without bounds fails the ${flattened ? 'flattened' : 'structured'} export`,
+  )
+}
+
+// ---------- PDF.js display ordinals use the same visibility universe ----------
+// Direct annotations have no indirect-object identity. Their geometry ordinal
+// is counted in PDF.js' display list, so hidden objects still occupy an
+// ordinal while no-view, unknown-invisible and malformed markup objects do
+// not. PDF.js clears the invisible flag for concrete annotation classes.
+const ordinalSource = await PDFDocument.create()
+const ordinalPage = ordinalSource.addPage([200, 100])
+const sharedOrdinalRect = [20, 40, 120, 52]
+const firstDirectHighlight = ordinalSource.context.obj({
+  Type: 'Annot', Subtype: 'Highlight', Rect: sharedOrdinalRect,
+  QuadPoints: [20, 52, 120, 52, 20, 40, 120, 40],
+  Contents: PDFString.of('first direct mark'),
+})
+const secondDirectHighlight = ordinalSource.context.obj({
+  Type: 'Annot', Subtype: 'Highlight', Rect: sharedOrdinalRect,
+  QuadPoints: [20, 52, 120, 52, 20, 40, 120, 40],
+  F: PDFNumber.of(1), // PDF.js clears the invisible flag for Highlight.
+  Contents: PDFString.of('second direct mark'),
+})
+const hiddenDirectHighlight = ordinalSource.context.obj({
+  Type: 'Annot', Subtype: 'Highlight', Rect: [10, 10, 30, 20],
+  QuadPoints: [10, 20, 30, 20, 10, 10, 30, 10],
+  F: PDFNumber.of(2), // Hidden objects remain in the display list.
+  Contents: PDFString.of('hidden direct mark'),
+})
+const noViewDirectHighlight = ordinalSource.context.obj({
+  Type: 'Annot', Subtype: 'Highlight', Rect: [40, 10, 60, 20],
+  QuadPoints: [40, 20, 60, 20, 40, 10, 60, 10],
+  F: PDFNumber.of(32),
+  Contents: PDFString.of('no-view direct mark'),
+})
+const invisibleUnknown = ordinalSource.context.obj({
+  Type: 'Annot', Subtype: 'CustomInvisible', Rect: [70, 10, 90, 20],
+  F: PDFNumber.of(1),
+  Contents: PDFString.of('unknown invisible mark'),
+})
+const malformedMarkup = ordinalSource.context.obj({
+  Type: 'Annot', Subtype: 'Highlight', Rect: [100, 10, 120, 20],
+  Contents: PDFString.of('malformed markup'),
+})
+const stringQuadMarkup = ordinalSource.context.obj({
+  Type: 'Annot', Subtype: 'Highlight', Rect: [125, 10, 145, 20],
+  QuadPoints: [
+    PDFString.of('125'), PDFNumber.of(20), PDFNumber.of(145), PDFNumber.of(20),
+    PDFString.of('125'), PDFNumber.of(10), PDFNumber.of(145), PDFNumber.of(10),
+  ],
+  Contents: PDFString.of('string quad markup'),
+})
+// PDF.js keeps widgets in its display list even when they carry the no-view
+// flag. This is the one subtype-specific exception to the generic flag rule.
+const noViewDirectWidget = ordinalSource.context.obj({
+  Type: 'Annot', Subtype: 'Widget', Rect: [150, 10, 170, 20],
+  F: PDFNumber.of(32),
+  Contents: PDFString.of('no-view widget'),
+})
+const popupParent = ordinalSource.context.obj({
+  Type: 'Annot', Subtype: 'Text', Rect: [10, 30, 30, 40],
+})
+const popupWithVisibleParent = ordinalSource.context.obj({
+  Type: 'Annot', Subtype: 'Popup', Rect: [35, 30, 55, 40],
+  F: PDFNumber.of(32), Parent: popupParent,
+  Contents: PDFString.of('popup with visible parent'),
+})
+const popupReplyTarget = ordinalSource.context.obj({
+  Type: 'Annot', Subtype: 'Text', Rect: [60, 30, 80, 40],
+})
+const popupReplyGroup = ordinalSource.context.obj({
+  Type: 'Annot', Subtype: 'Text', Rect: [85, 30, 105, 40],
+  RT: PDFName.of('Group'), IRT: popupReplyTarget,
+})
+const popupInReplyGroup = ordinalSource.context.obj({
+  Type: 'Annot', Subtype: 'Popup', Rect: [110, 30, 130, 40],
+  F: PDFNumber.of(32), Parent: popupReplyGroup,
+  Contents: PDFString.of('popup in reply group'),
+})
+const popupBrokenReplyGroup = ordinalSource.context.obj({
+  Type: 'Annot', Subtype: 'Text', Rect: [135, 30, 155, 40],
+  RT: PDFName.of('Group'),
+})
+const popupInBrokenReplyGroup = ordinalSource.context.obj({
+  Type: 'Annot', Subtype: 'Popup', Rect: [160, 30, 180, 40],
+  F: PDFNumber.of(32), Parent: popupBrokenReplyGroup,
+  Contents: PDFString.of('popup in broken reply group'),
+})
+ordinalPage.node.set(PDFName.of('Annots'), ordinalSource.context.obj([
+  firstDirectHighlight,
+  secondDirectHighlight,
+  hiddenDirectHighlight,
+  noViewDirectHighlight,
+  invisibleUnknown,
+  malformedMarkup,
+  stringQuadMarkup,
+  noViewDirectWidget,
+  popupWithVisibleParent,
+  popupInReplyGroup,
+  popupInBrokenReplyGroup,
+]))
+const ordinalBytes = new Uint8Array(await ordinalSource.save())
+const ordinalDisplay = await pdfjsAnnotations(new Blob(
+  [ordinalBytes.buffer as ArrayBuffer], { type: 'application/pdf' }))
+assert.ok(ordinalDisplay.some(annotation =>
+  annotation.subtype === 'Widget' && annotation.annotationFlags === 32),
+  'PDF.js keeps a no-view widget in its display annotation list')
+assert.ok(ordinalDisplay.some(annotation =>
+  annotation.subtype === 'Popup' &&
+  annotation.rect?.[0] === 35 && annotation.rect?.[1] === 30),
+  'PDF.js lets a popup inherit the visible flags of its parent')
+assert.ok(ordinalDisplay.some(annotation =>
+  annotation.subtype === 'Popup' &&
+  annotation.rect?.[0] === 110 && annotation.rect?.[1] === 30),
+  'PDF.js follows a reply group when it checks popup visibility')
+assert.ok(!ordinalDisplay.some(annotation =>
+  annotation.subtype === 'Popup' &&
+  annotation.rect?.[0] === 160 && annotation.rect?.[1] === 30),
+  'PDF.js rejects a popup whose reply group has no reply target')
+const ordinalIndex = await PdfSourceIndex.load(ordinalBytes)
+assert.ok(ordinalIndex, 'the direct-annotation source index is available')
+assert.equal(ordinalIndex.annotationText(
+  1, 'Highlight', sharedOrdinalRect, 'Contents', null, 0,
+), 'first direct mark', 'the first same-rectangle direct mark keeps ordinal zero')
+assert.equal(ordinalIndex.annotationText(
+  1, 'Highlight', sharedOrdinalRect, 'Contents', null, 1,
+), 'second direct mark',
+  'a concrete annotation with the invisible flag stays in the PDF.js display ordinal')
+assert.equal(ordinalIndex.annotationText(
+  1, 'Highlight', [10, 10, 30, 20], 'Contents', null, 0,
+), 'hidden direct mark', 'a hidden annotation still occupies a display ordinal')
+assert.equal(ordinalIndex.annotationText(
+  1, 'Highlight', [40, 10, 60, 20], 'Contents', null, 0,
+), null, 'a no-view annotation is outside the PDF.js display ordinal')
+assert.equal(ordinalIndex.annotationText(
+  1, 'CustomInvisible', [70, 10, 90, 20], 'Contents', null, 0,
+), null, 'an unknown subtype with the invisible flag is outside the display ordinal')
+assert.equal(ordinalIndex.annotationText(
+  1, 'Highlight', [100, 10, 120, 20], 'Contents', null, 0,
+), null, 'malformed text markup is outside the PDF.js display ordinal')
+assert.equal(ordinalIndex.annotationText(
+  1, 'Highlight', [125, 10, 145, 20], 'Contents', null, 0,
+), null, 'text markup with non-numeric quad points is outside the PDF.js display ordinal')
+assert.equal(ordinalIndex.annotationText(
+  1, 'Widget', [150, 10, 170, 20], 'Contents', null, 0,
+), 'no-view widget', 'a no-view widget keeps the PDF.js display ordinal')
+assert.equal(ordinalIndex.annotationText(
+  1, 'Popup', [35, 30, 55, 40], 'Contents', null, 0,
+), 'popup with visible parent',
+  'a popup inherits the visible flags of its parent')
+assert.equal(ordinalIndex.annotationText(
+  1, 'Popup', [110, 30, 130, 40], 'Contents', null, 0,
+), 'popup in reply group',
+  'a popup follows the reply target of its reply group')
+assert.equal(ordinalIndex.annotationText(
+  1, 'Popup', [160, 30, 180, 40], 'Contents', null, 0,
+), null, 'a popup with a broken reply group stays outside the PDF.js display ordinal')
+
+// ---------- an edited or unproven visual reference cannot reuse source content ----------
+const rasterSource = await PDFDocument.create()
+const rasterSourcePage = rasterSource.addPage([200, 100])
+const rasterSourceFont = await rasterSource.embedFont(StandardFonts.Helvetica)
+rasterSourcePage.drawText('Original source words', { x: 20, y: 50, size: 12, font: rasterSourceFont })
+const rasterSourceBytes = new Uint8Array(await rasterSource.save())
+const rasterSourceDocument = {
+  pdfSource: {
+    bytes: rasterSourceBytes, fileName: 'raster-source.pdf',
+    pageCount: 1, importedPages: [0],
+  },
+}
+const editedRaster = new PixelCanvas(40, 20)
+editedRaster.fill([30, 90, 210, 255])
+const editedRasterLayer = makeLayer({
+  id: 'edited-raster-reference', kind: 'raster', name: 'PDF Page 1 · Visual reference',
+  visible: true, canvas: asHtmlCanvas(editedRaster),
+  pdfSource: {
+    sourceFormat: 'pdf', pageNumber: 1, visualReference: true,
+    rasterScale: 1, sourceUserUnit: 1,
+  },
+})
+// The import fingerprint describes the original raster. Editing one pixel
+// afterwards must force the exporter to write the edited raster.
+editedRaster.fill([220, 40, 30, 255])
+const editedRasterResult = await documentToVectorPdf(
+  makeDoc([editedRasterLayer], rasterSourceDocument), options())
+assert.equal(editedRasterResult.sourcePages, 0,
+  'an edited visual reference never reuses the original source-page content')
+assert.equal(editedRasterResult.flattened, true,
+  'the edited visual reference is written as a raster')
+
+const missingBaselineRaster = new PixelCanvas(40, 20)
+missingBaselineRaster.fill([30, 90, 210, 255])
+const missingBaselineLayer = makeLayer({
+  id: 'missing-baseline-reference', kind: 'raster', name: 'PDF Page 1 · Visual reference',
+  visible: true, canvas: asHtmlCanvas(missingBaselineRaster),
+  pdfSource: {
+    sourceFormat: 'pdf', pageNumber: 1, visualReference: true,
+    rasterScale: 1, sourceUserUnit: 1,
+  },
+})
+delete missingBaselineLayer.pdfSource?.sourceRasterFingerprint
+const missingBaselineResult = await documentToVectorPdf(
+  makeDoc([missingBaselineLayer], rasterSourceDocument), options())
+assert.equal(missingBaselineResult.sourcePages, 0,
+  'a missing raster fingerprint never reuses the original source-page content')
+assert.equal(missingBaselineResult.flattened, true,
+  'a visual reference without a proven baseline is written as a raster')
+
+// ---------- a multi-page fallback cannot collapse to the document composite ----------
+const multiPageRendererSource = await PDFDocument.create()
+multiPageRendererSource.addPage([200, 100])
+multiPageRendererSource.addPage([200, 100])
+const multiPageRendererBytes = new Uint8Array(await multiPageRendererSource.save())
+const multiPageRendererLayers = [1, 2].map(pageNumber => makeLayer({
+  id: `renderer-page-${pageNumber}`, kind: 'raster',
+  name: `PDF Page ${pageNumber} · Visual reference`, visible: true,
+  canvas: fakeCanvas(40, 20),
+  pdfSource: {
+    sourceFormat: 'pdf', pageNumber, visualReference: true,
+    rasterScale: 1, sourceUserUnit: 1,
+  },
+}))
+const multiPageRendererDocument = {
+  channelTarget: 'r' as const,
+  pdfSource: {
+    bytes: multiPageRendererBytes, fileName: 'multi-page-renderer.pdf',
+    pageCount: 2, importedPages: [0, 1],
+  },
+}
+let failedRendererCompositeCalls = 0
+let failedRendererPageCalls = 0
+await assert.rejects(
+  documentToVectorPdf(makeDoc(multiPageRendererLayers, multiPageRendererDocument), {
+    ...options(),
+    flatten: () => {
+      failedRendererCompositeCalls++
+      return fakeCanvas(40, 20)
+    },
+    flattenPage: (_layers, width, height) => {
+      failedRendererPageCalls++
+      return failedRendererPageCalls === 2 ? null : fakeCanvas(width, height)
+    },
+  }),
+  /PDF page 2 flatten failed/,
+  'a failed per-page renderer reports the failing page',
+)
+assert.equal(failedRendererCompositeCalls, 0,
+  'a failed per-page renderer never falls back to the one-page document composite')
+
+let missingRendererCompositeCalls = 0
+await assert.rejects(
+  documentToVectorPdf(makeDoc(multiPageRendererLayers, multiPageRendererDocument), {
+    ...options(),
+    flatten: () => {
+      missingRendererCompositeCalls++
+      return fakeCanvas(40, 20)
+    },
+    flattenPage: undefined,
+  }),
+  /per-page flattening is unavailable/,
+  'a multi-page export refuses an unavailable per-page renderer',
+)
+assert.equal(missingRendererCompositeCalls, 0,
+  'an unavailable per-page renderer never collapses the import to one page')
+
+let singlePageCompositeCalls = 0
+await assert.rejects(
+  documentToVectorPdf(makeDoc([multiPageRendererLayers[0]], {
+    channelTarget: 'r' as const,
+    pdfSource: {
+      bytes: multiPageRendererBytes, fileName: 'single-page-renderer.pdf',
+      pageCount: 2, importedPages: [0],
+    },
+  }), {
+    ...options(),
+    flatten: () => {
+      singlePageCompositeCalls++
+      return fakeCanvas(40, 20)
+    },
+    flattenPage: undefined,
+  }),
+  /per-page flattening is unavailable/,
+  'a one-page PDF export refuses the document-composite fallback',
+)
+assert.equal(singlePageCompositeCalls, 0,
+  'a one-page PDF export cannot bypass page-local redaction')
+
+// ---------- an artboard-excluded recovered object is redacted from the raster ----------
+const excludedRedactionCanvas = new PixelCanvas(40, 20)
+excludedRedactionCanvas.fill([30, 90, 210, 255])
+let excludedStructuredCanvas: PixelCanvas | null = null
+const excludedRedactionLayers = [
+  makeLayer({
+    id: 'excluded-redaction-reference', kind: 'raster',
+    name: 'PDF Page 1 · Visual reference', visible: true,
+    canvas: asHtmlCanvas(excludedRedactionCanvas), mask: fakeCanvas(40, 20),
+    pdfSource: {
+      sourceFormat: 'pdf', pageNumber: 1, visualReference: true,
+      rasterScale: 1, sourceUserUnit: 1,
+    },
+  }),
+  makeLayer({
+    id: 'excluded-redaction-vector', kind: 'shape', name: 'Included vector',
+    shape: makeShape(),
+  }),
+  makeLayer({
+    id: 'excluded-redaction-object', kind: 'shape',
+    name: 'PDF P1 · Highlight: Excluded', visible: false,
+    shape: makeShape({
+      shape: 'rect', x: 15, y: 7, w: 10, h: 6,
+      fill: '#ffff00', fillOpacity: 100, stroke: null, strokeWidth: 0, strokeOpacity: 0,
+    }),
+    pdfSource: {
+      sourceFormat: 'pdf', pageNumber: 1, editableObject: 'annotationMarkup',
+      sourceAnnotationSubtype: 'Highlight',
+      sourceAnnotationRect: [15, 7, 10, 6], sourcePdfRect: [15, 7, 25, 13],
+      defaultHidden: true,
+    },
+  }),
+]
+const excludedRedactionDocument = {
+  artboards: [{
+    id: 'excluded-redaction-board', name: 'Excluded redaction',
+    x: 0, y: 0, width: 200, height: 100,
+    visibleLayerIds: ['excluded-redaction-reference', 'excluded-redaction-vector'],
+  }],
+  activeArtboardId: 'excluded-redaction-board',
+}
+const excludedStructuredResult = await documentToVectorPdf(
+  makeDoc(excludedRedactionLayers, excludedRedactionDocument), {
+    ...options(),
+    prepareLayer: layer => {
+      if (layer.id === 'excluded-redaction-reference' && layer.canvas instanceof PixelCanvas) {
+        excludedStructuredCanvas = layer.canvas
+      }
+      return layer.canvas
+    },
+  })
+assert.equal(excludedStructuredResult.flattened, false,
+  'the artboard-scoped visual reference remains structured')
+assert.ok(excludedStructuredCanvas,
+  'the structured exporter receives the artboard-scoped visual reference')
+assert.equal((excludedStructuredCanvas as PixelCanvas).pixel(19, 9)[3], 0,
+  'the artboard-excluded recovered object is redacted from the structured raster')
+assert.equal(excludedRedactionCanvas.pixel(19, 9)[3], 255,
+  'artboard redaction does not mutate the live visual-reference canvas')
+
+const excludedFlatCanvas = new PixelCanvas(40, 20)
+excludedFlatCanvas.fill([30, 90, 210, 255])
+let excludedFlattenedCanvas: PixelCanvas | null = null
+const excludedFlattenedResult = await documentToVectorPdf(makeDoc([
+  makeLayer({
+    id: 'excluded-flat-reference', kind: 'raster',
+    name: 'PDF Page 1 · Visual reference', visible: true,
+    canvas: asHtmlCanvas(excludedFlatCanvas),
+    pdfSource: {
+      sourceFormat: 'pdf', pageNumber: 1, visualReference: true,
+      rasterScale: 1, sourceUserUnit: 1,
+    },
+  }),
+  makeLayer({
+    id: 'excluded-flat-vector', kind: 'shape', name: 'Included vector',
+    shape: makeShape(),
+  }),
+  makeLayer({
+    id: 'excluded-flat-object', kind: 'shape',
+    name: 'PDF P1 · Highlight: Excluded', visible: false,
+    shape: makeShape({
+      shape: 'rect', x: 15, y: 7, w: 10, h: 6,
+      fill: '#ffff00', fillOpacity: 100, stroke: null, strokeWidth: 0, strokeOpacity: 0,
+    }),
+    pdfSource: {
+      sourceFormat: 'pdf', pageNumber: 1, editableObject: 'annotationMarkup',
+      sourceAnnotationSubtype: 'Highlight',
+      sourceAnnotationRect: [15, 7, 10, 6], sourcePdfRect: [15, 7, 25, 13],
+      defaultHidden: true,
+    },
+  }),
+], {
+  ...excludedRedactionDocument,
+  channelTarget: 'r' as const,
+  artboards: [{
+    id: 'excluded-redaction-board', name: 'Excluded redaction',
+    x: 0, y: 0, width: 200, height: 100,
+    visibleLayerIds: ['excluded-flat-reference', 'excluded-flat-vector'],
+  }],
+}), {
+  ...options(),
+  flattenPage: layers => {
+    const reference = layers.find(layer => layer.id === 'excluded-flat-reference')
+    if (reference?.canvas instanceof PixelCanvas) excludedFlattenedCanvas = reference.canvas
+    return reference?.canvas ?? null
+  },
+})
+assert.equal(excludedFlattenedResult.flattened, true,
+  'the artboard-scoped page uses the flattened fallback')
+assert.ok(excludedFlattenedCanvas,
+  'the per-page renderer receives the artboard-scoped visual reference')
+assert.equal((excludedFlattenedCanvas as PixelCanvas).pixel(19, 9)[3], 0,
+  'the artboard-excluded recovered object is redacted before page flattening')
+assert.equal(excludedFlatCanvas.pixel(19, 9)[3], 255,
+  'flattened artboard redaction does not mutate the live canvas')
+
+// An empty active artboard and a stale active-artboard context export only
+// their eligible page-local stack. A layer assigned to a removed board must
+// not leak through the document composite fallback.
+for (const staleContext of [false, true]) {
+  let scopedLayers: Layer[] | null = null
+  const staleLayer = makeLayer({
+    id: staleContext ? 'stale-context-layer' : 'empty-board-layer',
+    kind: 'raster',
+    canvas: fakeCanvas(20, 20),
+    artboardId: staleContext ? 'removed-board' : 'other-board',
+  })
+  const emptyResult = await documentToVectorPdf(makeDoc([staleLayer], {
+    activeArtboardId: staleContext ? 'removed-board' : 'empty-board',
+    artboards: [{
+      id: 'empty-board', name: 'Empty board', x: 0, y: 0, width: 200, height: 100,
+      visibleLayerIds: [],
+    }],
+  }), {
+    ...options(),
+    flattenPage: layers => {
+      scopedLayers = [...layers]
+      return fakeCanvas(200, 100)
+    },
+  })
+  assert.equal(emptyResult.flattened, true,
+    `${staleContext ? 'a stale' : 'an empty'} artboard uses the page-local fallback`)
+  assert.deepEqual(scopedLayers, [],
+    `${staleContext ? 'a stale' : 'an empty'} artboard never exports an ineligible layer`)
+  assert.equal((await loadPdf(emptyResult.blob)).getPageCount(), 1,
+    `${staleContext ? 'a stale' : 'an empty'} artboard still writes one bounded page`)
+}
+
+// ---------- conservative recovered stroke bounds ----------
+// The painted extent of a PDF stroke follows the largest singular value of
+// its CTM, not the average of the two axis scales. Joins and caps are also
+// part of the original appearance and therefore part of the redaction bounds.
+async function recoveredStrokeBounds(
+  lineJoin?: LineJoinStyle,
+  lineCap?: LineCapStyle,
+): Promise<number[]> {
+  const source = await PDFDocument.create()
+  const page = source.addPage([200, 100])
+  page.pushOperators(
+    pushGraphicsState(),
+    ...(lineJoin ? [setLineJoin(lineJoin)] : []),
+    ...(lineCap ? [setLineCap(lineCap)] : []),
+    concatTransformationMatrix(10, 0, 0, 1, 0, 0),
+    setLineWidth(2),
+    moveTo(0, 10),
+    lineTo(10, 20),
+    stroke(),
+    popGraphicsState(),
+  )
+  const bytes = await source.save()
+  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs')
+  const task = pdfjs.getDocument({
+    data: new Uint8Array(bytes),
+    useWorkerFetch: false,
+    isEvalSupported: false,
+    disableFontFace: true,
+  } as never)
+  const opened = await task.promise
+  try {
+    const pdfPage = await opened.getPage(1)
+    const viewport = pdfPage.getViewport({ scale: 1 })
+    const list = await pdfPage.getOperatorList()
+    const recovered = pdfEditableVectors(
+      list as never,
+      pdfjs.OPS as never,
+      viewport.transform as [number, number, number, number, number, number],
+      viewport.width,
+      viewport.height,
+      1,
+    )
+    const rect = recovered[0]?.metadata?.sourceCanvasRect
+    assert.ok(Array.isArray(rect) && rect.length === 4,
+      'the anisotropic stroked vector is recovered with source bounds')
+    return rect as number[]
+  } finally {
+    await task.destroy()
+  }
+}
+
+const miterStrokeBounds = await recoveredStrokeBounds()
+assert.ok(miterStrokeBounds[0] <= -99.9 && miterStrokeBounds[1] <= -19.9 &&
+  miterStrokeBounds[2] >= 299.9 && miterStrokeBounds[3] >= 209.9,
+  'a mitered anisotropic stroke uses the maximum singular scale and conservative miter extent')
+const roundStrokeBounds = await recoveredStrokeBounds(LineJoinStyle.Round, LineCapStyle.Projecting)
+assert.ok(roundStrokeBounds[0] <= -9.9 && roundStrokeBounds[1] <= 70.1 &&
+  roundStrokeBounds[2] >= 119.9 && roundStrokeBounds[3] >= 29.9,
+  'a round-joined anisotropic stroke includes the painted cap and half-width extent')
 
 // ---------- validation ----------
 await assert.rejects(

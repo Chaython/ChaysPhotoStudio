@@ -93,8 +93,8 @@ import {
   type PDFWidgetAnnotation,
 } from 'pdf-lib'
 import type {
-  BlendMode, Layer, PdfSourceNamedDestination, PdfSourceOutline, PsDocument,
-  ShapeSpec, TextSpec,
+  BlendMode, Layer, PdfHandledAnnotation, PdfSourceNamedDestination, PdfSourceOutline,
+  PdfSourceOwnership, PsDocument, ShapeSpec, TextSpec,
 } from '../types'
 import {
   applyPdfMetadata,
@@ -105,6 +105,31 @@ import {
 } from './pdf-pages'
 import { safePdfLinkUrl, pdfStandardStampName } from './pdf-native'
 import { pdfLayerKey } from './pdf-layer-key'
+import {
+  isCanonicalPdfFingerprint,
+  pdfRasterFingerprint,
+  pdfSourcePageFingerprint,
+} from './pdf-raster-fingerprint'
+import {
+  normalizePdfSourceId,
+  pdfCanonicalSourceObjectKey,
+  pdfLayerCanvasRect as resolvePdfLayerCanvasRect,
+  pdfLooksLikePdfContentSourceObjectKey,
+  pdfPositiveCanvasRect,
+  pdfRecoveredSourceObjectKind,
+  pdfRecoveredSourcePageNumber,
+  pdfSourceAnnotationIdentityState,
+  pdfSourceContainerState,
+  pdfSourcePageState,
+} from './pdf-source-object'
+import { isCanonicalPdfAnnotationId, normalizePdfAnnotationId } from './pdf-annotation-identity'
+import { cloneCanvas, ctx2d } from '../utils/canvas'
+import { layersForActiveArtboard } from '../artboards'
+import {
+  canonicalPdfPageNumber,
+  partitionLayersByPdfSourcePage,
+  pdfSourcePageNumberForExport,
+} from './pdf-page-groups'
 import { pdfSourceFieldInfo, type PdfSourceFieldInfo } from './pdf-form-source'
 import { pdfCalculationRefs, writePdfCalculationOrder } from './pdf-form-order'
 import { raisePdfVersion } from './pdf-version'
@@ -602,6 +627,23 @@ function isRecoveredPdfAnnotation(layer: Layer): boolean {
     kind === 'annotationFreeText' || kind === 'annotationInk' || kind === 'annotationShape'
 }
 
+/** True when the layer stands for recovered text, vector or image content. */
+function isRecoveredPdfContent(layer: Layer): boolean {
+  return pdfRecoveredSourceObjectKind(layer.pdfSource) !== null
+}
+
+/**
+ * True when a recovered PDF annotation can paint a mark into the page raster.
+ *
+ * A link is a transparent hit area. Removing its rectangle from the visual
+ * reference would erase the artwork beneath it instead of removing a visible
+ * mark, so links are excluded from pixel redaction even though their
+ * structure is still handled by the exporter.
+ */
+function isPaintedRecoveredPdfAnnotation(layer: Layer): boolean {
+  return layer.pdfSource?.editableObject !== 'link' && isRecoveredPdfAnnotation(layer)
+}
+
 /**
  * True when the layer is a form control recovered from an imported PDF.
  *
@@ -625,6 +667,32 @@ function isRecoveredPdfSignature(layer: Layer): boolean {
   return layer.pdfSource?.editableObject === 'formSignature'
 }
 
+/** The stable identity and ordinal of a recovered source annotation. */
+function pdfSourceAnnotationIdentity(
+  source: { sourceAnnotationId?: unknown; sourceAnnotationOrdinal?: unknown },
+): {
+  sourceId?: string
+  ordinal?: number
+  identityState: 'exact' | 'legacy-geometry' | 'missing' | 'malformed'
+} {
+  const record = { sourceFormat: 'pdf', ...source } as Record<string, unknown>
+  const identityState = pdfSourceAnnotationIdentityState(record)
+  const normalizedSourceId = normalizePdfAnnotationId(source.sourceAnnotationId)
+  const sourceId = isCanonicalPdfAnnotationId(normalizedSourceId)
+    ? normalizedSourceId
+    : undefined
+  const ordinal = source.sourceAnnotationOrdinal
+  const validOrdinal = Number.isSafeInteger(ordinal) && (ordinal as number) >= 0
+  if (identityState === 'malformed') {
+    throw new Error('PDF export cannot use malformed live annotation identity evidence')
+  }
+  return {
+    ...(sourceId ? { sourceId } : {}),
+    ...(validOrdinal ? { ordinal: ordinal as number } : {}),
+    identityState,
+  }
+}
+
 /**
  * The annotations of the source document that the import recovered.
  *
@@ -639,15 +707,352 @@ function recoveredSourceAnnotations(layers: readonly Layer[]): RecoveredPdfAnnot
     if (!info || info.sourceFormat !== 'pdf') continue
     const form = isRecoveredPdfForm(layer)
     if (!form && !isRecoveredPdfAnnotation(layer)) continue
-    const rect = info.sourcePdfRect
-    if (!Array.isArray(rect) || rect.length !== 4 ||
-        !rect.every(value => typeof value === 'number' && Number.isFinite(value))) continue
+    const rawRect = info.sourcePdfRect
+    const validRect = Array.isArray(rawRect) && rawRect.length === 4 &&
+      rawRect.every(value => typeof value === 'number' && Number.isFinite(value)) &&
+      rawRect[2] > rawRect[0] && rawRect[3] > rawRect[1]
+    const identity = pdfSourceAnnotationIdentity(info)
+    const identityState = identity.identityState === 'malformed' ||
+      (identity.sourceId && !isCanonicalPdfAnnotationId(identity.sourceId))
+      ? 'malformed'
+      : identity.identityState === 'exact'
+        ? 'exact'
+        : identity.identityState === 'legacy-geometry' && validRect
+          ? 'legacy-geometry'
+          : identity.identityState === 'missing' ? 'missing' : 'malformed'
     const subtype = typeof info.sourceAnnotationSubtype === 'string'
       ? info.sourceAnnotationSubtype
       : form ? 'Widget' : ''
-    recovered.push({ form, subtype, rect: (rect as number[]).slice() })
+    if (form !== (subtype === 'Widget')) {
+      throw new Error('PDF export cannot use contradictory live annotation form status')
+    }
+    recovered.push({
+      form,
+      subtype,
+      rect: validRect ? (rawRect as number[]).slice() : [],
+      ...(identity.sourceId ? { sourceId: identity.sourceId } : {}),
+      ...(identity.ordinal !== undefined ? { ordinal: identity.ordinal } : {}),
+      ...(form && typeof info.sourceFieldName === 'string' && info.sourceFieldName
+        ? { fieldName: info.sourceFieldName }
+        : {}),
+      identityState,
+    })
   }
   return recovered
+}
+
+/** How a deletion tombstone relates to the destination PDF source. */
+type PdfTombstoneOwnership = 'owned' | 'foreign' | 'ambiguous' | 'malformed'
+
+/** Resolve the ownership of a deletion tombstone without guessing. */
+function pdfHandledAnnotationOwnership(
+  annotation: PdfHandledAnnotation,
+  doc: PsDocument,
+): PdfTombstoneOwnership {
+  const containerState = pdfSourceContainerState({ sourceFormat: 'pdf', ...annotation })
+  if (containerState === 'malformed') return 'malformed'
+  const annotationId = normalizePdfSourceId(annotation.sourcePdfId)
+  const ownership = pdfExportOwnership(doc)
+  // A tombstone without ownership metadata cannot be proven to belong to the
+  // retained source. Treat it as ambiguous instead of letting copied legacy
+  // state hide an object of an unrelated PDF.
+  if (!ownership.known) return 'ambiguous'
+  if (ownership.sourcePdfId) {
+    // A tombstone without the destination identity may have arrived from a
+    // copied legacy layer. It cannot safely hide an object from this source.
+    if (!annotationId) return 'ambiguous'
+    return annotationId === ownership.sourcePdfId ? 'owned' : 'foreign'
+  }
+  // Legacy documents may know their imported pages without a container id.
+  // Neither an identity-less record nor an unrelated identity can be proven
+  // to belong to that source, so the export must fail closed.
+  return 'ambiguous'
+}
+
+/** Validate the identity evidence of an ordinary annotation tombstone. */
+function pdfTombstoneIdentityState(
+  annotation: PdfHandledAnnotation,
+): 'exact' | 'legacy-geometry' | 'missing' | 'malformed' {
+  const hasSourceId = Object.prototype.hasOwnProperty.call(annotation, 'sourceAnnotationId')
+  const normalizedSourceId = normalizePdfAnnotationId(annotation.sourceAnnotationId)
+  const malformedSourceId = hasSourceId &&
+    (!normalizedSourceId || !isCanonicalPdfAnnotationId(normalizedSourceId))
+  const hasOrdinal = Object.prototype.hasOwnProperty.call(annotation, 'sourceAnnotationOrdinal')
+  const validOrdinal = Number.isSafeInteger(annotation.sourceAnnotationOrdinal) &&
+    (annotation.sourceAnnotationOrdinal as number) >= 0
+  const malformedOrdinal = hasOrdinal && !validOrdinal
+  const validRect = Array.isArray(annotation.rect) && annotation.rect.length === 4 &&
+    annotation.rect.every(value => typeof value === 'number' && Number.isFinite(value)) &&
+    annotation.rect[2] > annotation.rect[0] && annotation.rect[3] > annotation.rect[1]
+  const parsed = annotation.sourceIdentityState
+  const malformedState = parsed !== undefined &&
+    parsed !== 'exact' && parsed !== 'legacy-geometry' &&
+    parsed !== 'missing' && parsed !== 'malformed'
+  const malformedFormStatus = (annotation.form && annotation.subtype !== 'Widget') ||
+    (!annotation.form && annotation.subtype === 'Widget')
+  const derived: 'exact' | 'legacy-geometry' | 'missing' | 'malformed' =
+    malformedSourceId || malformedOrdinal || malformedFormStatus
+    ? 'malformed'
+    : isCanonicalPdfAnnotationId(normalizedSourceId) || validOrdinal
+      ? 'exact'
+      : validRect ? 'legacy-geometry' : 'missing'
+  if (malformedState || (parsed !== undefined && parsed !== derived)) return 'malformed'
+  return derived
+}
+
+/** Validate every durable deletion record before any source page is written. */
+function validatePdfHandledAnnotations(doc: PsDocument): void {
+  const ownership = pdfExportOwnership(doc)
+  for (const annotation of doc.pdfHandledAnnotations ?? []) {
+    const relation = pdfHandledAnnotationOwnership(annotation, doc)
+    if (relation === 'foreign') continue
+    if (relation === 'ambiguous') {
+      throw new Error(
+        `PDF export cannot prove that a deletion tombstone on source page ${annotation.pageNumber} belongs to this document`,
+      )
+    }
+    if (relation === 'malformed') {
+      throw new Error(
+        `PDF export cannot use a malformed deletion tombstone on source page ${annotation.pageNumber}`,
+      )
+    }
+    if (annotation.documentWide) {
+      throw new Error(
+        'PDF export cannot use a document-wide deletion tombstone with unresolved source provenance',
+      )
+    }
+    if (ownership.known && !ownership.importedPages.has(annotation.pageNumber - 1)) {
+      throw new Error(
+        `PDF export cannot use a deletion tombstone for unimported source page ${annotation.pageNumber}`,
+      )
+    }
+
+    if (annotation.sourceObjectKind) {
+      const validContentKind = annotation.sourceObjectKind === 'text' ||
+        annotation.sourceObjectKind === 'vector' || annotation.sourceObjectKind === 'image'
+      const parsedObjectKey = pdfCanonicalSourceObjectKey(annotation.sourceObjectKey)
+      if (!validContentKind || annotation.sourceIdentityState !== 'exact' ||
+          !parsedObjectKey || parsedObjectKey.pageNumber !== annotation.pageNumber ||
+          parsedObjectKey.kind !== annotation.sourceObjectKind) {
+        throw new Error(
+          `PDF export cannot use recovered content with an unresolved identity on source page ${annotation.pageNumber}`,
+        )
+      }
+      continue
+    }
+
+    if (pdfLooksLikePdfContentSourceObjectKey(annotation.sourceObjectKey)) {
+      throw new Error(
+        `PDF export cannot use recovered content without an identity discriminator on source page ${annotation.pageNumber}`,
+      )
+    }
+    const identityState = pdfTombstoneIdentityState(annotation)
+    if (identityState === 'exact' && isCanonicalPdfAnnotationId(annotation.sourceAnnotationId) &&
+        (!doc.pdfSource?.bytes || doc.pdfSource.bytes.byteLength < 8)) {
+      throw new Error(
+        `PDF export cannot verify the exact annotation identity on source page ${annotation.pageNumber}`,
+      )
+    }
+    if (identityState === 'missing' || identityState === 'malformed') {
+      throw new Error(
+        `PDF export cannot use an unresolved deletion tombstone on source page ${annotation.pageNumber}`,
+      )
+    }
+  }
+}
+
+/** The persisted tombstones of one imported source page. */
+function handledPdfTombstones(
+  doc: PsDocument,
+  pageNumber: number,
+): PdfHandledAnnotation[] {
+  const ownership = pdfExportOwnership(doc)
+  if (ownership.known && !ownership.importedPages.has(pageNumber - 1)) return []
+  const handled: PdfHandledAnnotation[] = []
+  for (const annotation of doc.pdfHandledAnnotations ?? []) {
+    if (annotation.pageNumber !== pageNumber) continue
+    const relation = pdfHandledAnnotationOwnership(annotation, doc)
+    if (relation === 'foreign') continue
+    if (relation === 'ambiguous') {
+      throw new Error(
+        `PDF export cannot prove that a deletion tombstone on source page ${pageNumber} belongs to this document`,
+      )
+    }
+    if (relation === 'malformed') {
+      throw new Error(
+        `PDF export cannot use a malformed deletion tombstone on source page ${pageNumber}`,
+      )
+    }
+    if (annotation.sourceObjectKind) {
+      const validContentKind = annotation.sourceObjectKind === 'text' ||
+        annotation.sourceObjectKind === 'vector' || annotation.sourceObjectKind === 'image'
+      const parsedObjectKey = pdfCanonicalSourceObjectKey(annotation.sourceObjectKey)
+      if (validContentKind && annotation.sourceIdentityState === 'exact' &&
+          parsedObjectKey && parsedObjectKey.pageNumber === annotation.pageNumber &&
+          parsedObjectKey.kind === annotation.sourceObjectKind) {
+        handled.push(annotation)
+        continue
+      }
+      throw new Error(
+        `PDF export cannot use recovered content with an unresolved identity on source page ${pageNumber}`,
+      )
+    }
+    // A content-shaped stable key without its explicit discriminator cannot be
+    // downgraded to an ordinary annotation. Doing so could resolve an
+    // unrelated source annotation by geometry and let the deleted page
+    // content return.
+    if (pdfLooksLikePdfContentSourceObjectKey(annotation.sourceObjectKey)) {
+      throw new Error(
+        `PDF export cannot use recovered content without an identity discriminator on source page ${pageNumber}`,
+      )
+    }
+    const identityState = pdfTombstoneIdentityState(annotation)
+    if (identityState === 'exact' && isCanonicalPdfAnnotationId(annotation.sourceAnnotationId) &&
+        (!doc.pdfSource?.bytes || doc.pdfSource.bytes.byteLength < 8)) {
+      throw new Error(
+        `PDF export cannot verify the exact annotation identity on source page ${annotation.pageNumber}`,
+      )
+    }
+    if (identityState === 'missing' || identityState === 'malformed') {
+      throw new Error(
+        `PDF export cannot use an unresolved deletion tombstone on source page ${pageNumber}`,
+      )
+    }
+    handled.push(annotation)
+  }
+  return handled
+}
+
+/** The persisted tombstones in the shape the source index understands. */
+function pdfHandledSourceAnnotations(
+  doc: PsDocument,
+  pageNumber: number,
+): RecoveredPdfAnnotation[] {
+  const handled: RecoveredPdfAnnotation[] = []
+  for (const annotation of handledPdfTombstones(doc, pageNumber)) {
+    // Recovered page content has no annotation identity in the source index.
+    // Its tombstone blocks whole-page content reuse and redacts its pixels.
+    if (annotation.sourceObjectKind) continue
+    const hasValidRect = Array.isArray(annotation.rect) && annotation.rect.length === 4 &&
+      annotation.rect.every(value => typeof value === 'number' && Number.isFinite(value)) &&
+      annotation.rect[2] > annotation.rect[0] && annotation.rect[3] > annotation.rect[1]
+    const identity = pdfSourceAnnotationIdentity(annotation)
+    const identityState = annotation.sourceIdentityState ??
+      (identity.sourceId || identity.ordinal !== undefined
+        ? 'exact'
+        : hasValidRect ? 'legacy-geometry' : 'missing')
+    handled.push({
+      form: annotation.form,
+      subtype: annotation.form ? 'Widget' : annotation.subtype,
+      rect: Array.isArray(annotation.rect) ? annotation.rect.slice() : [],
+      ...identity,
+      tombstone: true,
+      identityState,
+    })
+  }
+  return handled
+}
+
+/** The rectangle of a recovered object in rendered-page pixels. */
+function pdfLayerCanvasRect(layer: Layer): number[] | null {
+  return resolvePdfLayerCanvasRect(layer)
+}
+
+/** A human-readable kind for a recovered PDF object in export errors. */
+function recoveredPdfObjectLabel(layer: Layer): string {
+  const contentKind = pdfRecoveredSourceObjectKind(layer.pdfSource)
+  if (contentKind) return contentKind
+  if (isRecoveredPdfForm(layer)) return 'form control'
+  if (isRecoveredPdfAnnotation(layer)) return 'annotation'
+  return 'object'
+}
+
+/**
+ * Require the original rendered-page bounds of a recovered object.
+ *
+ * Recovered content may be moved in the editor, but its baked appearance stays
+ * at the bounds captured by the import. Without those bounds the exporter
+ * cannot remove the object from the visual reference without risking damage
+ * to unrelated artwork, so it must fail closed.
+ */
+function requirePdfRecoveredCanvasRect(
+  layer: Layer,
+  pageNumber: number,
+  action: 'hide' | 'exclude' | 'delete',
+  pageWidth?: number,
+  pageHeight?: number,
+): number[] {
+  const rect = pdfLayerCanvasRect(layer)
+  if (!rect) {
+    throw new Error(
+      `PDF export cannot safely ${action} recovered ${recoveredPdfObjectLabel(layer)} ` +
+      `from source page ${pageNumber}: missing original rendered-page bounds`,
+    )
+  }
+  if (pageWidth !== undefined && pageHeight !== undefined) {
+    const epsilon = 0.001
+    if (!(pageWidth > 0 && pageHeight > 0) ||
+        rect[0] < -epsilon || rect[1] < -epsilon ||
+        rect[0] + rect[2] > pageWidth + epsilon ||
+        rect[1] + rect[3] > pageHeight + epsilon) {
+      throw new Error(
+        `PDF export cannot safely ${action} recovered ${recoveredPdfObjectLabel(layer)} ` +
+        `from source page ${pageNumber}: original rendered-page bounds are outside the page`,
+      )
+    }
+  }
+  return rect
+}
+
+/**
+ * Redact baked annotation appearances from a visual-reference layer.
+ *
+ * PDF.js renders annotations into the page raster. A recovered object that is
+ * explicitly hidden, excluded by the active artboard or deleted therefore has
+ * to be removed from that raster as well, or it returns visually in the
+ * export. The live canvas is never changed.
+ */
+function redactPdfVisualReference(layer: Layer, rects: readonly number[][]): Layer {
+  if (layer.pdfSource?.sourceFormat !== 'pdf' ||
+      layer.pdfSource.visualReference !== true || !rects.length) return layer
+  if (!layer.canvas || typeof layer.canvas.getContext !== 'function') {
+    throw new Error('PDF export cannot redact recovered content without a visual-reference canvas')
+  }
+  const canvas = cloneCanvas(layer.canvas)
+  const context = ctx2d(canvas)
+  context.save()
+  context.globalCompositeOperation = 'destination-out'
+  context.fillStyle = '#000000'
+  for (const rect of rects) {
+    const valid = pdfPositiveCanvasRect(rect)
+    if (!valid) {
+      throw new Error('PDF export cannot redact recovered content with invalid rendered-page bounds')
+    }
+    const [x, y, width, height] = valid
+    const epsilon = 0.001
+    if (x < -epsilon || y < -epsilon ||
+        x + width > canvas.width + epsilon ||
+        y + height > canvas.height + epsilon) {
+      throw new Error('PDF export cannot redact recovered content outside the visual-reference canvas')
+    }
+    const left = Math.max(0, Math.floor(x))
+    const top = Math.max(0, Math.floor(y))
+    const right = Math.min(canvas.width, Math.ceil(x + width))
+    const bottom = Math.min(canvas.height, Math.ceil(y + height))
+    if (!(right > left && bottom > top)) {
+      throw new Error('PDF export cannot redact recovered content from the visual-reference canvas')
+    }
+    context.fillRect(left, top, right - left, bottom - top)
+  }
+  context.restore()
+  // A fresh version prevents prepareLayer() from reusing the unredacted cache
+  // of the live layer.
+  return {
+    ...layer,
+    canvas,
+    _v: (layer._v ?? 0) + 1,
+    _mv: (layer._mv ?? 0) + 1,
+  }
 }
 
 /**
@@ -667,6 +1072,18 @@ function canWriteSourcePage(
   recovered: readonly RecoveredPdfAnnotation[],
 ): boolean {
   if (!source || group.pageNumber < 1) return false
+  // A pixel edit in the rendered page image cannot be represented by the
+  // original page-content stream. Reusing that stream would silently discard
+  // the edit, so the edited raster is exported instead.
+  if (group.visualReferenceModified) return false
+  // Deleted recovered text, vectors or images cannot be removed from the
+  // original page-content stream. The exporter writes the redacted visual
+  // reference instead, so the deleted object cannot return.
+  if (group.handledSourceContent) return false
+  // Original page content cannot be selectively removed. If the active view
+  // omitted any source-owned layer, writing the source content would bring
+  // that omitted structure back into the export.
+  if (group.omittedSourceLayers.length) return false
   let image: Layer | null = null
   for (const layer of group.layers) {
     const info = layer.pdfSource
@@ -675,6 +1092,11 @@ function canWriteSourcePage(
       image = layer
       continue
     }
+    // An explicit user hide clears the import marker. The original content
+    // cannot selectively remove that object, so the page must not reuse it.
+    // Check this before the recovered-object cases below, otherwise an
+    // explicitly hidden annotation or form control would be restored.
+    if (!layer.visible && info.defaultHidden !== true) return false
     if (isRecoveredPdfAnnotation(layer)) {
       // A recovered annotation is written as a real annotation, so the page
       // keeps its original content: the annotation is drawn once, as the
@@ -686,9 +1108,8 @@ function canWriteSourcePage(
       // imported widget, so the page keeps its original content as well.
       continue
     }
-    // A revealed layer means the user changed the page, and a layer the user
-    // hid must not come back with the original content.
-    if (layer.visible || info.defaultHidden !== true) return false
+    // A revealed layer means the user changed the page.
+    if (layer.visible) return false
   }
   if (!image) return false
   // The import hides the page image of every page but the first one; the
@@ -764,12 +1185,264 @@ interface PdfPageGroup {
   unitFactor: number
   /** True when the page carries recovered structure besides its page image. */
   hasStructure: boolean
+  /** Source-owned layers omitted by the active artboard. */
+  omittedSourceLayers: Layer[]
+  /** Recovered annotations/forms omitted by the active artboard. */
+  omittedRecovered: RecoveredPdfAnnotation[]
+  /** True when deleted recovered page content blocks source-page reuse. */
+  handledSourceContent?: boolean
+  /** True when the live visual-reference raster no longer matches its import. */
+  visualReferenceModified?: boolean
 }
 
 /** One exported PDF page: the page group and the layers it writes. */
 interface PdfPageExport {
   group: PdfPageGroup
   layers: Layer[]
+}
+
+interface PdfExportOwnership {
+  /** Identity of the PDF that owns the imported pages. */
+  sourcePdfId?: string
+  /** Zero-based indices of the pages imported from that PDF. */
+  importedPages: Set<number>
+  /** One-based pages whose annotation recovery was incomplete. */
+  annotationOverflowPages: Set<number>
+  /** True when the navigation of the source was not recovered completely. */
+  navigationIncomplete: boolean
+  /** True when the document carries PDF ownership information. */
+  known: boolean
+}
+
+/** Resolve durable PDF ownership even when the original bytes are gone. */
+function pdfExportOwnership(doc: PsDocument): PdfExportOwnership {
+  const durable = doc.pdfSourceOwnership
+  const live = doc.pdfSource
+  if (!durable && !live) {
+    return {
+      importedPages: new Set(), annotationOverflowPages: new Set(),
+      navigationIncomplete: false, known: false,
+    }
+  }
+
+  const readContainer = (
+    value: Record<string, unknown> | undefined,
+    label: string,
+  ): { sourcePdfId?: string; malformed: boolean } => {
+    if (!value) return { malformed: false }
+    const hasSourcePdfId = Object.prototype.hasOwnProperty.call(value, 'sourcePdfId')
+    const sourcePdfId = normalizePdfSourceId(value.sourcePdfId)
+    const declaredState = value.sourcePdfIdState
+    const malformedState = declaredState !== undefined &&
+      declaredState !== 'exact' && declaredState !== 'missing' && declaredState !== 'malformed'
+    const contradictoryState = declaredState === 'exact' && !sourcePdfId ||
+      declaredState === 'missing' && !!sourcePdfId
+    const malformed = (hasSourcePdfId && !sourcePdfId) ||
+      value.sourcePdfIdMalformed === true || malformedState ||
+      contradictoryState || declaredState === 'malformed'
+    if (malformed) {
+      throw new Error(`PDF export cannot use malformed ${label} source-container identity`)
+    }
+    return { ...(sourcePdfId ? { sourcePdfId } : {}), malformed: false }
+  }
+
+  const readImportedPages = (
+    value: Record<string, unknown> | undefined,
+    label: string,
+  ): Set<number> => {
+    const pages = new Set<number>()
+    if (!value) return pages
+    const raw = value.importedPages
+    if (!Array.isArray(raw) || value.importedPagesMalformed === true) {
+      throw new Error(`PDF export cannot use malformed ${label} imported-page ownership`)
+    }
+    for (const page of raw) {
+      if (!Number.isSafeInteger(page) || (page as number) < 0 || pages.has(page as number)) {
+        throw new Error(`PDF export cannot use malformed ${label} imported-page ownership`)
+      }
+      pages.add(page as number)
+    }
+    return pages
+  }
+
+  const readOverflowPages = (
+    value: Record<string, unknown> | undefined,
+    label: string,
+  ): Set<number> => {
+    const pages = new Set<number>()
+    if (!value) return pages
+    const raw = value.annotationOverflowPages
+    if (raw === undefined) return pages
+    if (!Array.isArray(raw) || value.annotationOverflowPagesMalformed === true) {
+      throw new Error(`PDF export cannot use malformed ${label} annotation-overflow ownership`)
+    }
+    for (const page of raw) {
+      if (!Number.isSafeInteger(page) || (page as number) <= 0 || pages.has(page as number)) {
+        throw new Error(`PDF export cannot use malformed ${label} annotation-overflow ownership`)
+      }
+      pages.add(page as number)
+    }
+    return pages
+  }
+
+  const readNavigation = (
+    value: Record<string, unknown> | undefined,
+    label: string,
+  ): boolean => {
+    if (!value) return false
+    const marker = value.navigationIncomplete
+    const hasMarker = Object.prototype.hasOwnProperty.call(value, 'navigationIncomplete') &&
+      marker !== undefined
+    if (hasMarker && marker !== true) {
+      throw new Error(`PDF export cannot use malformed ${label} navigation ownership`)
+    }
+    if (value.navigationIncompleteMalformed === true) {
+      throw new Error(`PDF export cannot use malformed ${label} navigation ownership`)
+    }
+    return marker === true
+  }
+
+  const durableRecord = durable as unknown as Record<string, unknown> | undefined
+  const liveRecord = live as unknown as Record<string, unknown> | undefined
+  const durableContainer = readContainer(durableRecord, 'durable')
+  const liveContainer = readContainer(liveRecord, 'retained')
+  const durablePages = readImportedPages(durableRecord, 'durable')
+  const livePages = readImportedPages(liveRecord, 'retained')
+  const durableOverflow = readOverflowPages(durableRecord, 'durable')
+  const liveOverflow = readOverflowPages(liveRecord, 'retained')
+  const durableNavigation = readNavigation(durableRecord, 'durable')
+  const liveNavigation = readNavigation(liveRecord, 'retained')
+
+  const sameSet = (left: ReadonlySet<number>, right: ReadonlySet<number>): boolean =>
+    left.size === right.size && [...left].every(value => right.has(value))
+
+  if (durable && live) {
+    if (durableContainer.sourcePdfId !== liveContainer.sourcePdfId) {
+      throw new Error('PDF export cannot reconcile durable and retained source-container identities')
+    }
+    if (!sameSet(durablePages, livePages)) {
+      throw new Error('PDF export cannot reconcile durable and retained imported-page ownership')
+    }
+    if (!sameSet(durableOverflow, liveOverflow)) {
+      throw new Error('PDF export cannot reconcile durable and retained annotation-overflow ownership')
+    }
+    if (durableNavigation !== liveNavigation) {
+      throw new Error('PDF export cannot reconcile durable and retained navigation ownership')
+    }
+  }
+
+  const ownership = durable ?? live!
+  const container = durable ? durableContainer : liveContainer
+  const importedPages = durable ? durablePages : livePages
+  const annotationOverflowPages = durable ? durableOverflow : liveOverflow
+  const navigationIncomplete = durable ? durableNavigation : liveNavigation
+  return {
+    ...(container.sourcePdfId ? { sourcePdfId: container.sourcePdfId } : {}),
+    importedPages,
+    annotationOverflowPages,
+    navigationIncomplete,
+    known: true,
+  }
+}
+
+/**
+ * True when a layer's PDF provenance belongs to the document's source.
+ *
+ * Legacy documents without identities keep their historical behavior. Once a
+ * source identity exists, a layer from another PDF must never be matched
+ * against the destination's page, annotation or form objects. The durable
+ * ownership is used after a project reopen, when the source bytes are gone.
+ */
+function pdfLayerMatchesDocumentSource(layer: Layer, doc: PsDocument): boolean {
+  const layerSource = layer.pdfSource
+  if (!layerSource || layerSource.sourceFormat !== 'pdf') return true
+  const ownership = pdfExportOwnership(doc)
+  if (!ownership.known) return true
+
+  const containerState = pdfSourceContainerState(layerSource)
+  if (containerState === 'malformed') {
+    throw new Error('PDF export cannot use malformed layer source-container provenance')
+  }
+  const layerId = normalizePdfSourceId(layerSource.sourcePdfId)
+  const documentId = ownership.sourcePdfId
+  if (documentId) {
+    // A legacy layer without container evidence cannot be proven to belong to
+    // this source. It is detached as ordinary artwork by the caller.
+    return containerState === 'exact' && !!layerId && layerId === documentId
+  }
+  // Legacy documents may know their imported pages without a container id.
+  // An identity-bearing layer is foreign in that case; an identity-less layer
+  // retains the historical legacy behavior.
+  return containerState !== 'exact'
+}
+
+/** True when a canonical one-based provenance page was imported. */
+function pdfLayerPageIsImported(layer: Layer, doc: PsDocument): boolean {
+  const pageState = pdfSourcePageState(layer.pdfSource)
+  if (pageState === 'malformed') {
+    throw new Error('PDF export cannot use malformed layer source-page provenance')
+  }
+  if (pageState !== 'exact') return false
+  const pageNumber = pdfRecoveredSourcePageNumber(layer.pdfSource)
+  if (pageNumber === null) return false
+  const ownership = pdfExportOwnership(doc)
+  if (!ownership.known) return true
+  return ownership.importedPages.has(pageNumber - 1)
+}
+
+/**
+ * Make foreign or unimported PDF provenance exporter-neutral for this export.
+ *
+ * The live layer keeps its detached provenance for the Pages tree and project
+ * round trips. The exporter treats the copy as ordinary editable artwork so
+ * destination PDF bytes, annotations and fields cannot be matched to it.
+ * Malformed evidence is different from foreign evidence: it cannot prove that
+ * the layer belongs to another container, so the export fails closed.
+ */
+function detachForeignPdfProvenance(layer: Layer, doc: PsDocument): Layer {
+  if (!layer.pdfSource || layer.pdfSource.sourceFormat !== 'pdf') return layer
+  const containerState = pdfSourceContainerState(layer.pdfSource)
+  if (containerState === 'malformed') {
+    throw new Error('PDF export cannot use malformed layer source-container provenance')
+  }
+  // Validate every export-critical part of the live record before deciding
+  // that its container is foreign. A malformed page or annotation cannot prove
+  // that the object belongs to another PDF, so it must never be detached.
+  if (pdfSourcePageState(layer.pdfSource) === 'malformed') {
+    throw new Error('PDF export cannot use malformed layer source-page provenance')
+  }
+  const contentKind = pdfRecoveredSourceObjectKind(layer.pdfSource)
+  if (contentKind === 'malformed' ||
+      (!contentKind && pdfLooksLikePdfContentSourceObjectKey(layer.pdfSource.sourceObjectKey))) {
+    throw new Error('PDF export cannot use malformed recovered-content provenance')
+  }
+  if (isRecoveredPdfAnnotation(layer) || isRecoveredPdfForm(layer)) {
+    const identityState = pdfSourceAnnotationIdentityState(layer.pdfSource)
+    if (identityState === 'malformed') {
+      throw new Error('PDF export cannot use malformed live annotation identity evidence')
+    }
+  }
+  const ownership = pdfExportOwnership(doc)
+  const documentId = ownership.sourcePdfId
+  const layerId = normalizePdfSourceId(layer.pdfSource.sourcePdfId)
+
+  // A valid foreign identity, or a legacy layer without identity beside a
+  // container-bound document, is safely exporter-neutral. All malformed
+  // evidence was rejected before this point.
+  if (ownership.known && documentId && containerState === 'missing') {
+    return { ...layer, pdfSource: undefined }
+  }
+  if (ownership.known && documentId && layerId !== undefined && layerId !== documentId) {
+    return { ...layer, pdfSource: undefined }
+  }
+  if (ownership.known && !documentId && containerState === 'exact') {
+    return { ...layer, pdfSource: undefined }
+  }
+
+  if (pdfLayerMatchesDocumentSource(layer, doc) && pdfLayerPageIsImported(layer, doc)) {
+    return layer
+  }
+  return { ...layer, pdfSource: undefined }
 }
 
 /**
@@ -789,20 +1462,10 @@ function groupPdfPages(
   fallbackPointsPerPixel: number,
   preferStructure: boolean,
 ): PdfPageGroup[] {
-  const byPage = new Map<number, Layer[]>()
-  const own: Layer[] = []
-  for (const layer of layers) {
-    const source = layer.pdfSource
-    const page = source?.sourceFormat === 'pdf' ? Number(source.pageNumber) : NaN
-    if (!Number.isFinite(page) || page <= 0) {
-      own.push(layer)
-      continue
-    }
-    const group = byPage.get(page)
-    if (group) group.push(layer)
-    else byPage.set(page, [layer])
-  }
-  if (!byPage.size) {
+  const partition = partitionLayersByPdfSourcePage(layers, {
+    resolvePageNumber: layer => pdfSourcePageNumberForExport(layer.pdfSource),
+  })
+  if (!partition.sourcePages.length) {
     return [{
       pageNumber: 0,
       layers: [...layers],
@@ -811,12 +1474,12 @@ function groupPdfPages(
       pointsPerPixel: fallbackPointsPerPixel,
       unitFactor: 1,
       hasStructure: false,
+      omittedSourceLayers: [],
+      omittedRecovered: [],
     }]
   }
-  const groups: PdfPageGroup[] = [...byPage.keys()]
-    .sort((a, b) => a - b)
-    .map(pageNumber => {
-      const groupLayers = byPage.get(pageNumber)!
+  const groups: PdfPageGroup[] = partition.sourcePages
+    .map(({ pageNumber, layers: groupLayers }) => {
       const image = groupLayers.find(layer => layer.pdfSource?.visualReference === true)
       const rasterScale = Number(image?.pdfSource?.rasterScale)
       const userUnit = Number(image?.pdfSource?.sourceUserUnit)
@@ -839,14 +1502,146 @@ function groupPdfPages(
         hasStructure: groupLayers.some(layer =>
           layer.pdfSource?.visualReference !== true &&
           (layer.visible || (preferStructure && layer.pdfSource?.defaultHidden === true))),
+        omittedSourceLayers: [],
+        omittedRecovered: [],
+        handledSourceContent: false,
       }
     })
   // The user's own layers belong to the page they were drawn on: the one with
   // the visible reference image, or the first page of the import.
   const target = groups.find(group => group.layers.some(layer =>
     layer.pdfSource?.visualReference === true && layer.visible)) ?? groups[0]
-  target.layers = [...target.layers, ...own]
+  target.layers = [...target.layers, ...partition.untaggedLayers]
   return groups
+}
+
+/** True when the live PDF page raster differs from the raster captured on import. */
+async function pdfVisualReferenceModified(layer: Layer, doc: PsDocument): Promise<boolean> {
+  const source = layer.pdfSource
+  if (!source || source.sourceFormat !== 'pdf' || source.visualReference !== true) return false
+  const expected = source.sourceRasterFingerprint
+  // A missing or malformed baseline cannot prove that the raster is untouched.
+  // The original page content is therefore not reused for that page.
+  if (!isCanonicalPdfFingerprint(expected)) return true
+  const actual = layer.canvas ? await pdfRasterFingerprint(layer.canvas) : undefined
+  if (!actual || actual !== expected) return true
+
+  // The pixel digest alone does not say which source page those pixels came
+  // from. The page fingerprint binds the raster to its one-based page and its
+  // PDF container; copied or swapped page metadata therefore cannot reuse the
+  // wrong original page.
+  const pageState = pdfSourcePageState(source)
+  const containerState = pdfSourceContainerState(source)
+  const pageNumber = pdfRecoveredSourcePageNumber(source)
+  const sourcePdfId = normalizePdfSourceId(source.sourcePdfId)
+  const expectedPage = source.sourcePageFingerprint
+  // Source-page reuse requires a container/page binding. A legacy raster
+  // digest alone cannot prove that the pixels came from the named page.
+  if (pageState !== 'exact' || containerState !== 'exact') return true
+  if (pageNumber === null || !sourcePdfId) return true
+  const ownership = pdfExportOwnership(doc)
+  if (ownership.known && ownership.sourcePdfId &&
+      ownership.sourcePdfId !== sourcePdfId) return true
+  if (!isCanonicalPdfFingerprint(expectedPage)) return true
+  const actualPage = await pdfSourcePageFingerprint(sourcePdfId, pageNumber, actual)
+  return !actualPage || actualPage !== expectedPage
+}
+
+/**
+ * Apply the active artboard to already-grouped PDF pages.
+ *
+ * Grouping first is important: a source page's visual reference carries its
+ * dimensions, raster scale and UserUnit even when that reference layer is not
+ * part of the active artboard. Scope each group afterwards and omit only
+ * groups that have no layer in the active view.
+ */
+async function scopePdfPageGroups(
+  groups: readonly PdfPageGroup[],
+  doc: PsDocument,
+  preferStructure: boolean,
+): Promise<PdfPageGroup[]> {
+  const scoped = layersForActiveArtboard(doc.layers, doc.artboards ?? [], doc.activeArtboardId)
+  const scopedIds = new Set(scoped.map(layer => layer.id))
+  const scopedGroups = await Promise.all(groups.map(async group => {
+    const layers = group.layers.filter(layer => scopedIds.has(layer.id))
+    // Keep an empty page group. Dropping it would make the exporter fall back
+    // to the unscoped document composite, which could restore the live page
+    // raster (and its deleted or hidden recovered content) that the active
+    // artboard deliberately excluded. The empty group is exported as a blank
+    // page after all omitted-object and tombstone checks below.
+    const omittedSourceLayers = group.layers.filter(layer =>
+      !scopedIds.has(layer.id) && layer.pdfSource?.sourceFormat === 'pdf')
+    const redactions: number[][] = []
+    for (const layer of [...layers, ...omittedSourceLayers]) {
+      if (!isPaintedRecoveredPdfAnnotation(layer) && !isRecoveredPdfForm(layer) &&
+          !isRecoveredPdfContent(layer)) continue
+      const explicitlyHidden = !layer.visible && layer.pdfSource?.defaultHidden !== true
+      const omitted = omittedSourceLayers.includes(layer)
+      if (!explicitlyHidden && !omitted) continue
+      const action = omitted ? 'exclude' : 'hide'
+      redactions.push(requirePdfRecoveredCanvasRect(
+        layer, group.pageNumber, action, group.width, group.height,
+      ))
+    }
+    const tombstones = handledPdfTombstones(doc, group.pageNumber)
+    for (const annotation of tombstones) {
+      if (annotation.sourceObjectKind && annotation.sourceIdentityState !== 'exact') {
+        throw new Error(
+          `PDF export cannot safely delete recovered content with an unresolved identity from source page ${group.pageNumber}`,
+        )
+      }
+      // A link has no painted mark. Its rectangle is a hit area, so redacting
+      // it would erase unrelated artwork underneath the link.
+      if (!annotation.sourceObjectKind && annotation.subtype === 'Link') continue
+      const kind = annotation.sourceObjectKind ??
+        (annotation.form ? 'form control' : 'annotation')
+      const rect = pdfPositiveCanvasRect(annotation.canvasRect)
+      if (!rect) {
+        throw new Error(
+          `PDF export cannot safely delete recovered ${kind} from source page ` +
+          `${group.pageNumber}: missing original rendered-page bounds`,
+        )
+      }
+      const epsilon = 0.001
+      if (!(group.width > 0 && group.height > 0) ||
+          rect[0] < -epsilon || rect[1] < -epsilon ||
+          rect[0] + rect[2] > group.width + epsilon ||
+          rect[1] + rect[3] > group.height + epsilon) {
+        throw new Error(
+          `PDF export cannot safely delete recovered ${kind} from source page ` +
+          `${group.pageNumber}: original rendered-page bounds are outside the page`,
+        )
+      }
+      redactions.push(rect)
+    }
+    if (redactions.length) {
+      const visualReference = group.layers.find(layer =>
+        layer.pdfSource?.sourceFormat === 'pdf' && layer.pdfSource.visualReference === true)
+      if (!visualReference?.canvas || typeof visualReference.canvas.getContext !== 'function') {
+        throw new Error(
+          `PDF export cannot redact recovered content on source page ${group.pageNumber} without a visual-reference canvas`,
+        )
+      }
+    }
+    const modified = (await Promise.all(
+      group.layers.map(layer => pdfVisualReferenceModified(layer, doc)))).some(Boolean)
+    return [{
+      ...group,
+      layers: layers.map(layer => redactPdfVisualReference(layer, redactions)),
+      hasStructure: layers.some(layer =>
+        layer.pdfSource?.visualReference !== true &&
+        (layer.visible || (preferStructure && layer.pdfSource?.defaultHidden === true))),
+      omittedSourceLayers,
+      omittedRecovered: recoveredSourceAnnotations(omittedSourceLayers),
+      handledSourceContent: tombstones.some(annotation =>
+        annotation.sourceObjectKind === 'malformed' ||
+        annotation.sourceObjectKind === 'text' ||
+        annotation.sourceObjectKind === 'vector' ||
+        annotation.sourceObjectKind === 'image'),
+      visualReferenceModified: modified,
+    }]
+  }))
+  return scopedGroups.flat()
 }
 
 /**
@@ -1173,6 +1968,10 @@ interface PdfTextFieldSource {
   originalText?: string
   /** True when this layer is a recovered widget rather than ordinary text. */
   recovered: boolean
+  /** Stable identity of the source widget. */
+  sourceId?: string
+  /** Geometry fallback ordinal of the source annotation. */
+  ordinal?: number
 }
 
 const PDF_FIELD_FLAG_NO_EXPORT = 4
@@ -1417,7 +2216,12 @@ interface PendingPdfFieldAction {
    * The place of the source widget, when the action belongs to the widget
    * instead of the field.
    */
-  widget?: { pageNumber: number; rect: number[] | null }
+  widget?: {
+    pageNumber: number
+    rect: number[] | null
+    sourceId?: string
+    ordinal?: number
+  }
 }
 
 /**
@@ -1440,7 +2244,8 @@ function resolveFieldActions(
   for (const entry of pending) {
     const action = entry.widget
       ? source.widgetFieldAction(
-        pdf, entry.widget.pageNumber, entry.widget.rect, pages, keepScripts)
+        pdf, entry.widget.pageNumber, entry.widget.rect, pages, keepScripts,
+        entry.widget.sourceId, entry.widget.ordinal)
       : source.fieldAction(pdf, entry.fieldName, pages, keepScripts)
     if (!action) continue
     entry.dict.set(PDFName.of('A'), action)
@@ -1484,7 +2289,12 @@ function registerWidgetAction(
   registry.pendingActions.push({
     dict,
     fieldName: '',
-    widget: { pageNumber: place.pageNumber, rect: place.rect },
+    widget: {
+      pageNumber: place.pageNumber,
+      rect: place.rect,
+      ...(place.sourceId ? { sourceId: place.sourceId } : {}),
+      ...(place.ordinal !== undefined ? { ordinal: place.ordinal } : {}),
+    },
   })
 }
 
@@ -1614,6 +2424,7 @@ function pdfTextFieldSource(layer: Layer): PdfTextFieldSource {
     appearance: pdfWidgetAppearance(source),
     originalText: typeof source.sourceText === 'string' ? source.sourceText : undefined,
     recovered: true,
+    ...pdfSourceAnnotationIdentity(source),
   }
 }
 
@@ -1653,6 +2464,10 @@ interface PdfChoiceSource {
   quadding?: number
   /** Recovered border and appearance characteristics of the widget. */
   appearance: PdfWidgetAppearance | null
+  /** Stable identity of the source widget. */
+  sourceId?: string
+  /** Geometry fallback ordinal of the source annotation. */
+  ordinal?: number
   displayText: string
   backgroundColor?: ReturnType<typeof rgb>
   borderColor?: ReturnType<typeof rgb>
@@ -1760,6 +2575,7 @@ function pdfChoiceFieldSource(layer: Layer): PdfChoiceSource | null {
       Number.isFinite(source.sourceBorderWidth)
       ? Math.max(0, Math.min(8, source.sourceBorderWidth))
       : undefined,
+    ...pdfSourceAnnotationIdentity(source),
   }
 }
 
@@ -1780,6 +2596,10 @@ interface PdfSignatureSource {
   pageNumber: number
   /** Rectangle of the widget in the points of the source document. */
   pdfRect: number[] | null
+  /** Stable identity of the source widget. */
+  sourceId?: string
+  /** Geometry fallback ordinal of the source annotation. */
+  ordinal?: number
 }
 
 /**
@@ -1811,7 +2631,8 @@ function pdfSignatureFieldSource(layer: Layer): PdfSignatureSource | null {
   const partialName = typeof source.sourcePartialName === 'string' && source.sourcePartialName.trim()
     ? source.sourcePartialName.slice(0, 2000)
     : undefined
-  const pageNumber = Number(source.pageNumber)
+  const pageNumber = pdfSourcePageNumberForExport(source)
+  if (pageNumber === null) return null
   const pdfRect = Array.isArray(source.sourcePdfRect) && source.sourcePdfRect.length === 4 &&
     source.sourcePdfRect.every(value => typeof value === 'number' && Number.isFinite(value))
     ? (source.sourcePdfRect as number[]).slice()
@@ -1826,8 +2647,9 @@ function pdfSignatureFieldSource(layer: Layer): PdfSignatureSource | null {
     readOnly: source.readOnlyField === true,
     exportable: (Number(source.sourceFieldFlags) & PDF_FIELD_FLAG_NO_EXPORT) === 0,
     signed: source.sourceSignedSignature === true,
-    pageNumber: Number.isFinite(pageNumber) && pageNumber >= 1 ? Math.round(pageNumber) : 0,
+    pageNumber,
     pdfRect,
+    ...pdfSourceAnnotationIdentity(source),
   }
 }
 
@@ -1854,6 +2676,10 @@ interface PdfLinkSource {
   /** Comment and title a reader shows for the link. */
   contents?: string
   title?: string
+  /** Stable identity of the source link annotation. */
+  sourceId?: string
+  /** Geometry fallback ordinal of the source annotation. */
+  ordinal?: number
 }
 
 const PDF_INTERNAL_LINK_DEST_ARGS: Record<string, readonly [number, number]> = {
@@ -1882,9 +2708,9 @@ function pdfInternalLinkDest(source: Record<string, unknown>): PdfInternalLinkDe
   const originY = Number(source.sourcePageOriginY ?? 0)
   if (!(scale > 0 && Number.isFinite(scale)) ||
       !Number.isFinite(originX) || !Number.isFinite(originY)) return null
-  const page = Number(targetPage)
-  if (!Number.isFinite(page) || page < 1) return null
-  return { type, args: values, scale, originX, originY, targetPage: Math.round(page) }
+  const page = canonicalPdfPageNumber(targetPage)
+  if (page === null) return null
+  return { type, args: values, scale, originX, originY, targetPage: page }
 }
 
 /**
@@ -1914,7 +2740,8 @@ function pdfLinkSource(layer: Layer): PdfLinkSource | null {
       bounds = { x: shape.x, top: shape.y, width: shape.w, height: shape.h }
     }
   }
-  const pageNumber = Number(source.pageNumber)
+  const pageNumber = pdfSourcePageNumberForExport(source)
+  if (pageNumber === null) return null
   const rawQuads = source.sourceQuadPoints
   const quadPoints = Array.isArray(rawQuads) && rawQuads.length >= 8 &&
     rawQuads.length % 8 === 0 && rawQuads.length <= 512 &&
@@ -1925,13 +2752,14 @@ function pdfLinkSource(layer: Layer): PdfLinkSource | null {
     ? {
       ...(url ? { url } : { dest: dest! }),
       bounds,
-      pageNumber: Number.isFinite(pageNumber) && pageNumber > 0 ? Math.round(pageNumber) : 0,
+      pageNumber,
       pdfRect: pdfSourceRect(source),
       quadPoints,
       contents: typeof source.sourceContents === 'string' && source.sourceContents.trim()
         ? source.sourceContents.slice(0, 5000) : undefined,
       title: typeof source.sourceTitle === 'string' && source.sourceTitle.trim()
         ? source.sourceTitle.slice(0, 2000) : undefined,
+      ...pdfSourceAnnotationIdentity(source),
     }
     : null
 }
@@ -1959,6 +2787,10 @@ interface PdfStampSource {
   pageNumber: number
   /** Rectangle of the annotation in the user space of the source PDF. */
   pdfRect: number[] | null
+  /** Stable identity of the source annotation. */
+  sourceId?: string
+  /** Geometry fallback ordinal of the source annotation. */
+  ordinal?: number
 }
 
 /**
@@ -2009,17 +2841,20 @@ function pdfStampSource(layer: Layer): PdfStampSource | null {
   const creationDate = typeof source.sourceCreationDate === 'string' &&
     /^D:[0-9+\-Z:.']{1,60}$/.test(source.sourceCreationDate)
     ? source.sourceCreationDate : undefined
+  const pageNumber = pdfSourcePageNumberForExport(source)
+  if (pageNumber === null) return null
   return {
     bounds, label, contents: contents || label,
     author: title || undefined,
     color: color.color, colorAlpha: color.alpha,
     opacity, stampName, modificationDate, creationDate,
-    pageNumber: Number(source.pageNumber) || 0,
+    pageNumber,
     pdfRect: Array.isArray(source.sourcePdfRect) &&
       source.sourcePdfRect.length === 4 &&
       source.sourcePdfRect.every(value => typeof value === 'number' && Number.isFinite(value))
       ? (source.sourcePdfRect as number[]).slice()
       : null,
+    ...pdfSourceAnnotationIdentity(source),
   }
 }
 
@@ -2114,22 +2949,22 @@ function addLinkAnnotation(
   // The comment and the title are the text a reader shows for the link. PDF.js
   // does not report the title of every link, so the retained bytes fill it in.
   const contents = link.contents ?? sourceAnnotations?.annotationText(
-    link.pageNumber, 'Link', link.pdfRect, 'Contents')
+    link.pageNumber, 'Link', link.pdfRect, 'Contents', link.sourceId, link.ordinal)
   const title = link.title ?? sourceAnnotations?.annotationText(
-    link.pageNumber, 'Link', link.pdfRect, 'T')
+    link.pageNumber, 'Link', link.pdfRect, 'T', link.sourceId, link.ordinal)
   if (contents) annotation.set(PDFName.of('Contents'), PDFHexString.fromText(contents))
   if (title) annotation.set(PDFName.of('T'), PDFHexString.fromText(title))
   // The name, subject and other details of the annotation are copied as well.
   // The action and the destination are written by the export itself.
   const details = sourceAnnotations?.annotationDetails(
-    page.doc, link.pageNumber, 'Link', link.pdfRect)
+    page.doc, link.pageNumber, 'Link', link.pdfRect, link.sourceId, link.ordinal)
   for (const [key, value] of details?.entries ?? []) {
     if (key.decodeText() !== 'H') annotation.set(key, value)
   }
   // The highlighting mode only changes the effect while the link is pressed,
   // so keeping it does not paint anything on the page.
   const highlighting = sourceAnnotations?.annotationHighlightingMode(
-    link.pageNumber, 'Link', link.pdfRect)
+    link.pageNumber, 'Link', link.pdfRect, link.sourceId, link.ordinal)
   if (highlighting) annotation.set(PDFName.of('H'), PDFName.of(highlighting))
   if (url) {
     annotation.set(PDFName.of('A'),
@@ -2394,7 +3229,8 @@ async function addStampAnnotation(
   // source does not show through the new one.
   const original = unchanged
     ? sourceAnnotationAppearances(
-        sourceAnnotations, pdf, stamp.pageNumber, 'Stamp', stamp.pdfRect)
+        sourceAnnotations, pdf, stamp.pageNumber, 'Stamp', stamp.pdfRect,
+        stamp.sourceId, stamp.ordinal)
     : null
   const annotation = pdf.context.obj({
     Type: 'Annot',
@@ -2407,7 +3243,8 @@ async function addStampAnnotation(
     AP: original ?? { N: pdf.context.register(appearance) },
   })
   copySourceAnnotationDetails(annotation, sourceAnnotations, pdf,
-    stamp.pageNumber, 'Stamp', stamp.pdfRect, unchanged, unchanged, formActions)
+    stamp.pageNumber, 'Stamp', stamp.pdfRect, unchanged, unchanged, formActions,
+    stamp.sourceId, stamp.ordinal)
   if (stamp.author) {
     annotation.set(PDFName.of('T'), PDFHexString.fromText(stamp.author))
   }
@@ -2434,6 +3271,10 @@ interface PdfFreeTextSource {
   pageNumber: number
   /** Rectangle of the annotation in the user space of the source PDF. */
   pdfRect: number[] | null
+  /** Stable identity of the source annotation. */
+  sourceId?: string
+  /** Geometry fallback ordinal of the source annotation. */
+  ordinal?: number
 }
 
 /**
@@ -2463,15 +3304,17 @@ function pdfFreeTextSource(layer: Layer): PdfFreeTextSource | null {
   const author = typeof source.sourceTitle === 'string'
     ? source.sourceTitle.replace(/\s+/g, ' ').trim().slice(0, 2000) || undefined
     : undefined
-  const pageNumber = Number(source.pageNumber)
+  const pageNumber = pdfSourcePageNumberForExport(source)
+  if (pageNumber === null) return null
   return {
     bounds: { x: x + offsetX, top: y + offsetY, width, height },
     contents: contents.slice(0, 5000),
     author,
     color: parsed.color,
     colorAlpha: parsed.alpha,
-    pageNumber: Number.isFinite(pageNumber) && pageNumber > 0 ? Math.round(pageNumber) : 0,
+    pageNumber,
     pdfRect: pdfSourceRect(source),
+    ...pdfSourceAnnotationIdentity(source),
   }
 }
 
@@ -2509,7 +3352,8 @@ function addFreeTextAnnotation(
   // drawn by the export instead.
   const original = unchanged
     ? sourceAnnotationAppearances(
-        sourceAnnotations, pdf, freeText.pageNumber, 'FreeText', freeText.pdfRect)
+        sourceAnnotations, pdf, freeText.pageNumber, 'FreeText', freeText.pdfRect,
+        freeText.sourceId, freeText.ordinal)
     : null
   const annotation = pdf.context.obj({
     Type: 'Annot',
@@ -2531,7 +3375,8 @@ function addFreeTextAnnotation(
   // justification is kept. Otherwise the export draws the text itself, and the
   // justification of the layer is written instead.
   const sourceJustification = sourceAnnotations?.justification(
-    freeText.pageNumber, 'FreeText', freeText.pdfRect) ?? null
+    freeText.pageNumber, 'FreeText', freeText.pdfRect,
+    freeText.sourceId, freeText.ordinal) ?? null
   const align = layout.spec.align
   const justification = original && sourceJustification !== null
     ? sourceJustification
@@ -2541,7 +3386,7 @@ function addFreeTextAnnotation(
   // source and mapped onto the page of the export, so it keeps its place.
   const callout = sourceAnnotations?.callout(
     freeText.pageNumber, 'FreeText', freeText.pdfRect,
-    page.getWidth(), page.getHeight()) ?? null
+    page.getWidth(), page.getHeight(), freeText.sourceId, freeText.ordinal) ?? null
   if (callout) {
     annotation.set(PDFName.of('CL'), pdf.context.obj(callout))
   }
@@ -2549,7 +3394,8 @@ function addFreeTextAnnotation(
   // describe the annotation, so they are kept. The appearance state only
   // exists when the appearance of the source is used.
   copySourceAnnotationDetails(annotation, sourceAnnotations, pdf,
-    freeText.pageNumber, 'FreeText', freeText.pdfRect, unchanged, true, formActions)
+    freeText.pageNumber, 'FreeText', freeText.pdfRect, unchanged, true, formActions,
+    freeText.sourceId, freeText.ordinal)
   // A callout without a line would confuse a reader, so the intent of the
   // source is only kept when its line could be mapped onto the page.
   if (!callout) {
@@ -2589,6 +3435,10 @@ interface PdfDrawingSource {
   pageNumber: number
   /** Rectangle of the annotation in the user space of the source PDF. */
   pdfRect: number[] | null
+  /** Stable identity of the source annotation. */
+  sourceId?: string
+  /** Geometry fallback ordinal of the source annotation. */
+  ordinal?: number
 }
 
 /**
@@ -2648,17 +3498,20 @@ function pdfDrawingSource(layer: Layer): PdfDrawingSource | null {
   const author = typeof source.sourceTitle === 'string'
     ? source.sourceTitle.replace(/\s+/g, ' ').trim().slice(0, 2000) || undefined
     : undefined
+  const pageNumber = pdfSourcePageNumberForExport(source)
+  if (pageNumber === null) return null
   return {
     subtype: subtype as PdfDrawingSubtype,
     points, controls,
     closed: spec.pathClosed === true,
     stroke, fill, strokeWidth, markOpacity, contents, author,
-    pageNumber: Number(source.pageNumber) || 0,
+    pageNumber,
     pdfRect: Array.isArray(source.sourcePdfRect) &&
       source.sourcePdfRect.length === 4 &&
       source.sourcePdfRect.every(value => typeof value === 'number' && Number.isFinite(value))
       ? (source.sourcePdfRect as number[]).slice()
       : null,
+    ...pdfSourceAnnotationIdentity(source),
   }
 }
 
@@ -2751,9 +3604,11 @@ function addDrawingAnnotation(
   // export instead, so the mark of the source does not show through the
   // new one.
   const original = unchanged && sourceAppearanceFitsMark(
-    sourceAnnotations, drawing.pageNumber, drawing.subtype, drawing.pdfRect)
+    sourceAnnotations, drawing.pageNumber, drawing.subtype, drawing.pdfRect,
+    drawing.sourceId, drawing.ordinal)
     ? sourceAnnotationAppearances(
-        sourceAnnotations, pdf, drawing.pageNumber, drawing.subtype, drawing.pdfRect)
+        sourceAnnotations, pdf, drawing.pageNumber, drawing.subtype, drawing.pdfRect,
+        drawing.sourceId, drawing.ordinal)
     : null
   const annotation = pdf.context.obj({
     Type: 'Annot',
@@ -2805,7 +3660,7 @@ function addDrawingAnnotation(
   // the interior colour of an unchanged mark win over the ones of the export.
   copySourceAnnotationDetails(annotation, sourceAnnotations, pdf,
     drawing.pageNumber, drawing.subtype, drawing.pdfRect, unchanged, unchanged,
-    formActions)
+    formActions, drawing.sourceId, drawing.ordinal)
   if (groupRef) annotation.set(PDFName.of('OC'), groupRef)
   page.node.addAnnot(pdf.context.register(annotation))
   return true
@@ -2824,6 +3679,10 @@ interface PdfNoteSource {
   pageNumber: number
   /** Rectangle of the annotation in the user space of the source PDF. */
   pdfRect: number[] | null
+  /** Stable identity of the source annotation. */
+  sourceId?: string
+  /** Geometry fallback ordinal of the source annotation. */
+  ordinal?: number
 }
 
 const PDF_NOTE_ICONS = [
@@ -2878,16 +3737,19 @@ function pdfNoteSource(layer: Layer): PdfNoteSource | null {
   const creationDate = typeof source.sourceCreationDate === 'string' &&
     /^D:[0-9+\-Z:.']{1,60}$/.test(source.sourceCreationDate)
     ? source.sourceCreationDate : undefined
+  const pageNumber = pdfSourcePageNumberForExport(source)
+  if (pageNumber === null) return null
   return {
     bounds, contents, author: title || undefined,
     color: color.color, colorAlpha: color.alpha, icon: pdfNoteIcon(source.sourceIcon),
     modificationDate, creationDate,
-    pageNumber: Number(source.pageNumber) || 0,
+    pageNumber,
     pdfRect: Array.isArray(source.sourcePdfRect) &&
       source.sourcePdfRect.length === 4 &&
       source.sourcePdfRect.every(value => typeof value === 'number' && Number.isFinite(value))
       ? (source.sourcePdfRect as number[]).slice()
       : null,
+    ...pdfSourceAnnotationIdentity(source),
   }
 }
 
@@ -2955,7 +3817,8 @@ function addNoteAnnotation(
   // does not show through the new one.
   const original = unchanged
     ? sourceAnnotationAppearances(
-        sourceAnnotations, pdf, note.pageNumber, 'Text', note.pdfRect)
+        sourceAnnotations, pdf, note.pageNumber, 'Text', note.pdfRect,
+        note.sourceId, note.ordinal)
     : null
   const annotation = pdf.context.obj({
     Type: 'Annot',
@@ -2968,7 +3831,8 @@ function addNoteAnnotation(
     AP: original ?? { N: pdf.context.register(appearance) },
   })
   copySourceAnnotationDetails(annotation, sourceAnnotations, pdf,
-    note.pageNumber, 'Text', note.pdfRect, unchanged, unchanged, formActions)
+    note.pageNumber, 'Text', note.pdfRect, unchanged, unchanged, formActions,
+    note.sourceId, note.ordinal)
   if (note.contents) {
     annotation.set(PDFName.of('Contents'), PDFHexString.fromText(note.contents))
   }
@@ -2989,7 +3853,7 @@ function addNoteAnnotation(
   // the source, so the note opens the same way it did in the imported
   // document.
   const popup = sourceAnnotations?.popup(pdf, note.pageNumber, 'Text', note.pdfRect,
-    page.getWidth(), page.getHeight()) ?? null
+    page.getWidth(), page.getHeight(), note.sourceId, note.ordinal) ?? null
   if (popup) {
     popup.dict.set(PDFName.of('Parent'), ref)
     popup.dict.set(PDFName.of('P'), page.ref)
@@ -3010,6 +3874,10 @@ interface PdfAttachmentSource {
   pageNumber: number
   /** Rectangle of the annotation in the user space of the source PDF. */
   pdfRect: number[] | null
+  /** Stable identity of the source annotation. */
+  sourceId?: string
+  /** Geometry fallback ordinal of the source annotation. */
+  ordinal?: number
 }
 
 /**
@@ -3049,14 +3917,17 @@ function pdfAttachmentSource(layer: Layer): PdfAttachmentSource | null {
     ? source.sourceIcon.trim().slice(0, 64) : 'PushPin'
   const color = parsePdfColor(typeof source.sourceColor === 'string'
     ? source.sourceColor : '')?.color ?? null
+  const pageNumber = pdfSourcePageNumberForExport(source)
+  if (pageNumber === null) return null
   return {
     bounds, fileName, description: description || undefined, icon, color,
-    pageNumber: Number(source.pageNumber) || 0,
+    pageNumber,
     pdfRect: Array.isArray(source.sourcePdfRect) &&
       source.sourcePdfRect.length === 4 &&
       source.sourcePdfRect.every(value => typeof value === 'number' && Number.isFinite(value))
       ? (source.sourcePdfRect as number[]).slice()
       : null,
+    ...pdfSourceAnnotationIdentity(source),
   }
 }
 
@@ -3083,7 +3954,8 @@ function addFileAttachmentAnnotation(
   const height = bounds.height * pointsPerPixel
   if (!(width > 0 && height > 0)) return false
   const file = sourceIndex?.fileSpec(
-    pdf, attachment.pageNumber, 'FileAttachment', attachment.pdfRect) ?? null
+    pdf, attachment.pageNumber, 'FileAttachment', attachment.pdfRect,
+    attachment.sourceId, attachment.ordinal) ?? null
   if (!file) return false
   const annotation = pdf.context.obj({
     Type: 'Annot',
@@ -3099,12 +3971,13 @@ function addFileAttachmentAnnotation(
   })
   copySourceAnnotationDetails(annotation, sourceIndex, pdf,
     attachment.pageNumber, 'FileAttachment', attachment.pdfRect, true, true,
-    formActions)
+    formActions, attachment.sourceId, attachment.ordinal)
   if (attachment.description) {
     annotation.set(PDFName.of('Contents'), PDFHexString.fromText(attachment.description))
   }
   const appearance = sourceIndex?.appearance(
-    pdf, attachment.pageNumber, 'FileAttachment', attachment.pdfRect)
+    pdf, attachment.pageNumber, 'FileAttachment', attachment.pdfRect,
+    attachment.sourceId, attachment.ordinal)
   if (appearance) {
     annotation.set(PDFName.of('AP'), pdf.context.obj({ N: appearance }))
   }
@@ -3127,6 +4000,10 @@ interface PdfMarkupSource {
   pageNumber: number
   /** Rectangle of the annotation in the user space of the source PDF. */
   pdfRect: number[] | null
+  /** Stable identity of the source annotation. */
+  sourceId?: string
+  /** Geometry fallback ordinal of the source annotation. */
+  ordinal?: number
 }
 
 const PDF_MARKUP_SUBTYPES = new Set(['Highlight', 'Underline', 'StrikeOut', 'Squiggly'])
@@ -3178,9 +4055,11 @@ function pdfMarkupSource(layer: Layer): PdfMarkupSource | null {
     color: subtype === 'Highlight' ? rgb(1, 1, 0) : rgb(0, 0, 0),
     alpha: 1,
   }
+  const pageNumber = pdfSourcePageNumberForExport(source)
+  if (pageNumber === null) return null
   const commentKey = typeof source.sourceObjectKey === 'string'
     ? source.sourceObjectKey.replace(/:\d+$/, '')
-    : `${source.pageNumber ?? 0}:${subtype}:${contents}:${title}`
+    : `${pageNumber}:${subtype}:${contents}:${title}`
   const modificationDate = typeof source.sourceModificationDate === 'string' &&
     /^D:[0-9+\-Z:.']{1,60}$/.test(source.sourceModificationDate)
     ? source.sourceModificationDate : undefined
@@ -3192,12 +4071,13 @@ function pdfMarkupSource(layer: Layer): PdfMarkupSource | null {
     color: color.color, colorAlpha: color.alpha,
     contents, author: title || undefined, commentKey,
     modificationDate, creationDate,
-    pageNumber: Number(source.pageNumber) || 0,
+    pageNumber,
     pdfRect: Array.isArray(source.sourcePdfRect) &&
       source.sourcePdfRect.length === 4 &&
       source.sourcePdfRect.every(value => typeof value === 'number' && Number.isFinite(value))
       ? (source.sourcePdfRect as number[]).slice()
       : null,
+    ...pdfSourceAnnotationIdentity(source),
   }
 }
 
@@ -3244,9 +4124,11 @@ function addMarkupAnnotation(
   // drawn by the export instead, so the mark of the source does not show
   // through the new one.
   const original = unchanged && sourceAppearanceFitsMark(
-    sourceAnnotations, markup.pageNumber, markup.subtype, markup.pdfRect)
+    sourceAnnotations, markup.pageNumber, markup.subtype, markup.pdfRect,
+    markup.sourceId, markup.ordinal)
     ? sourceAnnotationAppearances(
-        sourceAnnotations, pdf, markup.pageNumber, markup.subtype, markup.pdfRect)
+        sourceAnnotations, pdf, markup.pageNumber, markup.subtype, markup.pdfRect,
+        markup.sourceId, markup.ordinal)
     : null
   const annotation = pdf.context.obj({
     Type: 'Annot',
@@ -3264,7 +4146,7 @@ function addMarkupAnnotation(
   })
   copySourceAnnotationDetails(annotation, sourceAnnotations, pdf,
     markup.pageNumber, markup.subtype, markup.pdfRect, unchanged, unchanged,
-    formActions)
+    formActions, markup.sourceId, markup.ordinal)
   if (includeComment && markup.contents) {
     annotation.set(PDFName.of('Contents'), PDFHexString.fromText(markup.contents))
   }
@@ -3409,6 +4291,8 @@ interface PdfPushButtonSource {
   mappingName?: string
   /** Recovered JavaScript additional actions, re-emitted as `/AA`. */
   actions: PdfFieldAction[]
+  /** Web address of the action of the button, when it is an ordinary one. */
+  url?: string
   /** Rectangle of the widget in the user space of the source PDF. */
   pdfRect: number[] | null
 }
@@ -3456,12 +4340,39 @@ function pdfPushButtonSource(layer: Layer): PdfPushButtonSource | null {
     partialName,
     mappingName,
     actions: pdfFieldActionsFromSource(source),
+    ...(safePdfLinkUrl(source.sourceUrl) ? { url: safePdfLinkUrl(source.sourceUrl)! } : {}),
     bounds: { x, top, width, height },
     pdfRect: Array.isArray(source.sourcePdfRect) &&
       source.sourcePdfRect.length === 4 &&
       source.sourcePdfRect.every(value => typeof value === 'number' && Number.isFinite(value))
       ? (source.sourcePdfRect as number[]).slice()
       : null,
+  }
+}
+
+/**
+ * The link of a push button that cannot become a field.
+ *
+ * A push button is a form control, so it is normally written as a field. When
+ * the export cannot write that field, the web address of its action is written
+ * as a link over the button, so the control still reaches the same place.
+ */
+function pdfPushButtonLinkSource(
+  layer: Layer,
+  push: PdfPushButtonSource | null,
+): PdfLinkSource | null {
+  if (!push?.url) return null
+  const info = layer.pdfSource
+  if (!info || info.sourceFormat !== 'pdf') return null
+  const pageNumber = pdfSourcePageNumberForExport(info)
+  if (pageNumber === null) return null
+  const identity = pdfSourceAnnotationIdentity(info)
+  return {
+    url: push.url,
+    bounds: push.bounds,
+    pageNumber,
+    pdfRect: push.pdfRect,
+    ...identity,
   }
 }
 
@@ -3675,7 +4586,8 @@ function addButtonWidget(
   {
     // The flags of the source decide whether the widget is shown or locked.
     const place = sourceWidgetPlace(layer)
-    writeWidgetFlags(page.doc, widget.dict, sourceAnnotations, place.pageNumber, place.rect)
+    writeWidgetFlags(page.doc, widget.dict, sourceAnnotations, place.pageNumber, place.rect,
+      place.sourceId, place.ordinal)
   }
   // A widget may run an action of its own, even when the field has none.
   registerWidgetAction(registry, widget.dict, layer)
@@ -3781,7 +4693,8 @@ function addPushButtonWidget(
   {
     // The flags of the source decide whether the widget is shown or locked.
     const place = sourceWidgetPlace(layer)
-    writeWidgetFlags(pdf, widget, sourceAnnotations, place.pageNumber, place.rect)
+    writeWidgetFlags(pdf, widget, sourceAnnotations, place.pageNumber, place.rect,
+      place.sourceId, place.ordinal)
   }
   if (source.tooltip) {
     widget.set(PDFName.of('TU'), PDFHexString.fromText(source.tooltip))
@@ -3802,6 +4715,13 @@ function addPushButtonWidget(
   // because it may jump to another page. A script is only copied when the
   // export keeps scripts.
   registerWidgetAction(registry, widget, layer)
+  // The web address of the action was recovered with the button, so the
+  // button still works when the bytes of the source are gone. The action of
+  // the source replaces it later, when every page of the export exists.
+  if (source.url) {
+    widget.set(PDFName.of('A'),
+      pdf.context.obj({ S: 'URI', URI: PDFString.of(source.url) }))
+  }
   if (formActions && source.actions.length) {
     writeFieldActions(pdf, widget, source.actions)
   }
@@ -4074,7 +4994,8 @@ function drawTextFormField(
   {
     // The flags of the source decide whether the widget is shown or locked.
     const place = sourceWidgetPlace(layer)
-    writeWidgetFlags(pdf, widget.dict, sourceAnnotations, place.pageNumber, place.rect)
+    writeWidgetFlags(pdf, widget.dict, sourceAnnotations, place.pageNumber, place.rect,
+      place.sourceId, place.ordinal)
   }
   // A widget may run an action of its own, even when the field has none.
   registerWidgetAction(registry, widget.dict, layer)
@@ -4334,7 +5255,8 @@ function drawChoiceFormField(
   {
     // The flags of the source decide whether the widget is shown or locked.
     const place = sourceWidgetPlace(layer)
-    writeWidgetFlags(pdf, widget.dict, sourceAnnotations, place.pageNumber, place.rect)
+    writeWidgetFlags(pdf, widget.dict, sourceAnnotations, place.pageNumber, place.rect,
+      place.sourceId, place.ordinal)
   }
   // A widget may run an action of its own, even when the field has none.
   registerWidgetAction(registry, widget.dict, layer)
@@ -5007,7 +5929,8 @@ function addSignatureWidget(
   })
   if (source) {
     // The flags of the source decide whether the widget is shown or locked.
-    writeWidgetFlags(pdf, widget, sourceAnnotations ?? null, source.pageNumber, source.pdfRect)
+    writeWidgetFlags(pdf, widget, sourceAnnotations ?? null, source.pageNumber, source.pdfRect,
+      source.sourceId, source.ordinal)
   }
   let fieldFlags = 0
   if (source?.readOnly) fieldFlags |= 1
@@ -5117,9 +6040,11 @@ function sourceAnnotationAppearances(
   pageNumber: number,
   subtype: string,
   rect: number[] | null,
+  sourceId?: string,
+  ordinal?: number,
 ): PDFDict | null {
   if (!source || !rect) return null
-  const appearances = source.appearances(pdf, pageNumber, subtype, rect)
+  const appearances = source.appearances(pdf, pageNumber, subtype, rect, sourceId, ordinal)
   if (!appearances) return null
   const dict = pdf.context.obj({})
   if (appearances.normal) dict.set(PDFName.of('N'), appearances.normal)
@@ -5143,9 +6068,11 @@ function sourceAppearanceFitsMark(
   pageNumber: number,
   subtype: string,
   rect: readonly number[] | null,
+  sourceId?: string,
+  ordinal?: number,
 ): boolean {
   if (!source) return false
-  return source.appearanceParts(pageNumber, subtype, rect) <= 1
+  return source.appearanceParts(pageNumber, subtype, rect, sourceId, ordinal) <= 1
 }
 
 /**
@@ -5179,15 +6106,24 @@ function sourceAnnotationKey(layer: Layer): string | null {
   const subtype = typeof source.sourceAnnotationSubtype === 'string'
     ? source.sourceAnnotationSubtype : ''
   const rect = source.sourcePdfRect
-  const pageNumber = Number(source.pageNumber)
-  if (!subtype || !Array.isArray(rect) || rect.length !== 4 ||
-      !Number.isFinite(pageNumber) || pageNumber < 1) return null
+  const pageNumber = pdfSourcePageNumberForExport(source)
+  if (!subtype || pageNumber === null || !Array.isArray(rect) || rect.length !== 4) return null
+  const sourceId = normalizePdfAnnotationId(source.sourceAnnotationId)
+  if (sourceId) return `id:${sourceId}`
   const values = rect.slice(0, 4).map(value => Math.round(Number(value) * 1000) / 1000)
   if (values.some(value => !Number.isFinite(value))) return null
   const [x0, y0, x1, y1] = values
-  return `${pageNumber}|${subtype}|${[
+  const rectKey = [
     Math.min(x0, x1), Math.min(y0, y1), Math.max(x0, x1), Math.max(y0, y1),
-  ].join(',')}`
+  ].join(',')
+  const ordinal = source.sourceAnnotationOrdinal
+  if (Number.isSafeInteger(ordinal) && (ordinal as number) >= 0) {
+    // The fallback ordinal is local to one subtype/rectangle tuple. The
+    // rectangle therefore remains part of its key; otherwise the first mark
+    // of two different tuples would be grouped as one source annotation.
+    return `ordinal:${pageNumber}|${subtype}|${rectKey}|${ordinal as number}`
+  }
+  return `geometry:${pageNumber}|${subtype}|${rectKey}`
 }
 
 /**
@@ -5260,9 +6196,11 @@ function copySourceAnnotationDetails(
   unchanged: boolean,
   look: boolean,
   keepScripts: boolean,
+  sourceId?: string,
+  ordinal?: number,
 ): void {
   if (!source) return
-  const details = source.annotationDetails(pdf, pageNumber, subtype, rect)
+  const details = source.annotationDetails(pdf, pageNumber, subtype, rect, sourceId, ordinal)
   if (!details) return
   for (const [key, value] of details.entries) annotation.set(key, value)
   if (look) {
@@ -5270,7 +6208,8 @@ function copySourceAnnotationDetails(
   }
   // The action of the source is copied once every page of the export exists,
   // because a jump points at a page of the source.
-  source.keepAnnotationActions(pdf, annotation, pageNumber, subtype, rect, keepScripts)
+  source.keepAnnotationActions(
+    pdf, annotation, pageNumber, subtype, rect, keepScripts, sourceId, ordinal)
   if (details.flags !== null) {
     annotation.set(PDFName.of('F'), PDFNumber.of(details.flags))
   }
@@ -5312,11 +6251,14 @@ function sourceWidgetAppearance(
   if (!source) return null
   const info = layer.pdfSource
   if (!info || info.sourceFormat !== 'pdf') return null
-  const pageNumber = typeof info.pageNumber === 'number' ? info.pageNumber : 0
+  const pageNumber = pdfSourcePageNumberForExport(info)
+  if (pageNumber === null) return null
   const rect = info.sourcePdfRect
   if (!Array.isArray(rect) || rect.length !== 4 ||
       !rect.every(value => typeof value === 'number' && Number.isFinite(value))) return null
-  return source.appearance(pdf, pageNumber, 'Widget', rect as number[])
+  const identity = pdfSourceAnnotationIdentity(info)
+  return source.appearance(
+    pdf, pageNumber, 'Widget', rect as number[], identity.sourceId, identity.ordinal)
 }
 
 /**
@@ -5333,7 +6275,8 @@ function isHiddenPdfControl(source: PdfSourceIndex | null, layer: Layer): boolea
   // PDF.js drops the invisible flag of a widget, so the flags of the source
   // are read from the retained bytes.
   const place = sourceWidgetPlace(layer)
-  const flags = source?.annotationFlags(place.pageNumber, 'Widget', place.rect)
+  const flags = source?.annotationFlags(
+    place.pageNumber, 'Widget', place.rect, place.sourceId, place.ordinal)
   if (flags === null || flags === undefined) return false
   return (flags & (PDF_ANNOTATION_INVISIBLE | PDF_ANNOTATION_HIDDEN |
     PDF_ANNOTATION_NO_VIEW)) !== 0
@@ -5345,15 +6288,24 @@ function isHiddenPdfControl(source: PdfSourceIndex | null, layer: Layer): boolea
  * The rectangle is the one of the source PDF, so the widget can be found in
  * the retained source bytes.
  */
-function sourceWidgetPlace(layer: Layer): { pageNumber: number; rect: number[] | null } {
+function sourceWidgetPlace(layer: Layer): {
+  pageNumber: number
+  rect: number[] | null
+  sourceId?: string
+  ordinal?: number
+} {
   const info = layer.pdfSource
-  const pageNumber = typeof info?.pageNumber === 'number' ? info.pageNumber : 0
+  if (!info || info.sourceFormat !== 'pdf') {
+    return { pageNumber: 0, rect: null }
+  }
+  const pageNumber = pdfSourcePageNumberForExport(info) ?? 0
   const raw = info?.sourcePdfRect
   const rect = Array.isArray(raw) && raw.length === 4 &&
     raw.every(value => typeof value === 'number' && Number.isFinite(value))
     ? (raw as number[]).slice()
     : null
-  return { pageNumber, rect }
+  const identity = pdfSourceAnnotationIdentity(info ?? {})
+  return { pageNumber, rect, ...identity }
 }
 
 /**
@@ -5371,12 +6323,16 @@ function writeWidgetFlags(
   source: PdfSourceIndex | null,
   pageNumber: number,
   rect: readonly number[] | null,
+  sourceId?: string,
+  ordinal?: number,
 ): void {
-  const flags = source?.annotationFlags(pageNumber, 'Widget', rect)
+  const flags = source?.annotationFlags(
+    pageNumber, 'Widget', rect, sourceId, ordinal)
   if (flags !== null && flags !== undefined) {
     widget.set(PDFName.of('F'), pdf.context.obj(flags | PDF_ANNOTATION_PRINT))
   }
-  const highlighting = source?.widgetHighlightingMode(pageNumber, rect)
+  const highlighting = source?.widgetHighlightingMode(
+    pageNumber, rect, sourceId, ordinal)
   if (highlighting) widget.set(PDFName.of('H'), PDFName.of(highlighting))
 }
 
@@ -5660,43 +6616,40 @@ async function flattenedPdf(
   // single page.
   const sources: PdfPageSource[] = []
   const pages: FlattenedPage[] = []
-  if (exportPages.length > 1 && options.flattenPage) {
-    const rendered: { source: PdfPageSource; page: FlattenedPage }[] = []
-    for (const page of exportPages) {
+  if (exportPages.length && options.flattenPage) {
+    for (const [index, page] of exportPages.entries()) {
       const canvas = options.flattenPage(page.layers, page.group.width, page.group.height)
       if (!canvas || !canvas.width || !canvas.height) {
-        // A page that cannot be rendered on its own falls back to the document
-        // composite, so the export never drops one of the imported pages.
-        rendered.length = 0
-        break
+        // The document composite cannot replace a failed page renderer. It
+        // would collapse a multi-page import to one page and could bypass the
+        // page-local redaction of hidden or excluded recovered objects.
+        throw new Error(`PDF page ${index + 1} flatten failed`)
       }
-      rendered.push({
-        source: {
-          canvas,
-          width: page.group.width * page.group.pointsPerPixel,
-          height: page.group.height * page.group.pointsPerPixel,
-        },
-        page: {
-          layers: page.layers,
-          width: page.group.width,
-          height: page.group.height,
-          pageNumber: page.group.pageNumber,
-        },
+      sources.push({
+        canvas,
+        width: page.group.width * page.group.pointsPerPixel,
+        height: page.group.height * page.group.pointsPerPixel,
       })
-    }
-    if (rendered.length === exportPages.length) {
-      for (const entry of rendered) {
-        sources.push(entry.source)
-        pages.push(entry.page)
-      }
+      pages.push({
+        layers: page.layers,
+        width: page.group.width,
+        height: page.group.height,
+        pageNumber: page.group.pageNumber,
+      })
     }
   }
   if (!sources.length) {
+    if (exportPages.length) {
+      // Every imported page must use its own page-local layers. The document
+      // composite can restore a hidden or excluded recovered object because it
+      // renders the live stack instead of the redacted page clone.
+      throw new Error('PDF per-page flattening is unavailable')
+    }
     const canvas = options.flatten()
     if (!canvas || !canvas.width || !canvas.height) throw new Error('PDF flatten failed')
     sources.push({ canvas, width, height })
-    // A single imported page is flattened as the document composite, so its
-    // bookmarks can still point at that page.
+    // The per-page renderer was unavailable. The document composite is the
+    // fallback, while its bookmark still points at the exported page.
     pages.push({
       layers: [...referenceLayers],
       width: doc.width,
@@ -5825,8 +6778,14 @@ async function flattenedPdf(
       // annotation of the export, so a multimedia annotation or a redaction
       // survives the fallback. The picture of the page already shows its mark,
       // so its appearance is emptied.
+      const handledSourceAnnotations = [
+        ...recoveredSourceAnnotations(descriptor.layers),
+        ...(exportPages.find(entry => entry.group.pageNumber === descriptor.pageNumber)
+          ?.group.omittedRecovered ?? []),
+        ...pdfHandledSourceAnnotations(doc, descriptor.pageNumber),
+      ]
       const carried = sourceIndex?.carriedAnnotations(pdf, descriptor.pageNumber,
-        recoveredSourceAnnotations(descriptor.layers), page.getWidth(), page.getHeight(),
+        handledSourceAnnotations, page.getWidth(), page.getHeight(),
         pageMap, !!options.formActions) ?? []
       for (const annotation of carried) {
         annotation.dict.set(PDFName.of('P'), page.ref)
@@ -6069,7 +7028,7 @@ async function writePageLayers(context: PdfPageLayerContext): Promise<boolean> {
     // pixels they cover. A layer the user hid is left out either way.
     const hiddenObject = !layer.visible &&
       (isRecoveredPdfAnnotation(layer) || isRecoveredPdfForm(layer)) &&
-      (sourceContent !== null || layer.pdfSource?.defaultHidden === true)
+      layer.pdfSource?.defaultHidden === true
     if (!layer.visible && !hiddenObject) continue
     // A control that the source keeps out of sight is not painted: the source
     // does not show it either. Its field is still written, so the form of the
@@ -6103,7 +7062,7 @@ async function writePageLayers(context: PdfPageLayerContext): Promise<boolean> {
           page, link, height, pointsPerPixel, pendingLinks, targetPages, sourceAnnotations)) {
           linkAnnotations++
           linkSourceAnnotation(sourceAnnotations, pdf, page, before,
-            link.pageNumber, 'Link', link.pdfRect)
+            link.pageNumber, 'Link', link.pdfRect, link.sourceId, link.ordinal)
         }
         continue
       }
@@ -6123,7 +7082,8 @@ async function writePageLayers(context: PdfPageLayerContext): Promise<boolean> {
           !!options.formActions)
         if (added) {
           linkSourceAnnotation(sourceAnnotations, pdf, page, before,
-            markup.pageNumber, markup.subtype, markup.pdfRect)
+            markup.pageNumber, markup.subtype, markup.pdfRect,
+            markup.sourceId, markup.ordinal)
         }
         if (!added && layer.shape && paint) {
           drawVectorShape(page, layer.shape, opacity, drawBlend, height, pointsPerPixel)
@@ -6148,7 +7108,7 @@ async function writePageLayers(context: PdfPageLayerContext): Promise<boolean> {
           !!options.formActions)
         if (added) {
           linkSourceAnnotation(sourceAnnotations, pdf, page, before,
-            note.pageNumber, 'Text', note.pdfRect)
+            note.pageNumber, 'Text', note.pdfRect, note.sourceId, note.ordinal)
         }
         if (!added && layer.shape && paint) {
           drawVectorShape(page, layer.shape, opacity, drawBlend, height, pointsPerPixel)
@@ -6172,7 +7132,7 @@ async function writePageLayers(context: PdfPageLayerContext): Promise<boolean> {
           keepsSourceAppearance(layer, changedAnnotations), !!options.formActions)
         if (added) {
           linkSourceAnnotation(sourceAnnotations, pdf, page, before,
-            stamp.pageNumber, 'Stamp', stamp.pdfRect)
+            stamp.pageNumber, 'Stamp', stamp.pdfRect, stamp.sourceId, stamp.ordinal)
         }
         if (!added && layer.shape && paint) {
           drawVectorShape(page, layer.shape, opacity, drawBlend, height, pointsPerPixel)
@@ -6195,7 +7155,8 @@ async function writePageLayers(context: PdfPageLayerContext): Promise<boolean> {
           !!options.formActions)
         if (added) {
           linkSourceAnnotation(sourceAnnotations, pdf, page, before,
-            attachment.pageNumber, 'FileAttachment', attachment.pdfRect)
+            attachment.pageNumber, 'FileAttachment', attachment.pdfRect,
+            attachment.sourceId, attachment.ordinal)
         }
         if (!added && layer.shape && paint) {
           drawVectorShape(page, layer.shape, opacity, drawBlend, height, pointsPerPixel)
@@ -6234,9 +7195,9 @@ async function writePageLayers(context: PdfPageLayerContext): Promise<boolean> {
 
       // A push button of an imported PDF becomes a real button field, so the
       // reader can click it and the action of the source runs.
+      const pushSource = pdfPushButtonSource(layer)
       if (options.textFields && opacity >= 1 && drawBlend === undefined &&
           canBecomePushButtonField(layer)) {
-        const pushSource = pdfPushButtonSource(layer)
         const group = createLayerGroup(pdf, layerGroupName(layer, layerIndex), layerGroups.length)
         layerGroups.push(group)
         beginLayerGroup(page, group)
@@ -6259,6 +7220,22 @@ async function writePageLayers(context: PdfPageLayerContext): Promise<boolean> {
         }
       }
 
+      // A push button that cannot become a field keeps its place and its
+      // action: the export writes the web address of the button as a link, so
+      // a reader still reaches the same place. The button of the source is
+      // written exactly once, either as a field or as this link.
+      const pushLink = pdfPushButtonLinkSource(layer, pushSource)
+      if (pushLink) {
+        const before = page.node.Annots()?.size() ?? 0
+        if (addLinkAnnotation(
+          page, pushLink, height, pointsPerPixel, pendingLinks, targetPages, sourceAnnotations)) {
+          linkAnnotations++
+          linkSourceAnnotation(sourceAnnotations, pdf, page, before,
+            pushLink.pageNumber, 'Widget', pushLink.pdfRect,
+            pushLink.sourceId, pushLink.ordinal)
+        }
+      }
+
       const signature = pdfSignatureFieldSource(layer)
       if (signature && options.textFields && opacity >= 1 && drawBlend === undefined) {
         const bounds = signature.bounds
@@ -6272,7 +7249,8 @@ async function writePageLayers(context: PdfPageLayerContext): Promise<boolean> {
         // The mark of an imported signature belongs to the widget of the
         // source, so it is copied into the field of the export.
         const appearance = sourceAnnotations?.appearance(
-          pdf, signature.pageNumber, 'Widget', signature.pdfRect) ?? null
+          pdf, signature.pageNumber, 'Widget', signature.pdfRect,
+          signature.sourceId, signature.ordinal) ?? null
         const widgetRef = addSignatureWidget(pdf, page,
           uniqueFieldName(pdf, signature.fieldName ?? layer.name, 'Signature'),
           rectX, rectY, rectWidth, rectHeight, signature, group.ref, appearance,
@@ -6313,7 +7291,8 @@ async function writePageLayers(context: PdfPageLayerContext): Promise<boolean> {
           if (added) {
             freeTextAnnotations++
             linkSourceAnnotation(sourceAnnotations, pdf, page, before,
-              freeText.pageNumber, 'FreeText', freeText.pdfRect)
+              freeText.pageNumber, 'FreeText', freeText.pdfRect,
+              freeText.sourceId, freeText.ordinal)
           }
           endLayerGroup(page)
           if (added) continue
@@ -6332,7 +7311,8 @@ async function writePageLayers(context: PdfPageLayerContext): Promise<boolean> {
         if (added) {
           drawingAnnotations++
           linkSourceAnnotation(sourceAnnotations, pdf, page, before,
-            drawing.pageNumber, drawing.subtype, drawing.pdfRect)
+            drawing.pageNumber, drawing.subtype, drawing.pdfRect,
+            drawing.sourceId, drawing.ordinal)
         }
         endLayerGroup(page)
         if (added) continue
@@ -6517,13 +7497,15 @@ function linkSourceAnnotation(
   pageNumber: number,
   subtype: string,
   rect: number[] | null,
+  sourceId?: string,
+  ordinal?: number,
 ): void {
   if (!source) return
   const annots = page.node.Annots()
   if (!annots || annots.size() <= before) return
   const raw = annots.get(before)
   if (!(raw instanceof PDFRef)) return
-  source.writtenAnnotation(pdf, pageNumber, subtype, rect, raw)
+  source.writtenAnnotation(pdf, pageNumber, subtype, rect, raw, sourceId, ordinal)
 }
 
 /**
@@ -6542,10 +7524,11 @@ function linkSourceWidget(
   if (!source) return
   const info = layer.pdfSource
   if (!info || info.sourceFormat !== 'pdf') return
-  const pageNumber = Number(info.pageNumber)
-  if (!Number.isFinite(pageNumber) || pageNumber < 1) return
-  linkSourceAnnotation(source, pdf, page, before, Math.round(pageNumber), 'Widget',
-    pdfSourceRect(info))
+  const pageNumber = pdfSourcePageNumberForExport(info)
+  if (pageNumber === null) return
+  const identity = pdfSourceAnnotationIdentity(info)
+  linkSourceAnnotation(source, pdf, page, before, pageNumber, 'Widget',
+    pdfSourceRect(info), identity.sourceId, identity.ordinal)
 }
 
 /**
@@ -6588,10 +7571,13 @@ async function writeStructuredPage(
       ? options.flattenPage(rasterizedPictureLayers(pageLayers),
           pageWidth / pointsPerPixel, height / pointsPerPixel)
       : null
-    if (canvas) {
-      await drawLayerSurface(pdf, page, { canvas, x: 0, y: 0 }, height, pointsPerPixel, 1, undefined)
-      rasterLayers++
+    if (!canvas || !canvas.width || !canvas.height) {
+      // A page that needs a picture must not continue as a blank PDF page. The
+      // caller falls back to the page-local renderer or reports the failure.
+      return { page, groups: layerGroups, failed: true }
     }
+    await drawLayerSurface(pdf, page, { canvas, x: 0, y: 0 }, height, pointsPerPixel, 1, undefined)
+    rasterLayers++
   } else if (sourceContent) {
     // The original content of the imported page is drawn instead of its
     // image, so the text, the vectors and the images of the page stay real
@@ -6658,23 +7644,70 @@ export async function documentToVectorPdf(
   const width = doc.width * pointsPerPixel
   const height = doc.height * pointsPerPixel
   assertPageSize(width, height)
+  // Reconcile durable and retained ownership, and reject every deletion record
+  // whose source object cannot be identified before any page is written.
+  validatePdfHandledAnnotations(doc)
 
-  const importedLayers = doc.activeArtboardId
-    ? doc.layers.filter(layer => layer.artboardId === undefined || layer.artboardId === doc.activeArtboardId)
-    : doc.layers
   // Form entries that PDF.js does not expose are read back from the retained
   // source PDF when the export writes fillable fields.
   const sourceFields = options.textFields
     ? await pdfSourceFieldInfo(doc.pdfSource?.bytes)
     : new Map<string, PdfSourceFieldInfo>()
-  const sourceLayers = applySourceFieldInfo(importedLayers, sourceFields)
+  const sourceLayers = applySourceFieldInfo(
+    doc.layers.map(layer => detachForeignPdfProvenance(layer, doc)),
+    sourceFields,
+  )
+  const scopedSourceLayers = layersForActiveArtboard(
+    doc.layers, doc.artboards ?? [], doc.activeArtboardId,
+  )
   // The original appearance of an annotation is copied from the retained
   // source bytes, so a custom stamp, note or markup survives the export.
   const sourceAnnotations = await PdfSourceIndex.load(doc.pdfSource?.bytes)
+  if (!sourceAnnotations) {
+    const hasUnverifiableExactIdentity = sourceLayers.some(layer => {
+      if (!layer.pdfSource || layer.pdfSource.sourceFormat !== 'pdf') return false
+      if (!isRecoveredPdfAnnotation(layer) && !isRecoveredPdfForm(layer)) return false
+      return isCanonicalPdfAnnotationId(layer.pdfSource.sourceAnnotationId)
+    })
+    if (hasUnverifiableExactIdentity) {
+      throw new Error(
+        'PDF export cannot verify an exact recovered annotation identity without the retained source bytes',
+      )
+    }
+  }
   // Every imported PDF page becomes a PDF page. A structure export writes the
   // content recovered from the source instead of the imported page image.
-  const groups = groupPdfPages(
-    sourceLayers, doc, scale, pointsPerPixel, !!options.preferPdfStructure)
+  // Group the complete source first so page geometry/provenance survives even
+  // when the active artboard excludes a page's visual-reference layer.
+  const groups = await scopePdfPageGroups(
+    groupPdfPages(sourceLayers, doc, scale, pointsPerPixel, !!options.preferPdfStructure),
+    doc,
+    !!options.preferPdfStructure,
+  )
+  const ownership = pdfExportOwnership(doc)
+  const annotationOverflowPages = ownership.annotationOverflowPages
+  for (const pageNumber of annotationOverflowPages) {
+    throw new Error(
+      `PDF export cannot safely write source page ${pageNumber}: annotation recovery was incomplete`,
+    )
+  }
+  if (ownership.navigationIncomplete) {
+    throw new Error(
+      'PDF export cannot safely write this document: navigation recovery was incomplete',
+    )
+  }
+  // Every page the document owns must become a page of the export. A page
+  // without a group would disappear from the result without a trace.
+  if (ownership.known) {
+    const grouped = new Set(groups.map(group => group.pageNumber))
+    for (const page of ownership.importedPages) {
+      if (!grouped.has(page + 1)) {
+        throw new Error(
+          `PDF export cannot safely write source page ${page + 1}: the page has no group`,
+        )
+      }
+    }
+  }
   const pages: PdfPageExport[] = groups.map(group => ({
     group,
     layers: pageExportLayers(group, !!options.preferPdfStructure),
@@ -6682,7 +7715,7 @@ export async function documentToVectorPdf(
   const layers = pages.flatMap(page => page.layers)
   // A flattened fallback writes a single page from the document composite, so
   // its invisible text overlay comes from the first page.
-  const referenceLayers = pages[0]?.group.layers ?? sourceLayers
+  const referenceLayers = pages[0]?.group.layers ?? scopedSourceLayers
   // A channel target or a live preview changes the picture of the whole
   // document, so every page becomes a picture. A page that only carries an
   // adjustment, a clipping or a blend mode PDF does not know is rasterized on
@@ -6706,13 +7739,19 @@ export async function documentToVectorPdf(
     (isVectorShapeLayer(layer) || isStructuredTextLayer(layer) || !!pdfLinkSource(layer) ||
       !!pdfStampSource(layer) || !!pdfNoteSource(layer) || !!pdfMarkupSource(layer) ||
       !!pdfFreeTextSource(layer) || !!pdfDrawingSource(layer)))
-  // The annotations of every source page that the import recovered.
-  const recoveredByPage = pages.map(page => recoveredSourceAnnotations(page.group.layers))
+  // Every source object of a page that the editor has handled: recovered
+  // layers, objects omitted by the active artboard and durable deletion
+  // tombstones. The source index must not carry any of them back.
+  const handledByPage = pages.map(page => [
+    ...recoveredSourceAnnotations(page.group.layers),
+    ...page.group.omittedRecovered,
+    ...pdfHandledSourceAnnotations(doc, page.group.pageNumber),
+  ])
   // An untouched imported page is written from the original content of the
   // source, so its text, vectors and images stay real PDF objects.
   const sourceContentPages = pages.map((page, index) => !options.preferPdfStructure &&
     !pageReasons[index] &&
-    canWriteSourcePage(page.group, sourceAnnotations, recoveredByPage[index]))
+    canWriteSourcePage(page.group, sourceAnnotations, handledByPage[index]))
   // A multi-page import writes every page as its own PDF page. Its page images
   // are embedded as images, so the pages are kept even when no page has
   // native vector or text geometry to write.
@@ -6772,7 +7811,7 @@ export async function documentToVectorPdf(
     // page that is written from the original content.
     const staticAppearances = sourceContent
       ? sourceAnnotations?.staticAppearances(pdf, page.group.pageNumber,
-          recoveredByPage[pageIndex], pageWidth, pageHeight) ?? []
+          handledByPage[pageIndex], pageWidth, pageHeight) ?? []
       : []
     const written = await writeStructuredPage(
       pdf, page.layers, pageWidth, pageHeight, page.group.pointsPerPixel,
@@ -6830,8 +7869,13 @@ export async function documentToVectorPdf(
   /** The annotations that were carried over, so they can join the structure. */
   const carriedAnnotationsInStructure: PdfCarriedAnnotation[] = []
   for (const [index, entry] of writtenPages.entries()) {
+    // Included recovered objects are written by the page writer. Omitted
+    // recovered objects are represented by neither set, so list both as
+    // handled to keep the source index from carrying an excluded annotation
+    // into the export as an unplaced object.
+    const handledForPage = handledByPage[index]
     const carried = sourceAnnotations?.carriedAnnotations(pdf, entry.group.pageNumber,
-      recoveredByPage[index], entry.page.getWidth(), entry.page.getHeight(),
+      handledForPage, entry.page.getWidth(), entry.page.getHeight(),
       pageMap, !!options.formActions) ?? []
     for (const annotation of carried) {
       annotation.dict.set(PDFName.of('P'), entry.page.ref)

@@ -82,10 +82,10 @@ async function runUxpBatchPlay(descriptors: any[]): Promise<any[]> {
       const made = engine.addRasterLayer(d?.using?.name || d?.name || 'Layer')
       out.push(made ? { layerID: made.id, name: made.name } : {})
     } else if (obj === 'duplicate') {
-      const made = engine.duplicateLayer(layer?.id)
+      const made = engine.duplicateLayer(layer?.id, { scope: 'global' })
       out.push(made ? { layerID: made.id, name: made.name } : {})
     } else if (obj === 'delete') {
-      if (layer) engine.deleteLayer(layer.id)
+      if (layer) engine.deleteLayer(layer.id, { scope: 'global' })
       out.push({})
     } else if (obj === 'select') {
       if (layer) { doc.activeLayerId = layer.id; engine.emit() }
@@ -100,16 +100,16 @@ async function runUxpBatchPlay(descriptors: any[]): Promise<any[]> {
       else if (typeof to.opacity?._value === 'number') patch.opacity = to.opacity._value
       const mode = to.mode?._value ?? to.blendMode?._value ?? to.mode ?? to.blendMode
       if (typeof mode === 'string') patch.blendMode = mode.toLowerCase().replace(/[^a-z-]/g, '')
-      engine.setLayerProps(layer.id, patch, { label: 'UXP Plugin' })
+      engine.setLayerProps(layer.id, patch, { label: 'UXP Plugin', scope: 'global' })
       out.push({})
     } else if (obj === 'flattenImage') {
-      engine.flatten(); out.push({})
+      engine.flatten({ scope: 'global' }); out.push({})
     } else if (obj === 'mergeVisible') {
-      engine.mergeVisible(); out.push({})
+      engine.mergeVisible({ scope: 'global' }); out.push({})
     } else if (obj === 'mergeLayersNew' || obj === 'mergeLayers') {
-      engine.mergeDown(layer?.id); out.push({})
+      engine.mergeDown(layer?.id, { scope: 'global' }); out.push({})
     } else if (obj === 'rasterizeLayer') {
-      engine.rasterizeLayer(layer?.id); out.push({})
+      engine.rasterizeLayer(layer?.id, { scope: 'global' }); out.push({})
     } else if (obj === 'imageSize') {
       const n = (v: any) => typeof v === 'number' ? v : Number(v?._value ?? v?.value)
       const w = Math.round(n(d.width)), h = Math.round(n(d.height))
@@ -127,11 +127,11 @@ async function runUxpBatchPlay(descriptors: any[]): Promise<any[]> {
     } else if (obj === 'flip') {
       const axis = String(d.axis?._value ?? d.axis ?? 'horizontal').toLowerCase()
       const targetLayer = Array.isArray(d?._target) && d._target.some((t: any) => t?._ref === 'layer')
-      if (targetLayer && layer) engine.flipLayer(layer.id, axis.includes('vertical') ? 'vertical' : 'horizontal')
+      if (targetLayer && layer) engine.flipLayer(layer.id, axis.includes('vertical') ? 'vertical' : 'horizontal', 'global')
       else engine.flipCanvas(axis.includes('vertical') ? 'vertical' : 'horizontal')
       out.push({})
     } else if (obj === 'show' || obj === 'hide') {
-      if (layer) engine.setLayerProps(layer.id, { visible: obj === 'show' }, { label: 'UXP Plugin' })
+      if (layer) engine.setLayerProps(layer.id, { visible: obj === 'show' }, { label: 'UXP Plugin', scope: 'global' })
       out.push({})
     } else if (obj === 'selectAll') {
       engine.selectAll(); out.push({})
@@ -169,12 +169,12 @@ async function runUxpBatchPlay(descriptors: any[]): Promise<any[]> {
       if (Number.isFinite(targetIndex)) {
         // Photoshop layer indices are effectively top-oriented in many
         // descriptors; accept both explicit index and relative ordinal forms.
-        engine.reorderLayer(layer.id, Math.max(0, Math.min(doc.layers.length - 1, Math.round(targetIndex))))
+        engine.reorderLayer(layer.id, Math.max(0, Math.min(doc.layers.length - 1, Math.round(targetIndex))), { scope: 'global' })
       } else {
         const delta = d.delta ?? d.offset ?? {}
         const x = Number(delta.horizontal?._value ?? delta.horizontal ?? delta.x?._value ?? delta.x ?? 0)
         const y = Number(delta.vertical?._value ?? delta.vertical ?? delta.y?._value ?? delta.y ?? 0)
-        if (Number.isFinite(x) && Number.isFinite(y) && (x || y)) engine.moveLayerPixels(layer.id, x, y)
+        if (Number.isFinite(x) && Number.isFinite(y) && (x || y)) engine.moveLayerPixels(layer.id, x, y, 'global')
       }
       out.push({})
     } else if (obj === 'selectNoLayers') {

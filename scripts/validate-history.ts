@@ -11,18 +11,24 @@ class TestCanvas {
   height = 2
   pixel = 0
   private context: {
+    clearRect: () => void
     drawImage: (source: TestCanvas) => void
     getContextAttributes: () => { colorType: 'unorm8'; colorSpace: 'srgb' }
     getImageData: () => { data: Uint8ClampedArray; width: number; height: number }
     putImageData: (data: { data: Uint8ClampedArray }) => void
+    restore: () => void
+    save: () => void
   } | null = null
   getContext(_kind: string) {
     if (!this.context) this.context = {
+      clearRect: () => {},
       drawImage: (source: TestCanvas) => { this.pixel = source.pixel },
       getContextAttributes: () => ({ colorType: 'unorm8', colorSpace: 'srgb' }),
       getImageData: () => ({ data: new Uint8ClampedArray(this.width * this.height * 4),
         width: this.width, height: this.height }),
       putImageData: () => {},
+      restore: () => {},
+      save: () => {},
     }
     return this.context
   }
@@ -53,6 +59,8 @@ const layer: Layer = {
   transform: null, smartFilters: [{ id: 'f1', type: 'gaussian-blur', params: { settings: { radius: 4 } }, enabled: true }],
   maskEnabled: true, vectorMask: null, adjustment: null, text: null, shape: null,
   blendIf: null, fx: null, _v: 1, _mv: 1,
+  artboardId: 'board-1',
+  pdfSource: { sourceFormat: 'pdf', pageNumber: 2, editableObject: 'text', sourcePdfId: 'pdf-original' },
 }
 const doc = {
   id: 'doc1', name: 'Test', width: 2, height: 2, activeLayerId: layer.id,
@@ -74,6 +82,9 @@ assert.notEqual(frozen.layers[0].canvas, layer.canvas)
 assert.notEqual(frozen.layers[0].mask, layer.mask)
 assert.notEqual(frozen.selection?.mask, doc.selection?.mask)
 assert.notEqual(frozen.savedChannels[0].mask, doc.savedChannels[0].mask)
+assert.equal(frozen.layers[0].artboardId, 'board-1')
+assert.deepEqual(frozen.layers[0].pdfSource, layer.pdfSource)
+assert.notEqual(frozen.layers[0].pdfSource, layer.pdfSource, 'History detaches PDF provenance metadata')
 
 draw(layer.canvas, 101)
 draw(layer.source, 102)
@@ -92,6 +103,8 @@ assert.equal(frozen.layers[0].smartFilters[0].params.settings.radius, 4)
 
 engine.restoreState(doc, frozen)
 assert.notEqual(doc.layers[0].canvas, frozen.layers[0].canvas)
+assert.equal(doc.layers[0].artboardId, 'board-1')
+assert.deepEqual(doc.layers[0].pdfSource, layer.pdfSource)
 draw(doc.layers[0].canvas, 106)
 draw(doc.selection?.mask, 107)
 assert.equal(value(frozen.layers[0].canvas), 10)
@@ -131,7 +144,26 @@ const originalDoc: PsDocument = {
     layers: { l1: { visible: true } },
   }],
   activeLayerCompId: 'comp1',
+  pdfSource: {
+    bytes: new Uint8Array([1, 2, 3]),
+    fileName: 'source.pdf',
+    sourcePdfId: 'pdf-original',
+    pageCount: 3,
+    importedPages: [0, 2],
+    outline: [{
+      title: 'Original bookmark',
+      dest: { type: 'XYZ', args: [0, 100, 0], scale: 1, originX: 0, originY: 0, targetPage: 1 },
+      items: [],
+    }],
+    namedDestinations: [{
+      name: 'Original destination',
+      dest: { type: 'XYZ', args: [0, 100, 0], scale: 1, originX: 0, originY: 0, targetPage: 1 },
+    }],
+    navigationIncomplete: true,
+  },
   frames: [{ id: 'frame1', name: 'Frame', delayMs: 100, layers: { l1: { visible: false } } }],
+  artboards: [{ id: 'board-1', name: 'Artboard 1', x: 0, y: 0, width: 2, height: 2 }],
+  activeArtboardId: 'board-1',
   _stroke: null, _strokeLayerId: null, _strokeErase: false, _strokeOpacity: 1,
   _strokeBlendMode: 'normal', _strokeBbox: null, _strokeV: 0, _liveDrag: null,
   dirty: false,
@@ -152,11 +184,54 @@ assert.notEqual(duplicated!.metadata, originalDoc.metadata)
 assert.notEqual(duplicated!.activeLayerId, originalDoc.activeLayerId)
 assert.equal(duplicated!.selectedLayerIds?.[0], duplicated!.activeLayerId)
 assert.notEqual(duplicated!.activeLayerCompId, originalDoc.activeLayerCompId)
+assert.notEqual(duplicated!.artboards?.[0].id, originalDoc.artboards?.[0].id)
+assert.equal(duplicated!.activeArtboardId, duplicated!.artboards?.[0].id)
+assert.equal(duplicated!.layers[0].artboardId, duplicated!.artboards?.[0].id,
+  'duplicated layers follow their artboard into the new identity')
+assert.deepEqual(duplicated!.layers[0].pdfSource, originalDoc.layers[0].pdfSource)
+assert.notEqual(duplicated!.layers[0].pdfSource, originalDoc.layers[0].pdfSource,
+  'duplicated PDF provenance is detached')
+assert.deepEqual(duplicated!.pdfSource?.bytes, originalDoc.pdfSource?.bytes)
+assert.notEqual(duplicated!.pdfSource?.bytes, originalDoc.pdfSource?.bytes,
+  'duplicated document PDF bytes are detached')
+assert.notEqual(duplicated!.pdfSource?.importedPages, originalDoc.pdfSource?.importedPages,
+  'duplicated document PDF page metadata is detached')
+assert.notEqual(duplicated!.pdfSource?.outline, originalDoc.pdfSource?.outline,
+  'duplicated document PDF outline metadata is detached')
+assert.notEqual(duplicated!.pdfSource?.namedDestinations, originalDoc.pdfSource?.namedDestinations,
+  'duplicated document PDF named destinations are detached')
+assert.equal(duplicated!.pdfSource?.sourcePdfId, originalDoc.pdfSource?.sourcePdfId,
+  'a document duplicate keeps the identity of the same retained PDF source')
+assert.equal(duplicated!.pdfSourceOwnership?.navigationIncomplete, true,
+  'a document duplicate keeps the navigation marker of the source')
+assert.equal(duplicated!.pdfSourceOwnership?.importedPages.length, 2,
+  'a document duplicate keeps the imported pages of the source')
+duplicated!.pdfSource!.bytes[0] = 9
+duplicated!.pdfSource!.importedPages[0] = 1
+duplicated!.pdfSource!.outline![0].title = 'Changed bookmark'
+duplicated!.pdfSource!.namedDestinations![0].name = 'Changed destination'
+assert.throws(
+  () => engine.captureState(duplicated!, 'Conflicting PDF ownership'),
+  /imported-page ownership does not agree/,
+  'History capture fails closed when durable and retained imported-page ownership disagree',
+)
+duplicated!.pdfSource!.importedPages[0] = 0
+assert.equal(originalDoc.pdfSource!.bytes[0], 1,
+  'mutating duplicated PDF bytes does not mutate the source document')
+assert.equal(originalDoc.pdfSource!.importedPages[0], 0,
+  'mutating duplicated PDF page metadata does not mutate the source document')
+assert.equal(originalDoc.pdfSource!.outline![0].title, 'Original bookmark',
+  'mutating a duplicated PDF outline does not mutate the source document')
+assert.equal(originalDoc.pdfSource!.namedDestinations![0].name, 'Original destination',
+  'mutating duplicated PDF named destinations does not mutate the source document')
 assert.equal(duplicated!.layerComps?.[0].layers[duplicated!.layers[0].id]?.visible, true)
 assert.equal(duplicated!.frames?.[0].layers[duplicated!.layers[0].id]?.visible, false)
 assert.equal(duplicated!.history.index, 0)
 assert.equal(duplicated!.history.states.length, 1)
 assert.equal(originalDoc.history.index, -1)
+assert.equal(duplicated!.history.states[duplicated!.history.index].pdfSourceOwnership
+  ?.navigationIncomplete, true,
+  'the History state keeps the navigation marker of the source')
 
 draw(duplicated!.layers[0].canvas, 201)
 assert.notEqual(value(originalDoc.layers[0].canvas), 201)
@@ -183,6 +258,147 @@ assert.equal(duplicated!.selection, null, 'Undo Reselect clears the selection')
 rawEngine.redo()
 assert.equal(value(rawEngine.activeDoc?.selection?.mask), beforeDeselectPixel, 'Redo Reselect restores its history-safe mask')
 console.log('Select > Reselect is independent, per-document and undo/redo-safe')
+
+// Explicit multi-layer visibility changes must also clear PDF import defaults.
+// Otherwise a structure export can mistake a user-hidden recovered layer for
+// content that should remain hidden by default.
+const pdfHiddenLayer: Layer = {
+  ...layer,
+  id: 'pdf-hidden-1',
+  name: 'PDF hidden 1',
+  visible: false,
+  canvas: canvas(61),
+  pdfSource: { sourceFormat: 'pdf', pageNumber: 1, defaultHidden: true },
+}
+const pdfHiddenLayer2: Layer = {
+  ...pdfHiddenLayer,
+  id: 'pdf-hidden-2',
+  name: 'PDF hidden 2',
+  canvas: canvas(62),
+  pdfSource: { sourceFormat: 'pdf', pageNumber: 3, defaultHidden: true },
+}
+const pdfVisibilityDoc: PsDocument = {
+  ...doc,
+  id: 'pdf-visibility-doc',
+  name: 'PDF visibility',
+  layers: [pdfHiddenLayer, pdfHiddenLayer2],
+  activeLayerId: pdfHiddenLayer.id,
+  selectedLayerIds: [pdfHiddenLayer.id, pdfHiddenLayer2.id],
+  history: { states: [], index: -1 },
+  artboards: undefined,
+  activeArtboardId: null,
+}
+rawEngine.docs.push(pdfVisibilityDoc)
+rawEngine.setActiveDocument(pdfVisibilityDoc.id)
+rawEngine.setSelectedLayerProps({ visible: false }, 'Layer Visibility')
+assert.equal(pdfVisibilityDoc.layers[0].pdfSource?.defaultHidden, false)
+assert.equal(pdfVisibilityDoc.layers[1].pdfSource?.defaultHidden, false,
+  'multi-layer visibility overrides clear PDF defaultHidden provenance')
+
+const temporarySoloLayer: Layer = {
+  ...pdfHiddenLayer,
+  id: 'pdf-temporary-solo',
+  pdfSource: { sourceFormat: 'pdf', pageNumber: 1, defaultHidden: true },
+}
+rawEngine.applyLayerVisibility(temporarySoloLayer, false, false)
+assert.equal(temporarySoloLayer.pdfSource?.defaultHidden, true,
+  'temporary Solo visibility preserves PDF import-hidden provenance')
+rawEngine.applyLayerVisibility(temporarySoloLayer, false, true)
+assert.equal(temporarySoloLayer.pdfSource?.defaultHidden, false,
+  'an explicit visibility choice clears PDF import-hidden provenance')
+rawEngine.setActiveDocument(duplicated!.id)
+
+// Copying a layer into another document must not carry a foreign artboard id
+// into the destination, even when both documents happen to use the same id.
+const targetLayer: Layer = {
+  ...layer,
+  id: 'target-layer',
+  name: 'Target layer',
+  canvas: canvas(71),
+  artboardId: undefined,
+  pdfSource: undefined,
+}
+const targetDoc: PsDocument = {
+  ...doc,
+  id: 'target-doc',
+  name: 'Target',
+  layers: [targetLayer],
+  activeLayerId: targetLayer.id,
+  selectedLayerIds: [targetLayer.id],
+  history: { states: [], index: -1 },
+  artboards: [{ id: 'board-1', name: 'Target board', x: 0, y: 0, width: 2, height: 2 }],
+  activeArtboardId: 'board-1',
+  pdfSource: {
+    bytes: new Uint8Array([4, 5, 6]),
+    fileName: 'target.pdf',
+    sourcePdfId: 'pdf-target',
+    pageCount: 2,
+    importedPages: [0, 1],
+  },
+}
+rawEngine.docs.push(targetDoc)
+rawEngine.setActiveDocument(originalDoc.id)
+const crossDocumentCopy = rawEngine.duplicateLayerToDocument(originalDoc.layers[0].id, targetDoc.id)
+assert.ok(crossDocumentCopy)
+assert.equal(crossDocumentCopy!.artboardId, undefined,
+  'cross-document layer copies clear source artboard assignments')
+assert.deepEqual(crossDocumentCopy!.pdfSource, originalDoc.layers[0].pdfSource)
+assert.notEqual(crossDocumentCopy!.pdfSource, originalDoc.layers[0].pdfSource,
+  'cross-document layer copies detach PDF provenance metadata')
+assert.equal(crossDocumentCopy!.pdfSource?.sourcePdfId, 'pdf-original',
+  'a copied layer retains its original PDF source identity')
+assert.equal(targetDoc.pdfSource?.sourcePdfId, 'pdf-target',
+  'the destination PDF keeps its independent source identity')
+rawEngine.setActiveDocument(duplicated!.id)
+
+const multiBoardLayerA: Layer = { ...layer, id: 'multi-a', name: 'Multi A', artboardId: 'multi-a' }
+const multiBoardLayerB: Layer = { ...layer, id: 'multi-b', name: 'Multi B', artboardId: 'multi-b' }
+const multiBoardShared: Layer = { ...layer, id: 'multi-shared', name: 'Multi Shared', artboardId: undefined }
+const multiBoardStale: Layer = { ...layer, id: 'multi-stale', name: 'Multi Stale', artboardId: 'missing-multi-board' }
+const multiBoardDoc: PsDocument = {
+  ...doc,
+  id: 'multi-board-doc',
+  name: 'Multi board',
+  layers: [multiBoardLayerA, multiBoardLayerB, multiBoardShared, multiBoardStale],
+  activeLayerId: multiBoardLayerB.id,
+  selectedLayerIds: [multiBoardLayerB.id],
+  history: { states: [], index: -1 },
+  artboards: [
+    { id: 'multi-a', name: 'Multi A', x: 0, y: 0, width: 2, height: 2, visibleLayerIds: ['multi-a'] },
+    { id: 'multi-b', name: 'Multi B', x: 0, y: 0, width: 2, height: 2, visibleLayerIds: ['multi-b'], rollover: { normalCompId: 'multi-comp' } },
+  ],
+  activeArtboardId: 'multi-b',
+  layerComps: [{
+    id: 'multi-comp', name: 'Multi comp', createdAt: 1, updatedAt: 1,
+    options: { visibility: true, position: false, appearance: false },
+    layers: { 'multi-b': { visible: true } },
+  }],
+}
+rawEngine.docs.push(multiBoardDoc)
+rawEngine.setActiveDocument(multiBoardDoc.id)
+const multiBoardDuplicate = rawEngine.duplicateDocument()
+assert.ok(multiBoardDuplicate)
+const duplicatedBoardA = multiBoardDuplicate!.artboards?.find(board => board.name === 'Multi A')
+const duplicatedBoardB = multiBoardDuplicate!.artboards?.find(board => board.name === 'Multi B')
+assert.ok(duplicatedBoardA && duplicatedBoardB)
+assert.notEqual(duplicatedBoardA!.id, 'multi-a')
+assert.notEqual(duplicatedBoardB!.id, 'multi-b')
+assert.equal(multiBoardDuplicate!.activeArtboardId, duplicatedBoardB!.id)
+assert.equal(multiBoardDuplicate!.layers.length, 4)
+const duplicatedLayerA = multiBoardDuplicate!.layers.find(item => item.name === 'Multi A')!
+const duplicatedLayerB = multiBoardDuplicate!.layers.find(item => item.name === 'Multi B')!
+const duplicatedShared = multiBoardDuplicate!.layers.find(item => item.name === 'Multi Shared')!
+const duplicatedStale = multiBoardDuplicate!.layers.find(item => item.name === 'Multi Stale')!
+assert.equal(duplicatedLayerA.artboardId, duplicatedBoardA!.id)
+assert.equal(duplicatedLayerB.artboardId, duplicatedBoardB!.id)
+assert.deepEqual(duplicatedBoardA!.visibleLayerIds, [duplicatedLayerA.id])
+assert.deepEqual(duplicatedBoardB!.visibleLayerIds, [duplicatedLayerB.id])
+assert.equal(duplicatedShared.artboardId, undefined)
+assert.equal(duplicatedStale.artboardId, 'missing-multi-board',
+  'duplication preserves genuinely stale artboard assignments')
+assert.notEqual(duplicatedBoardB!.rollover?.normalCompId, 'multi-comp')
+assert.equal(multiBoardDuplicate!.layerComps?.[0].id, duplicatedBoardB!.rollover?.normalCompId)
+rawEngine.setActiveDocument(duplicated!.id)
 
 
 // The engine already had Photoshop-style geometry operations, but they were
@@ -287,7 +503,7 @@ stackDoc.selectedLayerIds = [firstLayer.id]
 rawEngine.pushHistory('Before Arrange', stackDoc)
 ;(stackDoc as PsDocument & { _flatCache?: object | null; _flatCacheKey?: string | null })._flatCache = {}
 ;(stackDoc as PsDocument & { _flatCacheKey?: string | null })._flatCacheKey = 'stale'
-rawEngine.reorderLayer(firstLayer.id, 2)
+rawEngine.reorderLayer(firstLayer.id, 2, { scope: 'global' })
 assert.deepEqual(stackDoc.layers.map(l => l.id), [secondLayer.id, thirdLayer.id, firstLayer.id])
 assert.equal((stackDoc as PsDocument & { _flatCache?: object | null })._flatCache, null,
   'Arranging must invalidate stale composite output')
@@ -297,9 +513,9 @@ assert.deepEqual(stackDoc.layers.map(l => l.id), [firstLayer.id, secondLayer.id,
 rawEngine.redo()
 assert.deepEqual(stackDoc.layers.map(l => l.id), [secondLayer.id, thirdLayer.id, firstLayer.id])
 const previousHistoryIndex = stackDoc.history.index
-rawEngine.reorderLayer(firstLayer.id, 2)
+rawEngine.reorderLayer(firstLayer.id, 2, { scope: 'global' })
 assert.equal(stackDoc.history.index, previousHistoryIndex, 'No-op arrangement must not add History')
-rawEngine.moveLayerBy(firstLayer.id, 1)
+rawEngine.moveLayerBy(firstLayer.id, 1, { scope: 'global' })
 assert.equal(stackDoc.history.index, previousHistoryIndex, 'Bring Forward at front is a no-op')
 console.log('Layer Arrange updates stack order, invalidates the composite and supports Undo/Redo')
 
@@ -498,7 +714,7 @@ const retainedId = repeatDoc.layers[0].id
 repeatDoc.activeLayerId = doomedId
 repeatDoc.selectedLayerIds = [doomedId, retainedId]
 rawEngine.pushHistory('Before Deleting Middle Layer', repeatDoc)
-rawEngine.deleteLayer(doomedId)
+rawEngine.deleteLayer(doomedId, { scope: 'global' })
 assert.equal(repeatDoc.activeLayerId, neighborId, 'deleting middle layer retains stack position')
 assert.ok(!repeatDoc.selectedLayerIds?.includes(doomedId), 'deleted ID is purged from selection')
 assert.ok(repeatDoc.selectedLayerIds?.includes(neighborId), 'replacement active layer is selected')
@@ -900,4 +1116,263 @@ assert.deepEqual(repeatDoc.layers.map(l => l.id), hdrGuardIds)
 assert.equal(repeatDoc.history.index, beforeUnsupportedHdrMerge,
   'unsupported HDR operations must not create destructive history states')
 console.log('Unsupported HDR flatten, visible merge and merge down preserve all editable layers')
+
+// Replacing PDF-backed layers must remember every recovered object that the
+// replacement removes. Otherwise the retained source bytes can carry a deleted
+// annotation or form field back into the next export.
+const recoveredPdfLayer = (
+  id: string,
+  sourceAnnotationId: string,
+  visible = true,
+): Layer => ({
+  id,
+  name: id,
+  kind: 'raster',
+  visible,
+  opacity: 100,
+  blendMode: 'normal',
+  locked: false,
+  clipped: false,
+  canvas: canvas(12),
+  source: null,
+  transform: null,
+  smartFilters: [],
+  mask: null,
+  maskEnabled: true,
+  vectorMask: null,
+  adjustment: null,
+  text: null,
+  shape: null,
+  blendIf: null,
+  fx: null,
+  _v: 1,
+  _mv: 1,
+  pdfSource: {
+    sourceFormat: 'pdf',
+    pageNumber: 1,
+    editableObject: 'annotationMarkup',
+    sourceAnnotationSubtype: 'Highlight',
+    sourcePdfId: 'pdf-original',
+    sourceAnnotationId,
+    sourceAnnotationOrdinal: 0,
+    sourcePdfRect: [20, 40, 120, 52],
+    sourceAnnotationRect: [15, 7, 10, 6],
+    defaultHidden: true,
+  },
+})
+const pdfTombstoneDocument = (
+  id: string,
+  layers: Layer[],
+  activeLayerId: string,
+): PsDocument => ({
+  id,
+  name: id,
+  width: 2,
+  height: 2,
+  workingBitDepth: 8,
+  sourceBitDepth: 8,
+  workingColorSpace: 'srgb',
+  layers,
+  activeLayerId,
+  selectedLayerIds: [activeLayerId],
+  selection: null,
+  channelView: 'rgb',
+  channelTarget: 'composite',
+  savedChannels: [],
+  view: { zoom: 1, panX: 0, panY: 0 },
+  history: { states: [], index: -1 },
+} as unknown as PsDocument)
+
+const mergeTombstoneLower = recoveredPdfLayer('merge-tombstone-lower', '12R0')
+const mergeTombstoneUpper = recoveredPdfLayer('merge-tombstone-upper', '13R0')
+const mergeTombstoneDoc = pdfTombstoneDocument(
+  'merge-tombstone-doc', [mergeTombstoneLower, mergeTombstoneUpper], mergeTombstoneUpper.id)
+rawEngine.docs.push(mergeTombstoneDoc)
+rawEngine.setActiveDocument(mergeTombstoneDoc.id)
+rawEngine.mergeDown(mergeTombstoneUpper.id, { scope: 'global' })
+assert.equal(mergeTombstoneDoc.layers.length, 1, 'Merge Down replaces both source layers')
+assert.deepEqual(
+  (mergeTombstoneDoc.pdfHandledAnnotations ?? []).map(entry => entry.sourceAnnotationId),
+  ['12R0', '13R0'],
+  'Merge Down records a deletion tombstone for both removed recovered objects',
+)
+
+const flattenTombstoneLayers = [
+  recoveredPdfLayer('flatten-tombstone-one', '21R0'),
+  recoveredPdfLayer('flatten-tombstone-two', '22R0'),
+  recoveredPdfLayer('flatten-tombstone-three', '23R0'),
+]
+const flattenTombstoneDoc = pdfTombstoneDocument(
+  'flatten-tombstone-doc', flattenTombstoneLayers, flattenTombstoneLayers[0].id)
+rawEngine.docs.push(flattenTombstoneDoc)
+rawEngine.setActiveDocument(flattenTombstoneDoc.id)
+rawEngine.flatten({ scope: 'global' })
+assert.equal(flattenTombstoneDoc.layers.length, 1, 'Flatten replaces every source layer')
+assert.deepEqual(
+  (flattenTombstoneDoc.pdfHandledAnnotations ?? []).map(entry => entry.sourceAnnotationId),
+  ['21R0', '22R0', '23R0'],
+  'Flatten records deletion tombstones for every removed recovered object',
+)
+
+const mergeVisibleRemoved = recoveredPdfLayer('merge-visible-removed', '31R0')
+const mergeVisibleSurvivor = recoveredPdfLayer('merge-visible-survivor', '32R0', false)
+const mergeVisibleTombstoneDoc = pdfTombstoneDocument(
+  'merge-visible-tombstone-doc',
+  [mergeVisibleRemoved, mergeVisibleSurvivor],
+  mergeVisibleRemoved.id,
+)
+rawEngine.docs.push(mergeVisibleTombstoneDoc)
+rawEngine.setActiveDocument(mergeVisibleTombstoneDoc.id)
+rawEngine.mergeVisible({ scope: 'global' })
+assert.equal(mergeVisibleTombstoneDoc.layers.length, 2,
+  'Merge Visible keeps the hidden source layer and adds the merged raster')
+assert.deepEqual(
+  (mergeVisibleTombstoneDoc.pdfHandledAnnotations ?? []).map(entry => entry.sourceAnnotationId),
+  ['31R0'],
+  'Merge Visible records only the visible recovered objects it removed',
+)
+assert.equal(
+  (mergeVisibleTombstoneDoc.pdfHandledAnnotations ?? [])
+    .some(entry => entry.sourceAnnotationId === '32R0'),
+  false,
+  'Merge Visible does not tombstone a hidden recovered object that survives',
+)
+
+// Recovered page content has a different tombstone contract from an
+// annotation. Its stable source identity and original rendered-page bounds
+// must survive deletion and History, even when the editor geometry moved.
+const recoveredContentLayer = (
+  id: string,
+  sourceObjectKey: string,
+  sourceCanvasRect?: number[],
+): Layer => ({
+  id,
+  name: id,
+  kind: 'text',
+  visible: false,
+  opacity: 100,
+  blendMode: 'normal',
+  locked: false,
+  clipped: false,
+  canvas: null,
+  source: null,
+  transform: null,
+  smartFilters: [],
+  mask: null,
+  maskEnabled: false,
+  vectorMask: null,
+  adjustment: null,
+  text: {
+    content: sourceObjectKey,
+    x: 90,
+    y: 120,
+    fontSize: 18,
+    lineHeight: 22,
+    color: '#000000',
+    fontFamily: 'Arial',
+    align: 'left',
+    bold: false,
+    italic: false,
+    underline: false,
+    tracking: 0,
+  },
+  shape: null,
+  blendIf: null,
+  fx: null,
+  _v: 1,
+  _mv: 1,
+  pdfSource: {
+    sourceFormat: 'pdf',
+    pageNumber: 1,
+    sourcePdfId: 'pdf-original',
+    editableObject: 'text',
+    sourceObjectClass: 'content',
+    sourceObjectKind: 'text',
+    sourceObjectKey,
+    defaultHidden: true,
+    ...(sourceCanvasRect ? { sourceCanvasRect } : {}),
+  },
+})
+
+const recoveredContent = recoveredContentLayer(
+  'recovered-content-delete', 'pdf:p1:text:0', [15, 7, 10, 6])
+const recoveredContentSurvivor = recoveredContentLayer(
+  'recovered-content-survivor', 'pdf:p1:text:1', [40, 8, 12, 6])
+const recoveredContentDoc = pdfTombstoneDocument(
+  'recovered-content-delete-doc',
+  [recoveredContent, recoveredContentSurvivor],
+  recoveredContent.id,
+)
+rawEngine.docs.push(recoveredContentDoc)
+rawEngine.setActiveDocument(recoveredContentDoc.id)
+rawEngine.pushHistory('Before recovered content delete', recoveredContentDoc)
+rawEngine.deleteSelectedLayers({ scope: 'global' })
+const recoveredContentTombstone = recoveredContentDoc.pdfHandledAnnotations?.find(entry =>
+  entry.sourceObjectKey === 'pdf:p1:text:0')
+assert.ok(recoveredContentTombstone,
+  'deleting recovered text records a durable source-identity tombstone')
+assert.equal(recoveredContentTombstone.sourceObjectKind, 'text',
+  'the recovered-content tombstone identifies its object kind')
+assert.deepEqual(recoveredContentTombstone.rect, [15, 7, 10, 6],
+  'the tombstone keeps the original rendered-page bounds after the layer moves')
+assert.deepEqual(recoveredContentTombstone.canvasRect, [15, 7, 10, 6],
+  'the tombstone keeps the safe bounds used for visual redaction')
+assert.equal(
+  recoveredContentDoc.pdfHandledAnnotations?.some(entry =>
+    entry.sourceObjectKey === 'pdf:p1:text:1'),
+  false,
+  'the surviving recovered layer is not tombstoned',
+)
+assert.deepEqual(
+  recoveredContentDoc.history.states[recoveredContentDoc.history.index]
+    .pdfHandledAnnotations?.find(entry => entry.sourceObjectKey === 'pdf:p1:text:0')
+    ?.canvasRect,
+  [15, 7, 10, 6],
+  'History captures the recovered-content redaction bounds',
+)
+rawEngine.undo()
+assert.equal(recoveredContentDoc.layers.some(layer => layer.id === recoveredContent.id), true,
+  'Undo restores the deleted recovered layer')
+assert.equal(
+  recoveredContentDoc.pdfHandledAnnotations?.some(entry =>
+    entry.sourceObjectKey === 'pdf:p1:text:0'),
+  false,
+  'Undo removes the recovered-content deletion tombstone',
+)
+rawEngine.redo()
+assert.equal(recoveredContentDoc.layers.some(layer => layer.id === recoveredContent.id), false,
+  'Redo removes the recovered layer again')
+assert.deepEqual(
+  recoveredContentDoc.pdfHandledAnnotations?.find(entry =>
+    entry.sourceObjectKey === 'pdf:p1:text:0')?.rect,
+  [15, 7, 10, 6],
+  'Redo restores the durable recovered-content tombstone',
+)
+
+// A legacy recovered layer without original bounds still gets a tombstone.
+// The empty rectangle is the explicit fail-closed marker: dropping the
+// tombstone would allow the deleted content to return from the source page.
+const unboundedRecoveredContent = recoveredContentLayer(
+  'recovered-content-unbounded', 'pdf:p1:text:2')
+const unboundedContentDoc = pdfTombstoneDocument(
+  'recovered-content-unbounded-doc',
+  [unboundedRecoveredContent],
+  unboundedRecoveredContent.id,
+)
+rawEngine.docs.push(unboundedContentDoc)
+rawEngine.setActiveDocument(unboundedContentDoc.id)
+rawEngine.deleteSelectedLayers({ scope: 'global' })
+const unboundedTombstone = unboundedContentDoc.pdfHandledAnnotations?.find(entry =>
+  entry.sourceObjectKey === 'pdf:p1:text:2')
+assert.ok(unboundedTombstone,
+  'recovered content without bounds still records a deletion tombstone')
+assert.deepEqual(unboundedTombstone.rect, [],
+  'the unbounded recovered-content tombstone uses the empty fail-closed marker')
+assert.equal(unboundedTombstone.canvasRect, undefined,
+  'the unbounded recovered-content tombstone has no unsafe redaction bounds')
+assert.equal(unboundedTombstone.sourceObjectKind, 'text',
+  'the unbounded recovered-content tombstone keeps its stable object kind')
+
+console.log('Merge Down, Flatten and Merge Visible record exact PDF deletion tombstones')
+console.log('Recovered PDF content deletion keeps durable, fail-closed History tombstones')
 

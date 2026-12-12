@@ -26,6 +26,8 @@ import {
   PDFName,
   PDFNumber,
   PDFObjectCopier,
+  PDFPageLeaf,
+  PDFPageTree,
   PDFRawStream,
   PDFRef,
   PDFStream,
@@ -48,6 +50,7 @@ import {
 import { copyPdfBeads, type PdfBeadPage } from './pdf-beads'
 import { copyPdfPlainValue, resolvePdfValue } from './pdf-plain-values'
 import { raisePdfVersion } from './pdf-version'
+import { isCanonicalPdfAnnotationId, normalizePdfAnnotationId } from './pdf-annotation-identity'
 import { copyPdfPortfolio } from './pdf-portfolio'
 import { pdfCalculationOrder } from './pdf-form-order'
 import { safePdfLinkUrl } from './pdf-native'
@@ -127,6 +130,99 @@ function annotationKey(pageNumber: number, subtype: string, rect: readonly numbe
   return `${pageNumber}|${subtype}|${rectKey}`
 }
 
+/** The `/F` flags of an annotation, or zero when it has none. */
+function annotationFlags(annotation: PDFDict): number {
+  const value = annotation.lookupMaybe(PDFName.of('F'), PDFNumber)?.asNumber()
+  return Number.isInteger(value) && (value ?? 0) > 0 ? value ?? 0 : 0
+}
+
+/** Annotation subtypes that PDF.js implements with a concrete class. */
+const PDF_JS_CONCRETE_ANNOTATION_SUBTYPES = new Set([
+  'Link', 'Text', 'Widget', 'Popup', 'FreeText', 'Line', 'Square', 'Circle',
+  'PolyLine', 'Polygon', 'Caret', 'Ink', 'Highlight', 'Underline', 'Squiggly',
+  'StrikeOut', 'Stamp', 'FileAttachment', 'RichMedia', 'Screen', 'Sound',
+])
+
+/** Text markup annotations whose PDF.js display state needs valid quad points. */
+const PDF_JS_QUAD_POINT_ANNOTATION_SUBTYPES = new Set([
+  'Highlight', 'Underline', 'StrikeOut', 'Squiggly',
+])
+
+/** True when the quad points of a text-markup annotation are usable by PDF.js. */
+function hasPdfJsQuadPoints(annotation: PDFDict): boolean {
+  const points = annotation.lookupMaybe(PDFName.of('QuadPoints'), PDFArray)
+  if (!points || points.size() === 0 || points.size() % 8 !== 0) return false
+  // PDF.js accepts only an array of PDF numbers. A numeric-looking string or
+  // name is not a valid quad-point value and must not enter the display list.
+  return points.asArray().every(value =>
+    value instanceof PDFNumber && Number.isFinite(value.asNumber()))
+}
+
+/**
+ * The flags PDF.js uses for an annotation.
+ *
+ * PDF.js clears the invisible flag (`/F 1`) for every concrete annotation
+ * class. An unknown subtype keeps it and is therefore absent from the display
+ * list. A popup may inherit the flags of its parent when its own flags keep it
+ * out of the display list.
+ */
+function pdfJsAnnotationFlags(annotation: PDFDict, source: PDFDocument): number {
+  const subtype = annotation.lookupMaybe(PDFName.of('Subtype'), PDFName)?.decodeText() ?? ''
+  let flags = annotationFlags(annotation)
+  if (PDF_JS_CONCRETE_ANNOTATION_SUBTYPES.has(subtype)) flags &= ~1
+  const initiallyVisible = (flags & 1) === 0 && (flags & 32) === 0
+  if (subtype !== 'Popup' || initiallyVisible) return flags
+
+  const parentValue = annotation.get(PDFName.of('Parent'))
+  const parent = parentValue ? resolvePdfValue(source, parentValue) : null
+  if (!(parent instanceof PDFDict)) return flags
+
+  // PDF.js follows a reply group's `/IRT` entry before it decides whether a
+  // popup may inherit the parent's flags. A group without a valid reply target
+  // leaves the popup outside the display list.
+  const replyType = parent.lookupMaybe(PDFName.of('RT'), PDFName)?.decodeText()
+  let flagParent = parent
+  if (replyType === 'Group') {
+    const replyValue = parent.get(PDFName.of('IRT'))
+    const reply = replyValue ? resolvePdfValue(source, replyValue) : null
+    if (!(reply instanceof PDFDict)) return flags
+    flagParent = reply
+  }
+
+  const parentFlags = annotationFlags(flagParent)
+  // PDF.js uses the raw parent flags for this decision. An absent `/F` is
+  // treated like zero and therefore restores the popup to the display list.
+  if ((parentFlags & 1) !== 0 || (parentFlags & 32) !== 0) return flags
+  return parentFlags
+}
+
+/**
+ * True when PDF.js includes an annotation in its display annotation list.
+ *
+ * PDF.js omits an unknown subtype with the invisible flag (`/F 1`), an
+ * annotation hidden from the viewer (`/F 32`) and malformed text markup
+ * without usable quad points. A hidden annotation (`/F 2`) remains in the
+ * display list, so it still takes part in the local geometry ordinal even
+ * though it is not painted. Widgets are the one exception to the no-view
+ * rule: PDF.js keeps them in its display annotation list. The fallback
+ * ordinal must use this exact universe.
+ */
+function isPdfJsDisplayAnnotation(annotation: PDFDict, source: PDFDocument): boolean {
+  const subtype = annotation.lookupMaybe(PDFName.of('Subtype'), PDFName)?.decodeText() ?? ''
+  if (PDF_JS_QUAD_POINT_ANNOTATION_SUBTYPES.has(subtype) && !hasPdfJsQuadPoints(annotation)) {
+    return false
+  }
+  const flags = pdfJsAnnotationFlags(annotation, source)
+  if ((flags & 1) !== 0) return false
+  return subtype === 'Widget' || (flags & 32) === 0
+}
+
+/** True when PDF.js includes an annotation in the display list and paints it. */
+function isPdfJsPaintedAnnotation(annotation: PDFDict, source: PDFDocument): boolean {
+  if (!isPdfJsDisplayAnnotation(annotation, source)) return false
+  return (pdfJsAnnotationFlags(annotation, source) & 2) === 0
+}
+
 /** The annotations of the source document, found by page, subtype and rectangle. */
 /**
  * An annotation of the source document that the import recovered.
@@ -141,6 +237,22 @@ export interface RecoveredPdfAnnotation {
   subtype: string
   /** The rectangle of the annotation in the points of the source document. */
   rect: readonly number[]
+  /** Stable identity of the source annotation, when the import retained one. */
+  sourceId?: string
+  /** Stable display ordinal within the annotation's subtype/rectangle tuple. */
+  ordinal?: number
+  /**
+   * Fully qualified name of the source field of a form control.
+   *
+   * A legacy import may not retain the identity or the rectangle of a widget.
+   * Its field name is the last piece of evidence that binds the control to the
+   * source, so the export can still account for it.
+   */
+  fieldName?: string
+  /** True when this entry is a durable deletion record. */
+  tombstone?: boolean
+  /** Identity strength of a deletion record. */
+  identityState?: 'exact' | 'legacy-geometry' | 'missing' | 'malformed'
 }
 
 /** Read an entry of a dictionary without failing when it has another type. */
@@ -282,7 +394,12 @@ function pdfRectNumbers(array: PDFArray | undefined): number[] | null {
   if (!array || array.size() < 4) return null
   const values: number[] = []
   for (let index = 0; index < 4; index++) {
-    const value = array.lookupMaybe(index, PDFNumber)
+    let value: PDFNumber | undefined
+    try {
+      value = array.lookupMaybe(index, PDFNumber)
+    } catch {
+      return null
+    }
     if (!value) return null
     const number = value.asNumber()
     if (!Number.isFinite(number)) return null
@@ -344,13 +461,112 @@ function mappedRect(matrix: readonly number[], rect: readonly number[]): number[
 }
 
 /**
+ * Read every page of a source without accepting a partial page tree.
+ *
+ * pdf-lib's page traversal silently skips a malformed child of `/Kids` and
+ * trusts the `/Count` entries of the tree. A retained source with such a tree
+ * cannot prove that every source page was indexed, so source-page reuse and
+ * annotation recovery must fail closed instead of exporting a partial source.
+ */
+function strictSourcePages(source: PDFDocument): PDFPage[] {
+  const pages = source.getPages()
+  const visited = new Set<PDFDict>()
+  let leaves = 0
+
+  const visit = (node: PDFPageTree | PDFPageLeaf): number => {
+    if (visited.has(node)) {
+      throw new Error('PDF retained source page tree contains a cycle')
+    }
+    visited.add(node)
+    if (!(node instanceof PDFPageTree)) {
+      leaves++
+      return 1
+    }
+
+    // The entries are read defensively: a tree that lies about its own shape
+    // must produce the stable diagnosis of this module instead of the internal
+    // failure of the PDF library.
+    let kids: PDFArray | undefined
+    try {
+      kids = node.Kids()
+    } catch {
+      kids = undefined
+    }
+    let count: PDFNumber | undefined
+    try {
+      count = node.Count()
+    } catch {
+      count = undefined
+    }
+    const expected = count?.asNumber()
+    if (!kids || !Number.isSafeInteger(expected) || (expected ?? -1) < 0) {
+      throw new Error('PDF retained source page tree is incomplete')
+    }
+    let actual = 0
+    for (let index = 0; index < kids.size(); index++) {
+      const kid = source.context.lookup(kids.get(index))
+      if (!(kid instanceof PDFPageTree) && !(kid instanceof PDFPageLeaf)) {
+        throw new Error('PDF retained source page tree has an invalid child')
+      }
+      actual += visit(kid)
+    }
+    if (actual !== expected) {
+      throw new Error('PDF retained source page tree has an inconsistent page count')
+    }
+    return actual
+  }
+
+  const count = visit(source.catalog.Pages())
+  if (count !== pages.length || leaves !== pages.length) {
+    throw new Error('PDF retained source page tree does not match its pages')
+  }
+  return pages
+}
+
+/** Read a required annotation subtype from an indexed annotation. */
+function strictAnnotationSubtype(annotation: PDFDict): string {
+  let subtype: PDFName | undefined
+  try {
+    subtype = annotation.lookupMaybe(PDFName.of('Subtype'), PDFName)
+  } catch {
+    subtype = undefined
+  }
+  const text = subtype?.decodeText().trim() ?? ''
+  if (!text || text.length > 64) {
+    throw new Error('PDF retained source annotation has no valid subtype')
+  }
+  return text
+}
+
+/** Read the required rectangle from an indexed annotation. */
+function strictAnnotationRect(annotation: PDFDict): number[] {
+  let rect: PDFArray | undefined
+  try {
+    rect = annotation.lookupMaybe(PDFName.of('Rect'), PDFArray)
+  } catch {
+    rect = undefined
+  }
+  const values = rect && rect.size() === 4 ? pdfRectNumbers(rect) : null
+  if (!values || values.length !== 4 ||
+      values[2] <= values[0] || values[3] <= values[1]) {
+    throw new Error('PDF retained source annotation has no valid rectangle')
+  }
+  return values
+}
+
+/**
  * The content, the annotations and the embedded files of an imported PDF.
  */
 export class PdfSourceIndex {
   private readonly copiers = new WeakMap<PDFDocument, PDFObjectCopier>()
   private readonly source: PDFDocument
-  private readonly annotations: Map<string, PDFDict>
+  /** Source annotations by page, subtype and geometry. */
+  private readonly annotations: Map<string, PDFDict[]>
+  /** Source annotations by their stable identity. */
+  private readonly annotationsBySourceId: Map<string, PDFDict>
   private readonly annotationsByPage: Map<number, PDFDict[]>
+  /** Every direct annotation of every source page. */
+  private readonly allAnnotations: PDFDict[]
   private readonly pageResources: Map<number, PDFDict | null>
   /** The reference of every annotation of the source. */
   private readonly annotationRefs: WeakMap<PDFDict, PDFRef>
@@ -367,14 +583,18 @@ export class PdfSourceIndex {
 
   private constructor(
     source: PDFDocument,
-    annotations: Map<string, PDFDict>,
+    annotations: Map<string, PDFDict[]>,
+    annotationsBySourceId: Map<string, PDFDict>,
     annotationsByPage: Map<number, PDFDict[]>,
+    allAnnotations: PDFDict[],
     pageResources: Map<number, PDFDict | null>,
     annotationRefs: WeakMap<PDFDict, PDFRef>,
   ) {
     this.source = source
     this.annotations = annotations
+    this.annotationsBySourceId = annotationsBySourceId
     this.annotationsByPage = annotationsByPage
+    this.allAnnotations = allAnnotations
     this.pageResources = pageResources
     this.annotationRefs = annotationRefs
   }
@@ -389,42 +609,167 @@ export class PdfSourceIndex {
       // A damaged or encrypted source simply has no original appearances.
       return null
     }
-    const annotations = new Map<string, PDFDict>()
+    const annotations = new Map<string, PDFDict[]>()
+    const annotationsBySourceId = new Map<string, PDFDict>()
     const annotationsByPage = new Map<number, PDFDict[]>()
+    const allAnnotations: PDFDict[] = []
     const pageResources = new Map<number, PDFDict | null>()
     const annotationRefs = new WeakMap<PDFDict, PDFRef>()
     try {
-      const pages = source.getPages()
+      const pages = strictSourcePages(source)
       for (const [index, page] of pages.entries()) {
         // The resources of the page may be inherited from its parent, so the
         // inheritable entry is read instead of the one of the page itself.
         const resources = page.node.Resources() ?? null
-        const annots = page.node.Annots()
+        const rawAnnots = page.node.get(PDFName.of('Annots'))
         const list: PDFDict[] = []
-        if (annots) {
+        if (rawAnnots !== undefined) {
+          const annots = source.context.lookup(rawAnnots)
+          if (!(annots instanceof PDFArray)) {
+            throw new Error('PDF retained source annotation list is malformed')
+          }
           for (let entry = 0; entry < annots.size(); entry++) {
             const raw = annots.get(entry)
             const dict = raw instanceof PDFDict ? raw : source.context.lookup(raw)
-            if (!(dict instanceof PDFDict)) continue
+            if (!(dict instanceof PDFDict)) {
+              throw new Error('PDF retained source annotation entry is malformed')
+            }
+            const subtype = strictAnnotationSubtype(dict)
+            const values = strictAnnotationRect(dict)
             list.push(dict)
-            if (raw instanceof PDFRef) annotationRefs.set(dict, raw)
-            const subtype = dict.lookupMaybe(PDFName.of('Subtype'), PDFName)
-            const rect = dict.lookupMaybe(PDFName.of('Rect'), PDFArray)
-            if (!subtype || !rect) continue
-            const values = rect.asArray().map(value => Number(value.toString()))
-            if (values.length !== 4) continue
-            const key = annotationKey(index + 1, subtype.decodeText(), values)
-            if (!key || annotations.has(key)) continue
-            annotations.set(key, dict)
+            allAnnotations.push(dict)
+            if (raw instanceof PDFRef) {
+              annotationRefs.set(dict, raw)
+              const sourceId = normalizePdfAnnotationId(raw.toString())
+              if (sourceId && !annotationsBySourceId.has(sourceId)) {
+                annotationsBySourceId.set(sourceId, dict)
+              }
+            }
+            const key = annotationKey(index + 1, subtype, values)
+            const candidates = annotations.get(key)
+            if (candidates) candidates.push(dict)
+            else annotations.set(key, [dict])
           }
         }
         annotationsByPage.set(index + 1, list)
         pageResources.set(index + 1, resources)
       }
-    } catch {
-      // A malformed annotation list must not break the export.
+
+      const resolve = (value: PDFObject): PDFDict | null => {
+        try {
+          return source.context.lookupMaybe(value, PDFDict) ?? null
+        } catch {
+          return null
+        }
+      }
+      const popupOwner = (popup: PDFDict): PDFDict | null => {
+        for (const candidate of allAnnotations) {
+          if (candidate === popup) continue
+          const raw = candidate.get(PDFName.of('Popup'))
+          if (!raw) continue
+          const resolved = resolve(raw)
+          if (resolved === popup) return candidate
+        }
+        return null
+      }
+      /**
+       * Find the annotation of the document that stands for another object.
+       *
+       * A writer may store the same annotation twice under two indirect
+       * objects. The page and the relationship then name different objects
+       * that carry the same kind and the same rectangle. The document still
+       * describes one annotation, so the second object is accepted as its
+       * twin.
+       */
+      const equivalentAnnotation = (candidate: PDFDict): PDFDict | null => {
+        if (allAnnotations.includes(candidate)) return candidate
+        let subtype = ''
+        try {
+          subtype = strictAnnotationSubtype(candidate)
+        } catch {
+          return null
+        }
+        const rect = pdfRectNumbers(candidate.lookupMaybe(PDFName.of('Rect'), PDFArray))
+        if (!rect) return null
+        const key = annotationRectKey(rect)
+        for (const annotation of allAnnotations) {
+          if (annotation === candidate) continue
+          if (strictAnnotationSubtype(annotation) !== subtype) continue
+          const other = pdfRectNumbers(annotation.lookupMaybe(PDFName.of('Rect'), PDFArray))
+          if (!other || annotationRectKey(other) !== key) continue
+          return annotation
+        }
+        return null
+      }
+
+      for (const annotation of allAnnotations) {
+        const subtype = strictAnnotationSubtype(annotation)
+        const reply = annotation.get(PDFName.of('IRT'))
+        if (reply !== undefined) {
+          // A reply names the annotation it answers. The pointer has to resolve
+          // to an annotation of the document, otherwise the thread of the
+          // comments cannot be rebuilt.
+          const parent = resolve(reply)
+          if (!parent) {
+            throw new Error('PDF retained source annotation has an unresolved reply')
+          }
+        }
+
+        if (subtype === 'Popup') {
+          const rawParent = annotation.get(PDFName.of('Parent'))
+          let parent = rawParent ? resolve(rawParent) : null
+          if (parent && strictAnnotationSubtype(parent) === 'Popup') {
+            throw new Error('PDF retained source pop-up has an unresolved parent')
+          }
+          if (parent) parent = equivalentAnnotation(parent) ?? parent
+          if (!parent) parent = popupOwner(annotation)
+          if (!parent) {
+            throw new Error('PDF retained source contains an orphan pop-up')
+          }
+          const rawPopup = parent.get(PDFName.of('Popup'))
+          if (rawPopup) {
+            const named = resolve(rawPopup)
+            if (!named || strictAnnotationSubtype(named) !== 'Popup') {
+              throw new Error('PDF retained source annotation has a malformed pop-up')
+            }
+            if (named !== annotation) {
+              throw new Error('PDF retained source pop-up parents disagree')
+            }
+          }
+          continue
+        }
+
+        const rawPopup = annotation.get(PDFName.of('Popup'))
+        if (rawPopup) {
+          const popup = resolve(rawPopup)
+          if (!popup || strictAnnotationSubtype(popup) !== 'Popup') {
+            throw new Error('PDF retained source annotation has a malformed pop-up')
+          }
+          const popupParent = popup.get(PDFName.of('Parent'))
+          if (popupParent) {
+            const resolved = resolve(popupParent)
+            if (!resolved) {
+              throw new Error('PDF retained source pop-up parents disagree')
+            }
+            if (resolved !== annotation && equivalentAnnotation(resolved) !== annotation) {
+              throw new Error('PDF retained source pop-up parents disagree')
+            }
+          }
+        }
+      }
+    } catch (error) {
+      // A partially scanned page tree or annotation list cannot authorize
+      // reuse of the source page: the missing objects might otherwise
+      // disappear from the export. Preserve the specific diagnosis while
+      // keeping the public failure stable.
+      const message = error instanceof Error ? error.message : ''
+      throw new Error(
+        `PDF retained source could not be indexed safely${message ? `: ${message}` : ''}`,
+      )
     }
-    return new PdfSourceIndex(source, annotations, annotationsByPage, pageResources, annotationRefs)
+    return new PdfSourceIndex(
+      source, annotations, annotationsBySourceId, annotationsByPage, allAnnotations,
+      pageResources, annotationRefs)
   }
 
   private copier(pdf: PDFDocument): PDFObjectCopier {
@@ -434,6 +779,78 @@ export class PdfSourceIndex {
       this.copiers.set(pdf, copier)
     }
     return copier
+  }
+
+  /**
+   * True when one source annotation has the exact semantics of a recovered
+   * layer. The stable identity is only conclusive when its page, subtype,
+   * form status and source rectangle all agree.
+   */
+  private annotationMatches(
+    annotation: PDFDict,
+    pageNumber: number,
+    subtype: string,
+    rect: readonly number[],
+    form = subtype === 'Widget',
+  ): boolean {
+    const pageAnnotations = this.annotationsByPage.get(pageNumber) ?? []
+    if (!pageAnnotations.includes(annotation)) return false
+    const actualSubtype = annotation.lookupMaybe(PDFName.of('Subtype'), PDFName)?.decodeText() ?? ''
+    if (actualSubtype !== subtype) return false
+    // A Widget is a form control. The form bit is therefore independent of
+    // the subtype string and must agree with it in both directions.
+    if ((actualSubtype === 'Widget') !== form) return false
+    const actualRect = pdfRectNumbers(annotation.lookupMaybe(PDFName.of('Rect'), PDFArray))
+    if (!actualRect || actualRect.length !== rect.length) return false
+    // Exact identities use the numeric rectangle itself. The rounded key is
+    // only a legacy lookup key and must not make a slightly different source
+    // rectangle look like the same annotation.
+    return actualRect.every((value, index) => value === rect[index])
+  }
+
+  /**
+   * Find one annotation of the source by its stable identity when the import
+   * retained one, and by its legacy page/subtype/rectangle tuple otherwise.
+   */
+  private annotation(
+    pageNumber: number,
+    subtype: string,
+    rect: readonly number[] | null,
+    sourceId?: string | null,
+    ordinal?: number | null,
+  ): PDFDict | null {
+    if (!Number.isFinite(pageNumber) || pageNumber < 1) return null
+    const normalizedId = normalizePdfAnnotationId(sourceId)
+    if (sourceId !== undefined && sourceId !== null) {
+      if (!normalizedId || !isCanonicalPdfAnnotationId(normalizedId)) {
+        throw new Error('PDF source annotation has a malformed stable identity')
+      }
+      const annotation = this.annotationsBySourceId.get(normalizedId)
+      if (!annotation) {
+        throw new Error('PDF source annotation identity cannot be resolved')
+      }
+      if (!rect) {
+        throw new Error('PDF source annotation identity has no source rectangle')
+      }
+      if (!this.annotationMatches(annotation, pageNumber, subtype, rect)) {
+        throw new Error('PDF source annotation identity disagrees with its subtype, form status or rectangle')
+      }
+      return annotation
+    }
+    if (!rect) return null
+    const candidates = this.annotations.get(annotationKey(pageNumber, subtype, rect)) ?? []
+    if (Number.isSafeInteger(ordinal) && (ordinal as number) >= 0) {
+      // The import counts direct annotations in PDF.js' display list. Hidden
+      // annotations stay in that list, while invisible and no-view objects do
+      // not. Use the same universe so the local ordinal cannot select a
+      // different source object.
+      const displayCandidates = candidates.filter(annotation =>
+        isPdfJsDisplayAnnotation(annotation, this.source))
+      return displayCandidates[ordinal as number] ?? null
+    }
+    // Geometry alone is safe only when it identifies one source annotation.
+    // A legacy tuple that matches several objects is ambiguous and fails closed.
+    return candidates.length === 1 ? candidates[0] : null
   }
 
   /**
@@ -448,9 +865,11 @@ export class PdfSourceIndex {
     pageNumber: number,
     subtype: string,
     rect: readonly number[] | null,
+    sourceId?: string | null,
+    ordinal?: number | null,
   ): PDFRef | null {
     if (!rect || !Number.isFinite(pageNumber) || pageNumber < 1) return null
-    const annotation = this.annotations.get(annotationKey(pageNumber, subtype, rect))
+    const annotation = this.annotation(pageNumber, subtype, rect, sourceId, ordinal)
     if (!annotation) return null
     return this.copyAppearance(pdf, annotation, pageNumber)
   }
@@ -466,9 +885,11 @@ export class PdfSourceIndex {
     pageNumber: number,
     subtype: string,
     rect: readonly number[] | null,
+    sourceId?: string | null,
+    ordinal?: number | null,
   ): number | null {
     if (!rect || !Number.isFinite(pageNumber) || pageNumber < 1) return null
-    const annotation = this.annotations.get(annotationKey(pageNumber, subtype, rect))
+    const annotation = this.annotation(pageNumber, subtype, rect, sourceId, ordinal)
     if (!annotation) return null
     const flags = annotation.lookupMaybe(PDFName.of('F'), PDFNumber)
     if (!flags) return null
@@ -487,9 +908,11 @@ export class PdfSourceIndex {
     subtype: string,
     rect: readonly number[] | null,
     key: 'T' | 'Contents',
+    sourceId?: string | null,
+    ordinal?: number | null,
   ): string | null {
     if (!rect || !Number.isFinite(pageNumber) || pageNumber < 1) return null
-    const annotation = this.annotations.get(annotationKey(pageNumber, subtype, rect))
+    const annotation = this.annotation(pageNumber, subtype, rect, sourceId, ordinal)
     if (!annotation) return null
     const value = annotation.lookupMaybe(PDFName.of(key), PDFString, PDFHexString)
     if (!value) return null
@@ -512,9 +935,11 @@ export class PdfSourceIndex {
     pageNumber: number,
     subtype: string,
     rect: readonly number[] | null,
+    sourceId?: string | null,
+    ordinal?: number | null,
   ): string | null {
     if (!rect || !Number.isFinite(pageNumber) || pageNumber < 1) return null
-    const annotation = this.annotations.get(annotationKey(pageNumber, subtype, rect))
+    const annotation = this.annotation(pageNumber, subtype, rect, sourceId, ordinal)
     if (!annotation) return null
     const mode = annotation.lookupMaybe(PDFName.of('H'), PDFName)?.decodeText()
     return mode === 'N' || mode === 'I' || mode === 'O' || mode === 'P' || mode === 'T'
@@ -523,8 +948,13 @@ export class PdfSourceIndex {
   }
 
   /** The highlighting mode (`/H`) of a widget of the source. */
-  widgetHighlightingMode(pageNumber: number, rect: readonly number[] | null): string | null {
-    return this.annotationHighlightingMode(pageNumber, 'Widget', rect)
+  widgetHighlightingMode(
+    pageNumber: number,
+    rect: readonly number[] | null,
+    sourceId?: string | null,
+    ordinal?: number | null,
+  ): string | null {
+    return this.annotationHighlightingMode(pageNumber, 'Widget', rect, sourceId, ordinal)
   }
 
   /**
@@ -545,9 +975,11 @@ export class PdfSourceIndex {
     rect: readonly number[] | null,
     pages: ReadonlyMap<number, PDFPage>,
     keepScripts: boolean,
+    sourceId?: string | null,
+    ordinal?: number | null,
   ): PDFObject | null {
     if (!rect || !Number.isFinite(pageNumber) || pageNumber < 1) return null
-    const annotation = this.annotations.get(annotationKey(pageNumber, 'Widget', rect))
+    const annotation = this.annotation(pageNumber, 'Widget', rect, sourceId, ordinal)
     if (!annotation) return null
     const action = annotation.get(PDFName.of('A'))
     if (!action) return null
@@ -700,9 +1132,11 @@ export class PdfSourceIndex {
     pageNumber: number,
     subtype: string,
     rect: readonly number[] | null,
+    sourceId?: string | null,
+    ordinal?: number | null,
   ): PdfSourceAppearances | null {
     if (!rect || !Number.isFinite(pageNumber) || pageNumber < 1) return null
-    const annotation = this.annotations.get(annotationKey(pageNumber, subtype, rect))
+    const annotation = this.annotation(pageNumber, subtype, rect, sourceId, ordinal)
     if (!annotation) return null
     const appearance = annotation.lookupMaybe(PDFName.of('AP'), PDFDict)
     if (!appearance) return null
@@ -730,9 +1164,11 @@ export class PdfSourceIndex {
     pageNumber: number,
     subtype: string,
     rect: readonly number[] | null,
+    sourceId?: string | null,
+    ordinal?: number | null,
   ): number {
     if (!rect || !Number.isFinite(pageNumber) || pageNumber < 1) return 1
-    const annotation = this.annotations.get(annotationKey(pageNumber, subtype, rect))
+    const annotation = this.annotation(pageNumber, subtype, rect, sourceId, ordinal)
     if (!annotation) return 1
     if (subtype === 'Ink') {
       const list = annotation.lookupMaybe(PDFName.of('InkList'), PDFArray)
@@ -755,9 +1191,11 @@ export class PdfSourceIndex {
     pageNumber: number,
     subtype: string,
     rect: readonly number[] | null,
+    sourceId?: string | null,
+    ordinal?: number | null,
   ): string | null {
     if (!rect || !Number.isFinite(pageNumber) || pageNumber < 1) return null
-    const annotation = this.annotations.get(annotationKey(pageNumber, subtype, rect))
+    const annotation = this.annotation(pageNumber, subtype, rect, sourceId, ordinal)
     if (!annotation) return null
     return this.annotationRefs.get(annotation)?.toString() ?? null
   }
@@ -778,8 +1216,10 @@ export class PdfSourceIndex {
     subtype: string,
     rect: readonly number[] | null,
     ref: PDFRef,
+    sourceId?: string | null,
+    ordinal?: number | null,
   ): void {
-    const key = this.annotationRef(pageNumber, subtype, rect)
+    const key = this.annotationRef(pageNumber, subtype, rect, sourceId, ordinal)
     if (!key) return
     this.rememberWritten(pdf, key, ref)
   }
@@ -812,9 +1252,11 @@ export class PdfSourceIndex {
     pageNumber: number,
     subtype: string,
     rect: readonly number[] | null,
+    sourceId?: string | null,
+    ordinal?: number | null,
   ): PdfSourceAnnotationDetails | null {
     if (!rect || !Number.isFinite(pageNumber) || pageNumber < 1) return null
-    const annotation = this.annotations.get(annotationKey(pageNumber, subtype, rect))
+    const annotation = this.annotation(pageNumber, subtype, rect, sourceId, ordinal)
     if (!annotation) return null
     const copier = this.copier(pdf)
     const entries: Array<[PDFName, PDFObject]> = []
@@ -858,9 +1300,11 @@ export class PdfSourceIndex {
     pageNumber: number,
     subtype: string,
     rect: readonly number[] | null,
+    sourceId?: string | null,
+    ordinal?: number | null,
   ): number | null {
     if (!rect || !Number.isFinite(pageNumber) || pageNumber < 1) return null
-    const annotation = this.annotations.get(annotationKey(pageNumber, subtype, rect))
+    const annotation = this.annotation(pageNumber, subtype, rect, sourceId, ordinal)
     if (!annotation) return null
     const value = annotation.lookupMaybe(PDFName.of('Q'), PDFNumber)
     if (!value) return null
@@ -880,9 +1324,11 @@ export class PdfSourceIndex {
     rect: readonly number[] | null,
     width: number,
     height: number,
+    sourceId?: string | null,
+    ordinal?: number | null,
   ): number[] | null {
     if (!rect || !Number.isFinite(pageNumber) || pageNumber < 1) return null
-    const annotation = this.annotations.get(annotationKey(pageNumber, subtype, rect))
+    const annotation = this.annotation(pageNumber, subtype, rect, sourceId, ordinal)
     if (!annotation) return null
     const raw = annotation.lookupMaybe(PDFName.of('CL'), PDFArray)
     if (!raw || raw.size() < 4 || raw.size() % 2) return null
@@ -902,6 +1348,60 @@ export class PdfSourceIndex {
   }
 
   /**
+   * The fully qualified name of the source field of a form control.
+   *
+   * The name of a field is the chain of the partial names (`/T`) of the widget
+   * and of its ancestors, joined the way a reader joins them.
+   */
+  private fieldNameOf(annotation: PDFDict): string | null {
+    const parts: string[] = []
+    const seen = new Set<PDFDict>()
+    let current: PDFDict | undefined = annotation
+    for (let depth = 0; current && depth < 32; depth++) {
+      if (seen.has(current)) break
+      seen.add(current)
+      const partial = current.lookupMaybe(PDFName.of('T'), PDFString, PDFHexString)
+      if (partial) {
+        try {
+          const text = partial.decodeText()
+          if (text) parts.unshift(text)
+        } catch {
+          // A name that cannot be decoded binds nothing.
+        }
+      }
+      let parent: PDFDict | undefined
+      try {
+        parent = current.lookupMaybe(PDFName.of('Parent'), PDFDict)
+      } catch {
+        parent = undefined
+      }
+      current = parent
+    }
+    return parts.length ? parts.join('.') : null
+  }
+
+  /**
+   * Find the recovered entry that accounts for a source widget by its name.
+   *
+   * The exact identity and the geometry of a widget are stronger evidence. A
+   * legacy import that kept neither can still be accounted for when the fully
+   * qualified name of the field matches, because the export writes the field
+   * of that name again.
+   */
+  private widgetEntryByName(
+    pool: readonly { sourceId?: string; ordinal?: number; fieldName?: string }[],
+    widget: PDFDict,
+  ): number {
+    const name = this.fieldNameOf(widget)
+    if (!name) return -1
+    const candidates = pool.filter(entry =>
+      !normalizePdfAnnotationId(entry.sourceId) &&
+      entry.ordinal === undefined &&
+      entry.fieldName === name)
+    return candidates.length ? pool.indexOf(candidates[0]) : -1
+  }
+
+  /**
    * The reference of the annotation of the source that an annotation answers.
    *
    * A reply points at the annotation it answers. The pointer is a reference to
@@ -910,7 +1410,11 @@ export class PdfSourceIndex {
    */
   private replyOf(annotation: PDFDict): string | null {
     const reply = annotation.get(PDFName.of('IRT'))
-    return reply instanceof PDFRef ? reply.toString() : null
+    if (reply === undefined) return null
+    if (!(reply instanceof PDFRef)) {
+      throw new Error('PDF source annotation has a malformed reply relationship')
+    }
+    return reply.toString()
   }
 
   /**
@@ -948,11 +1452,20 @@ export class PdfSourceIndex {
     if (!pending?.length) return 0
     this.pendingReplies.delete(pdf)
     let resolved = 0
+    const unresolved: string[] = []
     for (const reply of pending) {
       const parent = this.writtenRef(pdf, reply.sourceRef)
-      if (!parent) continue
+      if (!parent) {
+        unresolved.push(reply.sourceRef)
+        continue
+      }
       reply.annotation.set(PDFName.of('IRT'), parent)
       resolved++
+    }
+    if (unresolved.length) {
+      throw new Error(
+        `PDF source annotation reply cannot be resolved (${unresolved.length} unresolved)`,
+      )
     }
     return resolved
   }
@@ -972,9 +1485,11 @@ export class PdfSourceIndex {
     subtype: string,
     rect: readonly number[] | null,
     keepScripts: boolean,
+    sourceId?: string | null,
+    ordinal?: number | null,
   ): void {
     if (!rect || !Number.isFinite(pageNumber) || pageNumber < 1) return
-    const source = this.annotations.get(annotationKey(pageNumber, subtype, rect))
+    const source = this.annotation(pageNumber, subtype, rect, sourceId, ordinal)
     if (!source) return
     if (!source.get(PDFName.of('A')) && !source.get(PDFName.of('AA'))) return
     let pending = this.pendingActions.get(pdf)
@@ -1027,13 +1542,16 @@ export class PdfSourceIndex {
    * the window point at the note, so the annotations of the page are searched
    * as well.
    */
-  private popupOf(annotation: PDFDict, pageNumber: number): PDFDict | null {
+  private popupOf(annotation: PDFDict): PDFDict | null {
     const raw = annotation.get(PDFName.of('Popup'))
     if (raw) {
       const popup = resolvePdfDict(this.source, raw)
-      if (popup) return popup
+      if (!popup || popup.lookupMaybe(PDFName.of('Subtype'), PDFName)?.decodeText() !== 'Popup') {
+        throw new Error('PDF source annotation has a malformed pop-up')
+      }
+      return popup
     }
-    for (const candidate of this.annotationsByPage.get(pageNumber) ?? []) {
+    for (const candidate of this.allAnnotations) {
       if (candidate === annotation) continue
       const subtype = candidate.lookupMaybe(PDFName.of('Subtype'), PDFName)?.decodeText()
       if (subtype !== 'Popup') continue
@@ -1042,6 +1560,132 @@ export class PdfSourceIndex {
       if (resolvePdfDict(this.source, parent) === annotation) return candidate
     }
     return null
+  }
+
+  /**
+   * The annotation of the document that stands for another object.
+   *
+   * A writer may store the same annotation twice under two indirect objects.
+   * The page and the relationship then name different objects that carry the
+   * same kind and the same rectangle. The document still describes one
+   * annotation, so the second object is accepted as its twin.
+   */
+  private equivalentAnnotation(candidate: PDFDict): PDFDict | null {
+    if (this.allAnnotations.includes(candidate)) return candidate
+    let subtype = ''
+    try {
+      subtype = candidate.lookupMaybe(PDFName.of('Subtype'), PDFName)?.decodeText() ?? ''
+    } catch {
+      return null
+    }
+    if (!subtype) return null
+    const rect = pdfRectNumbers(candidate.lookupMaybe(PDFName.of('Rect'), PDFArray))
+    if (!rect) return null
+    const key = annotationRectKey(rect)
+    for (const annotation of this.allAnnotations) {
+      if (annotation === candidate) continue
+      if (annotation.lookupMaybe(PDFName.of('Subtype'), PDFName)?.decodeText() !== subtype) continue
+      const other = pdfRectNumbers(annotation.lookupMaybe(PDFName.of('Rect'), PDFArray))
+      if (!other || annotationRectKey(other) !== key) continue
+      return annotation
+    }
+    return null
+  }
+
+  /** The annotation that owns a pop-up window. */
+  private popupParentOf(popup: PDFDict): PDFDict | null {
+    const rawParent = popup.get(PDFName.of('Parent'))
+    if (rawParent) {
+      const parent = resolvePdfDict(this.source, rawParent)
+      if (parent) {
+        const known = this.equivalentAnnotation(parent)
+        if (known) return known
+      }
+    }
+    for (const candidate of this.allAnnotations) {
+      if (candidate === popup) continue
+      const raw = candidate.get(PDFName.of('Popup'))
+      if (!raw) continue
+      if (resolvePdfDict(this.source, raw) === popup) return candidate
+    }
+    return null
+  }
+
+  /**
+   * True when one recovered entry accounts for a source annotation.
+   *
+   * The stable identity is conclusive. A geometry fallback is conclusive only
+   * when it identifies one recovered object in the same subtype/rectangle
+   * tuple, just like the ordinary annotation matching rules.
+   */
+  private recoveredCoversAnnotation(
+    pageNumber: number,
+    annotation: PDFDict,
+    recovered: readonly RecoveredPdfAnnotation[],
+  ): boolean {
+    const subtype = annotation.lookupMaybe(PDFName.of('Subtype'), PDFName)?.decodeText() ?? ''
+    const rect = pdfRectNumbers(annotation.lookupMaybe(PDFName.of('Rect'), PDFArray))
+    if (!subtype || !rect) return false
+    const sourceId = normalizePdfAnnotationId(
+      this.annotationRefs.get(annotation)?.toString())
+    const ordinal = this.displayOrdinalsOf(pageNumber).get(annotation)
+    const candidates = recovered.filter(entry => {
+      if (entry.tombstone) return false
+      const entrySubtype = entry.form ? 'Widget' : entry.subtype
+      return entrySubtype === subtype
+    })
+    // An entry that names an exact source object has to name this one, with
+    // the same geometry. A legacy entry that names no object may still be
+    // matched by its place on the page.
+    const exact = candidates.filter(entry => normalizePdfAnnotationId(entry.sourceId))
+    if (exact.length) {
+      const key = annotationRectKey(rect)
+      return exact.some(entry =>
+        normalizePdfAnnotationId(entry.sourceId) === sourceId &&
+        entry.rect.length === 4 && annotationRectKey(entry.rect) === key)
+    }
+    const key = annotationRectKey(rect)
+    const geometry = candidates.filter(entry =>
+      !normalizePdfAnnotationId(entry.sourceId) &&
+      entry.rect.length === 4 && annotationRectKey(entry.rect) === key)
+    if (ordinal !== undefined && geometry.some(entry => entry.ordinal === ordinal)) return true
+    return geometry.length === 1 && geometry[0].ordinal === undefined
+  }
+
+  /**
+   * Fail when a pop-up of a page has no recoverable parent.
+   *
+   * A pop-up is not a mark of its own. It is the comment window of another
+   * annotation, so exporting it without that parent would leave a dangling
+   * relationship. The editor writes pop-ups with recovered note annotations,
+   * therefore every other parent kind is rejected as unrecoverable.
+   */
+  private assertPopupCompleteness(
+    pageNumber: number,
+    recovered: readonly RecoveredPdfAnnotation[],
+  ): void {
+    const handledTombstones = this.resolveTombstones(pageNumber, recovered)
+    for (const popup of this.annotationsByPage.get(pageNumber) ?? []) {
+      if (popup.lookupMaybe(PDFName.of('Subtype'), PDFName)?.decodeText() !== 'Popup') {
+        continue
+      }
+      const parent = this.popupParentOf(popup)
+      if (!parent) {
+        throw new Error(`PDF source pop-up on page ${pageNumber} has no resolved parent`)
+      }
+      if (handledTombstones.has(parent)) continue
+      const parentSubtype = parent.lookupMaybe(PDFName.of('Subtype'), PDFName)?.decodeText()
+      if (parentSubtype !== 'Text') {
+        throw new Error(
+          `PDF source pop-up on page ${pageNumber} has an unrecoverable parent`,
+        )
+      }
+      if (!this.recoveredCoversAnnotation(pageNumber, parent, recovered)) {
+        throw new Error(
+          `PDF source pop-up on page ${pageNumber} has an unrecovered parent`,
+        )
+      }
+    }
   }
 
   /**
@@ -1059,17 +1703,23 @@ export class PdfSourceIndex {
     rect: readonly number[] | null,
     width: number,
     height: number,
+    sourceId?: string | null,
+    ordinal?: number | null,
   ): PdfSourcePopup | null {
     if (!rect || !Number.isFinite(pageNumber) || pageNumber < 1) return null
-    const annotation = this.annotations.get(annotationKey(pageNumber, subtype, rect))
+    const annotation = this.annotation(pageNumber, subtype, rect, sourceId, ordinal)
     if (!annotation) return null
-    const popup = this.popupOf(annotation, pageNumber)
+    const popup = this.popupOf(annotation)
     if (!popup) return null
     const transform = this.pageTransform(pageNumber, width, height)
-    if (!transform) return null
+    if (!transform) {
+      throw new Error('PDF source pop-up cannot be placed without a valid page transform')
+    }
     const sourceRect = pdfRectNumbers(popup.lookupMaybe(PDFName.of('Rect'), PDFArray))
     const target = sourceRect ? mappedRect(transform.matrix, sourceRect) : null
-    if (!target) return null
+    if (!target) {
+      throw new Error('PDF source pop-up cannot be placed on the exported page')
+    }
     const copier = this.copier(pdf)
     const copied = pdf.context.obj({})
     for (const [key, value] of popup.entries()) {
@@ -1302,9 +1952,11 @@ export class PdfSourceIndex {
     pageNumber: number,
     subtype: string,
     rect: readonly number[] | null,
+    sourceId?: string | null,
+    ordinal?: number | null,
   ): PDFRef | null {
     if (!rect || !Number.isFinite(pageNumber) || pageNumber < 1) return null
-    const annotation = this.annotations.get(annotationKey(pageNumber, subtype, rect))
+    const annotation = this.annotation(pageNumber, subtype, rect, sourceId, ordinal)
     if (!annotation) return null
     const spec = annotation.get(PDFName.of('FS'))
     if (!spec) return null
@@ -1356,10 +2008,31 @@ export class PdfSourceIndex {
     return this.annotationsOf(pageNumber).filter(annotation => {
       const subtype = annotation.lookupMaybe(PDFName.of('Subtype'), PDFName)?.decodeText()
       if (subtype === 'Popup') return false
-      const flags = annotation.lookupMaybe(PDFName.of('F'), PDFNumber)?.asNumber() ?? 0
-      // /F 2 hides the annotation, /F 32 hides it from the viewer.
-      return (flags & 2) === 0 && (flags & 32) === 0
+      return isPdfJsPaintedAnnotation(annotation, this.source)
     })
+  }
+
+  /**
+   * The local geometry ordinal of every annotation in PDF.js' display list.
+   *
+   * The ordinal belongs to one subtype/rectangle tuple. The list follows the
+   * source `/Annots` order; PDF.js moves widgets and popups as groups, but the
+   * relative order inside either group is unchanged.
+   */
+  private displayOrdinalsOf(pageNumber: number): Map<PDFDict, number> {
+    const result = new Map<PDFDict, number>()
+    const occurrences = new Map<string, number>()
+    for (const annotation of this.annotationsByPage.get(pageNumber) ?? []) {
+      if (!isPdfJsDisplayAnnotation(annotation, this.source)) continue
+      const subtype = annotation.lookupMaybe(PDFName.of('Subtype'), PDFName)?.decodeText() ?? ''
+      const rect = pdfRectNumbers(annotation.lookupMaybe(PDFName.of('Rect'), PDFArray))
+      if (!rect) continue
+      const key = `${subtype}|${annotationRectKey(rect)}`
+      const ordinal = occurrences.get(key) ?? 0
+      occurrences.set(key, ordinal + 1)
+      result.set(annotation, ordinal)
+    }
+    return result
   }
 
   /**
@@ -1373,6 +2046,125 @@ export class PdfSourceIndex {
   widgetsOf(pageNumber: number): readonly PDFDict[] {
     return this.visibleAnnotationsOf(pageNumber).filter(annotation =>
       annotation.lookupMaybe(PDFName.of('Subtype'), PDFName)?.decodeText() === 'Widget')
+  }
+
+  /**
+   * Resolve one durable deletion record to its source annotation.
+   *
+   * Exact identities never fall back to geometry. A legacy-geometry record is
+   * accepted only when its subtype/rectangle tuple names one source object.
+   */
+  private resolveTombstone(
+    pageNumber: number,
+    entry: RecoveredPdfAnnotation,
+  ): PDFDict | null {
+    if (entry.identityState === 'malformed' || entry.identityState === 'missing') return null
+    const sourceId = normalizePdfAnnotationId(entry.sourceId)
+    if (entry.sourceId !== undefined) {
+      if (!sourceId || !isCanonicalPdfAnnotationId(sourceId)) return null
+      const annotation = this.annotationsBySourceId.get(sourceId)
+      if (!annotation) return null
+      const rect = entry.rect
+      if (!rect || rect.length !== 4 ||
+          !rect.every(value => typeof value === 'number' && Number.isFinite(value)) ||
+          rect[2] <= rect[0] || rect[3] <= rect[1]) return null
+      const subtype = entry.form ? 'Widget' : entry.subtype
+      return this.annotationMatches(annotation, pageNumber, subtype, rect, entry.form)
+        ? annotation
+        : null
+    }
+
+    const rect = entry.rect
+    if (!rect || rect.length !== 4 ||
+        !rect.every(value => typeof value === 'number' && Number.isFinite(value)) ||
+        rect[2] <= rect[0] || rect[3] <= rect[1]) return null
+    const subtype = entry.form ? 'Widget' : entry.subtype
+    const candidates = this.annotations.get(
+      annotationKey(pageNumber, subtype, rect)) ?? []
+    if (Number.isSafeInteger(entry.ordinal) && (entry.ordinal as number) >= 0) {
+      const displayCandidates = candidates.filter(annotation =>
+        isPdfJsDisplayAnnotation(annotation, this.source))
+      return displayCandidates[entry.ordinal as number] ?? null
+    }
+    if (entry.identityState !== 'legacy-geometry') return null
+    return candidates.length === 1 ? candidates[0] : null
+  }
+
+  /** Validate every live recovered identity before geometry can be used. */
+  private resolveRecoveredIdentities(
+    pageNumber: number,
+    recovered: readonly RecoveredPdfAnnotation[],
+  ): void {
+    for (const entry of recovered) {
+      if (entry.tombstone) continue
+      if (entry.identityState === 'malformed' ||
+          (entry.sourceId && !isCanonicalPdfAnnotationId(entry.sourceId))) {
+        throw new Error(
+          `PDF recovered annotation on page ${pageNumber} has an invalid source identity`,
+        )
+      }
+      // A record without an exact identity is allowed only when it makes no
+      // exact claim against the retained bytes. The source index can still
+      // carry an otherwise unhandled annotation; an exact identity, however,
+      // must resolve below or the export fails closed.
+      if (entry.identityState === 'missing') continue
+      const rect = entry.rect
+      if (!rect || rect.length !== 4 ||
+          !rect.every(value => typeof value === 'number' && Number.isFinite(value)) ||
+          rect[2] <= rect[0] || rect[3] <= rect[1]) {
+        throw new Error(
+          `PDF recovered annotation on page ${pageNumber} has invalid source geometry`,
+        )
+      }
+      const subtype = entry.form ? 'Widget' : entry.subtype
+      if (entry.sourceId) {
+        const annotation = this.annotationsBySourceId.get(entry.sourceId)
+        if (!annotation ||
+            !this.annotationMatches(annotation, pageNumber, subtype, rect, entry.form)) {
+          throw new Error(
+            `PDF recovered annotation identity on page ${pageNumber} disagrees with its subtype, form status or rectangle`,
+          )
+        }
+        continue
+      }
+      const candidates = this.annotations.get(
+        annotationKey(pageNumber, subtype, rect)) ?? []
+      if (Number.isSafeInteger(entry.ordinal) && (entry.ordinal as number) >= 0) {
+        const displayCandidates = candidates.filter(annotation =>
+          isPdfJsDisplayAnnotation(annotation, this.source))
+        if (!displayCandidates[entry.ordinal as number]) {
+          throw new Error(
+            `PDF recovered annotation identity on page ${pageNumber} cannot be resolved exactly`,
+          )
+        }
+        continue
+      }
+      if (entry.identityState !== 'legacy-geometry' || candidates.length !== 1) {
+        throw new Error(
+          `PDF recovered annotation identity on page ${pageNumber} cannot be resolved exactly`,
+        )
+      }
+    }
+  }
+
+  /** Resolve every deletion record and fail when one cannot be accounted for. */
+  private resolveTombstones(
+    pageNumber: number,
+    recovered: readonly RecoveredPdfAnnotation[],
+  ): Set<PDFDict> {
+    this.resolveRecoveredIdentities(pageNumber, recovered)
+    const resolved = new Set<PDFDict>()
+    for (const entry of recovered) {
+      if (!entry.tombstone) continue
+      const annotation = this.resolveTombstone(pageNumber, entry)
+      if (!annotation) {
+        throw new Error(
+          `PDF source annotation tombstone on page ${pageNumber} cannot be resolved exactly`,
+        )
+      }
+      resolved.add(annotation)
+    }
+    return resolved
   }
 
   /**
@@ -1393,15 +2185,23 @@ export class PdfSourceIndex {
     pageNumber: number,
     recovered: readonly RecoveredPdfAnnotation[],
   ): readonly PDFDict[] {
-    // A widget is a form control, so it is matched with a recovered control.
-    const widgets = recovered
-      .filter(entry => entry.form)
-      .map(entry => annotationRectKey(entry.rect))
-    const annotations = recovered
-      .filter(entry => !entry.form)
-      .map(entry => ({ subtype: entry.subtype, rect: annotationRectKey(entry.rect) }))
+    // A stable source identity is matched before geometry. Two annotations may
+    // share a rectangle, and one annotation may become several recovered
+    // marks; neither case may make one object hide another. Durable deletion
+    // records are resolved separately so an unresolved record can never be
+    // mistaken for an unrecovered source annotation.
+    const handledTombstones = this.resolveTombstones(pageNumber, recovered)
+    const liveRecovered = recovered.filter(entry => !entry.tombstone)
+    const widgets = liveRecovered.filter(entry => entry.form).map(entry => ({
+      ...entry, rect: annotationRectKey(entry.rect),
+    }))
+    const annotations = liveRecovered.filter(entry => !entry.form).map(entry => ({
+      ...entry, rect: annotationRectKey(entry.rect),
+    }))
     const unplaced: PDFDict[] = []
+    const displayOrdinals = this.displayOrdinalsOf(pageNumber)
     for (const annotation of this.visibleAnnotationsOf(pageNumber)) {
+      if (handledTombstones.has(annotation)) continue
       const subtype = annotation.lookupMaybe(PDFName.of('Subtype'), PDFName)?.decodeText()
       const rect = pdfRectNumbers(annotation.lookupMaybe(PDFName.of('Rect'), PDFArray))
       // An annotation without a rectangle cannot be placed on the page.
@@ -1410,26 +2210,39 @@ export class PdfSourceIndex {
         continue
       }
       const key = annotationRectKey(rect)
-      if (subtype === 'Widget') {
-        const index = widgets.indexOf(key)
-        if (index < 0) {
-          unplaced.push(annotation)
-          continue
-        }
-        widgets.splice(index, 1)
-        continue
-      }
-      // The subtype of the source annotation is the exact mark of a recovered
-      // layer. A layer without a subtype only matches by its rectangle.
-      let index = annotations.findIndex(entry => entry.subtype === subtype && entry.rect === key)
+      const ordinal = displayOrdinals.get(annotation) ?? 0
+      const sourceId = normalizePdfAnnotationId(
+        this.annotationRefs.get(annotation)?.toString())
+      const pool = subtype === 'Widget' ? widgets : annotations
+      let index = sourceId
+        ? pool.findIndex(entry => normalizePdfAnnotationId(entry.sourceId) === sourceId &&
+          (subtype === 'Widget' || !entry.subtype || entry.subtype === subtype))
+        : -1
       if (index < 0) {
-        index = annotations.findIndex(entry => !entry.subtype && entry.rect === key)
+        // The stable identity of the source is preferred. When the recovered
+        // object has no indirect-object identity, its local geometry ordinal
+        // is the safe fallback. A plain geometry match is accepted only when
+        // the tuple identifies one recovered object.
+        const candidates = pool.filter(entry =>
+          !normalizePdfAnnotationId(entry.sourceId) &&
+          entry.rect === key &&
+          (subtype === 'Widget' || !entry.subtype || entry.subtype === subtype))
+        const ordinalCandidate = candidates.find(entry => entry.ordinal === ordinal)
+        index = ordinalCandidate ? pool.indexOf(ordinalCandidate) : -1
+        if (index < 0 && candidates.length === 1 && candidates[0].ordinal === undefined) {
+          index = pool.indexOf(candidates[0])
+        }
+      }
+      if (index < 0 && subtype === 'Widget') {
+        // A legacy import that kept neither the identity nor the rectangle of a
+        // widget is still accounted for when the name of its field matches.
+        index = this.widgetEntryByName(pool, annotation)
       }
       if (index < 0) {
         unplaced.push(annotation)
         continue
       }
-      annotations.splice(index, 1)
+      pool.splice(index, 1)
     }
     return unplaced
   }
@@ -1447,19 +2260,40 @@ export class PdfSourceIndex {
     pageNumber: number,
     recovered: readonly RecoveredPdfAnnotation[],
   ): boolean {
-    const pool = recovered
-      .filter(entry => entry.form)
-      .map(entry => annotationRectKey(entry.rect))
+    const handledTombstones = this.resolveTombstones(pageNumber, recovered)
+    const pool = recovered.filter(entry => !entry.tombstone && entry.form).map(entry => ({
+      ...entry, rect: annotationRectKey(entry.rect),
+    }))
+    const displayOrdinals = this.displayOrdinalsOf(pageNumber)
     for (const widget of this.widgetsOf(pageNumber)) {
+      if (handledTombstones.has(widget)) continue
       const rect = pdfRectNumbers(widget.lookupMaybe(PDFName.of('Rect'), PDFArray))
       // A widget without a rectangle cannot be placed on the page.
       if (!rect) return false
       const key = annotationRectKey(rect)
-      const index = pool.indexOf(key)
+      const ordinal = displayOrdinals.get(widget) ?? 0
+      const sourceId = normalizePdfAnnotationId(
+        this.annotationRefs.get(widget)?.toString())
+      let index = sourceId
+        ? pool.findIndex(entry => normalizePdfAnnotationId(entry.sourceId) === sourceId)
+        : -1
       if (index < 0) {
-        // The control was not recovered, so its appearance has to be copied.
-        if (this.appearanceBox(widget) === null) return false
-        continue
+        const candidates = pool.filter(entry =>
+          !normalizePdfAnnotationId(entry.sourceId) && entry.rect === key)
+        const ordinalCandidate = candidates.find(entry => entry.ordinal === ordinal)
+        index = ordinalCandidate ? pool.indexOf(ordinalCandidate) : -1
+        if (index < 0 && candidates.length === 1 && candidates[0].ordinal === undefined) {
+          index = pool.indexOf(candidates[0])
+        }
+      }
+      if (index < 0) {
+        index = this.widgetEntryByName(pool, widget)
+      }
+      if (index < 0) {
+        // A form control is semantic state, not only a painted appearance. An
+        // unrecovered widget therefore cannot be declared safe merely because
+        // its appearance stream could be copied.
+        return false
       }
       pool.splice(index, 1)
     }
@@ -1480,19 +2314,18 @@ export class PdfSourceIndex {
     recovered: readonly RecoveredPdfAnnotation[],
   ): boolean {
     return this.unplacedAnnotations(pageNumber, recovered)
-      .every(annotation => this.paintsNothing(annotation) ||
-        isCarriedAnnotation(annotation) ||
-        this.appearanceBox(annotation) !== null)
-  }
-
-  /**
-   * True when an annotation is not painted on the page.
-   *
-   * A link is a transparent overlay, so a link that the import did not
-   * recover does not change the picture of the page.
-   */
-  private paintsNothing(annotation: PDFDict): boolean {
-    return annotation.lookupMaybe(PDFName.of('Subtype'), PDFName)?.decodeText() === 'Link'
+      .every(annotation => {
+        const subtype = annotation.lookupMaybe(PDFName.of('Subtype'), PDFName)?.decodeText() ?? ''
+        // A link and a pop-up carry semantics that cannot be recreated from
+        // the page raster. They must be recovered explicitly; silently
+        // treating them as harmless would lose their destination or reply.
+        if (subtype === 'Link' || subtype === 'Popup') return false
+        if (isCarriedAnnotation(annotation)) {
+          const rect = pdfRectNumbers(annotation.lookupMaybe(PDFName.of('Rect'), PDFArray))
+          return !!rect && rect.length === 4 && rect[2] > rect[0] && rect[3] > rect[1]
+        }
+        return this.appearanceBox(annotation) !== null
+      })
   }
 
   /**
@@ -1737,16 +2570,39 @@ export class PdfSourceIndex {
     pages: ReadonlyMap<number, PDFPage>,
     keepScripts = false,
   ): PdfCarriedAnnotation[] {
+    this.assertPopupCompleteness(pageNumber, recovered)
     const transform = this.pageTransform(pageNumber, width, height)
-    if (!transform) return []
+    const unplaced = this.unplacedAnnotations(pageNumber, recovered)
+    if (!transform) {
+      if (unplaced.length) {
+        throw new Error(
+          `PDF source annotations on page ${pageNumber} cannot be placed without a valid page transform`,
+        )
+      }
+      return []
+    }
     const copier = this.copier(pdf)
     const carried: PdfCarriedAnnotation[] = []
-    for (const annotation of this.unplacedAnnotations(pageNumber, recovered)) {
+    for (const annotation of unplaced) {
+      const subtype = annotation.lookupMaybe(PDFName.of('Subtype'), PDFName)?.decodeText() ?? ''
+      if (subtype === 'Link' || subtype === 'Popup' || subtype === 'Widget') {
+        throw new Error(
+          `PDF source ${subtype || 'annotation'} on page ${pageNumber} was not recovered and cannot be carried safely`,
+        )
+      }
       if (!isCarriedAnnotation(annotation)) continue
       const rect = pdfRectNumbers(annotation.lookupMaybe(PDFName.of('Rect'), PDFArray))
-      if (!rect) continue
+      if (!rect) {
+        throw new Error(
+          `PDF source annotation on page ${pageNumber} has no valid rectangle and cannot be carried safely`,
+        )
+      }
       const target = mappedRect(transform.matrix, rect)
-      if (!target) continue
+      if (!target) {
+        throw new Error(
+          `PDF source annotation on page ${pageNumber} cannot be placed on the exported page`,
+        )
+      }
       const copied = pdf.context.obj({})
       for (const [key, value] of annotation.entries()) {
         const name = key.toString()
@@ -1766,10 +2622,12 @@ export class PdfSourceIndex {
       }
       copied.set(PDFName.of('Rect'), pdf.context.obj(target))
       const sourceRef = this.annotationRefs.get(annotation)?.toString() ?? null
+      const reply = this.replyOf(annotation)
       const ref = pdf.context.register(copied)
       // The annotation of the export stands for the annotation of the source,
       // so a reply that answers it finds its parent.
       if (sourceRef) this.rememberWritten(pdf, sourceRef, ref)
+      if (reply) this.deferReply(pdf, copied, reply)
       carried.push({
         dict: copied,
         ref,

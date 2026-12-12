@@ -35,6 +35,8 @@ bun run ext:build
 bun run formats:validate
 bun run dock-routing:validate
 bun run dock-sizing:validate
+bun run page-tree:validate
+bun run artboard-layer-assignment:validate
 node scripts/validate-electron-asset-layout.mjs
 ```
 
@@ -52,7 +54,9 @@ Static export files reside in `build/webapp-export`. The browser plugin reuses t
 | New/edit keyboard shortcut | `src/editor/shortcuts.ts`, `src/editor/keyboard-shortcuts.ts`, Tool Definitions, `src/editor/store.ts` | Conflicts with fixed commands, tool cycling and persistence |
 | Menus / dialogs | `src/editor/constants/menus.ts`, `src/editor/components/dialogs/` | Enablement, keyboard access, lazy loading and touch layout |
 | Dock/panel | `src/editor/components/panels/`, `src/editor/store.ts`, `src/editor/components/shell/` | Exclusive eight-way routing, content-fit sizes, persisted per-position manual overrides and migration from legacy layouts; run `dock-routing:validate` and `dock-sizing:validate`, and manually exercise resizing |
+| Pages/Layers tree | `src/editor/components/panels/fireworks-panels.tsx`, `src/editor/components/panels/layers-panel.tsx`, `src/editor/artboards.ts`, `src/editor/layer-page-metadata.ts` | One authoritative flat stack; derived Canvas/artboard/PDF-source views; shared/direct/excluded/stale assignments; project and History metadata; run `page-tree:validate` and `artboard-layer-assignment:validate` |
 | Raster/HDR engine | `src/editor/engine/`, `src/editor/image-ops/`, `src/editor/utils/canvas.ts` | 8-bit and 16/32-bit paths, safe no-ops, locked layers, history and worker cleanup |
+| PDF import/export | `src/editor/formats/pdf-native.ts`, `src/editor/formats/pdf-render.ts`, `src/editor/formats/pdf-source-index.ts`, `src/editor/formats/pdf-ownership.ts`, `src/editor/formats/pdf-vector-export.ts` | Strict retained-source indexing, durable ownership and overflow evidence, recovered form/annotation semantics, fail-closed export; run `pdf:validate` |
 | Image import/export | `src/editor/formats/`, `src/editor/engine/io.ts` | Magic-byte detection, fallbacks, precision, metadata, layered round-trip |
 | Plugins / AI | `src/editor/plugins/`, `src/editor/ai/`, `src/editor/image-ops/generate.ts` | Permission boundaries, local vs network paths, missing-server handling |
 | Recovery/history | `src/editor/engine/autosave.ts`, `src/editor/engine/history.ts` and snapshot/dialog code | Persisted data, stale async callbacks, restoration, profile/data-loss limits |
@@ -77,6 +81,9 @@ For new formats, document *recognition*, *actual decode*, *retained structure*, 
 ```bash
 bun run tools:validate
 bun run dock-sizing:validate  # dock size defaults for compact vs content-heavy panels
+bun run page-tree:validate
+bun run artboard-layer-assignment:validate
+bun run pdf:validate
 bun run retouch-safety:validate
 bun run warp:validate
 bun run history:validate
