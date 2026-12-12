@@ -11,18 +11,17 @@
 // `beginWindowDrag()` lets the dock hand off a tab-drag gesture: it floats the
 // panel under the pointer and starts a session in the same gesture.
 //
-// Drop-to-dock: while a move session is active, ALL THREE docks are drop
-// targets — dropping over the right dock docks right, over the left dock /
-// left rail (or the left edge strip of the workspace while the rail is
-// closed) docks LEFT, over the top strip (or the top edge strip while the
-// strip is empty) docks TOP. Docks highlight through the 'zphoto-dockdrop'
-// CustomEvent (detail.side), and the edge strips render a translucent
-// indicator in this layer.
+// Drop-to-dock: while a move session is active, all docks are drop targets.
+// Docks highlight through the 'zphoto-dockdrop' CustomEvent, and the edge
+// strips render a translucent indicator in this layer. The Paint ribbon is
+// the broad top toolbox drop area: toolbox groups return to their ribbon
+// home there, while other panels dock to Top.
 import { memo, useEffect, useState } from 'react'
-import { useEditorStore, type PanelRect, type DockSide } from '../../store'
+import { useEditorStore, type PanelRect, type DockSide, type WorkspacePreset } from '../../store'
 import { PANEL_MAP } from './panel-registry'
 import { PanelContextMenu } from './panel-actions-menu'
 import { beginWindowDrag, registerWindowDragStarter, type WindowDragHint } from './window-drag'
+import { resolvePanelRibbonTarget } from './dock-resolution'
 import { cn } from '@/lib/utils'
 
 export { beginWindowDrag }
@@ -32,9 +31,22 @@ type DragMode = 'move' | `resize-${ResizeEdge}`
 
 export const DOCK_DROP_EVENT = 'zphoto-dockdrop'
 
+interface DockDropDetail {
+  active: boolean
+  side?: DockSide
+  home?: boolean
+  strip?: DOMRect
+}
+
 /** depth of the canvas-edge strips that dock panels while the target itself
  *  is hidden (left rail closed / top strip empty) */
 const EDGE_STRIP_W = 64
+
+interface DropTarget {
+  kind: 'home' | 'dock'
+  side: DockSide | null
+  strip: DOMRect | null
+}
 
 interface Session {
   id: string
@@ -51,8 +63,8 @@ interface Session {
   el: HTMLElement | null
   chromeApplied: boolean
   last: { x: number; y: number; w: number; h: number }
-  dockZone: DockSide | null
-  dockStrip: DOMRect | null
+  dropTarget: DropTarget | null
+  dropTargetKey: string
 }
 
 let session: Session | null = null
@@ -63,54 +75,120 @@ function findWindowEl(id: string): HTMLElement | null {
   return document.querySelector<HTMLElement>(`[data-floating-panel="${CSS.escape(id)}"]`)
 }
 
-function setDockDrop(active: boolean, side?: DockSide | null, strip?: DOMRect | null) {
-  window.dispatchEvent(new CustomEvent(DOCK_DROP_EVENT, { detail: { active, side: active ? side : undefined, strip: active ? strip : undefined } }))
+function setDockDrop(target: DropTarget | null) {
+  const detail: DockDropDetail = {
+    active: !!target,
+    side: target?.kind === 'dock' ? target.side ?? undefined : undefined,
+    home: target?.kind === 'home',
+    strip: target?.strip ?? undefined,
+  }
+  window.dispatchEvent(new CustomEvent<DockDropDetail>(DOCK_DROP_EVENT, { detail }))
 }
 
-// ---- dock zone detection -------------------------------------------------------
+// ---- drop zone detection -------------------------------------------------------
 
-interface DockZone {
-  side: DockSide
-  strip: DOMRect | null
+/** The virtual corner zones take priority, including where they overlap a
+ *  full-width dock. Keep them separate from the Paint ribbon home target so
+ *  all eight dock destinations remain reachable. */
+function cornerDockZoneAt(x: number, y: number): DropTarget | null {
+  const ws = document.querySelector('[data-workspace]')?.getBoundingClientRect()
+  if (!ws) return null
+  const inRect = (r: DOMRect) => x >= r.left && x <= r.right && y >= r.top && y <= r.bottom
+  const w = Math.min(110, Math.max(56, ws.width * .22))
+  const h = Math.min(100, Math.max(52, ws.height * .20))
+  const corners: { side: DockSide; r: DOMRect }[] = [
+    { side: 'top-left', r: new DOMRect(ws.left, ws.top, w, h) },
+    { side: 'top-right', r: new DOMRect(ws.right-w, ws.top, w, h) },
+    { side: 'bottom-left', r: new DOMRect(ws.left, ws.bottom-h, w, h) },
+    { side: 'bottom-right', r: new DOMRect(ws.right-w, ws.bottom-h, w, h) },
+  ]
+  for (const {side,r} of corners) if (inRect(r)) return {kind:'dock', side, strip:r}
+  return null
 }
 
 /** which dock would the pointer (x, y) drop into? Every panel — including
  *  Color — can dock into any area (right / left / top / floating). */
-function dockZoneAt(x: number, y: number, _id: string): DockZone | null {
+function dockZoneAt(x: number, y: number): DropTarget | null {
   const ws = document.querySelector('[data-workspace]')?.getBoundingClientRect()
   const inRect = (r: DOMRect) => x >= r.left && x <= r.right && y >= r.top && y <= r.bottom
   const existing = (side: DockSide) => document.querySelector(`[data-panel-dock="${side}"]`)?.getBoundingClientRect()
-  // Corner zones take priority, including where they overlap a full-width dock.
-  if (ws) {
-    const w = Math.min(110, Math.max(56, ws.width * .22))
-    const h = Math.min(100, Math.max(52, ws.height * .20))
-    const corners: { side: DockSide; r: DOMRect }[] = [
-      { side: 'top-left', r: new DOMRect(ws.left, ws.top, w, h) },
-      { side: 'top-right', r: new DOMRect(ws.right-w, ws.top, w, h) },
-      { side: 'bottom-left', r: new DOMRect(ws.left, ws.bottom-h, w, h) },
-      { side: 'bottom-right', r: new DOMRect(ws.right-w, ws.bottom-h, w, h) },
-    ]
-    for (const {side,r} of corners) if (inRect(r)) return {side, strip:r}
-  }
+  const corner = cornerDockZoneAt(x, y)
+  if (corner) return corner
   for (const side of ['top-left','top-right','bottom-left','bottom-right'] as DockSide[]) {
     const rect = existing(side)
-    if (rect && rect.width && rect.height && inRect(rect)) return {side, strip:null}
+    if (rect && rect.width && rect.height && inRect(rect)) return {kind:'dock', side, strip:null}
   }
   for (const side of ['right','left','top','bottom'] as DockSide[]) {
     const rect = existing(side)
-    if (rect && rect.height >= 8 && rect.width >= 8 && inRect(rect)) return {side, strip:null}
+    if (rect && rect.height >= 8 && rect.width >= 8 && inRect(rect)) return {kind:'dock', side, strip:null}
   }
   if (!ws) return null
-  const edge = 64
+  const edge = EDGE_STRIP_W
   if (x >= ws.left && x <= ws.right && y >= ws.top && y <= ws.top+edge)
-    return {side:'top',strip:new DOMRect(ws.left,ws.top,ws.width,edge)}
+    return {kind:'dock', side:'top', strip:new DOMRect(ws.left,ws.top,ws.width,edge)}
   if (x >= ws.left && x <= ws.right && y >= ws.bottom-edge && y <= ws.bottom)
-    return {side:'bottom',strip:new DOMRect(ws.left,ws.bottom-edge,ws.width,edge)}
+    return {kind:'dock', side:'bottom', strip:new DOMRect(ws.left,ws.bottom-edge,ws.width,edge)}
   if (y >= ws.top && y <= ws.bottom && x >= ws.left && x <= ws.left+edge)
-    return {side:'left',strip:new DOMRect(ws.left,ws.top,edge,ws.height)}
+    return {kind:'dock', side:'left', strip:new DOMRect(ws.left,ws.top,edge,ws.height)}
   if (y >= ws.top && y <= ws.bottom && x >= ws.right-edge && x <= ws.right)
-    return {side:'right',strip:new DOMRect(ws.right-edge,ws.top,edge,ws.height)}
+    return {kind:'dock', side:'right', strip:new DOMRect(ws.right-edge,ws.top,edge,ws.height)}
   return null
+}
+
+/** The entire Paint ribbon is the top toolbox drop area. Toolbox groups
+ *  return to their ribbon home there; every other panel docks to Top. */
+function paintRibbonZoneAt(
+  x: number,
+  y: number,
+  id: string,
+  workspacePreset: WorkspacePreset,
+): DropTarget | null {
+  if (workspacePreset !== 'paint') return null
+  const ribbon = document.querySelector('[data-workspace-ribbon="paint"]')
+  if (!ribbon) return null
+  const rect = ribbon.getBoundingClientRect()
+  const target = resolvePanelRibbonTarget(id, workspacePreset, rect, x, y)
+  return target
+    ? { kind: target.kind, side: target.side, strip: target.rect }
+    : null
+}
+
+function dropTargetAt(
+  x: number,
+  y: number,
+  id: string,
+  workspacePreset: WorkspacePreset,
+): DropTarget | null {
+  // Corner docks remain exclusive even where they overlap the Paint ribbon.
+  // The rest of the ribbon acts as the broad Top toolbox drop area.
+  const corner = cornerDockZoneAt(x, y)
+  if (corner) return corner
+  return paintRibbonZoneAt(x, y, id, workspacePreset) ?? dockZoneAt(x, y)
+}
+
+function dropTargetKey(target: DropTarget | null): string {
+  if (!target) return ''
+  const strip = target.strip
+    ? `${target.strip.left},${target.strip.top},${target.strip.width},${target.strip.height}`
+    : ''
+  return `${target.kind}:${target.side ?? ''}:${strip}`
+}
+
+function updateSessionTarget(
+  s: Session,
+  x: number,
+  y: number,
+  workspacePreset: WorkspacePreset,
+) {
+  const target = dropTargetAt(x, y, s.id, workspacePreset)
+  const key = dropTargetKey(target)
+  // DOMRects are recreated per call — compare geometry, not references, so
+  // the event only fires when the target actually changes.
+  if (key !== s.dropTargetKey) {
+    s.dropTarget = target
+    s.dropTargetKey = key
+    setDockDrop(target)
+  }
 }
 
 // ---- session event handlers (window-level) -----------------------------------
@@ -177,29 +255,25 @@ function onSessionMove(e: PointerEvent) {
     if (s.mode !== 'move') el.style.height = `${h}px`
   }
 
-  // drop-to-dock zones (move only)
+  // drop targets (move only)
   if (s.mode === 'move') {
-    const zone = dockZoneAt(e.clientX, e.clientY, s.id)
-    const zoneSide = zone?.side ?? null
-    // DOMRects are recreated per call — compare geometry, not references,
-    // so the event only fires when the zone actually changes
-    const rectKey = (r: DOMRect | null) => r ? `${r.left},${r.top},${r.width}` : ''
-    if (zoneSide !== s.dockZone || rectKey(zone?.strip ?? null) !== rectKey(s.dockStrip)) {
-      s.dockZone = zoneSide
-      s.dockStrip = zone?.strip ?? null
-      setDockDrop(!!zone, zoneSide, s.dockStrip)
-    }
+    updateSessionTarget(s, e.clientX, e.clientY, state.workspacePreset)
   }
 }
 
 function onSessionEnd(e: PointerEvent) {
-  if (!session || e.pointerId !== session.pointerId) return
+  const s = session
+  if (!s || e.pointerId !== s.pointerId) return
   // Pointer IDs are reused across mouse buttons. A secondary-button release
   // from a context menu must not commit a previously started drag to the dock
   // currently under the pointer.
   if (e.pointerType === 'mouse' && e.button !== 0) {
     commitSession(true)
     return
+  }
+  const state = useEditorStore.getState()
+  if (s.mode === 'move') {
+    updateSessionTarget(s, e.clientX, e.clientY, state.workspacePreset)
   }
   commitSession(false)
 }
@@ -231,7 +305,7 @@ function commitSession(cancel: boolean) {
   if (!s) return
   session = null
   teardownListeners()
-  setDockDrop(false)
+  setDockDrop(null)
   releaseChrome(s)
   const store = useEditorStore.getState()
   // Pointer-up may be the first event after another control locks the layout.
@@ -260,8 +334,12 @@ function commitSession(cancel: boolean) {
     return
   }
 
-  if (s.mode === 'move' && s.dockZone) {
-    store.dockPanel(s.id, s.dockZone) // drop over a dock zone → dock on that side
+  if (s.mode === 'move' && s.dropTarget?.kind === 'home') {
+    store.homePanel(s.id) // drop over the Paint ribbon → restore its ribbon group
+    return
+  }
+  if (s.mode === 'move' && s.dropTarget?.kind === 'dock' && s.dropTarget.side) {
+    store.dockPanel(s.id, s.dropTarget.side) // drop over a dock zone → dock on that side
     return
   }
   if (s.mode === 'move') {
@@ -294,8 +372,8 @@ function startSession(
     el: findWindowEl(id),
     chromeApplied: false,
     last: { x: startRect.x, y: startRect.y, w: startRect.w, h: startRect.h },
-    dockZone: null,
-    dockStrip: null,
+    dropTarget: null,
+    dropTargetKey: '',
   }
   window.addEventListener('pointermove', onSessionMove)
   window.addEventListener('pointerup', onSessionEnd)
@@ -470,17 +548,26 @@ export const FloatingPanels = memo(function FloatingPanels() {
   )
 })
 
-/** translucent strip over the workspace's left edge ("dock left" while the
- *  rail is closed) or the top edge of the canvas ("dock top" while the strip
- *  is empty) while a window drag is parked in one of those zones */
+/** translucent strip over a dock edge or the Paint ribbon while a window drag
+ *  is parked in that target */
 const DockStripIndicator = memo(function DockStripIndicator() {
-  const [zone, setZone] = useState<{ strip: DOMRect; side: DockSide } | null>(null)
+  const [zone, setZone] = useState<
+    { kind: 'home'; strip: DOMRect } |
+    { kind: 'dock'; strip: DOMRect; side: DockSide } |
+    null
+  >(null)
   useEffect(() => {
     const onDropEvt = (e: Event) => {
-      const d = (e as CustomEvent).detail
-      setZone(d?.active && d?.strip && typeof d.side === 'string'
-        ? { strip: d.strip, side: d.side }
-        : null)
+      const d = (e as CustomEvent<DockDropDetail>).detail
+      if (!d?.active || !d.strip) {
+        setZone(null)
+      } else if (d.home) {
+        setZone({ kind: 'home', strip: d.strip })
+      } else if (typeof d.side === 'string') {
+        setZone({ kind: 'dock', strip: d.strip, side: d.side })
+      } else {
+        setZone(null)
+      }
     }
     window.addEventListener(DOCK_DROP_EVENT, onDropEvt as EventListener)
     return () => window.removeEventListener(DOCK_DROP_EVENT, onDropEvt as EventListener)
@@ -498,12 +585,14 @@ const DockStripIndicator = memo(function DockStripIndicator() {
     >
       <div
         className={
-          zone.side === 'top'
+          zone.kind === 'dock' && zone.side === 'top'
             ? 'absolute left-3 top-1/2 -translate-y-1/2 whitespace-nowrap px-2 py-1 rounded bg-primary/20 border border-primary/60 text-primary text-[11px] font-medium shadow-lg'
             : 'absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 whitespace-nowrap px-2 py-1 rounded bg-primary/20 border border-primary/60 text-primary text-[11px] font-medium shadow-lg'
         }
       >
-        {'Dock ' + zone.side.replaceAll('-', ' ')}
+        {zone.kind === 'home'
+          ? 'Return to ribbon'
+          : 'Dock ' + zone.side.replaceAll('-', ' ')}
       </div>
     </div>
   )

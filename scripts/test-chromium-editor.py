@@ -876,6 +876,132 @@ def main():
                       f"Pointer release after a mid-drag lock left shifted DOM: {final}")
                 check(not errors, f"floating panel lock caused JavaScript errors: {errors[:3]}")
 
+            def paint_toolbox_group_returns_to_ribbon():
+                _, page, errors = app_page(browser)
+                page.get_by_role("button", name="Workspace template").click()
+                page.get_by_role("menuitem", name="MS Paint-style").click()
+                page.wait_for_function("() => window.__zphotoStore.getState().workspacePreset === 'paint'")
+                ribbon = page.locator('[data-workspace-ribbon="paint"]')
+                ribbon.wait_for(state="visible", timeout=15000)
+                shapes = page.locator('[data-tool-cluster="shapes"]:visible')
+                shapes.wait_for(state="visible", timeout=15000)
+
+                # Pull the Shapes group out of the ribbon with real pointer events.
+                # This is a window-controller gesture, not HTML5 drag-and-drop.
+                caption = page.locator('[data-tool-cluster="shapes"]:visible div[title^="Shapes —"]').first
+                caption_box = caption.bounding_box()
+                check(caption_box is not None, "Paint Shapes group caption has no geometry")
+                page.mouse.move(caption_box["x"] + caption_box["width"] / 2,
+                                caption_box["y"] + caption_box["height"] / 2)
+                page.mouse.down()
+                page.mouse.move(720, 480, steps=10)
+                page.mouse.up()
+                page.wait_for_function(
+                    "() => !!window.__zphotoStore.getState().panels.floating['cluster:shapes']",
+                    timeout=15000,
+                )
+                check(shapes.count() == 0,
+                      "floating the Paint Shapes group left a duplicate ribbon group")
+
+                # Drag the floating palette back over the ribbon. The ribbon is
+                # a home target, so release must restore the group rather than
+                # recording it as a top-dock tab.
+                frame = page.locator('[data-floating-panel="cluster:shapes"]')
+                titlebar = frame.locator('.panel-window-titlebar')
+                titlebar_box = titlebar.bounding_box()
+                ribbon_box = ribbon.bounding_box()
+                check(titlebar_box is not None and ribbon_box is not None,
+                      "floating Shapes title bar or Paint ribbon has no geometry")
+                page.mouse.move(titlebar_box["x"] + 35, titlebar_box["y"] + 12)
+                page.mouse.down()
+                page.mouse.move(ribbon_box["x"] + ribbon_box["width"] / 2,
+                                ribbon_box["y"] + 24, steps=12)
+                page.get_by_text("Return to ribbon", exact=True).wait_for(state="visible", timeout=5000)
+                page.mouse.up()
+                page.wait_for_function("""() => {
+                  const p = window.__zphotoStore.getState().panels
+                  return !p.floating['cluster:shapes'] && !p.dockSide['cluster:shapes'] &&
+                    !p.topOrder.includes('cluster:shapes')
+                }""", timeout=15000)
+                shapes.wait_for(state="visible", timeout=15000)
+
+                # The whole ribbon is the top toolbox drop area. An ordinary
+                # panel must dock to Top even when released over the lower
+                # options row, which is outside the generic 64px edge zone.
+                page.evaluate("""() => {
+                  const s = window.__zphotoStore.getState()
+                  s.floatPanel('layers', {x: 500, y: 300, w: 280, h: 300})
+                }""")
+                ribbon_box = ribbon.bounding_box()
+                frame = page.locator('[data-floating-panel="layers"]')
+                titlebar = frame.locator('.panel-window-titlebar')
+                titlebar_box = titlebar.bounding_box()
+                check(ribbon_box is not None and titlebar_box is not None,
+                      "floating Layers title bar or Paint ribbon has no geometry")
+                page.mouse.move(titlebar_box["x"] + 35, titlebar_box["y"] + 12)
+                page.mouse.down()
+                page.mouse.move(ribbon_box["x"] + ribbon_box["width"] / 2,
+                                ribbon_box["y"] + ribbon_box["height"] - 8, steps=12)
+                page.get_by_text("Dock top", exact=True).wait_for(state="visible", timeout=5000)
+                page.mouse.up()
+                page.wait_for_function("""() => {
+                  const p = window.__zphotoStore.getState().panels
+                  return !p.floating['layers'] && p.dockSide['layers'] === 'top'
+                }""", timeout=15000)
+
+                # The visible top strip remains a real dock target for groups.
+                # A cluster dropped below the ribbon must become an ordinary
+                # top-dock tab rather than returning to its ribbon home.
+                page.evaluate("""() => {
+                  const s = window.__zphotoStore.getState()
+                  s.dockPanel('tool-options', 'top')
+                  s.floatPanel('cluster:shapes', {x: 500, y: 300, w: 180, h: 120})
+                }""")
+                top_dock = page.locator('[data-panel-dock="top"]')
+                top_dock.wait_for(state="visible", timeout=15000)
+                frame = page.locator('[data-floating-panel="cluster:shapes"]')
+                titlebar = frame.locator('.panel-window-titlebar')
+                titlebar_box = titlebar.bounding_box()
+                top_box = top_dock.bounding_box()
+                check(titlebar_box is not None and top_box is not None,
+                      "floating Shapes title bar or top dock has no geometry")
+                page.mouse.move(titlebar_box["x"] + 35, titlebar_box["y"] + 12)
+                page.mouse.down()
+                page.mouse.move(top_box["x"] + top_box["width"] / 2,
+                                top_box["y"] + top_box["height"] / 2, steps=10)
+                page.mouse.up()
+                page.wait_for_function("""() => {
+                  const p = window.__zphotoStore.getState().panels
+                  return !p.floating['cluster:shapes'] && p.dockSide['cluster:shapes'] === 'top'
+                }""", timeout=15000)
+                check(shapes.count() == 0,
+                      "docking Shapes to the visible top strip left a ribbon duplicate")
+
+                # The virtual top-left corner remains a dock destination even
+                # though it overlaps the upper-left corner of the Paint ribbon.
+                page.evaluate("""() => {
+                  const s = window.__zphotoStore.getState()
+                  s.floatPanel('cluster:shapes', {x: 500, y: 300, w: 180, h: 120})
+                }""")
+                workspace_box = page.locator('[data-workspace]').bounding_box()
+                frame = page.locator('[data-floating-panel="cluster:shapes"]')
+                titlebar = frame.locator('.panel-window-titlebar')
+                titlebar_box = titlebar.bounding_box()
+                check(workspace_box is not None and titlebar_box is not None,
+                      "floating Shapes title bar or Paint workspace has no geometry")
+                page.mouse.move(titlebar_box["x"] + 35, titlebar_box["y"] + 12)
+                page.mouse.down()
+                page.mouse.move(workspace_box["x"] + 12, workspace_box["y"] + 20, steps=10)
+                page.get_by_text("Dock top left", exact=True).wait_for(state="visible", timeout=5000)
+                page.mouse.up()
+                page.wait_for_function("""() => {
+                  const p = window.__zphotoStore.getState().panels
+                  return !p.floating['cluster:shapes'] && p.dockSide['cluster:shapes'] === 'top-left'
+                }""", timeout=15000)
+                check(shapes.count() == 0,
+                      "docking Shapes to the top-left corner left a ribbon duplicate")
+                check(not errors, f"Paint ribbon return caused JavaScript errors: {errors[:3]}")
+
             def named_layout_manager_safety():
                 _, page, errors = app_page(browser)
                 seed = page.evaluate("""() => {
@@ -1699,6 +1825,7 @@ def main():
                 ("photoshop_secondary_split_groups", photoshop_secondary_split_groups),
                 ("workspace_layout_lock_isolation", workspace_layout_lock_isolation),
                 ("floating_window_layout_lock_during_drag", floating_window_layout_lock_during_drag),
+                ("paint_toolbox_group_returns_to_ribbon", paint_toolbox_group_returns_to_ribbon),
                 ("named_layout_manager_safety", named_layout_manager_safety),
                 ("editable_layer_context_menu", editable_layer_context_menu),
                 ("artboard_and_count_canvas_tools", artboard_and_count_canvas_tools),

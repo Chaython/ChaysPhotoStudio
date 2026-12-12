@@ -658,7 +658,7 @@ function RibbonClusterGroup({
           )}
           title={panelsLocked
             ? `${cluster.label} — toolbox groups are locked in this workspace`
-            : `${cluster.label} — drag or double-click to float · right-click for dock options`}
+            : `${cluster.label} — drag or double-click to float · drop on the ribbon to restore · right-click for dock options`}
           onDoubleClick={event => {
             if ((event.target as HTMLElement).closest('button')) return
             popOut()
