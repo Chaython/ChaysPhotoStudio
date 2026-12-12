@@ -24,6 +24,7 @@ import { getOptions, pickLayerAt } from './shared'
 import { clamp } from '../utils/canvas'
 import { homography, projectPoint, isValidPerspectiveQuad, type Point2 } from '../image-ops/perspective'
 import { useEditorStore } from '../store'
+import { layersForActiveArtboard } from '../artboards'
 
 const RAD = Math.PI / 180
 const UNIT_QUAD: Point2[] = [{ x: 0, y: 0 }, { x: 1, y: 0 }, { x: 1, y: 1 }, { x: 0, y: 1 }]
@@ -40,18 +41,21 @@ interface TargetSet {
 function targets(): TargetSet {
   const doc = engine.activeDoc
   if (!doc) return { ids: [], id: null }
-  const selected = (doc.selectedLayerIds ?? []).filter(layerId => {
-    const layer = engine.layerById(layerId)
-    return !!layer && !layer.locked && layer.kind !== 'adjustment'
-  })
-  if (selected.length > 1 && doc.activeLayerId && selected.includes(doc.activeLayerId)) {
-    return { ids: selected, id: doc.activeLayerId }
-  }
-  const id = doc.activeLayerId
-  if (!id) return { ids: [], id: null }
-  const layer = engine.layerById(id)
-  if (!layer || layer.locked || layer.kind === 'adjustment') return { ids: [], id: null }
-  return { ids: [id], id }
+  // GIMP transform tools are view-scoped. Cross-branch selections remain
+  // available globally, but only layers present in the active derived stack
+  // may contribute to bounds, pivots, previews, validation, or history.
+  const eligible = engine.selectedLayers('view')
+  if (!eligible.length) return { ids: [], id: null }
+  const ids = eligible.map(layer => layer.id)
+  const id = eligible.some(layer => layer.id === doc.activeLayerId)
+    ? doc.activeLayerId!
+    : ids[0]
+  return { ids, id }
+}
+
+/** Active-view transform operands used by the GIMP-style tools and tests. */
+export function gimpTransformTargetIds(): string[] {
+  return targets().ids
 }
 
 function unionRects(rects: (Rect | null)[]): Rect | null {
@@ -91,6 +95,13 @@ function screen(view: ViewportState, p: Point2): Point2 {
 
 function toast(message: string, type: 'info' | 'success' | 'error' = 'info') {
   useEditorStore.getState().pushToast(message, type)
+}
+
+function activeEligibleLayers() {
+  const doc = engine.activeDoc
+  return doc
+    ? layersForActiveArtboard(doc.layers, doc.artboards ?? [], doc.activeArtboardId)
+    : []
 }
 
 // ------------------------------------------------------------
@@ -1374,15 +1385,21 @@ function referenceRect(
       h: gs,
     }
   }
-  if (kind === 'layer' && activeLayerId && activeLayerId !== targetId) {
-    return engine.layerContentRect(activeLayerId)
+  const eligible = activeEligibleLayers()
+  const eligibleIds = new Set(eligible.map(layer => layer.id))
+  const scopedActiveId = activeLayerId && eligibleIds.has(activeLayerId)
+    ? activeLayerId
+    : null
+  if (kind === 'layer' && scopedActiveId && scopedActiveId !== targetId) {
+    return engine.layerContentRect(scopedActiveId)
   }
-  const selected = (doc.selectedLayerIds ?? []).find(id => id !== targetId)
+  const selected = (doc.selectedLayerIds ?? []).find(id =>
+    id !== targetId && eligibleIds.has(id))
   if (selected) {
     const r = engine.layerContentRect(selected)
     if (r) return r
   }
-  for (const layer of doc.layers) {
+  for (const layer of eligible) {
     if (layer.id === targetId || !layer.visible || layer.kind === 'adjustment') continue
     const r = engine.layerContentRect(layer.id)
     if (r) return r
@@ -1423,13 +1440,16 @@ function alignAt(point: Point2, shift: boolean, alt: boolean): boolean {
   const doc = engine.activeDoc
   if (!doc) return false
   const opts = getOptions('alignment')
-  const activeBefore = doc.activeLayerId
+  const eligibleIds = new Set(activeEligibleLayers().map(layer => layer.id))
+  const activeBefore = doc.activeLayerId && eligibleIds.has(doc.activeLayerId)
+    ? doc.activeLayerId
+    : null
   const clickedId = pickLayerAt(point.x, point.y)
   const alignMode = String(opts.alignTo ?? 'first')
-  const targetId = alignMode === 'layer' && activeBefore
-    ? activeBefore
+  const targetId = alignMode === 'layer'
+    ? activeBefore ?? clickedId
     : clickedId ?? activeBefore
-  if (!targetId) return false
+  if (!targetId || !eligibleIds.has(targetId)) return false
   const target = engine.layerContentRect(targetId)
   if (!target) return false
   const kind = String(opts.relativeTo ?? opts.alignTo ?? 'first')
@@ -1484,9 +1504,16 @@ export const alignmentTool: Tool = {
     const doc = engine.activeDoc
     if (!doc) return
     const opts = getOptions('alignment')
+    const eligibleIds = new Set(activeEligibleLayers().map(layer => layer.id))
+    const activeId = doc.activeLayerId && eligibleIds.has(doc.activeLayerId)
+      ? doc.activeLayerId
+      : null
+    const hoveredId = alignTargetId && eligibleIds.has(alignTargetId)
+      ? alignTargetId
+      : null
     const targetId = String(opts.alignTo ?? 'first') === 'layer'
-      ? doc.activeLayerId ?? alignTargetId
-      : alignTargetId ?? doc.activeLayerId
+      ? activeId ?? hoveredId
+      : hoveredId ?? activeId
     if (!targetId) return
     const target = engine.layerContentRect(targetId)
     if (!target) return
@@ -1497,7 +1524,7 @@ export const alignmentTool: Tool = {
       String(opts.relativeTo ?? opts.alignTo ?? 'first'),
       targetId,
       point,
-      doc.activeLayerId,
+      activeId,
     )
     if (ref) drawDashedRect(ctx, ref, view, 'rgba(96,205,255,0.8)')
     const delta = ref ? alignDelta(target, ref, point, false, false, Number(opts.offsetX ?? 0), Number(opts.offsetY ?? 0)) : null

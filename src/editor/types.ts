@@ -542,8 +542,12 @@ export interface HistoryState {
   time: number
   layers: Layer[]
   activeLayerId: string | null
-  /** Multi-layer selection is retained across Undo/Redo and named Snapshots. */
-  selectedLayerIds?: string[]
+  /**
+   * Multi-layer selection retained across Undo/Redo and named Snapshots.
+   * `undefined` is a legacy single-layer selection; `[]` or `null` is an
+   * explicitly empty selection.
+   */
+  selectedLayerIds?: string[] | null
   selection: SelectionState | null
   width: number
   height: number
@@ -566,6 +570,10 @@ export interface HistoryState {
   artboards?: import('./artboards').Artboard[]
   countMarkers?: import('./count-markers').CountMarker[]
   webRegions?: import('./web-assets').WebRegion[]
+  /** Recovered PDF objects deleted by the user, so they are not carried back. */
+  pdfHandledAnnotations?: PdfHandledAnnotation[]
+  /** Durable PDF ownership captured with this History state. */
+  pdfSourceOwnership?: PdfSourceOwnership
   activeArtboardId?: string | null
   showArtboardOutlines?: boolean
   linkedDesignStyles?: import('./linked-design-styles').LinkedDesignStyle[]
@@ -736,6 +744,118 @@ export interface PdfSourceNamedDestination {
   dest: PdfSourceOutlineDest
 }
 
+/** Durable ownership information for an imported PDF source.
+ *
+ * The source bytes stay in memory, but projects remember which PDF owned the
+ * recovered layers and which source pages were imported. This keeps a reopened
+ * PDF project distinguishable from an ordinary canvas document. */
+export interface PdfSourceOwnership {
+  /** Identity shared with `Layer.pdfSource.sourcePdfId`. */
+  sourcePdfId?: string
+  /**
+   * True when the serialized container identity was present but malformed.
+   *
+   * The malformed value is deliberately not retained as an identity. This
+   * durable marker keeps export fail-closed instead of silently treating the
+   * document as an identity-less legacy import.
+   */
+  sourcePdfIdMalformed?: true
+  /** Zero-based page indices imported from the source PDF. */
+  importedPages: number[]
+  /**
+   * True when the imported-page list was malformed.
+   *
+   * The valid prefix is retained for diagnosis, but the marker makes export
+   * fail closed instead of treating the incomplete list as authoritative.
+   */
+  importedPagesMalformed?: true
+  /**
+   * One-based source pages whose annotation recovery exceeded a safe bound.
+   * The marker is durable so a reopened project cannot silently lose links or
+   * form semantics that were never represented by an editor layer.
+   */
+  annotationOverflowPages?: number[]
+  /**
+   * True when the annotation-overflow list was malformed.
+   *
+   * A missing overflow marker is indistinguishable from complete annotation
+   * recovery, so malformed evidence must remain explicit and fail closed.
+   */
+  annotationOverflowPagesMalformed?: true
+  /**
+   * True when the navigation of the source could not be recovered completely.
+   *
+   * Bookmarks and named destinations are document-wide. A failure or a limit
+   * during their recovery loses a target that no editor layer represents, so
+   * the marker is durable and PDF export fails closed for the whole document.
+   */
+  navigationIncomplete?: true
+  /**
+   * True when the navigation marker was malformed.
+   *
+   * The marker is the only evidence that the navigation of the source is
+   * complete, so malformed evidence must remain explicit and fail closed.
+   */
+  navigationIncompleteMalformed?: true
+}
+
+/** The kind of recovered page content that a deletion tombstone represents. */
+export type PdfHandledSourceObjectKind = 'text' | 'vector' | 'image' | 'malformed'
+
+/** A recovered PDF object that the user deleted.
+ *
+ * The tombstone prevents the source index from treating the deleted object as
+ * an unrecovered annotation and carrying it back into the next export. */
+export interface PdfHandledAnnotation {
+  /**
+   * One-based source page number, or zero for a document-wide tombstone.
+   *
+   * A document-wide record is used when malformed provenance cannot prove
+   * which source page owned the deleted object. It always makes PDF export
+   * fail closed.
+   */
+  pageNumber: number
+  /** True when malformed provenance cannot identify one source page. */
+  documentWide?: true
+  /** Source annotation subtype, or `Widget` for a form control. */
+  subtype: string
+  /**
+   * Rectangle in the points of the source PDF. For recovered page content it
+   * is the rendered-page rectangle of the deleted text, vector or image.
+   * An empty array is the fail-closed marker for recovered content whose
+   * original rendered-page bounds were unavailable; such a tombstone makes
+   * PDF export fail rather than allowing the deleted content to return.
+   */
+  rect: number[]
+  /** True when the object is a form control. */
+  form: boolean
+  /** Identity of the PDF that owned the recovered object. */
+  sourcePdfId?: string
+  /** Canonical strength of the source-container identity. */
+  sourcePdfIdState?: 'exact' | 'missing' | 'malformed'
+  /** Stable identity of the source annotation, when the import retained one. */
+  sourceAnnotationId?: string
+  /**
+   * Stable display ordinal of a direct source annotation within its
+   * subtype/rectangle tuple on its source page.
+   */
+  sourceAnnotationOrdinal?: number
+  /** Stable identity of a recovered page-content object. */
+  sourceObjectKey?: string
+  /** Present when the tombstone represents recovered page content. */
+  sourceObjectKind?: PdfHandledSourceObjectKind
+  /**
+   * How the tombstone identifies its source object.
+   *
+   * `exact` identities resolve without a geometry fallback. `legacy-geometry`
+   * is the one explicitly permitted fallback and must resolve to one unique
+   * source object. `missing` and `malformed` are fail-closed states.
+   */
+  sourceIdentityState?: 'exact' | 'legacy-geometry' | 'missing' | 'malformed'
+  /** Rectangle in rendered-page pixels, used to redact baked appearances. */
+  canvasRect?: number[]
+}
+
 /** Original PDF container retained in memory for lossless page operations.
  *  Deliberately excluded from project serialization: the raster layers remain
  *  the editable source of truth, while this preserves untouched pages. */
@@ -743,8 +863,26 @@ export interface PdfSourceFile {
   bytes: Uint8Array
   fileName: string
   pageCount: number
+  /**
+   * Identity of this retained PDF container. Layer provenance carries the same
+   * identity so a layer copied from another PDF is never matched against the
+   * destination document's source bytes.
+   */
+  sourcePdfId?: string
   /** Zero-based page indices rendered into this document. */
   importedPages: number[]
+  /**
+   * One-based pages whose annotation recovery exceeded a safe bound.
+   * PDF export fails closed for these pages instead of dropping unrecovered
+   * link targets or form semantics.
+   */
+  annotationOverflowPages?: number[]
+  /**
+   * True when the bookmarks or the named destinations of the source could not
+   * be recovered completely. The loss is document-wide, so PDF export fails
+   * closed for the whole document.
+   */
+  navigationIncomplete?: true
   /** Bookmarks of the imported PDF, written back by a structured export. */
   outline?: PdfSourceOutline[]
   /** Named destinations of the imported PDF, written back by a structured export. */
@@ -862,6 +1000,10 @@ export interface PsDocument {
   metadata?: ImageMetadata
   /** Original PDF bytes for lossless page operations. Not serialized. */
   pdfSource?: PdfSourceFile
+  /** Durable ownership of the retained PDF, serialized without its bytes. */
+  pdfSourceOwnership?: PdfSourceOwnership
+  /** Recovered PDF objects deleted by the user. */
+  pdfHandledAnnotations?: PdfHandledAnnotation[]
   /** Working canvas color space. The current default is sRGB; Display-P3 is
    * capability-probed separately before any future wide-gamut migration. */
   workingColorSpace?: 'srgb' | 'display-p3'
@@ -869,8 +1011,12 @@ export interface PsDocument {
   proof?: ProofSettings
   layers: Layer[]            // index 0 = bottom
   activeLayerId: string | null
-  /** Multi-layer selection. activeLayerId is the primary/anchor layer. */
-  selectedLayerIds?: string[]
+  /**
+   * Multi-layer selection. `activeLayerId` is the primary/anchor layer.
+   * `undefined` is a legacy single-layer selection; `[]` or `null` is an
+   * explicitly empty selection.
+   */
+  selectedLayerIds?: string[] | null
   selection: SelectionState | null
   channelView: ChannelView
   /** Editing target from the Channels panel; 'composite' edits everything. */

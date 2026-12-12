@@ -83,6 +83,12 @@ jobs:
       - name: Validate multi-artboard geometry, grid coverage and crop bounds
         run: bun run artboards:validate
 
+      - name: Validate artboard layer assignments
+        run: bun run artboard-layer-assignment:validate
+
+      - name: Validate derived Pages tree, PDF provenance and shared selection
+        run: bun run page-tree:validate
+
       - name: Validate Count Tool serialization and group limits
         run: bun scripts/validate-count-markers.ts
 

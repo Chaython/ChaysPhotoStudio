@@ -6,6 +6,7 @@ import { TOOL_DEFS, TOOL_MAP } from './constants/tools'
 import { DOCKABLE_PANEL_IDS, isDockablePanelId } from './constants/panel-ids'
 import { TOOL_CLUSTERS, TOOL_CLUSTER_MAP, isToolClusterPanelId, toolClusterIdFromPanelId } from './constants/tool-clusters'
 import { engine } from './engine/engine'
+import { layerPdfSourcePageNumber } from './formats/pdf-page-groups'
 
 export interface LayerMeta {
   id: string
@@ -18,6 +19,10 @@ export interface LayerMeta {
   clipped: boolean
   /** Optional artboard this layer belongs to; undefined = appears in all artboards. */
   artboardId?: string
+  /** Sanitized one-based page number in the original PDF, when available. */
+  pdfSourcePageNumber?: number
+  /** True when the layer carries PDF provenance, even without a valid page. */
+  hasPdfSource?: boolean
   hasMask: boolean
   maskEnabled: boolean
   hasVectorMask: boolean
@@ -515,11 +520,11 @@ export function defaultWorkspaceShortcutProfile(preset: WorkspacePreset): Record
       // GIMP 3.0 default keybindings (matching standard GIMP shortcuts)
       // Edit menu
       undo: 'ctrl+z', redo: 'ctrl+y', redoAlt: 'ctrl+shift+z',
-      cut: 'ctrl+x', copy: 'ctrl+c', paste: 'ctrl+v', pasteInPlace: 'ctrl+shift+v', clear: 'delete', fillWithFg: 'ctrl+,', fillWithBg: 'ctrl+.',
+      cut: 'ctrl+x', copy: 'ctrl+c', paste: 'ctrl+v', pasteInPlace: 'ctrl+shift+v', clearSelection: 'backspace', fillWithFg: 'ctrl+,', fillWithBg: 'ctrl+.',
       // Select menu
       all: 'ctrl+a', none: 'ctrl+shift+a', invert: 'ctrl+i', float: 'ctrl+shift+l', byColor: 'shift+o', sharpen: 'shift+s', shrink: 'ctrl+shift+s', grow: 'ctrl+g', border: 'ctrl+b', feather: 'shift+f', toPath: 'shift+p',
       // Layer menu
-      newLayer: 'ctrl+shift+n', duplicateLayer: 'ctrl+shift+d', deleteLayer: 'ctrl+shift+k', mergeDown: 'ctrl+m', mergeVisible: 'ctrl+shift+m', flatten: 'ctrl+shift+f', layerToImageSize: 'ctrl+shift+i', scaleLayer: 'ctrl+shift+t', layerBoundarySize: 'ctrl+shift+b', transparency: 'ctrl+shift+o', addAlpha: 'ctrl+shift+a', mask: 'ctrl+shift+m', transform: 'ctrl+t',
+      newLayer: 'ctrl+shift+n', duplicateLayer: 'ctrl+shift+d', deleteLayer: 'delete', mergeDown: 'ctrl+m', mergeVisible: 'ctrl+shift+m', flatten: 'ctrl+shift+f', layerToImageSize: 'ctrl+shift+i', scaleLayer: 'ctrl+shift+t', layerBoundarySize: 'ctrl+shift+b', transparency: 'ctrl+shift+o', addAlpha: 'ctrl+shift+a', mask: 'ctrl+shift+m', transform: 'ctrl+t',
       // View menu
       zoomIn: 'ctrl++', zoomOut: 'ctrl+-', zoomFit: 'ctrl+0', zoom100: 'ctrl+1', showGrid: 'ctrl+shift+g', snapToGrid: 'ctrl+shift+;', showGuides: 'ctrl+;', snapToGuides: 'ctrl+shift+;', fullscreen: 'f11',
       // Image menu
@@ -1921,6 +1926,8 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
         id: l.id, name: l.name, kind: l.kind, visible: l.visible, opacity: l.opacity,
         blendMode: l.blendMode, locked: l.locked, clipped: l.clipped,
         artboardId: l.artboardId,
+        pdfSourcePageNumber: layerPdfSourcePageNumber(l) ?? undefined,
+        hasPdfSource: l.pdfSource?.sourceFormat === 'pdf' ? true : undefined,
         hasMask: !!l.mask, maskEnabled: l.maskEnabled,
         hasVectorMask: !!l.vectorMask, vectorMaskEnabled: l.vectorMask?.enabled !== false,
         smartFilterCount: l.smartFilters?.length ?? 0,
@@ -1931,9 +1938,9 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
       })) : [],
       activeLayerId: doc?.activeLayerId ?? null,
       selectedLayerIds: doc
-        ? ((doc.selectedLayerIds?.filter(id => doc.layers.some(l => l.id === id)).length
-            ? doc.selectedLayerIds!.filter(id => doc.layers.some(l => l.id === id))
-            : (doc.activeLayerId ? [doc.activeLayerId] : [])))
+        ? (doc.selectedLayerIds === undefined
+            ? (doc.activeLayerId ? [doc.activeLayerId] : [])
+            : (doc.selectedLayerIds ?? []).filter(id => doc.layers.some(l => l.id === id)))
         : [],
       historyIndex: doc?.history.index ?? -1,
       historyLabels: doc?.history.states.map(h => h.label) ?? [],

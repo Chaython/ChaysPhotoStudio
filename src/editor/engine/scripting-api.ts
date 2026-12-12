@@ -28,21 +28,21 @@ export function getScriptApi(engine: Engine) {
   }
   const layerApi = (id: string): ScriptLayerApi => ({
     get name() { return engine.layerById(id)?.name ?? '' },
-    set name(v) { engine.setLayerProps(id, { name: v }, { silent: true }) },
+    set name(v) { engine.setLayerProps(id, { name: v }, { silent: true, scope: 'global' }) },
     get visible() { return engine.layerById(id)?.visible ?? false },
-    set visible(v) { engine.setLayerProps(id, { visible: v }, { silent: true }) },
+    set visible(v) { engine.setLayerProps(id, { visible: v }, { silent: true, scope: 'global' }) },
     get opacity() { return engine.layerById(id)?.opacity ?? 100 },
-    set opacity(v) { engine.setLayerProps(id, { opacity: Math.max(0, Math.min(100, v)) }, { silent: true }) },
+    set opacity(v) { engine.setLayerProps(id, { opacity: Math.max(0, Math.min(100, v)) }, { silent: true, scope: 'global' }) },
     get blendMode() { return engine.layerById(id)?.blendMode ?? 'normal' },
-    set blendMode(v: string) { engine.setLayerProps(id, { blendMode: v as any }, { silent: true }) },
+    set blendMode(v: string) { engine.setLayerProps(id, { blendMode: v as any }, { silent: true, scope: 'global' }) },
     get kind() { return engine.layerById(id)?.kind ?? 'raster' },
-    setName(n) { engine.setLayerProps(id, { name: n }) },
-    setOpacity(o) { engine.setLayerProps(id, { opacity: o }) },
-    setVisible(v) { engine.setLayerProps(id, { visible: v }) },
-    setBlendMode(m: string) { engine.setLayerProps(id, { blendMode: m as any }) },
-    duplicate() { const d = engine.duplicateLayer(id); return d ? layerApi(d.id) : null },
-    remove() { engine.deleteLayer(id) },
-    rasterize() { engine.rasterizeLayer(id) },
+    setName(n) { engine.setLayerProps(id, { name: n }, { scope: 'global' }) },
+    setOpacity(o) { engine.setLayerProps(id, { opacity: o }, { scope: 'global' }) },
+    setVisible(v) { engine.setLayerProps(id, { visible: v }, { scope: 'global' }) },
+    setBlendMode(m: string) { engine.setLayerProps(id, { blendMode: m as any }, { scope: 'global' }) },
+    duplicate() { const d = engine.duplicateLayer(id, { scope: 'global' }); return d ? layerApi(d.id) : null },
+    remove() { engine.deleteLayer(id, { scope: 'global' }) },
+    rasterize() { engine.rasterizeLayer(id, { scope: 'global' }) },
   })
 
   return {
@@ -116,7 +116,7 @@ export function getScriptApi(engine: Engine) {
       },
       rotate(deg: number) { const prev = engine.activeDoc?.id; engine.setActiveDocument(docId); engine.rotateCanvas(deg); if (prev) engine.setActiveDocument(prev) },
       flip(dir: 'horizontal' | 'vertical') { const prev = engine.activeDoc?.id; engine.setActiveDocument(docId); engine.flipCanvas(dir); if (prev) engine.setActiveDocument(prev) },
-      flatten() { const prev = engine.activeDoc?.id; engine.setActiveDocument(docId); engine.flatten(); if (prev) engine.setActiveDocument(prev) },
+      flatten() { const prev = engine.activeDoc?.id; engine.setActiveDocument(docId); engine.flatten({ scope: 'global' }); if (prev) engine.setActiveDocument(prev) },
       async export(opts: { format?: 'png' | 'jpeg' | 'webp'; quality?: number; fileName?: string; includeMetadata?: boolean } = {}) {
         const prev = engine.activeDoc?.id
         engine.setActiveDocument(docId)

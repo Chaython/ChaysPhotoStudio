@@ -15,6 +15,7 @@ import { getOptions, getFgColor, newDrag, drawCross, drawDashedRect } from './sh
 import { measureTextSpecBounds } from './dab-utils'
 import { rectFromPoints, createCanvas, ctx2d, clamp } from '../utils/canvas'
 import { traceShapePath } from '../engine/shape-path'
+import { layersForActiveArtboard } from '../artboards'
 
 // ============================================================
 // Type tool
@@ -24,8 +25,9 @@ import { traceShapePath } from '../engine/shape-path'
 function textLayerAt(docX: number, docY: number): string | null {
   const doc = engine.activeDoc
   if (!doc) return null
-  for (let i = doc.layers.length - 1; i >= 0; i--) {
-    const l = doc.layers[i]
+  const layers = layersForActiveArtboard(doc.layers, doc.artboards ?? [], doc.activeArtboardId)
+  for (let i = layers.length - 1; i >= 0; i--) {
+    const l = layers[i]
     if (l.kind !== 'text' || !l.text || !l.visible) continue
     const b = measureTextSpecBounds(l.text)
     if (docX >= b.x && docX <= b.x + b.w && docY >= b.y && docY <= b.y + b.h) return l.id

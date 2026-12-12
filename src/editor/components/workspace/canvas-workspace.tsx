@@ -128,6 +128,7 @@ export function CanvasWorkspace({ mobile = false }: { mobile?: boolean }) {
     setCtxLayerId(subject)
   }, [])
   const ctxMenuEnabled = activeTool === 'move' && !!activeDocId
+  const activeArtboardScope = !!engine.activeDoc?.activeArtboardId
 
   return (
     <div className="flex-1 flex flex-col min-w-0 bg-workspace">
@@ -160,7 +161,13 @@ export function CanvasWorkspace({ mobile = false }: { mobile?: boolean }) {
               <canvas ref={cursorRef} className="absolute inset-0 pointer-events-none" />
             </div>
           </ContextMenuTrigger>
-          {ctxMenuEnabled && ctxLayerId && <CanvasLayerMenuContent layerId={ctxLayerId} preferences={contextPreferences} onCustomize={() => setEditingContextMenu(true)} />}
+          {ctxMenuEnabled && ctxLayerId && <CanvasLayerMenuContent
+            layerId={ctxLayerId}
+            preferences={contextPreferences}
+            onCustomize={() => setEditingContextMenu(true)}
+            allowOrdering={!activeArtboardScope}
+            allowClipping={!activeArtboardScope}
+          />}
         </ContextMenu>
         <LayerContextMenuEditor open={editingContextMenu} onOpenChange={setEditingContextMenu}
           preferences={contextPreferences} onChange={updateContextPreferences} />

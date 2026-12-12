@@ -9,6 +9,7 @@ import { glCompositeDocument } from './gl/gl-composite'
 import { traceShapePath } from './shape-path'
 import { vectorMaskComponents } from './vector-mask'
 import { interpolateGradientMeshCell, isValidGradientMeshSpec, prepareGradientMeshSamples } from './gradient-mesh'
+import { layersForActiveArtboard } from '../artboards'
 
 // ---------- factories ----------
 export function newLayer(kind: LayerKind, name: string, w: number, h: number): Layer {
@@ -890,13 +891,14 @@ function renderLayerRange(
  *  While doc._liveDrag is set, compositeDocument renders this split in 3
  *  drawImage calls instead of the full pipeline — 60fps dragging. */
 export function buildLiveDrag(doc: PsDocument, layerId: string): LiveLayerDrag | null {
-  const idx = doc.layers.findIndex(l => l.id === layerId)
+  const layers = layersForActiveArtboard(doc.layers, doc.artboards ?? [], doc.activeArtboardId)
+  const idx = layers.findIndex(l => l.id === layerId)
   if (idx < 0) return null
-  const base = doc.layers[idx]
+  const base = layers[idx]
   if (base.kind === 'adjustment') return null
 
   const below = createCanvas(doc.width, doc.height)
-  renderLayerRange(doc, 0, idx, below, ctx2d(below))
+  renderLayerRange(doc, 0, idx, below, ctx2d(below), layers)
 
   let stack: HTMLCanvasElement
   let stackX = 0
@@ -914,9 +916,9 @@ export function buildLiveDrag(doc: PsDocument, layerId: string): LiveLayerDrag |
     if (!p) return null
     stack = p
     let bi = idx - 1
-    while (bi >= 0 && doc.layers[bi].clipped) bi--
+    while (bi >= 0 && layers[bi].clipped) bi--
     if (bi >= 0) {
-      const bp = doc.layers[bi]
+      const bp = layers[bi]
       if (bp.kind !== 'adjustment') clipMask = prepareLayer(doc, bp)
     }
     movingEnd = idx + 1
@@ -926,7 +928,7 @@ export function buildLiveDrag(doc: PsDocument, layerId: string): LiveLayerDrag |
     if (!basePrepared) return null
     let j = idx + 1
     const children: Layer[] = []
-    while (j < doc.layers.length && doc.layers[j].clipped) { children.push(doc.layers[j]); j++ }
+    while (j < layers.length && layers[j].clipped) { children.push(layers[j]); j++ }
     movingEnd = j
     if (children.length) {
       const stackCanvas = cloneCanvas(basePrepared)
@@ -974,7 +976,7 @@ export function buildLiveDrag(doc: PsDocument, layerId: string): LiveLayerDrag |
   }
 
   const above = createCanvas(doc.width, doc.height)
-  renderLayerRange(doc, movingEnd, doc.layers.length, above, ctx2d(above))
+  renderLayerRange(doc, movingEnd, layers.length, above, ctx2d(above), layers)
 
   return {
     layerId, dx: 0, dy: 0,
@@ -997,11 +999,12 @@ export function getSamplingComposite(
   mode: 'layer' | 'current-below' | 'all',
   ignoreAdjustments = false,
 ): HTMLCanvasElement | null {
-  const idx = doc.layers.findIndex(l => l.id === layerId)
+  const layers = layersForActiveArtboard(doc.layers, doc.artboards ?? [], doc.activeArtboardId)
+  const idx = layers.findIndex(l => l.id === layerId)
   if (idx < 0) return null
 
   if (mode === 'layer') {
-    const layer = doc.layers[idx]
+    const layer = layers[idx]
     if (layer.kind === 'adjustment') return null
     const prepared = prepareLayer(doc, layer)
     return prepared ? cloneCanvas(prepared) : null
@@ -1009,10 +1012,10 @@ export function getSamplingComposite(
 
   const out = createCanvas(doc.width, doc.height)
   const oc = ctx2d(out)
-  const end = mode === 'current-below' ? idx + 1 : doc.layers.length
+  const end = mode === 'current-below' ? idx + 1 : layers.length
 
   if (!ignoreAdjustments) {
-    renderLayerRange(doc, 0, end, out, oc)
+    renderLayerRange(doc, 0, end, out, oc, layers)
     return out
   }
 
@@ -1020,10 +1023,10 @@ export function getSamplingComposite(
   // layers are omitted from the sampling result.
   let i = 0
   while (i < end) {
-    const base = doc.layers[i]
+    const base = layers[i]
     let j = i + 1
     const stack: Layer[] = []
-    while (j < end && doc.layers[j].clipped) { stack.push(doc.layers[j]); j++ }
+    while (j < end && layers[j].clipped) { stack.push(layers[j]); j++ }
 
     if (!base.visible || base.kind === 'adjustment') { i = j; continue }
 
@@ -1070,11 +1073,12 @@ export function compositeDocument(doc: PsDocument, target?: HTMLCanvasElement, o
   if (out.width !== width || out.height !== height) { out.width = width; out.height = height }
   const applyTarget = opts?.applyChannelTarget ?? true
 
-  // When an artboard is active, only render layers assigned to that artboard
-  // (artboardId matches) plus layers with no artboardId (appear in all).
-  const renderLayers = opts?.layers ?? (doc.activeArtboardId
-    ? doc.layers.filter(l => l.artboardId === undefined || l.artboardId === doc.activeArtboardId)
-    : doc.layers)
+  // When an artboard is active, render the same effective layer set shown by
+  // the Pages tree: shared/direct assignments plus the artboard's optional
+  // inclusion list. A missing board falls back to shared layers only.
+  const renderLayers = opts?.layers ?? layersForActiveArtboard(
+    doc.layers, doc.artboards ?? [], doc.activeArtboardId,
+  )
 
   // LIVE LAYER-DRAG fast path: 3 drawImages from the cached split instead of
   // the full (allocation-heavy) pipeline — checked BEFORE the GL path because
@@ -1134,10 +1138,10 @@ export function compositeDocument(doc: PsDocument, target?: HTMLCanvasElement, o
   // GPU fast path (WebGL2) — mirrors this exact pipeline; falls back to the
   // CPU path below for unsupported features (blend-if, unsupported adjustment
   // types, filter previews) or when GL is unavailable/disabled. The GPU path
-  // always composites the whole document, so a layer subset or a cropped
-  // canvas uses the CPU path.
+  // always composites the whole document, so a layer subset, a cropped canvas
+  // or an active artboard uses the CPU path to preserve the same filtering.
   const cropped = width !== doc.width || height !== doc.height
-  if (!opts?.layers && !cropped && glCompositeDocument(doc, out)) return out
+  if (!opts?.layers && !cropped && !doc.activeArtboardId && glCompositeDocument(doc, out)) return out
 
   const outCtx = ctx2d(out)
   outCtx.clearRect(0, 0, out.width, out.height)
@@ -1211,7 +1215,13 @@ export function getFlatComposite(doc: PsDocument): HTMLCanvasElement {
 }
 
 function flatKey(doc: PsDocument): string {
-  let k = `${doc._epoch}|${doc.channelView}|${doc.channelTarget}|${doc.previewAdjustment ? JSON.stringify(doc.previewAdjustment) : ''}|${doc._strokeLayerId ?? ''}.${doc._strokeV ?? 0}|${doc.layers.map(l => `${l._v}.${l._mv}.${l.visible ? 1 : 0}.${l.opacity}.${l.blendMode}.${l.maskEnabled ? 1 : 0}${l.clipped ? 'c' : ''}`).join(',')}`
+  const activeArtboard = doc.activeArtboardId
+    ? doc.artboards?.find(board => board.id === doc.activeArtboardId)
+    : undefined
+  const inclusion = activeArtboard?.visibleLayerIds
+    ? JSON.stringify(activeArtboard.visibleLayerIds)
+    : ''
+  let k = `${doc._epoch}|${doc.activeArtboardId ?? ''}|${inclusion}|${doc.channelView}|${doc.channelTarget}|${doc.previewAdjustment ? JSON.stringify(doc.previewAdjustment) : ''}|${doc._strokeLayerId ?? ''}.${doc._strokeV ?? 0}|${doc.layers.map(l => `${l._v}.${l._mv}.${l.visible ? 1 : 0}.${l.opacity}.${l.blendMode}.${l.maskEnabled ? 1 : 0}${l.clipped ? 'c' : ''}`).join(',')}`
   return k
 }
 

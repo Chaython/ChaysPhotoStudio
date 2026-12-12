@@ -573,6 +573,7 @@ export const spotHealingTool: Tool = {
 
     if (opts.output === 'new') {
       const out = newLayer('raster', 'Spot Healing', patch.width, patch.height)
+      engine.assignLayerToActiveArtboard(out, doc)
       out.canvas = patch
       out.offsetX = workRect.x
       out.offsetY = workRect.y

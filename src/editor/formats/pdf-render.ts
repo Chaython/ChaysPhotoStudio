@@ -1,5 +1,5 @@
 import type { ParsedDocument, ParsedDocumentLayer } from './document-parser-types'
-import { createCanvas, ctx2d } from '../utils/canvas'
+import { createCanvas, ctx2d, uid } from '../utils/canvas'
 import { choosePdfPages } from './pdf-page-picker'
 import { MAX_PDF_BYTES, MAX_PDF_TOTAL_PIXELS, pdfRenderSize, selectedPdfPages, checkPdfPixelBudget, pdfIsEncrypted, type PdfRenderSize } from './pdf-import-plan'
 import {
@@ -11,12 +11,17 @@ import {
   pdfEditableStampAnnotations, pdfEditableImages, pdfEditableOutline,
   pdfEditableFileAttachmentAnnotations, pdfEditableNamedDestinations,
   pdfInvisibleTextIndexes,
+  pdfRecoveryStatus,
   pdfUnsupportedAnnotationTypes, pdfUnsupportedAnnotationWarning,
   type PdfLinkPage,
 } from './pdf-native'
 import { pdfImageCanvas, pdfImageCropCanvas, pdfImagePixelSize } from './pdf-image-data'
 import { pdfDocumentInfo } from './pdf-metadata'
 import { pdfLayerKey } from './pdf-layer-key'
+import {
+  pdfRasterFingerprint,
+  pdfSourcePageFingerprint,
+} from './pdf-raster-fingerprint'
 
 const MAX_RECOVERED_IMAGES = 48
 const MAX_RECOVERED_IMAGE_PIXELS = 32_000_000
@@ -83,6 +88,10 @@ export async function renderPdfPages(bytes: Uint8Array, fileName: string): Promi
   if (bytes.byteLength < 8 || bytes.byteLength > MAX_PDF_BYTES) {
     throw new Error('PDF is empty or exceeds the 100 MiB import limit')
   }
+  // Every layer recovered from this container carries the same identity. A
+  // cross-document copy keeps that identity, so the destination exporter can
+  // tell it apart from provenance that belongs to the destination PDF.
+  const sourcePdfId = uid()
 
   const pdfjs = await import('pdfjs-dist/webpack.mjs')
   const task = pdfjs.getDocument({
@@ -97,11 +106,25 @@ export async function renderPdfPages(bytes: Uint8Array, fileName: string): Promi
     const choice = await choosePdfPages(fileName, pdf.numPages)
     const indices = selectedPdfPages(pdf.numPages, choice)
     // Named destinations are document-scoped; resolve them once so a link can
-    // point at a named destination of any imported page.
-    const namedDestinations = await pdf.getDestinations().catch(() => undefined)
+    // point at a named destination of any imported page. A failure loses a
+    // target that no editor layer represents, so the document is marked.
+    const navigation = pdfRecoveryStatus()
+    let namedDestinations: Awaited<ReturnType<typeof pdf.getDestinations>> | undefined
+    try {
+      namedDestinations = await pdf.getDestinations()
+    } catch {
+      namedDestinations = undefined
+      navigation.incomplete = true
+    }
     // Bookmarks are document-scoped as well. They are recovered here so a
     // structured export can write them back with their destinations.
-    const outline = await pdf.getOutline().catch(() => null)
+    let outline: Awaited<ReturnType<typeof pdf.getOutline>> | null = null
+    try {
+      outline = await pdf.getOutline()
+    } catch {
+      outline = null
+      navigation.incomplete = true
+    }
     // Signed signature fields cannot be re-registered in a newly written PDF:
     // their byte range covers the original file. Ask PDF.js which field names
     // carry a valid signature, so those widgets are recovered as empty
@@ -130,6 +153,10 @@ export async function renderPdfPages(bytes: Uint8Array, fileName: string): Promi
     // content.
     const encrypted = pdfIsEncrypted(bytes)
     const unsupportedAnnotations = new Map<string, number>()
+    // Annotation recovery has hard safety bounds. A page that exceeded one is
+    // marked durably so PDF export fails closed instead of silently dropping
+    // link targets or form semantics.
+    const annotationOverflowPages = new Set<number>()
     // The pages of the import are known before the annotations of the first
     // page are recovered, so a link may point at another imported page. The
     // destination coordinates live in the default user space of the target
@@ -155,11 +182,12 @@ export async function renderPdfPages(bytes: Uint8Array, fileName: string): Promi
     }
     // The bookmarks are recovered once every imported page is known, because a
     // bookmark may point at any of them.
-    const recoveredOutline = pdfEditableOutline(outline, { pages: linkPages, namedDestinations })
+    const recoveredOutline = pdfEditableOutline(outline, { pages: linkPages, namedDestinations },
+      navigation)
     // The named destinations are recovered as well, so other documents and
     // tools can still reach the places of the document by their name.
     const recoveredDestinations = pdfEditableNamedDestinations(
-      namedDestinations, { pages: linkPages })
+      namedDestinations, { pages: linkPages }, navigation)
     // The information dictionary of the document is read as well, so the File
     // Info panel shows the title, the author and the keywords of the source.
     const sourceInfo = await pdf.getMetadata()
@@ -182,11 +210,23 @@ export async function renderPdfPages(bytes: Uint8Array, fileName: string): Promi
         width = Math.max(width, canvas.width)
         height = Math.max(height, canvas.height)
         const firstPage = layers.length === 0
+        const sourceRasterFingerprint = await pdfRasterFingerprint(canvas)
+        const sourcePageFingerprint = sourceRasterFingerprint
+          ? await pdfSourcePageFingerprint(sourcePdfId, index + 1, sourceRasterFingerprint)
+          : undefined
         layers.push({
           kind: 'raster', name: `PDF Page ${index + 1} · Visual reference`,
           canvas, left: 0, top: 0, visible: firstPage,
           metadata: { sourceFormat: 'pdf', pageNumber: index + 1, rasterScale: size.scale,
             visualReference: true,
+            // The exporter compares the live raster with this fingerprint before
+            // it reuses the original PDF page content. A pixel edit therefore
+            // cannot be discarded in favor of the untouched source page.
+            sourceRasterFingerprint,
+            // The page fingerprint binds those pixels to this one-based page
+            // and this PDF container, so copied or swapped page metadata cannot
+            // make the wrong source page eligible for reuse.
+            sourcePageFingerprint,
             // The source page may scale its user space units; the export needs
             // the factor to keep source lengths (a widget border width) in
             // the same proportion as the page.
@@ -226,9 +266,14 @@ export async function renderPdfPages(bytes: Uint8Array, fileName: string): Promi
         } catch {
           // A page's raster is still valid when semantic extraction fails.
         }
-        if (recoveredText + recoveredVectors + recoveredImages < 512) try {
+        try {
           const widgets = await page.getAnnotations({ intent: 'display' })
+          if (widgets.length > 2000) annotationOverflowPages.add(index + 1)
           const matrix = viewport.transform as [number, number, number, number, number, number]
+          // The status records every annotation that was skipped or only partly
+          // recovered. The page is marked, so the export fails closed for it
+          // instead of losing a link target or a form semantic.
+          const status = pdfRecoveryStatus()
           const recovered = [
             ...pdfEditableTextWidgets(widgets, matrix, canvas.width, canvas.height, index + 1),
             ...(signedSignatureFields
@@ -249,22 +294,45 @@ export async function renderPdfPages(bytes: Uint8Array, fileName: string): Promi
                 pageRotation: page.rotate, namedDestinations,
                 // Every imported page can be the target of a destination.
                 pages: linkPages,
-              }),
-            ...pdfEditableMarkupAnnotations(widgets, matrix, canvas.width, canvas.height, index + 1),
+              }, status),
+            ...pdfEditableMarkupAnnotations(widgets, matrix, canvas.width, canvas.height,
+              index + 1, status),
             ...pdfEditableNoteAnnotations(widgets, matrix, canvas.width, canvas.height, index + 1),
             ...pdfEditableFreeTextAnnotations(widgets, matrix, canvas.width, canvas.height, index + 1),
-            ...pdfEditableDrawingAnnotations(widgets, matrix, canvas.width, canvas.height, index + 1),
+            ...pdfEditableDrawingAnnotations(widgets, matrix, canvas.width, canvas.height,
+              index + 1, status),
             ...pdfEditableStampAnnotations(widgets, matrix, canvas.width, canvas.height, index + 1),
             ...pdfEditableFileAttachmentAnnotations(
               widgets, matrix, canvas.width, canvas.height, index + 1),
           ]
+          // Every widget of the source must be represented by a layer. A widget
+          // that no layer stands for keeps its form semantics only inside the
+          // retained bytes, so the page is marked when they are gone.
+          const recoveredWidgetIndexes = new Set(recovered.flatMap(layer => {
+            const widgetIndex = layer.metadata?.sourceWidgetIndex
+            return typeof widgetIndex === 'number' ? [widgetIndex] : []
+          }))
+          for (const [widgetIndex, widget] of widgets.entries()) {
+            if (widget?.subtype !== 'Widget') continue
+            if (!recoveredWidgetIndexes.has(widgetIndex)) {
+              status.incomplete = true
+              break
+            }
+          }
+          if (status.incomplete) annotationOverflowPages.add(index + 1)
           const budget = Math.max(0, 512 - (recoveredText + recoveredVectors + recoveredImages))
           const included = markRecoveredStructure(recovered).slice(0, budget)
           recoveredText += included.length
-          if (included.length < recovered.length) truncatedObjects = true
+          if (included.length < recovered.length) {
+            truncatedObjects = true
+            annotationOverflowPages.add(index + 1)
+          }
           layers.push(...included)
         } catch {
-          // Unsupported PDF form appearances remain safely in the visual reference.
+          // The annotation set could not be enumerated. The page image still
+          // imports, but PDF export must not assume that every link and form
+          // semantic was represented by an editor layer.
+          annotationOverflowPages.add(index + 1)
         }
         // Report the annotation types the editor cannot recover, so the user
         // knows they stay inside the imported page image. Print-only
@@ -349,6 +417,10 @@ export async function renderPdfPages(bytes: Uint8Array, fileName: string): Promi
               source = cropped
             }
             const quad = placement.quad
+            const minX = Math.min(...quad.map(point => point.x))
+            const minY = Math.min(...quad.map(point => point.y))
+            const maxX = Math.max(...quad.map(point => point.x))
+            const maxY = Math.max(...quad.map(point => point.y))
             layers.push({
               kind: 'smart',
               name: `PDF P${index + 1} · Image ${recoveredImages + 1}`,
@@ -368,10 +440,12 @@ export async function renderPdfPages(bytes: Uint8Array, fileName: string): Promi
               },
               metadata: {
                 sourceFormat: 'pdf', pageNumber: index + 1, editableObject: 'image',
+                sourceObjectClass: 'content', sourceObjectKind: 'image',
                 sourceObjectKey: `pdf:p${index + 1}:image:${placement.sourceOperatorIndex}:${placement.repeatIndex ?? 0}`,
                 sourceOperatorIndex: placement.sourceOperatorIndex,
                 sourceObjectId: placement.objId ?? '',
                 sourceTransform: [...placement.matrix],
+                sourceCanvasRect: [minX, minY, Math.max(1, maxX - minX), Math.max(1, maxY - minY)],
                 approximateAppearance: placement.approximate,
                 defaultHidden: true,
               },
@@ -398,6 +472,9 @@ export async function renderPdfPages(bytes: Uint8Array, fileName: string): Promi
       }
     }
     if (!layers.length || !layers[0].canvas) throw new Error('PDF yielded no rendered pages')
+    for (const layer of layers) {
+      layer.metadata = { ...(layer.metadata ?? {}), sourcePdfId }
+    }
     const unsupportedWarning = pdfUnsupportedAnnotationWarning(unsupportedAnnotations)
     const composite = createCanvas(width, height)
     const compositeCtx = ctx2d(composite)
@@ -413,8 +490,13 @@ export async function renderPdfPages(bytes: Uint8Array, fileName: string): Promi
         // for page operations without retaining a third full-size copy.
         bytes,
         fileName,
+        sourcePdfId,
         pageCount: pdf.numPages,
         importedPages: indices,
+        ...(annotationOverflowPages.size
+          ? { annotationOverflowPages: [...annotationOverflowPages].sort((a, b) => a - b) }
+          : {}),
+        ...(navigation.incomplete ? { navigationIncomplete: true as const } : {}),
         ...(recoveredOutline.length ? { outline: recoveredOutline } : {}),
         ...(recoveredDestinations.length
           ? { namedDestinations: recoveredDestinations }
@@ -434,6 +516,12 @@ export async function renderPdfPages(bytes: Uint8Array, fileName: string): Promi
           ? ['This PDF is encrypted, so its original content cannot be read back: a PDF export keeps the page images. Export with "Rebuild imported pages from recovered structure" to write the recovered text and vectors instead.']
           : []),
         ...(truncatedObjects ? ['Editable PDF extraction reached the 512-object or image-memory limit. Remaining content stays in the original page reference.'] : []),
+        ...(annotationOverflowPages.size
+          ? [`PDF annotation recovery was incomplete on ${[...annotationOverflowPages].sort((a, b) => a - b).join(', ')}. PDF export fails closed for those pages so no link target or form semantic is silently lost.`]
+          : []),
+        ...(navigation.incomplete
+          ? ['PDF bookmarks or named destinations could not be recovered completely. PDF export fails closed for the whole document so no navigation target is silently lost.']
+          : []),
         ...(pdf.numPages > 1 ? [`Imported ${indices.length} of ${pdf.numPages} PDF pages. Only the first visual reference is initially visible; a PDF export still writes every imported page.`] : []),
         ...(firstScale < 2 ? ['Page raster size was reduced to fit the safe import memory limit.'] : []),
       ],

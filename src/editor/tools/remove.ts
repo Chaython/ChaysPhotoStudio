@@ -165,6 +165,7 @@ export const removeTool: Tool = {
     }
     ctx2d(patch).putImageData(out, 0, 0)
     const output = newLayer('raster', 'Remove Result', work.w, work.h)
+    engine.assignLayerToActiveArtboard(output, doc)
     output.canvas = patch
     output.offsetX = x
     output.offsetY = y

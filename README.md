@@ -26,7 +26,7 @@ A source-available, browser-first photo editor with layered editing, Photoshop-i
 | **CSV Bulk Create** | File → Bulk Create from CSV: merge {{Column}} placeholders in editable text layers with up to 100 CSV rows, preview input, select output format and export independent PNG/JPEG/WebP designs without modifying source layers. Local only; no image placeholders or advanced automatic layouts. |
 | **Offline design templates and brand kits** | File → Design Templates & Brand Kits: save current layered project as a categorized, previewable editable template; open new document from template; local IndexedDB library, portable template/brand-kit JSON import/export. Apply saved hex swatches and font families to editable shapes/text; place imported logos as Smart Objects. Linked color/font token references on editable layers propagate updates from saved kits into open documents, with Undo/Redo, project persistence and offline last-value fallback. No stock library, shared cloud tokens, publishing or template marketplace. |
 | **Web assets (Fireworks-inspired)** | File → Web Slices & Hotspots: draw/edit rectangular slices and rect/circle/polygon hotspots in a preview or with the canvas Slice/Hotspot tools, preserve regions in native project saves, and export cropped images plus an HTML image map with `rect`/`circle`/`poly` areas. Native Fireworks project and page/state parity are not provided. |
-| **Artboards / pages (initial)** | File → Artboards / Pages: named artboards, grid layouts, individual layer selection, Undo/Redo and PNG/JPEG/WebP export. Optional Normal/Hover/Pressed Layer Comp snapshots export images and a CSS-only rollover HTML preview. Project saves retain metadata. No independent page trees or native Fireworks states. |
+| **Artboards / Pages tree** | File → Artboards / Pages: named artboards, grid layouts, individual layer selection, Undo/Redo and PNG/JPEG/WebP export. The Fireworks-style Pages panel derives Canvas, artboard, excluded/stale-assignment and read-only PDF provenance views from one authoritative layer stack; shared and directly assigned layers remain editable in place. Optional Normal/Hover/Pressed Layer Comp snapshots export images and a CSS-only rollover HTML preview. Project saves retain metadata. There are no independent page-local stacks or native Fireworks states. |
 | **Retouching** | Healing and Spot Healing, Patch, Content-Aware Move/Fill, Clone/Pattern Stamps and source transforms, Mixer/History Brushes, Dodge/Burn/Sponge, Blur/Sharpen/Smudge, red-eye correction |
 | **Transforms** | Free Transform, editable Transform/Split Warp, Puppet Warp, crop/perspective crop, smart guides and distance labels; Liquify |
 | **Color** | RGB/HSL/Lab and related adjustments, curves, gradient controls, HDR-aware operations where supported, proof-color preview and gamut warnings, PPI/rulers/guides/grid; Color Lookup imports `.cube`, `.3dl` and `.look` LUTs; HDR Toning and Desaturate adjustment layers |
@@ -90,6 +90,8 @@ Run targeted checks before a PR:
 
 ```bash
 bun run tools:validate
+bun run page-tree:validate
+bun run artboard-layer-assignment:validate
 bun run help:validate
 bun run dist:validate
 bun run autosave:validate
