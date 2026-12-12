@@ -7,6 +7,7 @@ import {
   pdfEditableSignatureWidgets, pdfEditableStampAnnotations,
   pdfEditableImages, pdfEditableOutline, pdfFieldActions, safePdfLinkUrl,
   pdfEditableFileAttachmentAnnotations, pdfEditableNamedDestinations,
+  pdfRecoveryStatus,
   pdfUnsupportedAnnotationTypes, pdfUnsupportedAnnotationWarning, type PdfOps,
 } from '../src/editor/formats/pdf-native'
 import { pdfImagePixels, pdfImagePixelSize } from '../src/editor/formats/pdf-image-data'
@@ -87,7 +88,7 @@ check(shape?.fill === '#ff0000' && shape?.stroke === null, 'PDF RGB fill preserv
 check(shape?.pathAnchors?.[0].x === 0 && shape.pathAnchors[0].y === 240, 'PDF coordinates mapped from bottom-left')
 check(shape?.pathAnchors?.[2].x === 400 && shape.pathAnchors[2].y === 0, 'vector scaled to page pixels')
 check(vector[0].visible === false, 'original raster remains visual authority')
-check(vector[0].metadata?.sourceObjectKey === 'pdf:p1:path:1', 'vector provenance key is page-scoped')
+check(vector[0].metadata?.sourceObjectKey === 'pdf:p1:vector:1', 'vector provenance key is page-scoped')
 check(vector[0].metadata?.sourceOperatorIndex === 1 && vector[0].metadata?.sourcePaintOperator === 22,
   'PDF path keeps its operator location and original paint opcode')
 
@@ -526,8 +527,8 @@ const linkLayers = pdfEditableLinkAnnotations([
     fieldName: 'Unsafe', url: 'javascript:alert(1)',
     rect: [10, 160, 110, 180] },
 ], [1, 0, 0, -1, 0, 240], 400, 240, 6)
-check(linkLayers.length === 3,
-  'safe external links and URI push buttons recover; script and hidden links do not')
+check(linkLayers.length === 2,
+  'safe external links recover; script and hidden links and push buttons do not')
 check(linkLayers[0].kind === 'shape' && linkLayers[0].visible === true &&
   linkLayers[0].shape?.fillOpacity === 0 && linkLayers[0].shape?.strokeOpacity === 0,
   'link layers are transparent so the page appearance is unchanged')
@@ -760,8 +761,61 @@ check(pushButtonLayers[0].metadata?.editableObject === 'formPushButton' &&
   pushButtonLayers[0].metadata?.sourceButtonLabel === 'Submit order' &&
   pushButtonLayers[1].metadata?.sourceButtonLabel === 'unlabeled',
   'push-button label falls back to the field name')
-check(linkLayers[2].metadata?.sourceUrl === 'https://example.com/submit',
-  'safe push-button URI actions remain clickable')
+check(pushButtonLayers[0].metadata?.sourceUrl === undefined,
+  'a push button without a web address keeps no link')
+
+// A push button is a form control, so it is recovered once: the link path
+// leaves it to the push-button path, which keeps the web address of its
+// action.
+const uriPushButtonLayers = pdfEditablePushButtonWidgets([
+  { subtype: 'Widget', fieldType: 'Btn', pushButton: true,
+    fieldName: 'Send', url: 'https://example.com/send',
+    rect: [10, 10, 110, 30], id: 'pb-uri' },
+  { subtype: 'Widget', fieldType: 'Btn', pushButton: true,
+    fieldName: 'Unsafe', url: 'javascript:alert(1)',
+    rect: [10, 40, 110, 60], id: 'pb-unsafe' },
+], [1, 0, 0, -1, 0, 240], 400, 240, 1)
+check(uriPushButtonLayers.length === 2, 'push buttons with an action recover as form controls')
+check(uriPushButtonLayers[0].metadata?.sourceUrl === 'https://example.com/send',
+  'a push button keeps the web address of its action')
+check(uriPushButtonLayers[1].metadata?.sourceUrl === undefined,
+  'an unsafe action of a push button is not kept')
+const uriPushLinkStatus = pdfRecoveryStatus()
+check(pdfEditableLinkAnnotations([
+  { subtype: 'Widget', fieldType: 'Btn', pushButton: true,
+    fieldName: 'Send', url: 'https://example.com/send',
+    rect: [10, 10, 110, 30], id: 'pb-uri' },
+], [1, 0, 0, -1, 0, 240], 400, 240, 1, undefined, uriPushLinkStatus).length === 0,
+  'the link path does not recover a push button a second time')
+check(!uriPushLinkStatus.incomplete,
+  'a push button that the form path recovers does not mark the page')
+
+// A link that cannot be recovered, a mark with more quads than the editor
+// keeps and ink with more strokes than the editor keeps are recorded, so the
+// export fails closed for the page instead of losing them.
+const linkStatus = pdfRecoveryStatus()
+const linkLayersWithStatus = pdfEditableLinkAnnotations([
+  { subtype: 'Link', url: 'https://example.com/docs', rect: [10, 10, 110, 40], id: 'link-ok' },
+  { subtype: 'Link', url: 'javascript:alert(1)', rect: [10, 50, 110, 60], id: 'link-unsafe' },
+], [1, 0, 0, -1, 0, 240], 400, 240, 1, undefined, linkStatus)
+check(linkLayersWithStatus.length === 1, 'only the safe link recovers')
+check(linkStatus.incomplete, 'a link that cannot be recovered marks the page')
+const quadStatus = pdfRecoveryStatus()
+const manyQuads = new Array(70).fill(0).flatMap(() => [20, 40, 120, 40, 20, 30, 120, 30])
+pdfEditableMarkupAnnotations([
+  { subtype: 'Highlight', quadPoints: manyQuads, rect: [20, 30, 120, 40], id: 'mark-1' },
+], [1, 0, 0, -1, 0, 240], 400, 240, 1, quadStatus)
+check(quadStatus.incomplete, 'a mark with too many quads marks the page')
+const inkStatus = pdfRecoveryStatus()
+pdfEditableDrawingAnnotations([
+  { subtype: 'Ink', inkLists: new Array(20).fill([20, 100, 120, 100]), id: 'ink-many' },
+], [1, 0, 0, -1, 0, 240], 400, 240, 1, inkStatus)
+check(inkStatus.incomplete, 'ink with too many strokes marks the page')
+const drawingStatus = pdfRecoveryStatus()
+pdfEditableDrawingAnnotations(new Array(120).fill(0).map((_, index) => ({
+  subtype: 'Square', rect: [10, 10, 110, 50], color: [0, 0, 255], id: `square-${index}`,
+})), [1, 0, 0, -1, 0, 240], 400, 240, 1, drawingStatus)
+check(drawingStatus.incomplete, 'too many drawings on one page mark the page')
 
 const drawingLayers = pdfEditableDrawingAnnotations([
   { subtype: 'Ink', inkLists: [[20, 100, 120, 100]], color: [0, 0, 0],
@@ -944,3 +998,62 @@ check(namedDestinations.some(entry => entry.name === 'chapter' &&
   'a named destination keeps its target')
 check(pdfEditableNamedDestinations(null, { pages: [] }).length === 0,
   'a document without named destinations recovers none')
+
+// The navigation of the source is document-wide. A target that cannot be
+// mapped, a bookmark that is dropped and a limit that is reached all lose
+// navigation that no editor layer represents, so the document is marked and
+// the export fails closed for the whole document.
+const navigationPages = [
+  { refKey: '3:0', pageNumber: 1, scale: 2, originX: 0, originY: 0, rotation: 0 },
+]
+const completeNavigation = pdfRecoveryStatus()
+pdfEditableOutline([
+  { title: 'Chapter', dest: [{ num: 3, gen: 0 }, { name: 'Fit' }], items: [] },
+], { pages: navigationPages }, completeNavigation)
+check(!completeNavigation.incomplete,
+  'a bookmark that reaches its target leaves the navigation complete')
+
+const unmappableOutline = pdfRecoveryStatus()
+pdfEditableOutline([
+  { title: 'Missing page', dest: [{ num: 9, gen: 0 }, { name: 'Fit' }], items: [] },
+  { title: 'Script', url: 'javascript:alert(1)', items: [] },
+], { pages: navigationPages }, unmappableOutline)
+check(unmappableOutline.incomplete,
+  'a bookmark whose target cannot be mapped marks the document')
+
+const emptyOutline = pdfRecoveryStatus()
+pdfEditableOutline([
+  { title: '   ', items: [] },
+], { pages: navigationPages }, emptyOutline)
+check(emptyOutline.incomplete, 'a bookmark that is dropped marks the document')
+
+const deepOutline = pdfRecoveryStatus()
+let deepItem: { title: string; items: unknown[] } = { title: 'Bottom', items: [] }
+for (let level = 0; level < 40; level++) {
+  deepItem = { title: `Level ${level}`, items: [deepItem] }
+}
+pdfEditableOutline([deepItem as never], { pages: navigationPages }, deepOutline)
+check(deepOutline.incomplete, 'a bookmark tree that is too deep marks the document')
+
+const wideOutline = pdfRecoveryStatus()
+pdfEditableOutline(
+  new Array(2100).fill(0).map((_, index) => ({
+    title: `Entry ${index}`, dest: [{ num: 3, gen: 0 }, { name: 'Fit' }], items: [],
+  })),
+  { pages: navigationPages }, wideOutline)
+check(wideOutline.incomplete, 'a bookmark tree that is too wide marks the document')
+
+const unmappableDestination = pdfRecoveryStatus()
+pdfEditableNamedDestinations(new Map([
+  ['outside', [{ num: 9, gen: 0 }, { name: 'Fit' }] as const],
+]), { pages: navigationPages }, unmappableDestination)
+check(unmappableDestination.incomplete,
+  'a named destination that cannot be mapped marks the document')
+
+const manyDestinations = pdfRecoveryStatus()
+pdfEditableNamedDestinations(new Map(
+  new Array(600).fill(0).map((_, index) => [
+    `target-${index}`, [{ num: 3, gen: 0 }, { name: 'Fit' }] as const,
+  ])), { pages: navigationPages }, manyDestinations)
+check(manyDestinations.incomplete,
+  'a document with too many named destinations marks the document')
