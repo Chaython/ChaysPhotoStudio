@@ -1,5 +1,17 @@
 import assert from 'node:assert/strict'
-import { insertGradientMeshColumn, insertGradientMeshRow, removeGradientMeshColumn, removeGradientMeshRow, interpolateGradientMeshTriangle, interpolateGradientMeshCell, isValidGradientMeshSpec, prepareGradientMeshSamples } from '../src/editor/engine/gradient-mesh'
+import {
+  GRADIENT_MESH_TILE_SIZE,
+  gradientMeshBounds,
+  insertGradientMeshColumn,
+  insertGradientMeshRow,
+  interpolateGradientMeshCell,
+  interpolateGradientMeshTriangle,
+  isValidGradientMeshSpec,
+  prepareGradientMeshSamples,
+  removeGradientMeshColumn,
+  removeGradientMeshRow,
+  renderGradientMeshTile,
+} from '../src/editor/engine/gradient-mesh'
 import type { GradientMeshSpec } from '../src/editor/types'
 
 const transparentBlue = { u: 0, v: 0, color: '#0000ff', opacity: 0 }
@@ -82,6 +94,98 @@ assert.equal(smoothAlpha.opacity, 50, 'bicubic sampling preserves a linear alpha
 assert.ok(smoothAlpha.color[0] >= 0 && smoothAlpha.color[0] <= 255)
 assert.ok(smoothAlpha.color[1] >= 0 && smoothAlpha.color[1] <= 255)
 assert.ok(smoothAlpha.color[2] >= 0 && smoothAlpha.color[2] <= 255)
+
+// ---------- bounded tile rendering ----------
+const displacedMesh: GradientMeshSpec = {
+  rows: 3,
+  columns: 3,
+  nodes: [
+    { u: 0, v: 0, color: '#0000ff', opacity: 0 },
+    { u: 0.52, v: 0.04, color: '#ff0000', opacity: 100 },
+    { u: 1, v: 0, color: '#ffffff', opacity: 80 },
+    { u: 0.03, v: 0.48, color: '#00ff00', opacity: 35 },
+    { u: 0.57, v: 0.44, color: '#0000ff', opacity: 100 },
+    { u: 0.96, v: 0.52, color: '#ffff00', opacity: 65 },
+    { u: 0, v: 1, color: '#ffffff', opacity: 100 },
+    { u: 0.48, v: 0.94, color: '#ff00ff', opacity: 70 },
+    { u: 1, v: 1, color: '#000000', opacity: 100 },
+  ],
+}
+const displacedFrame = { x: 37, y: 19, width: 600, height: 520 }
+const displacedBounds = gradientMeshBounds(displacedMesh, displacedFrame)
+assert.deepEqual(displacedBounds, { left: 37, top: 19, right: 637, bottom: 539 },
+  'mesh bounds must use document-space node positions')
+assert.equal(GRADIENT_MESH_TILE_SIZE, 512)
+
+const regionWidth = 700
+const regionHeight = 600
+const fullMeshPixels = new Uint8ClampedArray(regionWidth * regionHeight * 4)
+assert.equal(renderGradientMeshTile(
+  displacedMesh,
+  displacedFrame,
+  { x: 0, y: 0, width: regionWidth, height: regionHeight },
+  fullMeshPixels,
+), true, 'a valid mesh region must render')
+
+const tiledMeshPixels = new Uint8ClampedArray(regionWidth * regionHeight * 4)
+const tileSize = 128
+for (let tileY = 0; tileY < regionHeight; tileY += tileSize) {
+  const tileHeight = Math.min(tileSize, regionHeight - tileY)
+  for (let tileX = 0; tileX < regionWidth; tileX += tileSize) {
+    const tileWidth = Math.min(tileSize, regionWidth - tileX)
+    const tilePixels = new Uint8ClampedArray(tileWidth * tileHeight * 4)
+    assert.equal(renderGradientMeshTile(
+      displacedMesh,
+      displacedFrame,
+      { x: tileX, y: tileY, width: tileWidth, height: tileHeight },
+      tilePixels,
+    ), true, 'every bounded mesh tile must render')
+    for (let y = 0; y < tileHeight; y++) {
+      const sourceStart = y * tileWidth * 4
+      const targetStart = ((tileY + y) * regionWidth + tileX) * 4
+      tiledMeshPixels.set(
+        tilePixels.subarray(sourceStart, sourceStart + tileWidth * 4),
+        targetStart,
+      )
+    }
+  }
+}
+assert.deepEqual(tiledMeshPixels, fullMeshPixels,
+  'tiled and single-region mesh rendering must be byte-for-byte equivalent')
+assert.ok(Array.from(fullMeshPixels).some((value, index) => index % 4 === 3 && value === 0),
+  'transparent mesh nodes must retain fully transparent pixels')
+assert.ok(Array.from(fullMeshPixels).some((value, index) => index % 4 === 3 && value > 0),
+  'opaque mesh regions must retain visible pixels')
+
+const staleTile = new Uint8ClampedArray(16).fill(255)
+assert.equal(renderGradientMeshTile(
+  displacedMesh,
+  displacedFrame,
+  { x: 1000, y: 1000, width: 2, height: 2 },
+  staleTile,
+), true)
+assert.deepEqual(Array.from(staleTile), new Array(16).fill(0),
+  'reused tile buffers must be cleared before rendering')
+
+const invalidBuffer = new Uint8ClampedArray(3).fill(7)
+assert.equal(renderGradientMeshTile(
+  displacedMesh,
+  displacedFrame,
+  { x: 0, y: 0, width: 2, height: 2 },
+  invalidBuffer,
+), false)
+assert.deepEqual(Array.from(invalidBuffer), [7, 7, 7],
+  'invalid target buffers must be rejected without writes')
+
+const malformedBuffer = new Uint8ClampedArray(16).fill(7)
+assert.equal(renderGradientMeshTile(
+  { ...displacedMesh, nodes: displacedMesh.nodes.slice(0, -1) },
+  displacedFrame,
+  { x: 0, y: 0, width: 2, height: 2 },
+  malformedBuffer,
+), false)
+assert.deepEqual(Array.from(malformedBuffer), new Array(16).fill(7),
+  'malformed meshes must be rejected without writes')
 
 const mesh: GradientMeshSpec = {
   rows: 2,

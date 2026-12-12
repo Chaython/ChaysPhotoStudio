@@ -12,7 +12,7 @@ import {
   setLineWidth, setTextRenderingMode, showText, stroke, type PDFPage,
 } from 'pdf-lib'
 import {
-  documentToVectorPdf, isStructuredTextLayer, pdfBlendModeFor, shapePathData,
+  documentToVectorPdf, isStructuredTextLayer, isVectorShapeLayer, pdfBlendModeFor, shapePathData,
   type PdfFontLoader, type VectorPdfOptions,
 } from '../src/editor/formats/pdf-export'
 import {
@@ -691,6 +691,71 @@ const options = (prepareLayer: VectorPdfOptions['prepareLayer'] = () => null): V
   flattenPage: (_layers, width, height) => fakeCanvas(width, height),
   fontLoader: pdfFontLoader,
 })
+
+// ---------- gradient meshes use their rendered preview, not a flat vector fill ----------
+const meshLayer = makeLayer({
+  kind: 'shape',
+  name: 'Gradient Mesh',
+  shape: makeShape({
+    fill: '#00ff00',
+    gradientMesh: {
+      rows: 2,
+      columns: 2,
+      nodes: [
+        { u: 0, v: 0, color: '#ff0000', opacity: 100 },
+        { u: 1, v: 0, color: '#00ff00', opacity: 100 },
+        { u: 0, v: 1, color: '#0000ff', opacity: 100 },
+        { u: 1, v: 1, color: '#ffffff', opacity: 100 },
+      ],
+    },
+  }),
+})
+assert.equal(isVectorShapeLayer(shapeLayer), true)
+assert.equal(isVectorShapeLayer(meshLayer), false,
+  'gradient-mesh shapes must not use the native PDF vector fill path')
+
+let meshPrepared = 0
+const meshMixedResult = await documentToVectorPdf(makeDoc([shapeLayer, meshLayer]), options(layer => {
+  if (!layer.shape?.gradientMesh) return null
+  meshPrepared++
+  return fakeCanvas(20, 10)
+}))
+assert.equal(meshMixedResult.flattened, false)
+assert.equal(meshMixedResult.vectorLayers, 1,
+  'ordinary shapes in a mixed page remain native vectors')
+assert.equal(meshMixedResult.rasterLayers, 1,
+  'the gradient-mesh shape is exported as a raster preview')
+assert.equal(meshPrepared, 1,
+  'the gradient-mesh layer must be prepared through the editor renderer')
+const meshMixedPage = (await loadPdf(meshMixedResult.blob)).getPages()[0]
+assert.equal(imageXObjectCount(meshMixedPage), 1,
+  'the prepared gradient-mesh preview is embedded in the PDF')
+assert.match(contentStream(meshMixedPage), /\bDo\b/,
+  'the PDF draws the prepared gradient-mesh preview')
+assert.match(contentStream(meshMixedPage), /(?:^|\n)B\n/,
+  'the ordinary shape remains a native PDF path')
+
+let meshPageFlattened = 0
+let meshDocumentFlattened = 0
+const meshOnlyResult = await documentToVectorPdf(makeDoc([meshLayer]), {
+  ...options(),
+  flatten: () => {
+    meshDocumentFlattened++
+    return fakeCanvas(200, 100)
+  },
+  flattenPage: (_layers, width, height) => {
+    meshPageFlattened++
+    return fakeCanvas(width, height)
+  },
+})
+assert.equal(meshOnlyResult.flattened, true,
+  'a mesh-only page falls back to a flattened rendered page')
+assert.equal(meshPageFlattened, 1,
+  'the mesh-only page uses the page-local fallback renderer')
+assert.equal(meshDocumentFlattened, 0,
+  'the page-local fallback avoids the unscoped document composite')
+assert.equal(meshOnlyResult.vectorLayers, 0)
+assert.equal(meshOnlyResult.rasterLayers, 0)
 
 // ---------- vector-only page ----------
 let prepareCalled = false
