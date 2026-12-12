@@ -1,16 +1,26 @@
 import type { Layer, PointerInfo, Tool } from '../types'
 import { engine } from '../engine/engine'
 import { newLayer } from '../engine/document'
+import { layersForActiveArtboard } from '../artboards'
 import { createCanvas, ctx2d } from '../utils/canvas'
 import { getOptions, drawCross } from './shared'
 
 type FrameGeometry = NonNullable<Layer['frame']>
-export type FrameRef = { docId: string; layerId: string; geometry: FrameGeometry }
+export type FrameRef = {
+  docId: string
+  layerId: string
+  geometry: FrameGeometry
+  /** Editing branch that authorized the hit test. */
+  artboardId: string | null
+}
 type Drag = { layerId: string | null; kind: 'new' | 'move' | 'resize'; startX: number; startY: number; original?: FrameGeometry; draft: FrameGeometry }
 let drag: Drag | null = null
 let selectedFrameId: string | null = null
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v))
-const frameLayers = (doc = engine.activeDoc) => doc?.layers.filter(layer => !!layer.frame) ?? []
+const activeLayers = (doc = engine.activeDoc) => doc
+  ? layersForActiveArtboard(doc.layers, doc.artboards ?? [], doc.activeArtboardId)
+  : []
+const frameLayers = (doc = engine.activeDoc) => activeLayers(doc).filter(layer => !!layer.frame)
 function frameContains(frame: FrameGeometry, x: number, y: number): boolean {
   if (x < frame.x || y < frame.y || x > frame.x + frame.width || y > frame.y + frame.height) return false
   if (frame.shape !== 'ellipse') return true
@@ -22,7 +32,14 @@ export function findImageFrameAtDocPoint(x: number, y: number): FrameRef | null 
   const doc = engine.activeDoc
   if (!doc) return null
   for (const layer of [...frameLayers(doc)].reverse()) {
-    if (layer.frame && frameContains(layer.frame, x, y)) return { docId: doc.id, layerId: layer.id, geometry: structuredClone(layer.frame) }
+    if (layer.frame && frameContains(layer.frame, x, y)) {
+      return {
+        docId: doc.id,
+        layerId: layer.id,
+        geometry: structuredClone(layer.frame),
+        artboardId: doc.activeArtboardId ?? null,
+      }
+    }
   }
   return null
 }
@@ -51,7 +68,10 @@ function makeFrameMask(docWidth: number, docHeight: number, frame: FrameGeometry
   return mask
 }
 function fitContentLayer(doc: NonNullable<typeof engine.activeDoc>, frame: Layer, geometry: FrameGeometry) {
-  const content = geometry.contentLayerId ? doc.layers.find(layer => layer.id === geometry.contentLayerId) : null
+  const eligible = activeLayers(doc)
+  const content = geometry.contentLayerId
+    ? eligible.find(layer => layer.id === geometry.contentLayerId)
+    : null
   if (!content?.source) return
   const scale = Math.max(geometry.width / content.source.width, geometry.height / content.source.height)
   content.transform = { ...(content.transform ?? { x: 0, y: 0, scale: 1, rotation: 0 }),
@@ -69,6 +89,7 @@ function createFrameLayer(x: number, y: number, width: number, height: number) {
   const shape = (['rect', 'ellipse', 'rounded-rect'].includes(opts.shape) ? opts.shape : 'rect') as FrameGeometry['shape']
   const radius = clamp(Number(opts.radius) || 0, 0, Math.min(width, height) / 2)
   const layer = newLayer('shape', `Frame ${frameLayers(doc).length + 1}`, doc.width, doc.height)
+  engine.assignLayerToActiveArtboard(layer, doc)
   layer.canvas = null
   layer.frame = { shape, x, y, width, height, radius }
   layer.shape = { shape: shape === 'rounded-rect' ? 'rounded-rect' : shape, x, y, w: width, h: height, radius,
@@ -151,7 +172,7 @@ export const frameTool: Tool = {
       if (d.draft.width < 8 || d.draft.height < 8) { engine.pokeOverlay(); return }
       createFrameLayer(Math.round(d.draft.x), Math.round(d.draft.y), Math.round(d.draft.width), Math.round(d.draft.height)); return
     }
-    const layer = d.layerId ? doc.layers.find(item => item.id === d.layerId) : null
+    const layer = d.layerId ? frameLayers(doc).find(item => item.id === d.layerId) : null
     if (!layer?.frame || !d.original || JSON.stringify(layer.frame) === JSON.stringify(d.draft)) { engine.pokeOverlay(); return }
     layer.frame = { ...d.draft }
     if (layer.shape) layer.shape = { ...layer.shape, x: d.draft.x, y: d.draft.y, w: d.draft.width, h: d.draft.height, radius: d.draft.radius ?? 0 }
@@ -163,12 +184,18 @@ export const frameTool: Tool = {
     const doc = engine.activeDoc
     if (!doc) return false
     if (e.key === 'Escape') { drag = null; engine.pokeOverlay(); return true }
-    const layer = selectedFrameId ? doc.layers.find(item => item.id === selectedFrameId) : null
+    const eligible = activeLayers(doc)
+    const layer = selectedFrameId ? eligible.find(item => item.id === selectedFrameId) : null
     if (!layer?.frame) return false
     if (e.key === 'Delete' || e.key === 'Backspace') {
       const contentId = layer.frame.contentLayerId
-      doc.layers = doc.layers.filter(item => item.id !== layer.id && (!contentId || item.id !== contentId))
-      doc.activeLayerId = doc.layers.at(-1)?.id ?? null; doc.selectedLayerIds = doc.activeLayerId ? [doc.activeLayerId] : []
+      const eligibleIds = new Set(eligible.map(item => item.id))
+      // Never remove a content layer that belongs to another derived branch.
+      doc.layers = doc.layers.filter(item =>
+        item.id !== layer.id && (!contentId || item.id !== contentId || !eligibleIds.has(contentId)))
+      const next = layersForActiveArtboard(doc.layers, doc.artboards ?? [], doc.activeArtboardId).at(-1)
+      doc.activeLayerId = next?.id ?? null
+      doc.selectedLayerIds = next ? [next.id] : []
       selectedFrameId = null; engine.pushHistory('Delete Frame'); engine.emit(); return true
     }
     const dirs: Record<string, [number, number]> = { ArrowLeft: [-1,0], ArrowRight: [1,0], ArrowUp: [0,-1], ArrowDown: [0,1] }

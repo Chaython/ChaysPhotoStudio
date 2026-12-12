@@ -6,10 +6,11 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { engine, type TransformMode, type TransformReference } from '../../engine/engine'
+import { engine, type LayerStackScope, type TransformMode, type TransformReference } from '../../engine/engine'
 import { useEditorStore } from '../../store'
 import { createCanvas, ctx2d, downloadBlob, canvasPixelCapabilities } from '../../utils/canvas'
 import { compositeDocument, getFlatComposite } from '../../engine/document'
+import { layersForActiveArtboard } from '../../artboards'
 import { FORMAT_INFO, ICO_SIZE_POOL, encodeCanvas, buildPsd, buildOpenRaster, psdBlendKeyToMode, psdPixelFingerprint, stripPsdNativeObjectBlocks, psdWillReplaceSourceFx, psdImportedSmartIsUnchanged } from '../../formats'
 import type { PsdLayerInput } from '../../formats'
 import type { DialogProps } from './generic-dialogs'
@@ -930,16 +931,26 @@ type TransformCornerOffsets = [
 
 export function TransformDialog({ inst, onClose }: DialogProps) {
   const requestedIds: string[] = Array.isArray(inst.props?.layerIds) ? inst.props.layerIds : []
-  const layerId = inst.props?.layerId ?? engine.activeLayer?.id
+  const requestedLayerId = inst.props?.layerId ?? engine.activeLayer?.id
   const doc = engine.activeDoc
+  const scope: LayerStackScope = inst.props?.scope === 'global' ? 'global' : 'view'
   const selectedIds = requestedIds.length > 1
     ? requestedIds
-    : (doc?.selectedLayerIds ?? []).length > 1 && doc?.selectedLayerIds?.includes(layerId ?? '')
+    : (doc?.selectedLayerIds ?? []).length > 1 && doc?.selectedLayerIds?.includes(requestedLayerId ?? '')
       ? doc.selectedLayerIds
-      : layerId ? [layerId] : []
-  const layerIds = [...new Set(selectedIds)].filter(id => !!engine.layerById(id))
+      : requestedLayerId ? [requestedLayerId] : []
+  const candidateIds = [...new Set(selectedIds)].filter(id => !!engine.layerById(id))
+  const scopedIds = scope === 'global'
+    ? candidateIds
+    : layersForActiveArtboard(
+        doc?.layers ?? [], doc?.artboards ?? [], doc?.activeArtboardId,
+      ).map(layer => layer.id)
+  const layerIds = candidateIds.filter(id => scopedIds.includes(id))
+  const layerId = layerIds.includes(requestedLayerId ?? '')
+    ? requestedLayerId!
+    : layerIds[0]
   const isGroup = layerIds.length > 1
-  const layer = layerId ? engine.layerById(layerId) : (layerIds[0] ? engine.layerById(layerIds[0]) : null)
+  const layer = layerId ? engine.layerById(layerId) : null
   const isSmart = !isGroup && layer?.kind === 'smart'
   const initialMode = (inst.props?.mode ?? 'free') as TransformMode
   const [mode, setMode] = useState<TransformMode>(initialMode)
@@ -981,7 +992,13 @@ export function TransformDialog({ inst, onClose }: DialogProps) {
   }
 
   const apply = () => {
-    if (!layerId) return
+    if (!layerId || !layerIds.length) {
+      useEditorStore.getState().pushToast(
+        'No layer in the active artboard is available to transform.',
+        'error',
+      )
+      return
+    }
     const command = {
       mode,
       x, y,
@@ -996,8 +1013,13 @@ export function TransformDialog({ inst, onClose }: DialogProps) {
       ] as TransformCornerOffsets,
       warp: mode === 'warp' ? warpMesh : undefined,
     }
-    if (isGroup) engine.transformSelectedLayers(layerIds, command)
-    else engine.transformLayer(layerId, command)
+    const applied = isGroup
+      ? engine.transformSelectedLayers(layerIds, command, scope)
+      : engine.transformLayer(layerId, command, true, true, scope)
+    if (!applied) {
+      useEditorStore.getState().pushToast('The transform was not applied.', 'error')
+      return
+    }
     onClose()
   }
 
@@ -1184,7 +1206,7 @@ export function TransformDialog({ inst, onClose }: DialogProps) {
 
       <DialogFooter>
         <Button variant="secondary" size="sm" onClick={onClose}>Cancel</Button>
-        <Button size="sm" onClick={apply}>Apply</Button>
+        <Button size="sm" onClick={apply} disabled={!layerId || !layerIds.length}>Apply</Button>
       </DialogFooter>
     </>
   )

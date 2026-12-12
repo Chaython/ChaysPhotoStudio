@@ -1,23 +1,37 @@
-// File IO: open images, place layers, project save/load, export
+﻿// File IO: open images, place layers, project save/load, export
 import { engine } from './engine'
 import { normalizeCountMarkers } from '../count-markers'
 import { useEditorStore } from '../store'
 import { fileToCanvas, createCanvas, ctx2d, downloadBlob, uid, canvasProfile, canvasPixelCapabilities, getFloat16ImageData, putFloat16Pixels, setCanvasWorkingProfile, hdrFloat32ToPreviewCanvas } from '../utils/canvas'
 import { newLayer } from './document'
 import { DEFAULT_SHAPE, DEFAULT_TEXT } from './defaults'
-import type { HistoryState, ImageMetadata, Layer, PsDocument, ShapeSpec, TextSpec } from '../types'
+import type {
+  HistoryState, ImageMetadata, Layer, PdfHandledAnnotation, PdfSourceOwnership,
+  PsDocument, ShapeSpec, TextSpec,
+} from '../types'
 import type { FrameRef } from '../tools/frame-tool'
 import { decodeFile, detectFormat, psdNativeObjectKind, psdPixelFingerprint } from '../formats'
 import type { DecodedImage, ImportFormatId, ParsedDocumentLayer } from '../formats'
 import { hasDedicatedDocumentParser, isPhotopeaPublishedExtension, isVideoImport, publishedFormatKind } from '../formats'
 import { metadataResolutionPpi, readImageMetadata } from '../formats/metadata'
 import { mergePdfDocumentInfo } from '../formats/pdf-metadata'
+import { isCanonicalPdfAnnotationId, normalizePdfAnnotationId } from '../formats/pdf-annotation-identity'
+import {
+  normalizePdfSourceId,
+  pdfCanonicalSourceObjectKey,
+  pdfLooksLikePdfContentSourceObjectKey,
+  pdfPositiveCanvasRect,
+} from '../formats/pdf-source-object'
+import {
+  normalizePdfSourceOwnership,
+  reconcilePdfSourceOwnership,
+} from '../formats/pdf-ownership'
 import { chooseImagePages } from '../formats/page-select'
 import { chooseRawDevelopSettings, makeBatchSafeRawSettings, type RawDevelopSettings } from '../formats/raw-develop'
 import { deserializeLayerPageMetadata, serializeLayerPageMetadata } from '../layer-page-metadata'
 import { cloneVectorMask, normalizeVectorMask } from './vector-mask'
 import { normalizeWebRegions } from '../web-assets'
-import { normalizeArtboards } from '../artboards'
+import { layersForActiveArtboard, normalizeArtboards } from '../artboards'
 import { normalizeLayerStyleReferences, normalizeLinkedDesignStyles } from '../linked-design-styles'
 
 // Source-embedded RAW Smart Objects deliberately cap project size. Large camera
@@ -33,11 +47,11 @@ async function embeddedRawSource(file: File, settings: RawDevelopSettings): Prom
   }
 }
 
-/** formats our own codecs handle — everything else prefers the browser
+/** formats our own codecs handle â€” everything else prefers the browser
  *  decoder and only falls back to decodeFile when that fails */
 const CODEC_FORMATS: readonly ImportFormatId[] = ['tiff', 'psd', 'tga', 'ppm', 'pfm', 'hdr', 'qoi', 'pcx', 'ico', 'icns', 'dds', 'iff', 'anim', 'sgi', 'sunras', 'exr', 'fits', 'dicom']
 
-/** sniff the first 64 bytes — enough for every magic-byte signature we know */
+/** sniff the first 64 bytes â€” enough for every magic-byte signature we know */
 async function sniffFormat(file: File): Promise<ImportFormatId | null> {
   try {
     const head = new Uint8Array(await file.slice(0, 256).arrayBuffer())
@@ -121,7 +135,7 @@ export async function openFiles(files: File[], asLayer = false) {
     if (file.name.endsWith('.zproj.json')) { await openProjectFile(file); continue }
     const format = await sniffFormat(file)
     if (!format && !file.type.startsWith('image/') && !isVideoImport(file) && !isPhotopeaPublishedExtension(file.name)) {
-      store.pushToast(`Skipped ${file.name} — unsupported file type`, 'error')
+      store.pushToast(`Skipped ${file.name} â€” unsupported file type`, 'error')
       continue
     }
     try {
@@ -230,13 +244,13 @@ export async function openFiles(files: File[], asLayer = false) {
           if (choice.index === null) {
             addStructuredDocument(file.name, decoded, metadata)
             store.pushToast(
-              `Imported ${frameLayers.length} GIF frames as separate layers — only the first is visible.`,
+              `Imported ${frameLayers.length} GIF frames as separate layers â€” only the first is visible.`,
               'info',
             )
           } else {
             const chosen = frameLayers[choice.index]
             if (!chosen?.canvas) throw new Error('Selected GIF frame has no image')
-            engine.addCanvasDocument(chosen.canvas, file.name + ' — ' + chosen.name, {
+            engine.addCanvasDocument(chosen.canvas, file.name + ' â€” ' + chosen.name, {
               sourceBitDepth: decoded.sourceBitDepth ?? 8,
               workingBitDepth: canvasProfile(chosen.canvas).bitDepth,
               resolutionPpi: decoded.resolutionPpi ?? metadataResolutionPpi(metadata),
@@ -268,7 +282,7 @@ export async function openFiles(files: File[], asLayer = false) {
           } else {
             const chosen = decoded.documentLayers[choice]
             if (!chosen?.canvas) throw new Error('Selected page has no image')
-            engine.addCanvasDocument(chosen.canvas, file.name + ' — ' + chosen.name, {
+            engine.addCanvasDocument(chosen.canvas, file.name + ' â€” ' + chosen.name, {
               sourceBitDepth: decoded.sourceBitDepth ?? 8,
               workingBitDepth: format==='exr' && chosen.hdrPixels ? 32 : canvasProfile(chosen.canvas).bitDepth,
               hdrPixels:format==='exr' && chosen.hdrPixels ? new Float32Array(chosen.hdrPixels) : undefined,
@@ -309,7 +323,7 @@ export async function openFiles(files: File[], asLayer = false) {
       // Cancel is an expected part of choosing a video frame; keep existing
       // documents and the remainder of a multi-file import unaffected.
       if (err instanceof Error && err.name === 'AbortError') continue
-      const why = err instanceof Error && err.message ? ` — ${err.message}` : ''
+      const why = err instanceof Error && err.message ? ` â€” ${err.message}` : ''
       store.pushToast(`Failed to open ${file.name}${why}`, 'error')
     }
   }
@@ -364,6 +378,18 @@ function addStructuredDocument(name: string, decoded: DecodedImage, metadata?: I
     workingColorSpace: 'srgb',
     metadata: metadata ? structuredClone(metadata) : undefined,
     pdfSource: decoded.pdfSource,
+    pdfSourceOwnership: decoded.pdfSource ? normalizePdfSourceOwnership({
+      ...(Object.prototype.hasOwnProperty.call(decoded.pdfSource, 'sourcePdfId')
+        ? { sourcePdfId: decoded.pdfSource.sourcePdfId }
+        : {}),
+      importedPages: [...decoded.pdfSource.importedPages],
+      ...(decoded.pdfSource.annotationOverflowPages
+        ? { annotationOverflowPages: [...decoded.pdfSource.annotationOverflowPages] }
+        : {}),
+      ...(decoded.pdfSource.navigationIncomplete
+        ? { navigationIncomplete: true as const }
+        : {}),
+    }) : undefined,
     layers: [], activeLayerId: null,
     selection: null, channelView: 'rgb', channelTarget: 'composite', channelEditingTarget: null, savedChannels: [],
     guides: [],
@@ -526,9 +552,21 @@ export async function placeImageAsSmartLayer(file: File, frame?: FrameRef | null
       store.pushToast('The target frame changed while the image was loading; image placement was cancelled', 'error')
       return
     }
+    if (frame && doc) {
+      const currentArtboardId = doc.activeArtboardId ?? null
+      const target = doc.layers.find(item => item.id === frame.layerId)
+      const targetIsEligible = layersForActiveArtboard(
+        doc.layers, doc.artboards ?? [], doc.activeArtboardId,
+      ).some(item => item.id === frame.layerId)
+      if (currentArtboardId !== frame.artboardId || !target?.frame || !targetIsEligible) {
+        store.pushToast('The target frame is no longer available in the active artboard; image placement was cancelled', 'error')
+        return
+      }
+    }
     let placeOptions: Parameters<typeof engine.placeSmartLayer>[2] | undefined
     if (frame && doc) {
-      const g = frame.geometry
+      const target = doc.layers.find(item => item.id === frame.layerId)
+      const g = target?.frame ?? frame.geometry
       const mask = createCanvas(doc.width, doc.height)
       const mctx = ctx2d(mask)
       mctx.fillStyle = '#fff'
@@ -619,6 +657,9 @@ interface SerializedHistoryState {
   height: number
   resolutionPpi?: number
   activeLayerId: string | null
+  /** `undefined` is a legacy single-layer selection; `[]`/`null` are explicit
+   *  empty selections and must not fall back to the active layer. */
+  selectedLayerIds?: string[] | null
   channelView: string
   channelTarget?: string
   channelEditingTarget?: string | null
@@ -630,6 +671,10 @@ interface SerializedHistoryState {
   activeArtboardId?: string | null
   showArtboardOutlines?: boolean
   linkedDesignStyles?: import('../linked-design-styles').LinkedDesignStyle[]
+  /** Recovered PDF object tombstones captured by this History state. */
+  pdfHandledAnnotations?: PdfHandledAnnotation[]
+  /** Durable PDF ownership captured by this History state. */
+  pdfSourceOwnership?: PdfSourceOwnership
 }
 
 interface SerializedHistorySnapshot {
@@ -655,6 +700,9 @@ export interface SerializedProject {
     view?: { zoom: number; panX: number; panY: number }
     frames?: any[]
     activeLayerId?: string | null
+    /** `undefined` is a legacy single-layer selection; `[]`/`null` are explicit
+   *  empty selections and must not fall back to the active layer. */
+    selectedLayerIds?: string[] | null
     historyBrushSourceIndex?: number
     workingBitDepth?: 8 | 16 | 32
     sourceBitDepth?: number
@@ -685,6 +733,10 @@ export interface SerializedProject {
     activeLayerCompId?: string | null
     historyBrushSnapshotId?: string | null
     historySnapshotAutoPolicy?: 'inherit' | 'always' | 'never'
+    /** Durable source identity/pages, serialized independently of PDF bytes. */
+    pdfSourceOwnership?: PdfSourceOwnership
+    /** Recovered PDF objects intentionally removed by the user. */
+    pdfHandledAnnotations?: PdfHandledAnnotation[]
   }
   layers: SerializedLayer[]
   selection?: { bounds: any; mask: string } | null
@@ -710,6 +762,211 @@ function base64ToBytes(text: string): Uint8Array {
   return out
 }
 
+function malformedPdfHandledAnnotation(
+  candidate?: Record<string, unknown>,
+): PdfHandledAnnotation {
+  const sourcePdfId = candidate
+    ? normalizePdfSourceId(candidate.sourcePdfId)
+    : undefined
+  const normalizedSourceAnnotationId = candidate
+    ? normalizePdfAnnotationId(candidate.sourceAnnotationId)
+    : undefined
+  const sourceAnnotationId = isCanonicalPdfAnnotationId(normalizedSourceAnnotationId)
+    ? normalizedSourceAnnotationId
+    : undefined
+  return {
+    pageNumber: 0,
+    documentWide: true,
+    subtype: 'Content',
+    rect: [],
+    form: false,
+    ...(sourcePdfId ? { sourcePdfId } : {}),
+    ...(sourceAnnotationId ? { sourceAnnotationId } : {}),
+    sourceObjectKind: 'malformed',
+    sourceIdentityState: 'malformed',
+  }
+}
+
+function normalizePdfHandledAnnotations(value: unknown): PdfHandledAnnotation[] {
+  if (value === undefined) return []
+  if (!Array.isArray(value)) return [malformedPdfHandledAnnotation()]
+  const out: PdfHandledAnnotation[] = []
+  const seen = new Set<string>()
+  for (const candidate of value) {
+    if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) {
+      const marker = malformedPdfHandledAnnotation()
+      out.push(marker)
+      seen.add('malformed-document-record')
+      continue
+    }
+    const annotation = candidate as Record<string, unknown>
+    const hasOwn = (key: string): boolean =>
+      Object.prototype.hasOwnProperty.call(annotation, key)
+
+    const hasDocumentWide = hasOwn('documentWide')
+    const malformedDocumentWide = hasDocumentWide &&
+      annotation.documentWide !== true && annotation.documentWide !== false
+    const documentWide = annotation.documentWide === true
+    const hasValidPage = Number.isSafeInteger(annotation.pageNumber) &&
+      (annotation.pageNumber as number) > 0
+    const malformedPage = !documentWide && !hasValidPage
+
+    const hasSourceObjectKind = hasOwn('sourceObjectKind')
+    const parsedSourceObjectKind = annotation.sourceObjectKind === 'text' ||
+      annotation.sourceObjectKind === 'vector' || annotation.sourceObjectKind === 'image' ||
+      annotation.sourceObjectKind === 'malformed'
+      ? annotation.sourceObjectKind
+      : undefined
+    const malformedSourceObjectKind = hasSourceObjectKind && !parsedSourceObjectKind
+
+    const hasSourceObjectKey = hasOwn('sourceObjectKey')
+    const rawSourceObjectKey = typeof annotation.sourceObjectKey === 'string' &&
+      annotation.sourceObjectKey.length > 0 && annotation.sourceObjectKey.length <= 500 &&
+      !/[\u0000-\u001f\u007f]/.test(annotation.sourceObjectKey)
+      ? annotation.sourceObjectKey
+      : undefined
+    const parsedSourceObjectKey = pdfCanonicalSourceObjectKey(rawSourceObjectKey)
+    const malformedSourceObjectKey = hasSourceObjectKey && !parsedSourceObjectKey
+    const missingContentDiscriminator = !hasSourceObjectKind &&
+      pdfLooksLikePdfContentSourceObjectKey(annotation.sourceObjectKey)
+    const sourceObjectKind = parsedSourceObjectKind ||
+      (malformedSourceObjectKind || malformedSourceObjectKey || missingContentDiscriminator
+        ? 'malformed'
+        : undefined)
+    const isContent = sourceObjectKind !== undefined
+    const validContentKind = parsedSourceObjectKind === 'text' ||
+      parsedSourceObjectKind === 'vector' || parsedSourceObjectKind === 'image'
+    const missingContentKey = validContentKind && !hasSourceObjectKey
+    const malformedContentKey = validContentKind && (
+      !parsedSourceObjectKey || documentWide ||
+      parsedSourceObjectKey.pageNumber !== annotation.pageNumber ||
+      parsedSourceObjectKey.kind !== sourceObjectKind
+    )
+
+    const hasRect = hasOwn('rect')
+    const ordinaryRect = Array.isArray(annotation.rect) && annotation.rect.length === 4 &&
+      annotation.rect.every(entry => typeof entry === 'number' && Number.isFinite(entry)) &&
+      annotation.rect[2] > annotation.rect[0] && annotation.rect[3] > annotation.rect[1]
+      ? annotation.rect.slice() as number[]
+      : null
+    const contentRect = pdfPositiveCanvasRect(annotation.rect)
+    const malformedRect = hasRect && (
+      isContent
+        ? !Array.isArray(annotation.rect) ||
+          (annotation.rect.length !== 0 && !contentRect)
+        : !Array.isArray(annotation.rect) ||
+          (annotation.rect.length !== 0 && !ordinaryRect)
+    )
+
+    const hasCanvasRect = hasOwn('canvasRect')
+    const canvasRect = pdfPositiveCanvasRect(annotation.canvasRect)
+    const malformedCanvasRect = hasCanvasRect && !canvasRect
+
+    const hasSourcePdfId = hasOwn('sourcePdfId')
+    const sourcePdfId = normalizePdfSourceId(annotation.sourcePdfId)
+    const declaredContainerState = annotation.sourcePdfIdState
+    const malformedContainerState = declaredContainerState !== undefined &&
+      declaredContainerState !== 'exact' && declaredContainerState !== 'missing' &&
+      declaredContainerState !== 'malformed'
+    const contradictoryContainerState = declaredContainerState === 'exact' && !sourcePdfId ||
+      declaredContainerState === 'missing' && !!sourcePdfId
+    const malformedSourcePdfId = (hasSourcePdfId && !sourcePdfId) ||
+      declaredContainerState === 'malformed' || malformedContainerState ||
+      contradictoryContainerState
+    const sourcePdfIdState = malformedSourcePdfId ? 'malformed'
+      : sourcePdfId ? 'exact' : 'missing'
+
+    const hasSourceAnnotationId = hasOwn('sourceAnnotationId')
+    const normalizedSourceAnnotationId = normalizePdfAnnotationId(annotation.sourceAnnotationId)
+    const sourceAnnotationId = isCanonicalPdfAnnotationId(normalizedSourceAnnotationId)
+      ? normalizedSourceAnnotationId
+      : undefined
+    const malformedSourceAnnotationId = hasSourceAnnotationId && !sourceAnnotationId
+    const hasSourceAnnotationOrdinal = hasOwn('sourceAnnotationOrdinal')
+    const sourceAnnotationOrdinal = Number.isSafeInteger(annotation.sourceAnnotationOrdinal) &&
+      (annotation.sourceAnnotationOrdinal as number) >= 0
+      ? annotation.sourceAnnotationOrdinal as number
+      : undefined
+    const malformedSourceAnnotationOrdinal = hasSourceAnnotationOrdinal &&
+      sourceAnnotationOrdinal === undefined
+
+    const formValue = annotation.form
+    const malformedForm = formValue !== undefined && formValue !== true && formValue !== false
+    const form = formValue === true
+    const subtype = typeof annotation.subtype === 'string'
+      ? annotation.subtype.slice(0, 100)
+      : ''
+    const malformedFormSubtype = (form && subtype !== 'Widget') ||
+      (!form && subtype === 'Widget')
+
+    const parsedIdentityState = annotation.sourceIdentityState === 'exact' ||
+      annotation.sourceIdentityState === 'legacy-geometry' ||
+      annotation.sourceIdentityState === 'missing' || annotation.sourceIdentityState === 'malformed'
+      ? annotation.sourceIdentityState
+      : undefined
+    const malformedIdentityState = hasOwn('sourceIdentityState') && !parsedIdentityState
+
+    const hasExactIdentity = Boolean(
+      sourceAnnotationId || sourceAnnotationOrdinal !== undefined ||
+      (validContentKind && !!parsedSourceObjectKey),
+    )
+    const derivedIdentityState: NonNullable<PdfHandledAnnotation['sourceIdentityState']> =
+      malformedDocumentWide || malformedPage || malformedSourcePdfId ||
+      malformedSourceAnnotationId || malformedSourceAnnotationOrdinal ||
+      malformedSourceObjectKind || malformedSourceObjectKey || missingContentDiscriminator ||
+      missingContentKey || malformedContentKey || sourceObjectKind === 'malformed' ||
+      malformedIdentityState || malformedForm || malformedFormSubtype ||
+      malformedRect || malformedCanvasRect
+        ? 'malformed'
+        : hasExactIdentity
+          ? 'exact'
+          : isContent ? 'malformed' : ordinaryRect ? 'legacy-geometry' : 'malformed'
+    const sourceIdentityState = parsedIdentityState
+      ? parsedIdentityState === derivedIdentityState ? derivedIdentityState : 'malformed'
+      : derivedIdentityState
+
+    const rect = isContent
+      ? (contentRect ?? [])
+      : ordinaryRect ?? []
+    if (malformedPage || malformedDocumentWide) {
+      const marker = malformedPdfHandledAnnotation(annotation)
+      if (malformedSourcePdfId) marker.sourcePdfIdState = 'malformed'
+      marker.sourceIdentityState = 'malformed'
+      out.push(marker)
+      seen.add(`malformed-page:${sourcePdfId ?? ''}:${sourceAnnotationId ?? ''}`)
+      continue
+    }
+
+    const sourceIdentity = sourceAnnotationId ??
+      (sourceAnnotationOrdinal !== undefined ? `ordinal:${sourceAnnotationOrdinal}` : '')
+    const sourceRectKey = rect.map(entry => Math.round(entry * 1000) / 1000).join(',')
+    const canvasRectKey = canvasRect
+      ? canvasRect.map(entry => Math.round(entry * 1000) / 1000).join(',')
+      : ''
+    const scope = documentWide ? 'document' : `page:${annotation.pageNumber as number}`
+    const key = isContent
+      ? `${sourcePdfId ?? ''}|${scope}|content:${sourceObjectKind}|${sourceIdentityState}|${rawSourceObjectKey ?? `rect:${sourceRectKey}`}`
+      : `${sourcePdfId ?? ''}|${scope}|${form ? 'Widget' : subtype}|${sourceIdentityState}|${sourceIdentity}|${sourceRectKey}|${canvasRectKey}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push({
+      pageNumber: documentWide ? 0 : annotation.pageNumber as number,
+      ...(documentWide ? { documentWide: true as const } : {}),
+      subtype,
+      rect,
+      form,
+      ...(sourcePdfId ? { sourcePdfId } : {}),
+      ...(sourcePdfIdState === 'malformed' ? { sourcePdfIdState } : {}),
+      ...(sourceAnnotationId ? { sourceAnnotationId } : {}),
+      ...(sourceAnnotationOrdinal !== undefined ? { sourceAnnotationOrdinal } : {}),
+      ...(rawSourceObjectKey ? { sourceObjectKey: rawSourceObjectKey } : {}),
+      ...(sourceObjectKind ? { sourceObjectKind } : {}),
+      sourceIdentityState,
+      ...(canvasRect ? { canvasRect } : {}),
+    })
+  }
+  return out
+}
 function serializeFloatCanvas(c: HTMLCanvasElement | null): SerializedFloatCanvas | undefined {
   if (!c || canvasProfile(c).bitDepth !== 16) return undefined
   const image = getFloat16ImageData(c)
@@ -774,6 +1031,13 @@ function serializeHistoryState(st: HistoryState, toDataURL: (c: HTMLCanvasElemen
     height: st.height,
     resolutionPpi: st.resolutionPpi,
     activeLayerId: st.activeLayerId,
+    // Preserve presence as well as contents. A legacy state without this
+    // field falls back to its active layer; an explicit empty array does not.
+    selectedLayerIds: st.selectedLayerIds === undefined
+      ? undefined
+      : st.selectedLayerIds === null
+        ? null
+        : [...st.selectedLayerIds],
     channelView: st.channelView,
     channelTarget: st.channelTarget ?? 'composite',
     channelEditingTarget: st.channelEditingTarget ?? null,
@@ -785,6 +1049,8 @@ function serializeHistoryState(st: HistoryState, toDataURL: (c: HTMLCanvasElemen
     activeArtboardId: st.activeArtboardId ?? null,
     showArtboardOutlines: st.showArtboardOutlines !== false,
     linkedDesignStyles: normalizeLinkedDesignStyles(st.linkedDesignStyles),
+    pdfHandledAnnotations: normalizePdfHandledAnnotations(st.pdfHandledAnnotations),
+    pdfSourceOwnership: normalizePdfSourceOwnership(st.pdfSourceOwnership),
   }
 }
 
@@ -797,6 +1063,11 @@ export function serializeProject(doc: PsDocument): SerializedProject {
       name: doc.name, width: doc.width, height: doc.height,
       channelView: doc.channelView, guides: doc.guides ?? [], view: { ...doc.view },
       frames: doc.frames ? structuredClone(doc.frames) : undefined, activeLayerId: doc.activeLayerId,
+      // `undefined` means a legacy document with only one active layer. An
+      // explicit empty array is a real, intentionally empty selection.
+      selectedLayerIds: doc.selectedLayerIds === undefined
+        ? undefined
+        : (doc.selectedLayerIds ?? []).filter(id => doc.layers.some(layer => layer.id === id)),
       historyBrushSourceIndex: doc.historyBrushSourceIndex ?? 0,
       workingBitDepth: doc.workingBitDepth ?? 8,
       sourceBitDepth: doc.sourceBitDepth ?? doc.workingBitDepth ?? 8,
@@ -814,6 +1085,10 @@ export function serializeProject(doc: PsDocument): SerializedProject {
       psdSectionMarkers: doc.psdSectionMarkers ? structuredClone(doc.psdSectionMarkers) : undefined,
       psdSectionLayerOrder: doc.psdSectionLayerOrder ? [...doc.psdSectionLayerOrder] : undefined,
       metadata: doc.metadata ? structuredClone(doc.metadata) : undefined,
+      pdfSourceOwnership: normalizePdfSourceOwnership(
+        reconcilePdfSourceOwnership(doc.pdfSourceOwnership, doc.pdfSource),
+      ),
+      pdfHandledAnnotations: normalizePdfHandledAnnotations(doc.pdfHandledAnnotations),
       colorSamplers: doc.colorSamplers?.map(s => ({ ...s })) ?? [],
       measurements: (doc.measurements ?? []).map(m => ({
         ...m,
@@ -881,7 +1156,7 @@ export async function saveProject(opts: { saveAs?: boolean } = {}) {
     store.pushToast(opts.saveAs ? 'Project saved as new file' : 'Project saved', 'success')
   } catch (err: any) {
     if (err?.name === 'AbortError') return
-    store.pushToast(`Project save failed${err?.message ? ` — ${err.message}` : ''}`, 'error')
+    store.pushToast(`Project save failed${err?.message ? ` â€” ${err.message}` : ''}`, 'error')
   }
 }
 
@@ -996,11 +1271,28 @@ async function deserializeHistoryState(st: SerializedHistoryState): Promise<Hist
   }
   const layers: Layer[] = []
   for (const sl of st.layers ?? []) layers.push(await deserializeHistoryLayer(sl, width, height))
+  const layerIds = new Set(layers.map(layer => layer.id))
+  const activeLayerId = typeof st.activeLayerId === 'string' && layerIds.has(st.activeLayerId)
+    ? st.activeLayerId
+    : null
+  const hasExplicitSelection = Array.isArray(st.selectedLayerIds) || st.selectedLayerIds === null
+  const serializedSelection = Array.isArray(st.selectedLayerIds)
+    ? st.selectedLayerIds.filter((id): id is string => typeof id === 'string' && layerIds.has(id))
+    : []
+  const selectedLayerIds = hasExplicitSelection
+    ? serializedSelection
+    : activeLayerId ? [activeLayerId] : []
+  const restoredActiveLayerId = selectedLayerIds.length === 0
+    ? null
+    : activeLayerId && selectedLayerIds.includes(activeLayerId)
+      ? activeLayerId
+      : selectedLayerIds[selectedLayerIds.length - 1]
   return {
     label: st.label || 'Snapshot',
     time: Number.isFinite(st.time) ? st.time : Date.now(),
     layers,
-    activeLayerId: st.activeLayerId ?? null,
+    activeLayerId: restoredActiveLayerId,
+    selectedLayerIds,
     selection,
     width,
     height,
@@ -1018,6 +1310,12 @@ async function deserializeHistoryState(st: SerializedHistoryState): Promise<Hist
       ? st.activeArtboardId : null,
     showArtboardOutlines: st.showArtboardOutlines !== false,
     linkedDesignStyles: normalizeLinkedDesignStyles(st.linkedDesignStyles),
+    ...(Object.prototype.hasOwnProperty.call(st, 'pdfHandledAnnotations')
+      ? { pdfHandledAnnotations: normalizePdfHandledAnnotations(st.pdfHandledAnnotations) }
+      : {}),
+    ...(Object.prototype.hasOwnProperty.call(st, 'pdfSourceOwnership')
+      ? { pdfSourceOwnership: normalizePdfSourceOwnership(st.pdfSourceOwnership) }
+      : {}),
   }
 }
 
@@ -1064,6 +1362,8 @@ export async function openSerializedProject(project: SerializedProject, label = 
     metadata: project.doc.metadata && typeof project.doc.metadata === 'object'
       ? structuredClone(project.doc.metadata)
       : undefined,
+    pdfSourceOwnership: normalizePdfSourceOwnership(project.doc.pdfSourceOwnership),
+    pdfHandledAnnotations: normalizePdfHandledAnnotations(project.doc.pdfHandledAnnotations),
     workingColorSpace: requestedDepth === 32 ? 'srgb' : (project.doc.workingColorSpace === 'display-p3' && canvasPixelCapabilities().displayP3 ? 'display-p3' : 'srgb'),
     proof: project.doc.proof && typeof project.doc.proof === 'object' ? structuredClone(project.doc.proof) : undefined,
     resolutionPpi: Math.max(1, Math.min(12000, Number(project.doc.resolutionPpi) || 72)),
@@ -1217,9 +1517,31 @@ export async function openSerializedProject(project: SerializedProject, label = 
     doc.historyBrushSnapshotId = null
   }
 
-  doc.activeLayerId = project.doc.activeLayerId && doc.layers.some(l => l.id === project.doc.activeLayerId)
+  const hasSerializedActiveLayer = Object.prototype.hasOwnProperty.call(project.doc, 'activeLayerId')
+  const requestedActiveLayerId = typeof project.doc.activeLayerId === 'string' &&
+    doc.layers.some(layer => layer.id === project.doc.activeLayerId)
     ? project.doc.activeLayerId
+    : null
+  doc.activeLayerId = hasSerializedActiveLayer
+    ? requestedActiveLayerId
     : doc.layers[doc.layers.length - 1].id
+
+  // Missing selection data is a legacy single-layer selection. An empty array
+  // (or null) is an explicit empty selection and must remain empty after reopen.
+  const hasExplicitSelection = Object.prototype.hasOwnProperty.call(project.doc, 'selectedLayerIds') &&
+    (Array.isArray(project.doc.selectedLayerIds) || project.doc.selectedLayerIds === null)
+  const serializedSelection = Array.isArray(project.doc.selectedLayerIds)
+    ? project.doc.selectedLayerIds.filter(id =>
+      typeof id === 'string' && doc.layers.some(layer => layer.id === id))
+    : []
+  doc.selectedLayerIds = hasExplicitSelection
+    ? serializedSelection
+    : doc.activeLayerId ? [doc.activeLayerId] : []
+  if (doc.selectedLayerIds.length === 0) {
+    doc.activeLayerId = null
+  } else if (!doc.activeLayerId || !doc.selectedLayerIds.includes(doc.activeLayerId)) {
+    doc.activeLayerId = doc.selectedLayerIds[doc.selectedLayerIds.length - 1]
+  }
   engine.docs.push(doc)
   engine.setActiveDocument(doc.id)
   engine.pushHistory(label, doc)
@@ -1236,7 +1558,7 @@ export async function openProjectFile(file: File) {
     const doc = await openSerializedProject(project)
     store.pushToast(`Project ${doc.name} loaded`, 'success')
   } catch (err) {
-    const why = err instanceof Error && err.message ? ` — ${err.message}` : ''
+    const why = err instanceof Error && err.message ? ` â€” ${err.message}` : ''
     store.pushToast(`Could not open project file${why}`, 'error')
   }
 }

@@ -6,7 +6,7 @@ export interface LayerSelectionModifiers {
 
 export interface LayerSelectionState {
   activeLayerId?: string | null
-  selectedLayerIds?: readonly string[]
+  selectedLayerIds?: readonly string[] | null
 }
 
 export interface LayerSelectionResult {
@@ -29,7 +29,9 @@ export function selectLayerInOrder(
   modifiers: LayerSelectionModifiers = {},
 ): LayerSelectionResult {
   const displayOrder = [...new Set(order)]
-  const current = [...new Set(state.selectedLayerIds ?? [])]
+  const current = [...new Set(state.selectedLayerIds === undefined
+    ? (state.activeLayerId ? [state.activeLayerId] : [])
+    : (state.selectedLayerIds ?? []))]
 
   if (modifiers.shiftKey && state.activeLayerId) {
     const anchor = displayOrder.indexOf(state.activeLayerId)

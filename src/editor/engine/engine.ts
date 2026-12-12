@@ -6,7 +6,7 @@ import type {
   AdjustmentType, AnimFrame, BlendIfSettings, DialogType, ExportOptions, FilterType, Layer, LayerFX, LayerKind,
   PsDocument, PsAction, ActionStep, Rect, SelectionCombine, SelectionState, SavedChannel, HistoryState, ShapeSpec, TextSpec, ImageMetadata, ProofSettings,
   ChannelView, ChannelTarget, BrushSettings, BlendMode, SavedPath, PathAnchor, LayerComp, LayerCompOptions, LayerCompLayerState, HistorySnapshot, HistorySnapshotAutoPolicy, TransformWarpSpec, TransformSpec,
-  PdfSourceFile,
+  PdfHandledAnnotation, PdfSourceFile, PdfSourceOwnership,
 } from '../types'
 import { TOOL_MAP, BLEND_GCO } from '../constants/tools'
 import {
@@ -43,9 +43,24 @@ import { shapeSpecToClosedAnchors } from './shape-path-anchors'
 import { mapVectorPaintGeometry } from './vector-live-paint'
 import { extractShapeBuilderFaces } from './shape-builder-topology'
 import { insertGradientMeshColumn, insertGradientMeshRow, removeGradientMeshColumn, removeGradientMeshRow } from './gradient-mesh'
-import { scaleArtboards, translateArtboards } from '../artboards'
+import { MAX_ARTBOARDS, layersForActiveArtboard, normalizeArtboards, scaleArtboards, translateArtboards, type Artboard } from '../artboards'
 import { selectLayerInOrder, type LayerSelectionModifiers } from '../layer-selection'
 import { embedRasterMetadata } from '../formats/metadata-write'
+import { isCanonicalPdfAnnotationId, normalizePdfAnnotationId } from '../formats/pdf-annotation-identity'
+import {
+  normalizePdfSourceId,
+  pdfLayerCanvasRect,
+  pdfLooksLikePdfContentSourceObjectKey,
+  pdfRecoveredSourceObjectKind,
+  pdfRecoveredSourcePageNumber,
+  pdfSourceContainerState,
+  pdfSourceObjectKey,
+  pdfSourcePageState,
+} from '../formats/pdf-source-object'
+import {
+  clonePdfSourceOwnership,
+  reconcilePdfSourceOwnership,
+} from '../formats/pdf-ownership'
 import { affineHdrPixels, cropHdrPixels, flipHdrPixels, resampleHdrPixels, rotateHdrPixels } from '../image-ops/hdr-geometry'
 import { splitHdrSelectionPixels } from '../image-ops/selection-pixels'
 import { hasHdrFillCoverage, paintHdrRasterFill } from '../image-ops/hdr-fill'
@@ -84,6 +99,268 @@ function loadHistorySnapshotPreferences(): HistorySnapshotPreferences {
 
 function canvasDepthForDocument(depth: 8 | 16 | 32 | undefined): 8 | 16 {
   return depth === 8 ? 8 : 16
+}
+
+/** Resolve the effective layer selection without reviving an explicit empty selection. */
+function selectedLayerIdsForDocument(doc: PsDocument): string[] {
+  if (doc.selectedLayerIds === undefined) {
+    return doc.activeLayerId ? [doc.activeLayerId] : []
+  }
+  return doc.selectedLayerIds ?? []
+}
+
+/** True when an artboard's effective allow-list includes a layer. */
+function artboardIncludesLayer(
+  layer: Layer,
+  board: { id: string; visibleLayerIds?: string[] },
+): boolean {
+  if (layer.artboardId !== undefined && layer.artboardId !== board.id) return false
+  return board.visibleLayerIds === undefined || board.visibleLayerIds.includes(layer.id)
+}
+
+/** True when every clipped layer has a visible clipping base in every branch. */
+function clippingRelationshipsAreValid(
+  layers: readonly Layer[],
+  artboards: readonly Artboard[],
+  overrides: ReadonlyMap<string, boolean>,
+): boolean {
+  const clipped = (layer: Layer): boolean => overrides.get(layer.id) ?? layer.clipped
+  const bases = new Map<string, string | null>()
+  let baseId: string | null = null
+  for (const layer of layers) {
+    if (!clipped(layer)) baseId = layer.id
+    bases.set(layer.id, clipped(layer) ? baseId : layer.id)
+  }
+  for (const layer of layers) {
+    if (!clipped(layer)) continue
+    const base = bases.get(layer.id)
+    if (!base) return false
+  }
+  for (const board of artboards) {
+    const included = new Set(layers.filter(layer =>
+      (layer.artboardId === undefined || layer.artboardId === board.id) &&
+      (board.visibleLayerIds === undefined || board.visibleLayerIds.includes(layer.id))
+    ).map(layer => layer.id))
+    for (const layer of layers) {
+      if (!clipped(layer) || !included.has(layer.id)) continue
+      const base = bases.get(layer.id)
+      if (!base || !included.has(base)) return false
+    }
+  }
+  return true
+}
+
+/** The durable ownership of a PDF source, even after its bytes are gone. */
+function pdfSourceOwnership(doc: PsDocument): PdfSourceOwnership | undefined {
+  return clonePdfSourceOwnership(
+    reconcilePdfSourceOwnership(doc.pdfSourceOwnership, doc.pdfSource),
+  )
+}
+
+/** Describe a recovered PDF object for deletion tombstones and source matching. */
+function pdfHandledAnnotationForLayer(layer: Layer): PdfHandledAnnotation | null {
+  const source = layer.pdfSource
+  if (!source || source.sourceFormat !== 'pdf') return null
+
+  const containerState = pdfSourceContainerState(source)
+  const sourcePdfId = normalizePdfSourceId(source.sourcePdfId)
+  const malformedSourcePdfId = containerState === 'malformed'
+  const pageState = pdfSourcePageState(source)
+  const pageNumber = pdfRecoveredSourcePageNumber(source)
+  const malformedPage = pageState === 'malformed'
+  const canvasRect = pdfLayerCanvasRect(layer)
+
+  // A page image is not baked recovered content. Its own deletion does not
+  // need a source-content tombstone, even when malformed page metadata keeps
+  // the exporter from reusing that page.
+  if (source.visualReference === true && pageNumber === null) return null
+
+  const contentKind = pdfRecoveredSourceObjectKind(source)
+  const hasSourceObjectKind = Object.prototype.hasOwnProperty.call(source, 'sourceObjectKind')
+  const hasSourceObjectKey = Object.prototype.hasOwnProperty.call(source, 'sourceObjectKey')
+  const rawSourceObjectKey = typeof source.sourceObjectKey === 'string' &&
+    source.sourceObjectKey.length > 0 && source.sourceObjectKey.length <= 500 &&
+    !/[\u0000-\u001f\u007f]/.test(source.sourceObjectKey)
+    ? source.sourceObjectKey
+    : undefined
+  const sourceObjectKey = pdfSourceObjectKey(source)
+  const malformedSourceObjectKey = hasSourceObjectKey && !sourceObjectKey
+  const missingContentDiscriminator = !hasSourceObjectKind &&
+    pdfLooksLikePdfContentSourceObjectKey(source.sourceObjectKey)
+
+  if (contentKind) {
+    const effectiveKind = malformedSourceObjectKey || missingContentDiscriminator ||
+      contentKind === 'malformed' ? 'malformed' : contentKind
+    const subtype = effectiveKind === 'text' ? 'Text'
+      : effectiveKind === 'vector' ? 'Vector'
+        : effectiveKind === 'image' ? 'Image' : 'Content'
+    const identityState: NonNullable<PdfHandledAnnotation['sourceIdentityState']> =
+      malformedSourceObjectKey || missingContentDiscriminator || contentKind === 'malformed' ||
+      malformedSourcePdfId || malformedPage
+        ? 'malformed'
+        : containerState === 'missing' ? 'missing'
+          : sourceObjectKey ? 'exact' : 'missing'
+    // A malformed key can name any page, so its tombstone must block the
+    // whole document. A missing container is page-scoped but remains
+    // ambiguous, because the destination identity cannot replace the layer's
+    // own evidence.
+    const documentWide = malformedSourceObjectKey || missingContentDiscriminator ||
+      contentKind === 'malformed' || malformedSourcePdfId || pageNumber === null
+    return {
+      pageNumber: pageNumber ?? 0,
+      ...(documentWide ? { documentWide: true as const } : {}),
+      subtype,
+      // Page content has no annotation rectangle in source points. Its stable
+      // tombstone uses the rendered-page bounds that redact the visual mark.
+      // A malformed or legacy layer without those bounds still receives a
+      // tombstone: the exporter must fail closed rather than silently carry
+      // the deleted object back from the original source page.
+      rect: canvasRect ? canvasRect.slice() : [],
+      form: false,
+      ...(sourcePdfId ? { sourcePdfId } : {}),
+      sourcePdfIdState: containerState,
+      ...(rawSourceObjectKey ? { sourceObjectKey: rawSourceObjectKey } : {}),
+      sourceObjectKind: effectiveKind,
+      sourceIdentityState: identityState,
+      ...(canvasRect ? { canvasRect: canvasRect.slice() } : {}),
+    }
+  }
+
+  const editableObject = typeof source.editableObject === 'string' ? source.editableObject : ''
+  const sourceClass = typeof source.sourceObjectClass === 'string' ? source.sourceObjectClass : ''
+  const form = sourceClass === 'form' ||
+    editableObject === 'formText' || editableObject === 'formChoice' ||
+    editableObject === 'formSignature' || editableObject === 'formCheckbox' ||
+    editableObject === 'formRadio' || editableObject === 'formPushButton'
+  const annotation = sourceClass === 'annotation' ||
+    editableObject === 'link' || editableObject === 'annotationMarkup' ||
+    editableObject === 'annotationNote' || editableObject === 'annotationStamp' ||
+    editableObject === 'annotationFileAttachment' || editableObject === 'annotationFreeText' ||
+    editableObject === 'annotationInk' || editableObject === 'annotationShape'
+  const hasSourceAnnotationId = Object.prototype.hasOwnProperty.call(source, 'sourceAnnotationId')
+  const normalizedSourceAnnotationId = normalizePdfAnnotationId(source.sourceAnnotationId)
+  const sourceAnnotationId = isCanonicalPdfAnnotationId(normalizedSourceAnnotationId)
+    ? normalizedSourceAnnotationId
+    : undefined
+  const malformedSourceAnnotationId = hasSourceAnnotationId &&
+    (!normalizedSourceAnnotationId || !isCanonicalPdfAnnotationId(normalizedSourceAnnotationId))
+  const hasSourceAnnotationOrdinal = Object.prototype.hasOwnProperty.call(source, 'sourceAnnotationOrdinal')
+  const sourceAnnotationOrdinal = Number.isSafeInteger(source.sourceAnnotationOrdinal) &&
+    (source.sourceAnnotationOrdinal as number) >= 0
+    ? source.sourceAnnotationOrdinal as number
+    : undefined
+  const malformedSourceAnnotationOrdinal = hasSourceAnnotationOrdinal &&
+    sourceAnnotationOrdinal === undefined
+  const rawRect = source.sourcePdfRect
+  const validSourceRect = Array.isArray(rawRect) && rawRect.length === 4 &&
+    rawRect.every(value => typeof value === 'number' && Number.isFinite(value)) &&
+    rawRect[2] > rawRect[0] && rawRect[3] > rawRect[1]
+    ? rawRect as number[]
+    : null
+  const subtype = typeof source.sourceAnnotationSubtype === 'string'
+    ? source.sourceAnnotationSubtype
+    : form ? 'Widget' : ''
+
+  if (!form && !annotation) {
+    // A recovered PDF object whose class cannot be proved must not disappear
+    // without a deletion record. The malformed tombstone makes export fail
+    // closed instead of allowing the retained source page to bring it back.
+    if (source.visualReference === true) return null
+    const documentWide = malformedSourcePdfId || malformedPage || pageNumber === null
+    return {
+      pageNumber: pageNumber ?? 0,
+      ...(documentWide ? { documentWide: true as const } : {}),
+      subtype,
+      rect: [],
+      form: false,
+      ...(sourcePdfId ? { sourcePdfId } : {}),
+      sourcePdfIdState: containerState,
+      ...(rawSourceObjectKey ? { sourceObjectKey: rawSourceObjectKey } : {}),
+      sourceObjectKind: 'malformed',
+      sourceIdentityState: 'malformed',
+      ...(canvasRect ? { canvasRect: canvasRect.slice() } : {}),
+    }
+  }
+
+  const identityState: NonNullable<PdfHandledAnnotation['sourceIdentityState']> =
+    malformedSourcePdfId || malformedSourceAnnotationId || malformedSourceAnnotationOrdinal ||
+    malformedPage
+      ? 'malformed'
+      : containerState === 'missing' ? 'missing'
+        : sourceAnnotationId || sourceAnnotationOrdinal !== undefined
+          ? 'exact'
+          : validSourceRect ? 'legacy-geometry' : 'missing'
+  const documentWide = malformedSourcePdfId || malformedPage || pageNumber === null
+  return {
+    pageNumber: pageNumber ?? 0,
+    ...(documentWide ? { documentWide: true as const } : {}),
+    subtype,
+    // An identity-based tombstone may deliberately have no source rectangle.
+    // The exporter will still require safe rendered-page bounds before it can
+    // remove a painted mark from the visual reference.
+    rect: validSourceRect ? validSourceRect.slice() : [],
+    form,
+    ...(sourcePdfId ? { sourcePdfId } : {}),
+    sourcePdfIdState: containerState,
+    ...(sourceAnnotationId ? { sourceAnnotationId } : {}),
+    ...(sourceAnnotationOrdinal !== undefined ? { sourceAnnotationOrdinal } : {}),
+    sourceIdentityState: identityState,
+    ...(canvasRect ? { canvasRect: canvasRect.slice() } : {}),
+  }
+}
+
+function pdfHandledAnnotationKey(annotation: PdfHandledAnnotation): string {
+  const rect = annotation.rect.map(value => Math.round(value * 1000) / 1000).join(',')
+  // A source annotation can be recovered as several marks (for example the
+  // quads of one highlight or the strokes of one ink annotation). Its PDF
+  // rectangle is then shared, while each mark has its own rendered-page
+  // rectangle. Keep the canvas rectangle in the identity so deleting every
+  // mark records every visual area that has to be redacted.
+  const canvasRect = annotation.canvasRect
+    ? annotation.canvasRect.map(value => Math.round(value * 1000) / 1000).join(',')
+    : ''
+  const scope = annotation.documentWide ? 'document' : `page:${annotation.pageNumber}`
+  if (annotation.sourceObjectKind) {
+    const sourceIdentity = annotation.sourceObjectKey
+      ? `key:${annotation.sourceObjectKey}`
+      : `rect:${rect}`
+    return `${annotation.sourcePdfId ?? ''}|${scope}|content:${annotation.sourceObjectKind}|${annotation.sourceIdentityState ?? ''}|${sourceIdentity}`
+  }
+  const sourceIdentity = normalizePdfAnnotationId(annotation.sourceAnnotationId) ??
+    (annotation.sourceAnnotationOrdinal !== undefined
+      ? `ordinal:${annotation.sourceAnnotationOrdinal}`
+      : '')
+  return `${annotation.sourcePdfId ?? ''}|${scope}|${annotation.form ? 'Widget' : annotation.subtype}|${annotation.sourceIdentityState ?? ''}|${sourceIdentity}|${rect}|${canvasRect}`
+}
+
+/** Remember deleted recovered objects so the exporter cannot carry them back. */
+function rememberDeletedPdfAnnotations(
+  doc: PsDocument,
+  removed: readonly Layer[],
+  survivors: readonly Layer[],
+): void {
+  const surviving = new Set(survivors.flatMap(layer => {
+    const annotation = pdfHandledAnnotationForLayer(layer)
+    return annotation ? [pdfHandledAnnotationKey(annotation)] : []
+  }))
+  const additions = new Map<string, PdfHandledAnnotation>()
+  for (const layer of removed) {
+    const annotation = pdfHandledAnnotationForLayer(layer)
+    if (!annotation) continue
+    const key = pdfHandledAnnotationKey(annotation)
+    if (surviving.has(key) || additions.has(key)) continue
+    additions.set(key, annotation)
+  }
+  if (!additions.size) return
+  const current = doc.pdfHandledAnnotations ?? []
+  const keys = new Set(current.map(pdfHandledAnnotationKey))
+  const next = [...current]
+  for (const [key, annotation] of additions) {
+    if (keys.has(key)) continue
+    keys.add(key)
+    next.push(annotation)
+  }
+  doc.pdfHandledAnnotations = next
 }
 
 function canvasFloatSnapshot(canvas: HTMLCanvasElement): Float32Array {
@@ -204,6 +481,13 @@ function textMeasureCtx(): CanvasRenderingContext2D {
 export interface UIBridge {
   openDialog(type: DialogType, props?: Record<string, any>): void
   toast(msg: string, type?: 'info' | 'success' | 'error'): void
+}
+
+/** Scope for commands that change the authoritative layer stack. */
+export type LayerStackScope = 'view' | 'global'
+export interface LayerStackMutationOptions {
+  /** The flat Layers panel may explicitly request the global stack. */
+  scope?: LayerStackScope
 }
 
 export class Engine {
@@ -340,11 +624,21 @@ export class Engine {
     const doc = this.activeDoc
     this.syncPendingHdrCanvasEdits(doc)
     if (doc) {
-      const valid = (doc.selectedLayerIds ?? []).filter(id => doc.layers.some(l => l.id === id))
-      if (doc.activeLayerId) {
-        doc.selectedLayerIds = valid.includes(doc.activeLayerId) ? valid : [doc.activeLayerId]
+      const valid = selectedLayerIdsForDocument(doc)
+        .filter(id => doc.layers.some(layer => layer.id === id))
+      doc.selectedLayerIds = valid
+      if (!valid.length) {
+        // An explicitly empty selection is an editing state. It must not be
+        // revived merely because an active layer id is still present.
+        doc.activeLayerId = null
       } else {
-        doc.selectedLayerIds = []
+        const eligible = new Set(layersForActiveArtboard(
+          doc.layers, doc.artboards ?? [], doc.activeArtboardId,
+        ).map(layer => layer.id))
+        const eligibleSelection = valid.filter(id => eligible.has(id))
+        doc.activeLayerId = doc.activeLayerId && eligibleSelection.includes(doc.activeLayerId)
+          ? doc.activeLayerId
+          : eligibleSelection[eligibleSelection.length - 1] ?? null
       }
     }
     this.requestRender()
@@ -413,23 +707,221 @@ export class Engine {
       : doc.layers.slice().reverse().map(layer => layer.id)
     const selection = selectLayerInOrder({
       activeLayerId: doc.activeLayerId,
-      selectedLayerIds: doc.selectedLayerIds?.filter(layerId => doc.layers.some(layer => layer.id === layerId))
-        ?? (doc.activeLayerId ? [doc.activeLayerId] : []),
+      selectedLayerIds: selectedLayerIdsForDocument(doc)
+        .filter(layerId => doc.layers.some(layer => layer.id === layerId)),
     }, id, order, view)
     doc.activeLayerId = selection.activeLayerId
     doc.selectedLayerIds = selection.selectedLayerIds
     this.emit()
   }
 
+  /**
+   * Select a layer in a derived Pages branch and switch to that branch
+   * atomically.
+   *
+   * The selection is captured before the branch context changes. A Ctrl/Cmd
+   * click can therefore preserve a selection made in another branch, while a
+   * plain or Shift click still follows the normal branch-local behavior. The
+   * active target is kept inside the destination branch so canvas commands
+   * cannot accidentally act on a layer that is not visible there.
+   */
+  selectLayerInBranch(
+    id: string,
+    view: { order?: readonly string[]; activeArtboardId: string | null } & LayerSelectionModifiers,
+  ): void {
+    const doc = this.activeDoc
+    if (!doc || !doc.layers.some(layer => layer.id === id)) return
+    const activeArtboardId = view.activeArtboardId
+    if (activeArtboardId && !doc.artboards?.some(board => board.id === activeArtboardId)) return
+    const previousSelection = selectedLayerIdsForDocument(doc)
+      .filter(layerId => doc.layers.some(layer => layer.id === layerId))
+    const previousActiveLayerId = doc.activeLayerId
+    const order = view.order?.length
+      ? view.order
+      : doc.layers.slice().reverse().map(layer => layer.id)
+    const selection = selectLayerInOrder({
+      activeLayerId: previousActiveLayerId,
+      selectedLayerIds: previousSelection,
+    }, id, order, view)
+
+    const previousArtboardId = doc.activeArtboardId ?? null
+    doc.activeArtboardId = activeArtboardId
+    const eligible = new Set(layersForActiveArtboard(
+      doc.layers, doc.artboards ?? [], activeArtboardId,
+    ).map(layer => layer.id))
+    const selectedLayerIds = selection.selectedLayerIds.filter(layerId =>
+      doc.layers.some(layer => layer.id === layerId))
+    const activeLayerId = selection.activeLayerId && eligible.has(selection.activeLayerId)
+      ? selection.activeLayerId
+      : [...selectedLayerIds].reverse().find(layerId => eligible.has(layerId)) ?? null
+    doc.selectedLayerIds = selectedLayerIds
+    doc.activeLayerId = activeLayerId
+    if (previousArtboardId !== activeArtboardId) invalidateFlat(doc)
+    this.emit()
+  }
+
+  /**
+   * True when the current command may change the authoritative layer stack.
+   *
+   * An active artboard is a derived view. View-scoped commands must not
+   * reorder or clip its shared source stack. The flat Layers panel can
+   * request the global scope explicitly because that panel is authoritative.
+   */
+  canMutateLayerStack(scope: LayerStackScope = 'global'): boolean {
+    const doc = this.activeDoc
+    return !!doc && (scope === 'global' || !doc.activeArtboardId)
+  }
+
+  private refuseLayerStackMutation(action: string, scope: LayerStackScope): boolean {
+    if (!this.activeDoc || this.canMutateLayerStack(scope)) return false
+    this.ui?.toast(
+      `${action} is unavailable in an active artboard. Return to Canvas or use the Layers panel.`,
+      'info',
+    )
+    return true
+  }
+
   /** Activate the shared canvas or one document artboard. */
-  setActiveArtboard(id: string | null): void {
+  setActiveArtboard(
+    id: string | null,
+    opts: { emit?: boolean; preserveSelection?: boolean } = {},
+  ): void {
     const doc = this.activeDoc
     if (!doc) return
     if (id && !doc.artboards?.some(board => board.id === id)) return
+    if ((doc.activeArtboardId ?? null) === id) return
     doc.activeArtboardId = id
+    // The active/selected layers are editing context as well as selection. A
+    // layer that is not part of the new artboard must not remain the target
+    // of a paint, delete or transform command. A context-menu activation can
+    // preserve the complete cross-branch selection while keeping that active
+    // target inside the destination branch.
+    const eligible = new Set(layersForActiveArtboard(
+      doc.layers, doc.artboards ?? [], id,
+    ).map(layer => layer.id))
+    const previousSelection = selectedLayerIdsForDocument(doc)
+    const selected = opts.preserveSelection
+      ? previousSelection.filter(layerId => doc.layers.some(layer => layer.id === layerId))
+      : previousSelection.filter(layerId => eligible.has(layerId))
+    doc.selectedLayerIds = selected
+    // An explicitly empty selection is a valid editing state. Do not revive
+    // the old active layer merely because it also belongs to the new view.
+    const eligibleSelection = selected.filter(layerId => eligible.has(layerId))
+    doc.activeLayerId = eligibleSelection.length === 0
+      ? null
+      : doc.activeLayerId && eligible.has(doc.activeLayerId)
+        ? doc.activeLayerId
+        : eligibleSelection[eligibleSelection.length - 1]
     invalidateFlat(doc)
-    this.emitOverlay()
+    if (opts.emit !== false) {
+      this.emitOverlay()
+      this.emit()
+    }
+  }
+
+  /**
+   * Duplicate an artboard and the layers directly assigned to it.
+   *
+   * Shared layers remain shared. Board-specific layers receive fresh document
+   * identities and move with the duplicate, while the duplicate's explicit
+   * inclusion list is remapped to those new layer ids.
+   */
+  duplicateArtboard(id: string): Artboard | null {
+    const doc = this.activeDoc
+    if (!doc) return null
+    const boards = normalizeArtboards(doc.artboards, doc.width, doc.height)
+    const source = boards.find(board => board.id === id)
+    if (!source || boards.length >= MAX_ARTBOARDS) return null
+
+    const newId = uid()
+    const originalLayers = [...doc.layers]
+    const copiedLayers = new Map<string, Layer>()
+    const nextLayers: Layer[] = []
+    // Clone only layers assigned directly to the source board. Shared layers
+    // remain the same document objects in every branch. Keep each copied group
+    // next to its source group so a copied clipped child still resolves to the
+    // same nearest unclipped base in the authoritative global stack.
+    for (let index = 0; index < originalLayers.length;) {
+      const group: Layer[] = [originalLayers[index]]
+      let end = index + 1
+      while (end < originalLayers.length && originalLayers[end].clipped) {
+        group.push(originalLayers[end])
+        end++
+      }
+      nextLayers.push(...group)
+      const directMembers = group.filter(layer => layer.artboardId === source.id)
+      if (directMembers.length) {
+        const groupCopies = directMembers.map(layer => {
+          const copy = this.cloneLayerForDuplicate(layer)
+          copy.artboardId = newId
+          copiedLayers.set(layer.id, copy)
+          return copy
+        })
+        nextLayers.push(...groupCopies)
+      }
+      index = end
+    }
+    doc.layers = nextLayers
+
+    const remapLayerId = (layerId: string): string => copiedLayers.get(layerId)?.id ?? layerId
+    const copiedLayerIds = new Set([...copiedLayers.values()].map(layer => layer.id))
+    const sharedIds = new Set(originalLayers
+      .filter(layer => layer.artboardId === undefined && !copiedLayers.has(layer.id))
+      .map(layer => layer.id))
+    // Always give the duplicate an explicit list. When the source relied on
+    // the default "all eligible layers" behavior, this replaces a shared
+    // clipping anchor with its board-local copy instead of rendering both.
+    const sourceVisibleIds = source.visibleLayerIds === undefined
+      ? originalLayers
+        .filter(layer => layer.artboardId === undefined || layer.artboardId === source.id)
+        .map(layer => layer.id)
+      : source.visibleLayerIds
+    const visibleLayerIds = [...new Set(sourceVisibleIds
+      .map(remapLayerId)
+      .filter(layerId => copiedLayerIds.has(layerId) || sharedIds.has(layerId)))]
+    const duplicate: Artboard = {
+      ...structuredClone(source),
+      id: newId,
+      name: `${source.name} copy`.slice(0, 120),
+      x: Math.min(doc.width - source.width, source.x + 20),
+      y: Math.min(doc.height - source.height, source.y + 20),
+      visibleLayerIds,
+    }
+    doc.artboards = [...boards, duplicate]
+
+    // Carry the editing selection into the duplicate's effective stack. A
+    // selected direct/shared group member maps to its board-local copy; an
+    // explicitly empty selection remains empty.
+    const previousSelection = selectedLayerIdsForDocument(doc)
+    const eligibleIds = new Set(layersForActiveArtboard(
+      doc.layers, doc.artboards, newId,
+    ).map(layer => layer.id))
+    const selected = previousSelection
+      .map(remapLayerId)
+      .filter(layerId => eligibleIds.has(layerId))
+    doc.selectedLayerIds = selected
+    const remappedActive = doc.activeLayerId ? remapLayerId(doc.activeLayerId) : null
+    doc.activeLayerId = selected.length === 0
+      ? null
+      : remappedActive && eligibleIds.has(remappedActive)
+        ? remappedActive
+        : selected[selected.length - 1]
+    doc.activeArtboardId = newId
+    invalidateFlat(doc)
+    this.pushHistory('Duplicate Artboard', doc)
     this.emit()
+    return duplicate
+  }
+
+  /**
+   * Apply a layer-visibility choice. Explicit user choices also clear PDF
+   * import metadata overrides; temporary solo visibility does not.
+   */
+  applyLayerVisibility(layer: Layer, visible: boolean, explicit = true): void {
+    layer.visible = visible
+    if (explicit && layer.pdfSource?.sourceFormat === 'pdf' && layer.pdfSource.defaultHidden === true) {
+      layer.pdfSource = { ...layer.pdfSource, defaultHidden: false }
+    }
   }
 
   layerCanvas(layerId: string): HTMLCanvasElement | null {
@@ -491,10 +983,11 @@ export class Engine {
   /** BAKE a raster layer's offset into doc-space pixels (offset → 0).
    *  Used before ops that assume canvas == doc space (Liquify, canvas rotate).
    *  Off-canvas pixels beyond the doc rect are dropped — call only when needed. */
-  bakeRasterLayer(layerId: string): Layer | null {
+  bakeRasterLayer(layerId: string, scope: LayerStackScope = 'view'): Layer | null {
     const l = this.layerById(layerId)
     const doc = this.activeDoc
     if (!l || !doc || l.kind !== 'raster' || !l.canvas) return l ?? null
+    if (this.refuseLayerTargetScope('Bake Raster Layer', layerId, scope)) return null
     const ox = l.offsetX ?? 0, oy = l.offsetY ?? 0
     if (!ox && !oy) return l
     const c = createCanvas(doc.width, doc.height, {
@@ -593,6 +1086,9 @@ export class Engine {
     meta: { sourceBitDepth?: number; workingBitDepth?: 8 | 16 | 32; workingColorSpace?: 'srgb' | 'display-p3'; resolutionPpi?: number; hdrPixels?: Float32Array; metadata?: ImageMetadata; pdfSource?: PdfSourceFile; psdImageResources?: string[]; psdGlobalLayerMaskData?: string; psdGlobalAdditionalInfo?: string[]; psdGlobalOpaqueTail?: string; psdSourceColorMode?: number; psdColorModeData?: string; psdExtraMergedChannels?: string[] } = {},
   ): PsDocument {
     const incoming = canvasProfile(canvas)
+    const hasSourcePdfId = !!meta.pdfSource &&
+      Object.prototype.hasOwnProperty.call(meta.pdfSource, 'sourcePdfId')
+    const sourcePdfId = normalizePdfSourceId(meta.pdfSource?.sourcePdfId)
     const requestedDepth = meta.workingBitDepth ?? incoming.bitDepth
     const profile = setCanvasWorkingProfile({
       bitDepth: requestedDepth === 8 ? 8 : 16,
@@ -616,6 +1112,19 @@ export class Engine {
       workingColorSpace: profile.colorSpace,
       metadata: meta.metadata ? structuredClone(meta.metadata) : undefined,
       pdfSource: meta.pdfSource,
+      pdfSourceOwnership: meta.pdfSource ? {
+        ...(sourcePdfId ? { sourcePdfId } : {}),
+        ...(hasSourcePdfId && !sourcePdfId
+          ? { sourcePdfIdMalformed: true as const }
+          : {}),
+        importedPages: [...meta.pdfSource.importedPages],
+        ...(meta.pdfSource.annotationOverflowPages?.length
+          ? { annotationOverflowPages: [...meta.pdfSource.annotationOverflowPages] }
+          : {}),
+        ...(meta.pdfSource.navigationIncomplete
+          ? { navigationIncomplete: true as const }
+          : {}),
+      } : undefined,
       layers: [], activeLayerId: null,
       selection: null, channelView: 'rgb', channelTarget: 'composite', channelEditingTarget: null, savedChannels: [],
       view: { zoom: 1, panX: 0, panY: 0 },
@@ -676,6 +1185,7 @@ export class Engine {
     const src = this.activeDoc
     if (!src) return null
     this.syncPendingHdrCanvasEdits(src)
+    const duplicatedPdfSourceOwnership = pdfSourceOwnership(src)
 
     const layerIds = new Map<string, string>()
     const layers = src.layers.map(layer => {
@@ -730,6 +1240,14 @@ export class Engine {
           .map(([id, state]) => [layerIds.get(id)!, structuredClone(state)]),
       ),
     }))
+    const duplicatedActiveLayerId = remapLayerId(src.activeLayerId)
+    const duplicatedSelectedLayerIds = selectedLayerIdsForDocument(src)
+      .map(id => layerIds.get(id)).filter((id): id is string => !!id)
+    const resolvedDuplicatedActiveLayerId = duplicatedSelectedLayerIds.length === 0
+      ? null
+      : duplicatedActiveLayerId && duplicatedSelectedLayerIds.includes(duplicatedActiveLayerId)
+        ? duplicatedActiveLayerId
+        : duplicatedSelectedLayerIds[duplicatedSelectedLayerIds.length - 1]
     const doc: PsDocument = {
       id: uid(), name: `${src.name} copy`,
       width: src.width, height: src.height,
@@ -748,12 +1266,29 @@ export class Engine {
       psdSectionMarkers: src.psdSectionMarkers ? structuredClone(src.psdSectionMarkers) : undefined,
       psdSectionLayerOrder: src.psdSectionLayerOrder?.map(id => layerIds.get(id) ?? id),
       metadata: src.metadata ? structuredClone(src.metadata) : undefined,
-      pdfSource: src.pdfSource,
+      pdfSource: src.pdfSource ? structuredClone(src.pdfSource) : undefined,
+      pdfSourceOwnership: duplicatedPdfSourceOwnership
+        ? {
+            ...duplicatedPdfSourceOwnership,
+            importedPages: [...duplicatedPdfSourceOwnership.importedPages],
+            ...(duplicatedPdfSourceOwnership.annotationOverflowPages
+              ? { annotationOverflowPages: [...duplicatedPdfSourceOwnership.annotationOverflowPages] }
+              : {}),
+            ...(duplicatedPdfSourceOwnership.navigationIncomplete
+              ? { navigationIncomplete: true as const }
+              : {}),
+          }
+        : undefined,
+      pdfHandledAnnotations: src.pdfHandledAnnotations?.map(annotation => ({
+        ...annotation,
+        rect: [...annotation.rect],
+        ...(annotation.canvasRect ? { canvasRect: [...annotation.canvasRect] } : {}),
+      })),
       proof: src.proof ? structuredClone(src.proof) : undefined,
       layers,
       linkedDesignStyles: src.linkedDesignStyles?.map(t => structuredClone(t)),
-      activeLayerId: remapLayerId(src.activeLayerId),
-      selectedLayerIds: (src.selectedLayerIds ?? []).map(id => layerIds.get(id)).filter((id): id is string => !!id),
+      activeLayerId: resolvedDuplicatedActiveLayerId,
+      selectedLayerIds: duplicatedSelectedLayerIds,
       selection: this.cloneHistorySelection(src.selection),
       channelView: src.channelView,
       channelTarget: src.channelTarget,
@@ -896,7 +1431,11 @@ export class Engine {
       label, time: Date.now(),
       layers: doc.layers.map(layer => this.cloneHistoryLayer(layer, previousLayers.get(layer.id))),
       activeLayerId: doc.activeLayerId,
-      selectedLayerIds: [...(doc.selectedLayerIds ?? (doc.activeLayerId ? [doc.activeLayerId] : []))],
+      selectedLayerIds: doc.selectedLayerIds === undefined
+        ? undefined
+        : doc.selectedLayerIds === null
+          ? null
+          : [...doc.selectedLayerIds],
       selection: this.cloneHistorySelection(doc.selection, previous?.selection),
       width: doc.width, height: doc.height,
       resolutionPpi: doc.resolutionPpi ?? 72,
@@ -912,6 +1451,12 @@ export class Engine {
       artboards: doc.artboards?.map(a => structuredClone(a)),
       countMarkers: doc.countMarkers?.map(m => ({ ...m })),
       webRegions: doc.webRegions?.map(r => ({ ...r })),
+      pdfHandledAnnotations: (doc.pdfHandledAnnotations ?? []).map(annotation => ({
+        ...annotation,
+        rect: [...annotation.rect],
+        ...(annotation.canvasRect ? { canvasRect: [...annotation.canvasRect] } : {}),
+      })),
+      pdfSourceOwnership: pdfSourceOwnership(doc),
       activeArtboardId: doc.activeArtboardId ?? null,
       showArtboardOutlines: doc.showArtboardOutlines !== false,
       linkedDesignStyles: doc.linkedDesignStyles?.map(t => structuredClone(t)),
@@ -923,8 +1468,10 @@ export class Engine {
     // snapshot's canvases to tools that draw into them in-place.
     doc.layers = st.layers.map(layer => this.cloneHistoryLayer(layer))
     doc.activeLayerId = st.activeLayerId
-    doc.selectedLayerIds = (st.selectedLayerIds ?? (st.activeLayerId ? [st.activeLayerId] : []))
-      .filter(id => doc.layers.some(layer => layer.id === id))
+    const capturedSelection = st.selectedLayerIds === undefined
+      ? (st.activeLayerId ? [st.activeLayerId] : [])
+      : (st.selectedLayerIds ?? [])
+    doc.selectedLayerIds = capturedSelection.filter(id => doc.layers.some(layer => layer.id === id))
     doc.selection = this.cloneHistorySelection(st.selection)
     doc.width = st.width; doc.height = st.height
     doc.resolutionPpi = Number.isFinite(st.resolutionPpi) ? Math.max(1, Number(st.resolutionPpi)) : 72
@@ -942,7 +1489,51 @@ export class Engine {
     if ('artboards' in st) doc.artboards = st.artboards?.map(a => structuredClone(a))
     if ('countMarkers' in st) doc.countMarkers = st.countMarkers?.map(m => ({ ...m }))
     if ('webRegions' in st) doc.webRegions = st.webRegions?.map(r => ({ ...r }))
-    if ('activeArtboardId' in st) doc.activeArtboardId = st.activeArtboardId ?? null
+    if ('pdfHandledAnnotations' in st) {
+      doc.pdfHandledAnnotations = (st.pdfHandledAnnotations ?? []).map(annotation => ({
+        ...annotation,
+        rect: [...annotation.rect],
+        ...(annotation.canvasRect ? { canvasRect: [...annotation.canvasRect] } : {}),
+      }))
+    }
+    if ('pdfSourceOwnership' in st) {
+      doc.pdfSourceOwnership = st.pdfSourceOwnership
+        ? {
+            ...st.pdfSourceOwnership,
+            importedPages: [...st.pdfSourceOwnership.importedPages],
+            ...(st.pdfSourceOwnership.annotationOverflowPages
+              ? { annotationOverflowPages: [...st.pdfSourceOwnership.annotationOverflowPages] }
+              : {}),
+            ...(st.pdfSourceOwnership.navigationIncomplete
+              ? { navigationIncomplete: true as const }
+              : {}),
+          }
+        : undefined
+    }
+    // The active artboard is view context captured with the History state. It
+    // is restored when that board still exists, so duplicating a board and
+    // undoing/redoing the operation returns to the same view.
+    if ('activeArtboardId' in st) {
+      const captured = st.activeArtboardId ?? null
+      doc.activeArtboardId = captured && doc.artboards?.some(board => board.id === captured)
+        ? captured
+        : null
+    } else if (doc.activeArtboardId && !doc.artboards?.some(board => board.id === doc.activeArtboardId)) {
+      doc.activeArtboardId = null
+    }
+    const eligible = new Set(layersForActiveArtboard(
+      doc.layers, doc.artboards ?? [], doc.activeArtboardId,
+    ).map(layer => layer.id))
+    const eligibleSelection = doc.selectedLayerIds.filter(id => eligible.has(id))
+    if (doc.selectedLayerIds.length === 0) {
+      // A captured empty selection is intentional, not a request to fall back
+      // to the active layer.
+      doc.activeLayerId = null
+    } else if (!doc.activeLayerId || !eligibleSelection.includes(doc.activeLayerId)) {
+      // A Pages selection may span branches. Keep that complete selection, but
+      // keep the active editing target inside the restored branch.
+      doc.activeLayerId = eligibleSelection[eligibleSelection.length - 1] ?? null
+    }
     if ('showArtboardOutlines' in st) doc.showArtboardOutlines = st.showArtboardOutlines !== false
     if ('linkedDesignStyles' in st) doc.linkedDesignStyles = st.linkedDesignStyles?.map(t => structuredClone(t))
     doc._stroke = null; doc._strokeLayerId = null; doc._strokeBlendMode = 'normal'; doc._strokeBbox = null
@@ -1337,10 +1928,11 @@ export class Engine {
 
   // ================================================== COW mutation helpers
   /** Call BEFORE mutating a layer's pixels — clones canvas so history stays intact. */
-  mutateLayerPixels(layerId: string): Layer | null {
+  mutateLayerPixels(layerId: string, scope: LayerStackScope = 'view'): Layer | null {
     const doc = this.activeDoc
     const layer = this.layerById(layerId)
     if (!doc || !layer || layer.locked) return null
+    if (this.refuseLayerTargetScope('Edit Layer Pixels', layerId, scope)) return null
     if (layer.kind === 'adjustment') { this.ui?.toast('Adjustment layers have no pixels — rasterize first', 'error'); return null }
     if (layer.kind !== 'raster') this.rasterizeLayer(layer.id)
     const l = this.layerById(layerId)!
@@ -1355,10 +1947,11 @@ export class Engine {
     return l
   }
 
-  mutateLayerMask(layerId: string): Layer | null {
+  mutateLayerMask(layerId: string, scope: LayerStackScope = 'view'): Layer | null {
     const doc = this.activeDoc
     const layer = this.layerById(layerId)
     if (!doc || !layer || layer.locked) return null
+    if (this.refuseLayerTargetScope('Edit Layer Mask', layerId, scope)) return null
     if (!layer.mask) return null
     layer.mask = cloneCanvas(layer.mask)
     layer._mv++
@@ -1378,6 +1971,7 @@ export class Engine {
     const doc = this.activeDoc
     if (!doc) return null
     const layer = newLayer('raster', name || this.nextLayerName(), doc.width, doc.height)
+    this.assignLayerToActiveArtboard(layer, doc)
     if (opts?.canvas) ctx2d(layer.canvas!).drawImage(opts.canvas, 0, 0)
     if (doc.workingBitDepth === 32 && layer.canvas) {
       layer.hdrPixels = opts?.hdrPixels && opts.hdrPixels.length === layer.canvas.width * layer.canvas.height * 4
@@ -1388,6 +1982,7 @@ export class Engine {
     }
     doc.layers.push(layer)
     doc.activeLayerId = layer.id
+    doc.selectedLayerIds = [layer.id]
     this.pushHistory('New Layer')
     this.recordStep({ op: 'addLayer', args: { name: layer.name }, label: 'Add Layer' })
     this.emit()
@@ -1403,6 +1998,7 @@ export class Engine {
     // allocating a huge throwaway document-sized canvas first.
     const layer = newLayer('raster', name || this.nextLayerName(),
       centeredNativeSize ? 1 : doc.width, centeredNativeSize ? 1 : doc.height)
+    this.assignLayerToActiveArtboard(layer, doc)
     if (centeredNativeSize) {
       // keep the pixels at native size, registered in the doc CENTER — nothing
       // is cropped and the layer can be moved/transformed losslessly afterwards
@@ -1475,6 +2071,7 @@ export class Engine {
     // A detected object is stored at native pixel size, not document size.
     // Avoid allocating and immediately discarding a full-document canvas.
     const layer = newLayer('raster', layerName, w, h)
+    this.assignLayerToActiveArtboard(layer, doc)
     layer.canvas = region
     if (hdrRegion) {
       layer.hdrPixels = hdrRegion
@@ -1486,6 +2083,7 @@ export class Engine {
     layer.origin = 'detect'
     doc.layers.push(layer)
     doc.activeLayerId = layer.id
+    doc.selectedLayerIds = [layer.id]
     invalidateFlat(doc)
     this.pushHistory(`Layer from “${layerName}”`, doc)
     this.emit()
@@ -1495,7 +2093,15 @@ export class Engine {
   placeSmartLayer(canvas: HTMLCanvasElement, name?: string, opts?: { transform?: TransformSpec; mask?: HTMLCanvasElement; frame?: { layerId: string; geometry: NonNullable<Layer['frame']> } }): Layer | null {
     const doc = this.activeDoc
     if (!doc) return null
+    const targetFrame = opts?.frame
+      ? doc.layers.find(item => item.id === opts.frame!.layerId)
+      : null
+    if (opts?.frame && (!targetFrame?.frame || !this.layerEligibleForScope(doc, targetFrame.id, 'view'))) {
+      this.ui?.toast('The target frame is unavailable in the active artboard.', 'info')
+      return null
+    }
     const layer = newLayer('smart', name || this.nextLayerName(), doc.width, doc.height)
+    this.assignLayerToActiveArtboard(layer, doc)
     layer.source = canvas
     layer.transform = opts?.transform ? structuredClone(opts.transform) : { x: doc.width / 2, y: doc.height / 2, scale: Math.min(1, Math.min(doc.width / canvas.width, doc.height / canvas.height)), rotation: 0 }
     layer.mask = opts?.mask ?? null
@@ -1513,6 +2119,7 @@ export class Engine {
       }
     }
     doc.activeLayerId = layer.id
+    doc.selectedLayerIds = [layer.id]
     this.pushHistory('Place Smart Object')
     this.emit()
     return layer
@@ -1522,10 +2129,12 @@ export class Engine {
     const doc = this.activeDoc
     if (!doc) return null
     const layer = newLayer('adjustment', `${typeLabel(type)} 1`, doc.width, doc.height)
+    this.assignLayerToActiveArtboard(layer, doc)
     layer.canvas = null
     layer.adjustment = { type, params: params ?? structuredClone(imageOps.ADJUSTMENTS[type]?.defaults ?? {}) }
     doc.layers.push(layer)
     doc.activeLayerId = layer.id
+    doc.selectedLayerIds = [layer.id]
     this.pushHistory('New Adjustment Layer')
     this.recordStep({ op: 'addAdjustmentLayer', args: { type, params: layer.adjustment.params }, label: 'Add Adjustment' })
     this.emit()
@@ -1536,6 +2145,7 @@ export class Engine {
     const doc = this.activeDoc
     if (!doc) return null
     const layer = newLayer('text', spec.content?.split('\n')[0]?.slice(0, 24) || 'Type Layer', doc.width, doc.height)
+    this.assignLayerToActiveArtboard(layer, doc)
     layer.text = {
       content: 'Type here', fontFamily: 'Georgia, serif', fontSize: 48, color: '#ffffff',
       bold: false, italic: false, underline: false, strikethrough: false,
@@ -1545,6 +2155,7 @@ export class Engine {
     layer.canvas = null
     doc.layers.push(layer)
     doc.activeLayerId = layer.id
+    doc.selectedLayerIds = [layer.id]
     this.pushHistory('New Text Layer')
     this.emit()
     return layer
@@ -1554,6 +2165,7 @@ export class Engine {
     const doc = this.activeDoc
     if (!doc) return null
     const layer = newLayer('shape', 'Shape Layer', doc.width, doc.height)
+    this.assignLayerToActiveArtboard(layer, doc)
     layer.shape = {
       shape: 'rect', x: 0, y: 0, w: 100, h: 100, radius: 12,
       fill: '#e8a33d', fillOpacity: 100, stroke: null, strokeWidth: 4, strokeOpacity: 100,
@@ -1563,6 +2175,7 @@ export class Engine {
     layer.canvas = null
     doc.layers.push(layer)
     doc.activeLayerId = layer.id
+    doc.selectedLayerIds = [layer.id]
     this.pushHistory('New Shape Layer')
     this.emit()
     return layer
@@ -1629,10 +2242,11 @@ export class Engine {
   /** Photoshop's Layer via Copy / Cut lifts only the selected pixels from
    * the ACTIVE layer, retaining feathered mask edges and the source placement.
    * HDR layers are split directly in scene-linear Float32 precision. */
-  layerViaSelection(mode: 'copy' | 'cut'): Layer | null {
+  layerViaSelection(mode: 'copy' | 'cut', scope: LayerStackScope = 'view'): Layer | null {
     const doc = this.activeDoc
     const source = this.activeLayer
     if (!doc?.selection || !source || source.kind === 'adjustment') return null
+    if (this.refuseLayerTargetScope('Layer via Copy/Cut', source.id, scope)) return null
     if (mode === 'cut' && (source.locked || source.kind !== 'raster')) {
       this.ui?.toast('Layer via Cut requires an unlocked raster layer', 'error')
       return null
@@ -1674,7 +2288,7 @@ export class Engine {
     }
 
     if (mode === 'cut') {
-      const live = this.mutateLayerPixels(source.id)
+      const live = this.mutateLayerPixels(source.id, scope)
       if (!live?.canvas) return null
       if (remainder) {
         live.hdrPixels = remainder
@@ -1690,6 +2304,7 @@ export class Engine {
     }
 
     const lifted = newLayer('raster', `${source.name} via ${mode === 'cut' ? 'Cut' : 'Copy'}`, doc.width, doc.height)
+    this.assignLayerToActiveArtboard(lifted, doc)
     lifted.canvas = output
     lifted.offsetX = region.x
     lifted.offsetY = region.y
@@ -1711,15 +2326,22 @@ export class Engine {
 
   /** The Photoshop Ctrl+J behavior: selected pixels become a new raster layer,
    * while no selection duplicates the whole editable layer. */
-  duplicateLayerOrSelection(): Layer | null {
-    if (this.activeDoc?.selection) return this.layerViaSelection('copy')
-    return this.duplicateSelectedLayers()[0] ?? null
+  duplicateLayerOrSelection(opts: LayerStackMutationOptions = {}): Layer | null {
+    if (this.refuseLayerStackMutation('Duplicate Layer', opts.scope ?? 'view')) return null
+    if (this.activeDoc?.selection) {
+      const source = this.activeLayer
+      if (!source || this.refuseLayerTargetScope('Duplicate Layer', source.id, opts.scope ?? 'view')) return null
+      return this.layerViaSelection('copy', opts.scope ?? 'view')
+    }
+    return this.duplicateSelectedLayers(opts)[0] ?? null
   }
 
-  duplicateLayer(id?: string): Layer | null {
+  duplicateLayer(id?: string, opts: LayerStackMutationOptions = {}): Layer | null {
     const doc = this.activeDoc
+    const scope = opts.scope ?? 'view'
     const src = id ? this.layerById(id) : this.activeLayer
-    if (!doc || !src) return null
+    if (!doc || !src || this.refuseLayerStackMutation('Duplicate Layer', scope)) return null
+    if (this.refuseLayerTargetScope('Duplicate Layer', src.id, scope)) return null
     const copy = this.cloneLayerForDuplicate(src)
     const idx = doc.layers.findIndex(l => l.id === src.id)
     doc.layers.splice(idx + 1, 0, copy)
@@ -1747,6 +2369,10 @@ export class Engine {
     // A clipped layer cannot retain clipping semantics if its base was not
     // duplicated with it. Export the layer as independent editable artwork.
     copy.clipped = false
+    // Artboard identities belong to the source document. Retaining one here
+    // would either create a stale assignment or accidentally attach the copy
+    // to an unrelated destination board with the same id.
+    copy.artboardId = undefined
     target.layers.push(copy)
     target.activeLayerId = copy.id
     target.selectedLayerIds = [copy.id]
@@ -1758,16 +2384,31 @@ export class Engine {
   }
 
   /** Apply a layer-property change to the current layer selection as one undo step. */
-  setSelectedLayerProps(patch: Partial<Layer>, label = 'Layer Properties', opts: { history?: boolean } = {}): void {
+  setSelectedLayerProps(
+    patch: Partial<Layer>,
+    label = 'Layer Properties',
+    opts: { history?: boolean; scope?: LayerStackScope } = {},
+  ): void {
     const doc = this.activeDoc
     if (!doc) return
-    const ids = new Set(doc.selectedLayerIds?.length ? doc.selectedLayerIds
-      : (doc.activeLayerId ? [doc.activeLayerId] : []))
+    const scope = opts.scope ?? 'view'
+    if (scope !== 'global' && ('artboardId' in patch || 'clipped' in patch)) {
+      this.ui?.toast(
+        'Layer assignment and clipping can only be changed from the global Layers panel.',
+        'info',
+      )
+      return
+    }
+    const ids = new Set(this.selectedLayerIdsForScope(doc, scope))
     const targets = doc.layers.filter(layer => ids.has(layer.id) && !layer.locked
-      && Object.entries(patch).some(([key, value]) => (layer as any)[key] !== value))
+      && (typeof patch.visible === 'boolean'
+        || Object.entries(patch).some(([key, value]) => (layer as any)[key] !== value)))
     if (!targets.length) return
     for (const layer of targets) {
       Object.assign(layer, patch)
+      if ('visible' in patch && typeof patch.visible === 'boolean') {
+        this.applyLayerVisibility(layer, patch.visible)
+      }
       layer._v++
       if (layer.kind === 'adjustment' && patch.adjustment) layer._v++
       if (this.timelineActive && doc.frames?.length) {
@@ -1786,11 +2427,11 @@ export class Engine {
   }
 
   /** Duplicate every selected layer together, preserving their relative stack order. */
-  duplicateSelectedLayers(): Layer[] {
+  duplicateSelectedLayers(opts: LayerStackMutationOptions = {}): Layer[] {
     const doc = this.activeDoc
-    if (!doc) return []
-    const selected = doc.selectedLayerIds?.length ? doc.selectedLayerIds
-      : (doc.activeLayerId ? [doc.activeLayerId] : [])
+    const scope = opts.scope ?? 'view'
+    if (!doc || this.refuseLayerStackMutation('Duplicate Layer', scope)) return []
+    const selected = this.selectedLayerIdsForScope(doc, scope)
     const selectedSet = new Set(selected)
     const sources = doc.layers.filter(layer => selectedSet.has(layer.id))
     if (!sources.length) return []
@@ -1816,16 +2457,18 @@ export class Engine {
   }
 
   /** Remove the selected layer set in one operation, keeping a nearby survivor active. */
-  deleteSelectedLayers(): void {
+  deleteSelectedLayers(opts: LayerStackMutationOptions = {}): void {
     const doc = this.activeDoc
-    if (!doc) return
-    const selected = new Set(doc.selectedLayerIds?.length ? doc.selectedLayerIds
-      : (doc.activeLayerId ? [doc.activeLayerId] : []))
+    const scope = opts.scope ?? 'view'
+    if (!doc || this.refuseLayerStackMutation('Delete Layer', scope)) return
+    const selected = new Set(this.selectedLayerIdsForScope(doc, scope))
     if (!selected.size) return
     const primaryIndex = doc.layers.findIndex(layer => layer.id === doc.activeLayerId)
     const removedBefore = doc.layers.slice(0, Math.max(0, primaryIndex)).filter(layer => selected.has(layer.id)).length
+    const removed = doc.layers.filter(layer => selected.has(layer.id))
     const survivors = doc.layers.filter(layer => !selected.has(layer.id))
     if (survivors.length === doc.layers.length) return
+    rememberDeletedPdfAnnotations(doc, removed, survivors)
     const nextIndex = Math.max(0, Math.min(survivors.length - 1, primaryIndex - removedBefore))
     const nextActive = survivors[nextIndex] ?? null
     doc.layers = survivors
@@ -1837,11 +2480,10 @@ export class Engine {
   }
 
   /** Rasterize all selected editable layers with a single undo entry. */
-  rasterizeSelectedLayers(): void {
+  rasterizeSelectedLayers(scope: LayerStackScope = 'view'): void {
     const doc = this.activeDoc
     if (!doc) return
-    const ids = doc.selectedLayerIds?.length ? doc.selectedLayerIds
-      : (doc.activeLayerId ? [doc.activeLayerId] : [])
+    const ids = this.selectedLayerIdsForScope(doc, scope)
     const targets = doc.layers.filter(layer => ids.includes(layer.id)
       && !layer.locked && layer.kind !== 'raster' && layer.kind !== 'adjustment')
     if (!targets.length) {
@@ -1849,20 +2491,32 @@ export class Engine {
         this.ui?.toast('Adjustment layers cannot be rasterized independently; use Merge Visible or Flatten explicitly', 'info')
       return
     }
-    for (const layer of targets) this.rasterizeLayer(layer.id, { history: false, emit: false })
+    for (const layer of targets) this.rasterizeLayer(layer.id, {
+      history: false,
+      emit: false,
+      scope,
+    })
     invalidateFlat(doc)
     this.pushHistory(targets.length > 1 ? 'Rasterize Layers' : 'Rasterize Layer', doc)
     this.emit()
   }
 
   /** Toggle clipping independently on every selected layer that can be clipped. */
-  toggleSelectedClipping(): void {
+  toggleSelectedClipping(opts: LayerStackMutationOptions = {}): void {
     const doc = this.activeDoc
-    if (!doc) return
-    const ids = doc.selectedLayerIds?.length ? doc.selectedLayerIds
-      : (doc.activeLayerId ? [doc.activeLayerId] : [])
+    if (!doc || this.refuseLayerStackMutation('Clipping masks', opts.scope ?? 'view')) return
+    const ids = this.selectedLayerIdsForScope(doc, opts.scope ?? 'view')
     const targets = doc.layers.filter((layer, index) => ids.includes(layer.id) && index > 0 && !layer.locked)
     if (!targets.length) return
+    const overrides = new Map(targets.map(layer => [layer.id, !layer.clipped]))
+    if (!clippingRelationshipsAreValid(doc.layers, doc.artboards ?? [], overrides)) {
+      if (opts.scope === 'global') {
+        this.ui?.toast('This clipping mask will be excluded from artboards that do not include its base', 'info')
+      } else {
+        this.ui?.toast('Clipping masks require an included base layer in the same artboard', 'info')
+        return
+      }
+    }
     for (const layer of targets) {
       layer.clipped = !layer.clipped
       layer._v++
@@ -1873,12 +2527,12 @@ export class Engine {
   }
 
   /** Move the selected stack block together without changing its internal order. */
-  moveSelectedLayersBy(delta: number): void {
+  moveSelectedLayersBy(delta: number, opts: LayerStackMutationOptions = {}): void {
     const doc = this.activeDoc
+    if (this.refuseLayerStackMutation('Layer ordering', opts.scope ?? 'view')) return
     const steps = doc ? Math.max(-doc.layers.length, Math.min(doc.layers.length, Math.trunc(delta))) : 0
     if (!doc || !steps) return
-    const selected = new Set(doc.selectedLayerIds?.length ? doc.selectedLayerIds
-      : (doc.activeLayerId ? [doc.activeLayerId] : []))
+    const selected = new Set(selectedLayerIdsForDocument(doc))
     if (!selected.size) return
     const layers = [...doc.layers]
     const direction = Math.sign(steps)
@@ -1902,11 +2556,10 @@ export class Engine {
     this.emit()
   }
 
-  reorderSelectedLayersAt(targetId: string): void {
+  reorderSelectedLayersAt(targetId: string, opts: LayerStackMutationOptions = {}): void {
     const doc = this.activeDoc
-    if (!doc) return
-    const selected = new Set(doc.selectedLayerIds?.length ? doc.selectedLayerIds
-      : (doc.activeLayerId ? [doc.activeLayerId] : []))
+    if (!doc || this.refuseLayerStackMutation('Layer ordering', opts.scope ?? 'view')) return
+    const selected = new Set(selectedLayerIdsForDocument(doc))
     const targetIndex = doc.layers.findIndex(layer => layer.id === targetId)
     if (!selected.size || targetIndex < 0 || selected.has(targetId)) return
     const moving = doc.layers.filter(layer => selected.has(layer.id))
@@ -1921,11 +2574,10 @@ export class Engine {
     this.emit()
   }
 
-  reorderSelectedLayers(edge: 'front' | 'back'): void {
+  reorderSelectedLayers(edge: 'front' | 'back', opts: LayerStackMutationOptions = {}): void {
     const doc = this.activeDoc
-    if (!doc) return
-    const selected = new Set(doc.selectedLayerIds?.length ? doc.selectedLayerIds
-      : (doc.activeLayerId ? [doc.activeLayerId] : []))
+    if (!doc || this.refuseLayerStackMutation('Layer ordering', opts.scope ?? 'view')) return
+    const selected = new Set(selectedLayerIdsForDocument(doc))
     if (!selected.size) return
     const moving = doc.layers.filter(layer => selected.has(layer.id))
     const remaining = doc.layers.filter(layer => !selected.has(layer.id))
@@ -1936,13 +2588,16 @@ export class Engine {
     this.emit()
   }
 
-  deleteLayer(id?: string) {
+  deleteLayer(id?: string, opts: LayerStackMutationOptions = {}) {
     const doc = this.activeDoc
+    const scope = opts.scope ?? 'view'
     const layer = id ? this.layerById(id) : this.activeLayer
-    if (!doc || !layer) return
+    if (!doc || !layer || this.refuseLayerStackMutation('Delete Layer', scope)) return
+    if (this.refuseLayerTargetScope('Delete Layer', layer.id, scope)) return
     const removedAt = doc.layers.findIndex(l => l.id === layer.id)
     if (removedAt < 0) return
     doc.layers.splice(removedAt, 1)
+    rememberDeletedPdfAnnotations(doc, [layer], doc.layers)
     // Choose the neighbor at the original stack position, not a lookup for
     // the already deleted ID (which always returned -1 and selected the top).
     if (doc.activeLayerId === layer.id) {
@@ -1958,9 +2613,9 @@ export class Engine {
     this.emit()
   }
 
-  moveLayerBy(id: string, delta: number) {
+  moveLayerBy(id: string, delta: number, opts: LayerStackMutationOptions = {}) {
     const doc = this.activeDoc
-    if (!doc) return
+    if (!doc || this.refuseLayerStackMutation('Layer ordering', opts.scope ?? 'view')) return
     const idx = doc.layers.findIndex(l => l.id === id)
     if (idx < 0) return
     const to = clamp(idx + Math.trunc(delta), 0, doc.layers.length - 1)
@@ -1974,9 +2629,9 @@ export class Engine {
     this.emit()
   }
 
-  reorderLayer(id: string, toIndex: number) {
+  reorderLayer(id: string, toIndex: number, opts: LayerStackMutationOptions = {}) {
     const doc = this.activeDoc
-    if (!doc) return
+    if (!doc || this.refuseLayerStackMutation('Layer ordering', opts.scope ?? 'view')) return
     const idx = doc.layers.findIndex(l => l.id === id)
     if (idx < 0 || !Number.isFinite(toIndex)) return
     const to = clamp(Math.round(toIndex), 0, doc.layers.length - 1)
@@ -1991,37 +2646,50 @@ export class Engine {
   /** Lock or unlock all selected layers as one Photoshop-style History step.
    * Unlike selectedLayers(), this includes currently locked layers so the
    * Unlock command can actually unlock them. */
-  canSetSelectedLayersLocked(locked: boolean): boolean {
+  canSetSelectedLayersLocked(locked: boolean, scope: LayerStackScope = 'view'): boolean {
     const doc = this.activeDoc
     if (!doc) return false
-    const ids = doc.selectedLayerIds?.length ? doc.selectedLayerIds
-      : (doc.activeLayerId ? [doc.activeLayerId] : [])
+    const ids = this.selectedLayerIdsForScope(doc, scope)
     const selected = new Set(ids)
     return doc.layers.some(layer => selected.has(layer.id) && layer.locked !== locked)
   }
 
-  setSelectedLayersLocked(locked: boolean): void {
+  setSelectedLayersLocked(locked: boolean, scope: LayerStackScope = 'view'): void {
     const doc = this.activeDoc
-    if (!doc || !this.canSetSelectedLayersLocked(locked)) return
-    const ids = doc.selectedLayerIds?.length ? doc.selectedLayerIds
-      : (doc.activeLayerId ? [doc.activeLayerId] : [])
+    if (!doc || !this.canSetSelectedLayersLocked(locked, scope)) return
+    const ids = this.selectedLayerIdsForScope(doc, scope)
     const selected = new Set(ids)
     for (const layer of doc.layers) if (selected.has(layer.id)) layer.locked = locked
     this.pushHistory(locked ? 'Lock Layers' : 'Unlock Layers', doc)
     this.emit()
   }
 
-  setLayerProps(id: string, patch: Partial<Layer>, opts?: { history?: boolean; label?: string; silent?: boolean }) {
+  setLayerProps(
+    id: string,
+    patch: Partial<Layer>,
+    opts?: { history?: boolean; label?: string; silent?: boolean; scope?: LayerStackScope },
+  ) {
     const doc = this.activeDoc
     const layer = this.layerById(id)
     if (!doc || !layer) return
+    const scope = opts?.scope ?? 'view'
+    if (this.refuseLayerTargetScope('Layer property change', id, scope)) return
+    // Stack membership is structural. It cannot be changed through a
+    // view-scoped content/property command, even when the target layer itself
+    // is visible in the active artboard.
+    if (scope !== 'global' && ('artboardId' in patch || 'clipped' in patch)) {
+      this.ui?.toast(
+        'Layer assignment and clipping can only be changed from the global Layers panel.',
+        'info',
+      )
+      return
+    }
     Object.assign(layer, patch)
     // An imported PDF hides its recovered structure behind the page image. Once
     // the user shows or hides one of those layers themselves, the choice is
     // theirs and a structure export must keep it.
-    if ('visible' in patch && layer.pdfSource?.sourceFormat === 'pdf' &&
-        layer.pdfSource.defaultHidden === true) {
-      layer.pdfSource = { ...layer.pdfSource, defaultHidden: false }
+    if ('visible' in patch && typeof patch.visible === 'boolean') {
+      this.applyLayerVisibility(layer, patch.visible)
     }
     // keep the active animation frame in sync (Task 9-c) — defensive, no-op
     // when the document has no frame animation
@@ -2048,10 +2716,16 @@ export class Engine {
     if (!opts?.silent) this.emit()
   }
 
-  setLayerAdjustment(id: string, type: AdjustmentType, params: Record<string, any>) {
+  setLayerAdjustment(
+    id: string,
+    type: AdjustmentType,
+    params: Record<string, any>,
+    scope: LayerStackScope = 'view',
+  ) {
     const layer = this.layerById(id)
     const doc = this.activeDoc
     if (!layer || !doc || layer.locked || layer.kind !== 'adjustment' || !imageOps.ADJUSTMENTS[type]) return
+    if (this.refuseLayerTargetScope('Adjustment Properties', id, scope)) return
     // Slider/dialog reopen without changes must not dirty the document.
     if (layer.adjustment?.type === type &&
         JSON.stringify(layer.adjustment.params) === JSON.stringify(params)) return
@@ -2066,10 +2740,15 @@ export class Engine {
     this.emit()
   }
 
-  rasterizeLayer(id?: string, opts: { history?: boolean; emit?: boolean } = {}) {
+  rasterizeLayer(
+    id?: string,
+    opts: { history?: boolean; emit?: boolean; scope?: LayerStackScope } = {},
+  ) {
     const doc = this.activeDoc
     const layer = id ? this.layerById(id) : this.activeLayer
     if (!doc || !layer || layer.kind === 'raster') return
+    const scope = opts.scope ?? 'view'
+    if (this.refuseLayerTargetScope('Rasterize Layer', layer.id, scope)) return
     if (layer.locked) { this.ui?.toast('Unlock the layer before rasterizing', 'info'); return }
     if (layer.kind === 'adjustment') {
       // A standalone adjustment has no independent pixels: the old fallback
@@ -2140,13 +2819,27 @@ export class Engine {
   /** Photoshop Merge Down: source-over composition must BAKE both opacities
    * and layer masks exactly once. Never duplicate the lower layer's mask or
    * properties on the already-composited output. */
-  mergeDown(id?: string) {
+  mergeDown(id?: string, opts: LayerStackMutationOptions = {}) {
     const doc = this.activeDoc
     const upper = id ? this.layerById(id) : this.activeLayer
-    if (!doc || !upper) return
+    if (!doc || !upper || this.refuseLayerStackMutation('Merge Down', opts.scope ?? 'view')) return
     const idx = doc.layers.findIndex(l => l.id === upper.id)
     if (idx <= 0) { this.ui?.toast('No layer below to merge into', 'error'); return }
     const lower = doc.layers[idx - 1]
+    if (lower.artboardId !== upper.artboardId) {
+      this.ui?.toast('Merge Down requires both layers to have the same artboard assignment', 'info')
+      return
+    }
+    const inclusionByBoard = new Map<string, boolean>()
+    for (const board of doc.artboards ?? []) {
+      const lowerIncluded = artboardIncludesLayer(lower, board)
+      const upperIncluded = artboardIncludesLayer(upper, board)
+      inclusionByBoard.set(board.id, lowerIncluded && upperIncluded)
+      if (lowerIncluded !== upperIncluded) {
+        this.ui?.toast('Merge Down requires both layers to have the same artboard inclusion', 'info')
+        return
+      }
+    }
     if (lower.locked || upper.locked) {
       this.ui?.toast('Unlock both layers before merging', 'info')
       return
@@ -2173,6 +2866,7 @@ export class Engine {
       }
     }
     const merged = newLayer('raster', lower.name, doc.width, doc.height)
+    if (lower.artboardId !== undefined) merged.artboardId = lower.artboardId
     merged.visible = lower.visible || upper.visible
     if (pixels) {
       merged.hdrPixels = pixels
@@ -2197,8 +2891,24 @@ export class Engine {
       }
       ctx.globalAlpha = 1
     }
+    // Keep explicit artboard inclusion lists valid when either source layer
+    // is replaced by the merged result. If both sources were excluded, the
+    // merged pixels must stay excluded too.
+    for (const board of doc.artboards ?? []) {
+      if (!board.visibleLayerIds) continue
+      const included = inclusionByBoard.get(board.id) ?? false
+      board.visibleLayerIds = [...new Set(board.visibleLayerIds.flatMap(id => {
+        if (id !== lower.id && id !== upper.id) return [id]
+        return included ? [merged.id] : []
+      }))]
+    }
     // Raster is a precomposited, default-opacity layer: no re-applied mask
     // or opacity. The original layers remain available through Undo.
+    rememberDeletedPdfAnnotations(
+      doc,
+      [lower, upper],
+      doc.layers.filter(layer => layer.id !== lower.id && layer.id !== upper.id),
+    )
     doc.layers.splice(idx - 1, 2, merged)
     doc.activeLayerId = merged.id
     doc.selectedLayerIds = [merged.id]
@@ -2213,7 +2923,9 @@ export class Engine {
     const visible = doc.layers.filter(l => l.visible)
     const needsFloat = doc.workingBitDepth === 32 ||
       visible.some(l => l.kind === 'raster' && !!l.hdrPixels)
-    if (!needsFloat) return { canvas: compositeDocument(doc), hdr: null }
+    if (!needsFloat) {
+      return { canvas: compositeDocument(doc, undefined, { layers: doc.layers }), hdr: null }
+    }
     const hdr = this.simpleHdrComposite(doc, visible)
     if (!hdr) {
       this.ui?.toast('Cannot flatten complex 32-bit HDR layers without losing precision', 'info')
@@ -2222,9 +2934,9 @@ export class Engine {
     return { canvas: hdrFloat32ToPreviewCanvas(hdr, doc.width, doc.height, 'srgb'), hdr }
   }
 
-  flatten() {
+  flatten(opts: LayerStackMutationOptions = {}) {
     const doc = this.activeDoc
-    if (!doc) return
+    if (!doc || this.refuseLayerStackMutation('Flatten Image', opts.scope ?? 'view')) return
     const result = this.visibleCompositeForMerge(doc)
     if (!result) return
     const layer = newLayer('raster', 'Background', doc.width, doc.height)
@@ -2234,7 +2946,17 @@ export class Engine {
       layer.hdrColorSpace = 'linear-srgb'
       layer._hdrPreviewBefore = null
     }
+    // The flattened result replaces every source layer. Recovered PDF objects
+    // must remain handled so the retained source bytes cannot carry them back
+    // into the next export.
+    rememberDeletedPdfAnnotations(doc, [...doc.layers], [])
     doc.layers = [layer]
+    // The flattened result replaces every source layer. Keep explicit
+    // artboard allow-lists valid instead of leaving them pointing at IDs that
+    // no longer exist and rendering an empty branch.
+    for (const board of doc.artboards ?? []) {
+      if (board.visibleLayerIds !== undefined) board.visibleLayerIds = [layer.id]
+    }
     doc.activeLayerId = layer.id
     doc.selectedLayerIds = [layer.id]
     invalidateFlat(doc)
@@ -2242,9 +2964,9 @@ export class Engine {
     this.emit()
   }
 
-  mergeVisible() {
+  mergeVisible(opts: LayerStackMutationOptions = {}) {
     const doc = this.activeDoc
-    if (!doc) return
+    if (!doc || this.refuseLayerStackMutation('Merge Visible', opts.scope ?? 'view')) return
     const visible = doc.layers.filter(l => l.visible)
     if (visible.length === 0) return
     const result = this.visibleCompositeForMerge(doc)
@@ -2256,6 +2978,24 @@ export class Engine {
       layer.hdrColorSpace = 'linear-srgb'
       layer._hdrPreviewBefore = null
     }
+    const visibleLayerIds = new Set(visible.map(item => item.id))
+    // The merged raster replaces the visible source layers. Explicit
+    // artboard allow-lists must point at the replacement instead of stale IDs.
+    for (const board of doc.artboards ?? []) {
+      if (!board.visibleLayerIds) continue
+      board.visibleLayerIds = [...new Set([
+        ...board.visibleLayerIds.filter(id => !visibleLayerIds.has(id)),
+        layer.id,
+      ])]
+    }
+    // The merged raster replaces every visible source layer. Hidden recovered
+    // objects remain exact survivors; every visible recovered object must be
+    // recorded as handled before its layer disappears.
+    rememberDeletedPdfAnnotations(
+      doc,
+      visible,
+      doc.layers.filter(layer => !layer.visible),
+    )
     doc.layers = doc.layers.filter(l => !l.visible)
     doc.layers.push(layer)
     doc.activeLayerId = layer.id
@@ -2265,15 +3005,16 @@ export class Engine {
     this.emit()
   }
 
-  moveLayerPixels(id: string, dx: number, dy: number) {
+  moveLayerPixels(id: string, dx: number, dy: number, scope: LayerStackScope = 'view') {
     const doc = this.activeDoc
     const layer = this.layerById(id)
     if (!doc || !layer) return
+    if (this.refuseLayerTargetScope('Move Layer', id, scope)) return
     if (this.refusePartialChannelTarget('Moving layers')) return
     if (layer.kind === 'adjustment') {
       // An adjustment has no geometry of its own; move its mask instead.
       if (!layer.mask) return
-      const l = this.mutateLayerMask(id)
+      const l = this.mutateLayerMask(id, scope)
       if (l?.mask) {
         const c = createCanvas(doc.width, doc.height)
         ctx2d(c).drawImage(l.mask, dx, dy)
@@ -2290,12 +3031,17 @@ export class Engine {
     this.emit()
   }
 
-  flipLayer(id: string, dir: 'horizontal' | 'vertical') {
+  flipLayer(
+    id: string,
+    dir: 'horizontal' | 'vertical',
+    scope: LayerStackScope = 'view',
+  ) {
     const doc = this.activeDoc
     const layer = this.layerById(id)
     if (!doc || !layer) return
+    if (this.refuseLayerTargetScope('Flip Layer', id, scope)) return
     if (layer.locked) { this.ui?.toast('Layer is locked', 'error'); return }
-    const l = this.mutateLayerPixels(id)
+    const l = this.mutateLayerPixels(id, scope)
     if (!l?.canvas) return
     if (l.kind === 'raster' && l.hdrPixels) {
       l.hdrPixels = flipHdrPixels(l.hdrPixels, l.canvas.width, l.canvas.height, dir)
@@ -2404,13 +3150,99 @@ export class Engine {
     return null
   }
 
+  /**
+   * True when one layer may be mutated by a command with the requested scope.
+   *
+   * View scope is an authorization boundary, not a copy operation: it allows
+   * only layers that are actually present in the active derived view. Global
+   * scope is reserved for authoritative surfaces such as the flat Layers
+   * panel, automation, or an explicitly disclosed Pages-tree action.
+   */
+  private layerEligibleForScope(
+    doc: PsDocument,
+    id: string,
+    scope: LayerStackScope,
+  ): boolean {
+    if (scope === 'global') return doc.layers.some(layer => layer.id === id)
+    return layersForActiveArtboard(
+      doc.layers, doc.artboards ?? [], doc.activeArtboardId,
+    ).some(layer => layer.id === id)
+  }
+
+  /** The board that owns newly created content in the current editing context. */
+  private artboardIdForNewLayer(doc: PsDocument): string | undefined {
+    const id = doc.activeArtboardId ?? null
+    if (!id) return undefined
+    return doc.artboards?.some(board => board.id === id) ? id : undefined
+  }
+
+  /** Keep newly created content inside the active derived artboard. */
+  assignLayerToActiveArtboard(layer: Layer, doc: PsDocument): void {
+    const artboardId = this.artboardIdForNewLayer(doc)
+    if (artboardId) layer.artboardId = artboardId
+  }
+
+  /** Resolve command operands without ever crossing the requested scope. */
+  private layersForScopeRequest(
+    doc: PsDocument,
+    ids: readonly string[],
+    scope: LayerStackScope,
+  ): Layer[] {
+    const requested = new Set(ids)
+    return doc.layers.filter(layer => requested.has(layer.id)
+      && this.layerEligibleForScope(doc, layer.id, scope))
+  }
+
+  /** Refuse a direct target that is outside the command's authorized view. */
+  private refuseLayerTargetScope(
+    action: string,
+    id: string,
+    scope: LayerStackScope,
+  ): boolean {
+    const doc = this.activeDoc
+    if (!doc || this.layerEligibleForScope(doc, id, scope)) return false
+    this.ui?.toast(
+      `${action} is unavailable for a layer outside the active artboard.`,
+      'info',
+    )
+    return true
+  }
+
+  /**
+   * Capture the derived branch that authorized an asynchronous edit.
+   * A worker may finish after the user has switched artboards; committing to
+   * the old branch would make the result appear in the wrong page.
+   */
+  private captureBranchContext(doc: PsDocument): string | null {
+    return doc.activeArtboardId ?? null
+  }
+
+  private branchContextMatches(doc: PsDocument, context: string | null): boolean {
+    return (doc.activeArtboardId ?? null) === context
+  }
+
+  /**
+   * The selected layers that a command may mutate.
+   *
+   * Cross-branch selection is retained in the document, but a command scoped
+   * to the active view must not mutate a layer that is invisible in that
+   * artboard. The flat Layers panel can request the global scope explicitly.
+   */
+  private selectedLayerIdsForScope(doc: PsDocument, scope: LayerStackScope): string[] {
+    const ids = selectedLayerIdsForDocument(doc)
+      .filter(id => doc.layers.some(layer => layer.id === id))
+    if (scope === 'global') return ids
+    const eligible = new Set(layersForActiveArtboard(
+      doc.layers, doc.artboards ?? [], doc.activeArtboardId,
+    ).map(layer => layer.id))
+    return ids.filter(id => eligible.has(id))
+  }
+
   /** Current transformable multi-layer selection, primary layer first. */
-  selectedLayers(): Layer[] {
+  selectedLayers(scope: LayerStackScope = 'view'): Layer[] {
     const doc = this.activeDoc
     if (!doc) return []
-    const ids = doc.selectedLayerIds?.length
-      ? doc.selectedLayerIds
-      : (doc.activeLayerId ? [doc.activeLayerId] : [])
+    const ids = this.selectedLayerIdsForScope(doc, scope)
     const set = new Set(ids)
     const out = doc.layers.filter(l => set.has(l.id) && !l.locked && l.kind !== 'adjustment')
     const primary = doc.activeLayerId ? out.find(l => l.id === doc.activeLayerId) : undefined
@@ -2468,11 +3300,17 @@ export class Engine {
 
   /** Live multi-layer translation used by the Move tool. No history entry or
    * listener churn; caller commits one history state on pointer-up. */
-  translateLayersPreview(ids: string[], dx: number, dy: number) {
+  translateLayersPreview(ids: string[], dx: number, dy: number, scope: LayerStackScope = 'view') {
     const doc = this.activeDoc
     if (!doc || (!dx && !dy)) return
+    const eligible = new Set(scope === 'global'
+      ? doc.layers.map(layer => layer.id)
+      : layersForActiveArtboard(
+          doc.layers, doc.artboards ?? [], doc.activeArtboardId,
+        ).map(layer => layer.id))
     let changed = false
     for (const id of ids) {
+      if (!eligible.has(id)) continue
       const l = this.layerById(id)
       if (!l || l.locked || l.kind === 'adjustment') continue
       this.translateLayerGeometry(l, dx, dy)
@@ -2485,11 +3323,17 @@ export class Engine {
   }
 
   /** Translate several layers as one edit/history step. */
-  translateLayers(ids: string[], dx: number, dy: number, label = 'Move Layers') {
+  translateLayers(ids: string[], dx: number, dy: number, label = 'Move Layers', scope: LayerStackScope = 'view') {
     const doc = this.activeDoc
     if (!doc || (!dx && !dy)) return
+    const eligible = new Set(scope === 'global'
+      ? doc.layers.map(layer => layer.id)
+      : layersForActiveArtboard(
+          doc.layers, doc.artboards ?? [], doc.activeArtboardId,
+        ).map(layer => layer.id))
     let changed = false
     for (const id of ids) {
+      if (!eligible.has(id)) continue
       const l = this.layerById(id)
       if (!l || l.locked || l.kind === 'adjustment') continue
       this.translateLayerGeometry(l, dx, dy)
@@ -2505,9 +3349,10 @@ export class Engine {
   alignSelected(
     kind: 'left' | 'hcenter' | 'right' | 'top' | 'vcenter' | 'bottom',
     reference: 'selection' | 'canvas' | 'primary' = 'selection',
+    scope: LayerStackScope = 'view',
   ) {
     const doc = this.activeDoc
-    const layers = this.selectedLayers()
+    const layers = this.selectedLayers(scope)
     if (!doc || !layers.length) return
     const items = layers
       .map(layer => ({ layer, rect: this.layerContentRect(layer.id) }))
@@ -2548,9 +3393,9 @@ export class Engine {
   }
 
   /** Evenly distribute selected layer centers between the outermost layers. */
-  distributeSelected(axis: 'horizontal' | 'vertical') {
+  distributeSelected(axis: 'horizontal' | 'vertical', scope: LayerStackScope = 'view') {
     const doc = this.activeDoc
-    const items = this.selectedLayers()
+    const items = this.selectedLayers(scope)
       .map(layer => ({ layer, rect: this.layerContentRect(layer.id) }))
       .filter((x): x is { layer: Layer; rect: Rect } => !!x.rect)
     if (!doc || items.length < 3) return
@@ -2574,9 +3419,9 @@ export class Engine {
 
   /** Evenly distribute the gaps BETWEEN selected layer bounds. The outermost
    * layers stay fixed, matching Photoshop's "Distribute Spacing" behavior. */
-  distributeSelectedSpacing(axis: 'horizontal' | 'vertical') {
+  distributeSelectedSpacing(axis: 'horizontal' | 'vertical', scope: LayerStackScope = 'view') {
     const doc = this.activeDoc
-    const items = this.selectedLayers()
+    const items = this.selectedLayers(scope)
       .map(layer => ({ layer, rect: this.layerContentRect(layer.id) }))
       .filter((x): x is { layer: Layer; rect: Rect } => !!x.rect)
     if (!doc || items.length < 3) return
@@ -2605,10 +3450,11 @@ export class Engine {
   }
 
   /** Crop transparent padding from a raster layer without changing its document-space position. */
-  trimLayerToContent(id?: string): boolean {
+  trimLayerToContent(id?: string, scope: LayerStackScope = 'view'): boolean {
     const doc = this.activeDoc
     const target = id ? this.layerById(id) : this.activeLayer
     if (!doc || !target) return false
+    if (this.refuseLayerTargetScope('Trim Layer to Content', target.id, scope)) return false
     if (target.locked) { this.ui?.toast('Unlock the layer before trimming it', 'info'); return false }
     if (target.kind !== 'raster' || !target.canvas) {
       this.ui?.toast('Trim Layer works on raster layers — rasterize first', 'info')
@@ -2634,7 +3480,7 @@ export class Engine {
       this.ui?.toast('Layer is already trimmed', 'info')
       return false
     }
-    const layer = this.mutateLayerPixels(target.id)
+    const layer = this.mutateLayerPixels(target.id, scope)
     if (!layer?.canvas) return false
     const newW = maxX - minX + 1, newH = maxY - minY + 1
     if (layer.hdrPixels) {
@@ -2678,10 +3524,12 @@ export class Engine {
     id: string,
     operation: 'white' | 'black' | 'defringe',
     width = 1,
+    scope: LayerStackScope = 'view',
   ): boolean {
     const doc = this.activeDoc
     const target = this.layerById(id)
     if (!doc || !target) return false
+    if (this.refuseLayerTargetScope('Layer Matting', id, scope)) return false
     if (target.locked) { this.ui?.toast('Layer is locked', 'error'); return false }
     if (target.kind === 'adjustment') { this.ui?.toast('Adjustment layers have no pixels to matte', 'error'); return false }
     if (doc.workingBitDepth === 32) {
@@ -2705,7 +3553,7 @@ export class Engine {
       if (operation === 'defringe') defringe(image, width, selection)
       else removeMatte(image, operation, selection)
       if (!image.data.some((value, index) => value !== original[index])) return false
-      if (!this.commitComputedPixelOp(target, image)) return false
+      if (!this.commitComputedPixelOp(target, image, undefined, scope)) return false
     } catch (error) {
       this.ui?.toast(error instanceof Error ? `Layer Matting failed: ${error.message}` : 'Layer Matting failed', 'error')
       return false
@@ -2720,12 +3568,12 @@ export class Engine {
     return true
   }
 
-  removeLayerMatte(id: string, matte: 'white' | 'black'): boolean {
-    return this.applyLayerMatting(id, matte)
+  removeLayerMatte(id: string, matte: 'white' | 'black', scope: LayerStackScope = 'view'): boolean {
+    return this.applyLayerMatting(id, matte, 1, scope)
   }
 
-  defringeLayer(id: string, width = 1): boolean {
-    return this.applyLayerMatting(id, 'defringe', Math.max(1, Math.min(64, Math.round(width) || 1)))
+  defringeLayer(id: string, width = 1, scope: LayerStackScope = 'view'): boolean {
+    return this.applyLayerMatting(id, 'defringe', Math.max(1, Math.min(64, Math.round(width) || 1)), scope)
   }
 
   /** "Expand to Fill Frame" / smart-fill the empty space around a layer:
@@ -2735,10 +3583,11 @@ export class Engine {
    *  Smart layers scale non-destructively (transform.scale); raster layers
    *  resample once (registration offset recentered — history restores the
    *  original); text/shape scale their specs. Returns the applied scale. */
-  expandLayerToFrame(id?: string): number | null {
+  expandLayerToFrame(id?: string, scope: LayerStackScope = 'view'): number | null {
     const doc = this.activeDoc
     const layer = id ? this.layerById(id) : this.activeLayer
     if (!doc || !layer) { this.ui?.toast('No active layer', 'error'); return null }
+    if (this.refuseLayerTargetScope('Expand to Fill Frame', layer.id, scope)) return null
     if (layer.kind === 'adjustment') { this.ui?.toast('Adjustment layers have no pixels to expand', 'error'); return null }
     const r = this.layerContentRect(layer.id)
     if (!r || r.w < 1 || r.h < 1) { this.ui?.toast('This layer has no expandable content', 'error'); return null }
@@ -2780,18 +3629,19 @@ export class Engine {
   /** Keep the legacy call signature used by tools and panels. The explicit
    * menu variants use addLayerMaskMode so a missing selection is not silently
    * interpreted as Reveal All. */
-  addLayerMask(id: string, fromSelection = true) {
+  addLayerMask(id: string, fromSelection = true, scope: LayerStackScope = 'view') {
     // Legacy tools/panels call addLayerMask(id) even without a selection.
     // Retain their Reveal All fallback. The explicit Reveal Selection menu
     // still requires a selection through addLayerMaskMode().
     this.addLayerMaskMode(id,
-      fromSelection && this.activeDoc?.selection ? 'reveal-selection' : 'reveal-all')
+      fromSelection && this.activeDoc?.selection ? 'reveal-selection' : 'reveal-all', scope)
   }
 
-  addLayerMaskMode(id: string, mode: LayerMaskCreationMode): void {
+  addLayerMaskMode(id: string, mode: LayerMaskCreationMode, scope: LayerStackScope = 'view'): void {
     const doc = this.activeDoc
     const layer = this.layerById(id)
     if (!doc || !layer) return
+    if (this.refuseLayerTargetScope('Add Layer Mask', id, scope)) return
     if (layer.locked) { this.ui?.toast('Unlock the layer to add a mask', 'error'); return }
     if (layer.mask) { this.ui?.toast('Layer already has a mask', 'info'); return }
     const selectionMode = mode === 'reveal-selection' || mode === 'hide-selection'
@@ -2837,13 +3687,14 @@ export class Engine {
       (replace ? !!layer.mask : !layer.mask)
   }
 
-  pasteLayerMask(id: string, replace = false): boolean {
+  pasteLayerMask(id: string, replace = false, scope: LayerStackScope = 'view'): boolean {
     const doc = this.activeDoc
     const layer = this.layerById(id)
     const clip = this.copiedLayerMask
     if (!doc || !layer || layer.locked || !clip ||
         clip.width !== doc.width || clip.height !== doc.height ||
         (replace ? !layer.mask : !!layer.mask)) return false
+    if (this.refuseLayerTargetScope('Paste Layer Mask', id, scope)) return false
     layer.mask = maskCanvasFromAlpha(new Uint8ClampedArray(clip.alpha), clip.width, clip.height)
     layer.maskEnabled = clip.enabled
     layer._mv++
@@ -2855,10 +3706,11 @@ export class Engine {
 
   /** Inverting a mask edits the mask alpha without destructively changing the
    * source pixels. The mask remains independent of an active selection. */
-  invertLayerMask(id: string): void {
+  invertLayerMask(id: string, scope: LayerStackScope = 'view'): void {
     const doc = this.activeDoc
     const layer = this.layerById(id)
     if (!doc || !layer?.mask || layer.locked) return
+    if (this.refuseLayerTargetScope('Invert Layer Mask', id, scope)) return
     const alpha = getMaskAlpha(layer.mask)
     for (let i = 0; i < alpha.length; i++) alpha[i] = 255 - alpha[i]
     layer.mask = maskCanvasFromAlpha(alpha, layer.mask.width, layer.mask.height)
@@ -2868,10 +3720,11 @@ export class Engine {
     this.emit()
   }
 
-  deleteLayerMask(id: string, apply = false): void {
+  deleteLayerMask(id: string, apply = false, scope: LayerStackScope = 'view'): void {
     const doc = this.activeDoc
     const layer = this.layerById(id)
     if (!doc || !layer?.mask || layer.locked) return
+    if (this.refuseLayerTargetScope(apply ? 'Apply Layer Mask' : 'Delete Layer Mask', id, scope)) return
     if (apply && !layer.maskEnabled) {
       // A disabled mask is not currently part of the rendered layer. Do not
       // interpret "Apply" as "Delete" and silently throw its data away.
@@ -2892,7 +3745,7 @@ export class Engine {
       if (layer.maskEnabled) {
         this.syncPendingHdrCanvasEdits(doc)
         const alpha = getMaskAlpha(layer.mask)
-        const live = this.mutateLayerPixels(id)
+        const live = this.mutateLayerPixels(id, scope)
         if (!live?.canvas) return
         if (live.hdrPixels) {
           live.hdrPixels = applyHdrRasterMask(live.hdrPixels,
@@ -2918,10 +3771,11 @@ export class Engine {
     this.emit()
   }
 
-  setLayerMaskEnabled(id: string, enabled: boolean): void {
+  setLayerMaskEnabled(id: string, enabled: boolean, scope: LayerStackScope = 'view'): void {
     const doc = this.activeDoc
     const layer = this.layerById(id)
     if (!doc || !layer?.mask || layer.locked || layer.maskEnabled === enabled) return
+    if (this.refuseLayerTargetScope(enabled ? 'Enable Layer Mask' : 'Disable Layer Mask', id, scope)) return
     layer.maskEnabled = enabled
     layer._mv++
     invalidateFlat(doc)
@@ -2929,12 +3783,21 @@ export class Engine {
     this.emit()
   }
 
-  toggleClipping(id: string) {
+  toggleClipping(id: string, opts: LayerStackMutationOptions = {}) {
     const doc = this.activeDoc
     const layer = this.layerById(id)
-    if (!doc || !layer) return
+    if (!doc || !layer || this.refuseLayerStackMutation('Clipping masks', opts.scope ?? 'view')) return
     const idx = doc.layers.findIndex(l => l.id === id)
     if (idx === 0) { this.ui?.toast('Bottom layer cannot clip', 'error'); return }
+    const overrides = new Map([[layer.id, !layer.clipped]])
+    if (!clippingRelationshipsAreValid(doc.layers, doc.artboards ?? [], overrides)) {
+      if (opts.scope === 'global') {
+        this.ui?.toast('This clipping mask will be excluded from artboards that do not include its base', 'info')
+      } else {
+        this.ui?.toast('Clipping masks require an included base layer in the same artboard', 'info')
+        return
+      }
+    }
     layer.clipped = !layer.clipped
     layer._v++
     invalidateFlat(doc)
@@ -2942,10 +3805,11 @@ export class Engine {
     this.emit()
   }
 
-  setBlendIf(id: string, settings: BlendIfSettings | null) {
+  setBlendIf(id: string, settings: BlendIfSettings | null, scope: LayerStackScope = 'view') {
     const doc = this.activeDoc
     const layer = this.layerById(id)
     if (!doc || !layer) return
+    if (this.refuseLayerTargetScope('Advanced Blending', id, scope)) return
     layer.blendIf = settings
     layer._v++
     invalidateFlat(doc)
@@ -2957,8 +3821,17 @@ export class Engine {
 
   /** set the non-destructive layer styles — history + cache invalidation flow
    *  through setLayerProps (_v bump rebuilds the prepareLayer fx cache) */
-  setLayerFX(id: string, fx: LayerFX | null, opts?: { history?: boolean; silent?: boolean; label?: string }) {
-    this.setLayerProps(id, { fx }, { history: opts?.history, silent: opts?.silent, label: opts?.label ?? 'Layer Style' })
+  setLayerFX(
+    id: string,
+    fx: LayerFX | null,
+    opts?: { history?: boolean; silent?: boolean; label?: string; scope?: LayerStackScope },
+  ) {
+    this.setLayerProps(id, { fx }, {
+      history: opts?.history,
+      silent: opts?.silent,
+      label: opts?.label ?? 'Layer Style',
+      scope: opts?.scope ?? 'view',
+    })
   }
 
   private copiedLayerStyle: LayerFX | null = null
@@ -2976,24 +3849,26 @@ export class Engine {
     return true
   }
 
-  pasteLayerStyle(id: string): boolean {
+  pasteLayerStyle(id: string, scope: LayerStackScope = 'view'): boolean {
     const layer = this.layerById(id)
     if (!layer || !this.copiedLayerStyle) {
       if (!this.copiedLayerStyle) this.ui?.toast('Copy a layer style first', 'info')
       return false
     }
+    if (this.refuseLayerTargetScope('Paste Layer Style', id, scope)) return false
     if (layer.kind === 'adjustment') {
       this.ui?.toast('Adjustment layers cannot use layer styles', 'info')
       return false
     }
-    this.setLayerFX(id, structuredClone(this.copiedLayerStyle), { label: 'Paste Layer Style' })
+    this.setLayerFX(id, structuredClone(this.copiedLayerStyle), { label: 'Paste Layer Style', scope })
     return true
   }
 
-  clearLayerStyle(id: string): boolean {
+  clearLayerStyle(id: string, scope: LayerStackScope = 'view'): boolean {
     const layer = this.layerById(id)
     if (!layer?.fx) return false
-    this.setLayerFX(id, null, { label: 'Clear Layer Style' })
+    if (this.refuseLayerTargetScope('Clear Layer Style', id, scope)) return false
+    this.setLayerFX(id, null, { label: 'Clear Layer Style', scope })
     return true
   }
 
@@ -3012,11 +3887,15 @@ export class Engine {
     const doc = this.activeDoc
     const l = this.activeLayer
     if (!doc || !l || l.locked || l.kind === 'adjustment') return
-    const idx = doc.layers.findIndex(x => x.id === l.id)
+    const scoped = layersForActiveArtboard(
+      doc.layers, doc.artboards ?? [], doc.activeArtboardId,
+    )
+    const idx = scoped.findIndex(x => x.id === l.id)
+    if (idx < 0) return
     this.shiftLayerBy(l, dx, dy)
     let j = idx + 1
-    while (j < doc.layers.length && doc.layers[j].clipped) {
-      if (!doc.layers[j].locked && doc.layers[j].kind !== 'adjustment') this.shiftLayerBy(doc.layers[j], dx, dy)
+    while (j < scoped.length && scoped[j].clipped) {
+      if (!scoped[j].locked && scoped[j].kind !== 'adjustment') this.shiftLayerBy(scoped[j], dx, dy)
       j++
     }
     invalidateFlat(doc)
@@ -3044,6 +3923,10 @@ export class Engine {
     if (!doc) return
     const layer = this.layerById(id)
     if (!layer) return
+    const eligible = layersForActiveArtboard(
+      doc.layers, doc.artboards ?? [], doc.activeArtboardId,
+    ).some(candidate => candidate.id === layer.id)
+    if (!eligible) return
     if (layer.kind === 'adjustment') { this.ui?.toast('Adjustment layers have no pixels to transform', 'error'); return }
     if (layer.locked) { this.ui?.toast('Layer is locked', 'error'); return }
     const sx = Math.abs(spec.sx) < 0.02 ? (spec.sx < 0 ? -0.02 : 0.02) : spec.sx
@@ -3412,17 +4295,19 @@ export class Engine {
   /** Copy + remove: with a selection the region is cut; without one a raster
    *  layer's pixels are cleared, non-raster layers are removed (content was
    *  copied and can be pasted back as a raster layer). */
-  cutLayer(): boolean {
+  cutLayer(scope: LayerStackScope = 'view'): boolean {
     const doc = this.activeDoc
     const l = this.activeLayer
     if (!doc || !l || l.locked) return false
+    if (this.refuseLayerTargetScope('Cut Layer', l.id, scope)) return false
+    if (l.kind !== 'raster' && this.refuseLayerStackMutation('Cut Layer', scope)) return false
     if (doc.selection && l.kind !== 'raster') {
       this.ui?.toast('Cutting selected pixels requires an unlocked raster layer', 'error')
       return false
     }
     if (!this.copyLayer(false)) return false
     if (l.kind === 'raster' && l.canvas) {
-      const m = this.mutateLayerPixels(l.id)
+      const m = this.mutateLayerPixels(l.id, scope)
       if (m?.canvas) {
         if (doc.selection) {
           const region = this.selectedPixelRegion(doc, m)
@@ -3456,7 +4341,7 @@ export class Engine {
       }
     } else {
       this.ui?.toast(`${l.name} cut to clipboard (paste restores it as a raster layer)`, 'info')
-      this.deleteLayer(l.id)
+      this.deleteLayer(l.id, { scope })
     }
     return true
   }
@@ -3504,7 +4389,12 @@ export class Engine {
     return this._clip ? this.pasteLayer(false, false, true) : this.pasteFromSystemClipboard(false)
   }
 
-  pasteLayer(intoSelection = false, outsideSelection = false, center = false): boolean {
+  pasteLayer(
+    intoSelection = false,
+    outsideSelection = false,
+    center = false,
+    scope: LayerStackScope = 'view',
+  ): boolean {
     const doc = this.activeDoc
     if (!doc) { this.ui?.toast('Open or create a document first', 'error'); return false }
     const clip = this._clip
@@ -3513,7 +4403,9 @@ export class Engine {
       if (!intoSelection) void this.pasteFromSystemClipboard()
       return false
     }
+    if (doc.activeLayerId && this.refuseLayerTargetScope('Paste Layer', doc.activeLayerId, scope)) return false
     const layer = newLayer('raster', `${clip.name} copy`, doc.width, doc.height)
+    this.assignLayerToActiveArtboard(layer, doc)
     layer.canvas = cloneCanvas(clip.canvas)
     layer.offsetX = center ? Math.round((doc.width - layer.canvas.width) / 2) : clip.offsetX
     layer.offsetY = center ? Math.round((doc.height - layer.canvas.height) / 2) : clip.offsetY
@@ -3553,6 +4445,7 @@ export class Engine {
     if (!doc || ((intoSelection || outsideSelection) && !doc.selection)) return false
     const selection = intoSelection || outsideSelection ? this.cloneHistorySelection(doc.selection) : null
     const originalWidth = doc.width, originalHeight = doc.height
+    const sourceArtboardId = doc.activeArtboardId ?? null
     try {
       if (typeof navigator === 'undefined' || !navigator.clipboard?.read) {
         this.ui?.toast('System image clipboard is unavailable', 'info')
@@ -3566,8 +4459,9 @@ export class Engine {
         const img = await createImageBitmap(blob)
         try {
           if (this.activeDoc !== doc || !this.docs.includes(doc) ||
+              (doc.activeArtboardId ?? null) !== sourceArtboardId ||
               doc.width !== originalWidth || doc.height !== originalHeight) {
-            this.ui?.toast('Clipboard paste cancelled because the document changed', 'info')
+            this.ui?.toast('Clipboard paste cancelled because the document or branch changed', 'info')
             return false
           }
           const canvas = createCanvas(img.width, img.height)
@@ -3581,6 +4475,7 @@ export class Engine {
             if (!selection || selection.mask.width !== doc.width ||
                 selection.mask.height !== doc.height) return false
             const layer = newLayer('raster', 'Pasted Image', doc.width, doc.height)
+            this.assignLayerToActiveArtboard(layer, doc)
             layer.canvas = canvas
             // Paste Into centers over the selected area. Paste Outside uses
             // the document center because its visible region may be disjoint.
@@ -3620,10 +4515,11 @@ export class Engine {
   }
 
   // smart filters
-  addSmartFilter(id: string, type: FilterType, params: Record<string, any>) {
+  addSmartFilter(id: string, type: FilterType, params: Record<string, any>, scope: LayerStackScope = 'view') {
     const doc = this.activeDoc
     const layer = this.layerById(id)
     if (!doc || !layer || layer.locked || layer.kind === 'adjustment') return
+    if (this.refuseLayerTargetScope('Smart Filter', id, scope)) return
     if (this.refusePartialChannelTarget(`${filterLabel(type)} filters`)) return
     // Runtime scripting/action imports can supply names that evade TS enums.
     // Do not persist unknown Smart Filter nodes or append phantom History.
@@ -3632,7 +4528,7 @@ export class Engine {
       return
     }
     if (layer.kind !== 'smart') {
-      this.applyFilterToLayer(id, type, params)
+      this.applyFilterToLayer(id, type, params, scope)
       return
     }
     layer.smartFilters.push({ id: uid(), type, params: structuredClone(params), enabled: true })
@@ -3661,10 +4557,11 @@ export class Engine {
     return true
   }
 
-  removeSmartFilter(layerId: string, filterId: string) {
+  removeSmartFilter(layerId: string, filterId: string, scope: LayerStackScope = 'view') {
     const doc = this.activeDoc
     const layer = this.layerById(layerId)
     if (!doc || !layer || layer.locked || !layer.smartFilters.some(f => f.id === filterId)) return
+    if (this.refuseLayerTargetScope('Remove Smart Filter', layerId, scope)) return
     layer.smartFilters = layer.smartFilters.filter(f => f.id !== filterId)
     layer._v++
     invalidateFlat(doc)
@@ -3672,10 +4569,11 @@ export class Engine {
     this.emit()
   }
 
-  toggleSmartFilter(layerId: string, filterId: string) {
+  toggleSmartFilter(layerId: string, filterId: string, scope: LayerStackScope = 'view') {
     const doc = this.activeDoc
     const layer = this.layerById(layerId)
     if (!doc || !layer || layer.locked) return
+    if (this.refuseLayerTargetScope('Toggle Smart Filter', layerId, scope)) return
     const sf = layer.smartFilters.find(f => f.id === filterId)
     if (!sf) return
     sf.enabled = !sf.enabled
@@ -3814,15 +4712,24 @@ export class Engine {
   /** Divide selected editable Shape layers into independently editable planar
    *  face layers. The source layers remain untouched; the topmost selected
    *  shape supplies the result appearance. */
-  divideShapeLayers(layerIds: string[], faceIndices?: number[]): Layer[] {
+  divideShapeLayers(layerIds: string[], faceIndices?: number[], scope: LayerStackScope = 'view'): Layer[] {
     const doc = this.activeDoc
     if (!doc) return []
     const ids = new Set(layerIds)
-    const sources = doc.layers.filter(layer => ids.has(layer.id))
-    if (!ids.size || sources.length !== ids.size || sources.some(layer =>
+    const requested = doc.layers.filter(layer => ids.has(layer.id))
+    if (!ids.size || requested.length !== ids.size) {
+      this.ui?.toast('Divide requires one or more unlocked editable Shape layers', 'error')
+      return []
+    }
+    const sources = this.layersForScopeRequest(doc, layerIds, scope)
+    if (sources.length !== ids.size || sources.some(layer =>
       layer.kind !== 'shape' || !layer.shape || layer.locked,
     )) {
       this.ui?.toast('Divide requires one or more unlocked editable Shape layers', 'error')
+      return []
+    }
+    if (new Set(sources.map(layer => layer.artboardId)).size > 1) {
+      this.ui?.toast('Divide requires operands with the same artboard ownership', 'error')
       return []
     }
     if (sources.some(layer => layer.vectorMask?.paths && layer.vectorMask.paths.length > 1)) {
@@ -3865,6 +4772,7 @@ export class Engine {
       const minX = Math.min(...xs), minY = Math.min(...ys)
       const maxX = Math.max(...xs), maxY = Math.max(...ys)
       const layer = newLayer('shape', `Divide Face ${index + 1}`, doc.width, doc.height)
+      layer.artboardId = style.artboardId
       const outerAnchors = toAnchors(face.points)
       if (face.holes?.length) {
         // A single path shape cannot describe an annulus. Use the same
@@ -3912,15 +4820,24 @@ export class Engine {
   /** Trim selected shapes into non-overlapping editable pieces. Each atomic
    * face is assigned to the uppermost selected source covering it; source
    * layers are retained and the generated pieces inherit that source's style. */
-  trimShapeLayers(layerIds: string[]): Layer[] {
+  trimShapeLayers(layerIds: string[], scope: LayerStackScope = 'view'): Layer[] {
     const doc = this.activeDoc
     if (!doc) return []
     const ids = new Set(layerIds)
-    const sources = doc.layers.filter(layer => ids.has(layer.id))
-    if (ids.size < 2 || sources.length !== ids.size || sources.some(layer =>
+    const requested = doc.layers.filter(layer => ids.has(layer.id))
+    if (requested.length !== ids.size) {
+      this.ui?.toast('Trim requires at least two unlocked editable Shape layers', 'error')
+      return []
+    }
+    const sources = this.layersForScopeRequest(doc, layerIds, scope)
+    if (sources.length !== ids.size || sources.length < 2 || sources.some(layer =>
       layer.kind !== 'shape' || !layer.shape || layer.locked,
     )) {
       this.ui?.toast('Trim requires at least two unlocked editable Shape layers', 'error')
+      return []
+    }
+    if (new Set(sources.map(layer => layer.artboardId)).size > 1) {
+      this.ui?.toast('Trim requires operands with the same artboard ownership', 'error')
       return []
     }
     if (sources.some(layer => !layer.shape?.fill || (layer.shape.fillOpacity ?? 100) <= 0)) {
@@ -3972,6 +4889,7 @@ export class Engine {
       const anchors = toAnchors(face.points)
       const xs = face.points.map(point => point.x), ys = face.points.map(point => point.y)
       const layer = newLayer('shape', `Trim — ${owner.name} — ${index + 1}`, doc.width, doc.height)
+      layer.artboardId = owner.artboardId
       if (face.holes?.length) {
         layer.shape = {
           shape: 'rect', x: 0, y: 0, w: doc.width, h: doc.height, radius: 0,
@@ -4023,15 +4941,24 @@ export class Engine {
 
   /** Merge overlapping or adjacent shapes only when their appearance is
    * identical, producing one editable union mask without internal seams. */
-  mergeShapeLayers(layerIds: string[]): Layer | null {
+  mergeShapeLayers(layerIds: string[], scope: LayerStackScope = 'view'): Layer | null {
     const doc = this.activeDoc
     if (!doc) return null
     const ids = new Set(layerIds)
-    const sources = doc.layers.filter(layer => ids.has(layer.id))
-    if (ids.size < 2 || sources.length !== ids.size || sources.some(layer =>
+    const requested = doc.layers.filter(layer => ids.has(layer.id))
+    if (requested.length !== ids.size) {
+      this.ui?.toast('Merge requires at least two unlocked editable Shape layers', 'error')
+      return null
+    }
+    const sources = this.layersForScopeRequest(doc, layerIds, scope)
+    if (sources.length !== ids.size || sources.length < 2 || sources.some(layer =>
       layer.kind !== 'shape' || !layer.shape || layer.locked,
     )) {
       this.ui?.toast('Merge requires at least two unlocked editable Shape layers', 'error')
+      return null
+    }
+    if (new Set(sources.map(layer => layer.artboardId)).size > 1) {
+      this.ui?.toast('Merge requires operands with the same artboard ownership', 'error')
       return null
     }
     if (sources.some(layer => !layer.shape?.fill || (layer.shape.fillOpacity ?? 100) <= 0)) {
@@ -4084,6 +5011,7 @@ export class Engine {
     const top = sources[sources.length - 1]
     const appearance = top.shape!
     const layer = newLayer('shape', `${top.name} — Pathfinder Merge`, doc.width, doc.height)
+    layer.artboardId = top.artboardId
     layer.shape = {
       shape: 'rect', x: 0, y: 0, w: doc.width, h: doc.height, radius: 0,
       fill: appearance.fill ?? appearance.stroke ?? '#e8a33d',
@@ -4117,15 +5045,24 @@ export class Engine {
   /** Convert selected closed Shape layers into one editable Live Paint object.
    * Every bounded face retains independent vector fill data; source layers are
    * kept hidden below the result so the original geometry remains recoverable. */
-  createVectorLivePaint(layerIds: string[]): Layer | null {
+  createVectorLivePaint(layerIds: string[], scope: LayerStackScope = 'view'): Layer | null {
     const doc = this.activeDoc
     if (!doc) return null
     const ids = new Set(layerIds)
-    const sources = doc.layers.filter(layer => ids.has(layer.id))
-    if (ids.size < 2 || sources.length !== ids.size || sources.some(layer =>
+    const requested = doc.layers.filter(layer => ids.has(layer.id))
+    if (requested.length !== ids.size) {
+      this.ui?.toast('Live Paint requires at least two unlocked editable Shape layers', 'error')
+      return null
+    }
+    const sources = this.layersForScopeRequest(doc, layerIds, scope)
+    if (sources.length !== ids.size || sources.length < 2 || sources.some(layer =>
       layer.kind !== 'shape' || !layer.shape || layer.locked,
     )) {
       this.ui?.toast('Live Paint requires at least two unlocked editable Shape layers', 'error')
+      return null
+    }
+    if (new Set(sources.map(layer => layer.artboardId)).size > 1) {
+      this.ui?.toast('Live Paint requires operands with the same artboard ownership', 'error')
       return null
     }
     if (sources.some(layer => !layer.shape?.fill || (layer.shape.fillOpacity ?? 100) <= 0 ||
@@ -4228,10 +5165,11 @@ export class Engine {
   }
 
   /** Attach a regular editable color mesh to a closed vector shape. */
-  createGradientMesh(layerId: string, rows = 3, columns = 3): boolean {
+  createGradientMesh(layerId: string, rows = 3, columns = 3, scope: LayerStackScope = 'view'): boolean {
     const doc = this.activeDoc
     const layer = doc?.layers.find(item => item.id === layerId)
     if (!doc || !layer || layer.kind !== 'shape' || !layer.shape || layer.locked || layer.shape.vectorPaint || layer.shape.shape === 'line' || (layer.shape.shape === 'path' && !layer.shape.pathClosed)) return false
+    if (this.refuseLayerTargetScope('Gradient Mesh', layerId, scope)) return false
     const r = Math.max(2, Math.min(12, Math.round(rows)))
     const c = Math.max(2, Math.min(12, Math.round(columns)))
     const base = /^#[0-9a-f]{6}$/i.test(layer.shape.fill ?? '') ? layer.shape.fill! : '#ffffff'
@@ -4252,11 +5190,12 @@ export class Engine {
   }
 
   /** Update one mesh node's color and/or local position as a single undoable edit. */
-  setGradientMeshNode(layerId: string, nodeIndex: number, patch: { color?: string; u?: number; v?: number; opacity?: number }): boolean {
+  setGradientMeshNode(layerId: string, nodeIndex: number, patch: { color?: string; u?: number; v?: number; opacity?: number }, scope: LayerStackScope = 'view'): boolean {
     const doc = this.activeDoc
     const layer = doc?.layers.find(item => item.id === layerId)
     const mesh = layer?.shape?.gradientMesh
     if (!doc || !layer || layer.kind !== 'shape' || layer.locked || !mesh || !Number.isInteger(nodeIndex)) return false
+    if (this.refuseLayerTargetScope('Gradient Mesh', layerId, scope)) return false
     const node = mesh.nodes[nodeIndex]
     if (!node) return false
     // Validate the complete patch before mutating so a rejected multi-field
@@ -4282,11 +5221,12 @@ export class Engine {
   }
 
   /** Insert a mesh row into the selected interval (defaults to the central interval). */
-  insertGradientMeshRow(layerId: string, interval?: number): boolean {
+  insertGradientMeshRow(layerId: string, interval?: number, scope: LayerStackScope = 'view'): boolean {
     const doc = this.activeDoc
     const layer = doc?.layers.find(item => item.id === layerId)
     const mesh = layer?.shape?.gradientMesh
     if (!doc || !layer || layer.kind !== 'shape' || layer.locked || !mesh) return false
+    if (this.refuseLayerTargetScope('Gradient Mesh', layerId, scope)) return false
     const updated = insertGradientMeshRow(mesh, interval)
     if (!updated) return false
     layer.shape!.gradientMesh = updated
@@ -4298,11 +5238,12 @@ export class Engine {
   }
 
   /** Insert a mesh column into the selected interval (defaults to the central interval). */
-  insertGradientMeshColumn(layerId: string, interval?: number): boolean {
+  insertGradientMeshColumn(layerId: string, interval?: number, scope: LayerStackScope = 'view'): boolean {
     const doc = this.activeDoc
     const layer = doc?.layers.find(item => item.id === layerId)
     const mesh = layer?.shape?.gradientMesh
     if (!doc || !layer || layer.kind !== 'shape' || layer.locked || !mesh) return false
+    if (this.refuseLayerTargetScope('Gradient Mesh', layerId, scope)) return false
     const updated = insertGradientMeshColumn(mesh, interval)
     if (!updated) return false
     layer.shape!.gradientMesh = updated
@@ -4314,11 +5255,12 @@ export class Engine {
   }
 
   /** Remove the central interior row while retaining at least two rows. */
-  removeGradientMeshRow(layerId: string): boolean {
+  removeGradientMeshRow(layerId: string, scope: LayerStackScope = 'view'): boolean {
     const doc = this.activeDoc
     const layer = doc?.layers.find(item => item.id === layerId)
     const mesh = layer?.shape?.gradientMesh
     if (!doc || !layer || layer.kind !== 'shape' || layer.locked || !mesh) return false
+    if (this.refuseLayerTargetScope('Gradient Mesh', layerId, scope)) return false
     const updated = removeGradientMeshRow(mesh)
     if (!updated) return false
     layer.shape!.gradientMesh = updated
@@ -4330,11 +5272,12 @@ export class Engine {
   }
 
   /** Remove the central interior column while retaining at least two columns. */
-  removeGradientMeshColumn(layerId: string): boolean {
+  removeGradientMeshColumn(layerId: string, scope: LayerStackScope = 'view'): boolean {
     const doc = this.activeDoc
     const layer = doc?.layers.find(item => item.id === layerId)
     const mesh = layer?.shape?.gradientMesh
     if (!doc || !layer || layer.kind !== 'shape' || layer.locked || !mesh) return false
+    if (this.refuseLayerTargetScope('Gradient Mesh', layerId, scope)) return false
     const updated = removeGradientMeshColumn(mesh)
     if (!updated) return false
     layer.shape!.gradientMesh = updated
@@ -4346,12 +5289,13 @@ export class Engine {
   }
 
   /** Update a mesh node during a pointer drag without creating a History entry per frame. */
-  previewGradientMeshNode(layerId: string, nodeIndex: number, patch: { u: number; v: number }): boolean {
+  previewGradientMeshNode(layerId: string, nodeIndex: number, patch: { u: number; v: number }, scope: LayerStackScope = 'view'): boolean {
     const doc = this.activeDoc
     const layer = doc?.layers.find(item => item.id === layerId)
     const node = layer?.shape?.gradientMesh?.nodes[nodeIndex]
     if (!doc || !layer || layer.kind !== 'shape' || layer.locked || !node ||
         !Number.isFinite(patch.u) || !Number.isFinite(patch.v)) return false
+    if (this.refuseLayerTargetScope('Gradient Mesh', layerId, scope)) return false
     const nextU = Math.max(-0.5, Math.min(1.5, patch.u))
     const nextV = Math.max(-0.5, Math.min(1.5, patch.v))
     if (node.u === nextU && node.v === nextV) return true
@@ -4364,11 +5308,12 @@ export class Engine {
   }
 
   /** Change one Live Paint face fill while preserving its editable vector boundary. */
-  setVectorPaintRegionColor(layerId: string, regionId: string, color: string): boolean {
+  setVectorPaintRegionColor(layerId: string, regionId: string, color: string, scope: LayerStackScope = 'view'): boolean {
     const doc = this.activeDoc
     const layer = doc?.layers.find(item => item.id === layerId)
     const regions = layer?.shape?.vectorPaint?.regions
     if (!doc || !layer || layer.kind !== 'shape' || layer.locked || !regions) return false
+    if (this.refuseLayerTargetScope('Live Paint', layerId, scope)) return false
     if (!/^#[0-9a-f]{6}$/i.test(color)) return false
     const region = regions.find(item => item.id === regionId)
     if (!region || region.fill.toLowerCase() === color.toLowerCase()) return false
@@ -4383,14 +5328,23 @@ export class Engine {
   createCompoundShapeFromLayers(
     layerIds: string[],
     operation: 'union' | 'subtract' | 'intersect' | 'exclude' = 'union',
+    scope: LayerStackScope = 'view',
   ): Layer | null {
     const doc = this.activeDoc
     if (!doc) return null
     const ids = new Set(layerIds)
-    const sources = doc.layers.filter(layer => ids.has(layer.id))
-    const uniqueCount = ids.size
-    if (sources.length < 2 || sources.length !== uniqueCount) {
+    const requested = doc.layers.filter(layer => ids.has(layer.id))
+    if (requested.length !== ids.size) {
       this.ui?.toast('Select at least two editable shape layers', 'error')
+      return null
+    }
+    const sources = this.layersForScopeRequest(doc, layerIds, scope)
+    if (sources.length !== ids.size || sources.length < 2) {
+      this.ui?.toast('Select at least two editable shape layers', 'error')
+      return null
+    }
+    if (new Set(sources.map(layer => layer.artboardId)).size > 1) {
+      this.ui?.toast('Pathfinder requires operands with the same artboard ownership', 'error')
       return null
     }
     if (sources.some(layer => layer.kind !== 'shape' || !layer.shape || layer.locked)) {
@@ -4421,6 +5375,7 @@ export class Engine {
 
     const first = sources[sources.length - 1]
     const layer = newLayer('shape', `${first.name} — Pathfinder ${operation}`, doc.width, doc.height)
+    layer.artboardId = first.artboardId
     const appearance = first.shape!
     // The mask can expand beyond any one source object, so its backing shape
     // must cover the document. Reuse the primary object's fill appearance;
@@ -4473,6 +5428,7 @@ export class Engine {
       return null
     }
     const layer = newLayer('shape', `${first.name} — ${operation}`, doc.width, doc.height)
+    this.assignLayerToActiveArtboard(layer, doc)
     layer.shape = {
       shape: 'rect', x: 0, y: 0, w: doc.width, h: doc.height, radius: 0,
       fill: '#e8a33d', fillOpacity: 100, stroke: null, strokeWidth: 0,
@@ -4491,10 +5447,11 @@ export class Engine {
   }
 
   /** Refresh a live vector-mask edit; pass a label to commit one undoable edit. */
-  touchVectorMask(layerId: string, historyLabel?: string): void {
+  touchVectorMask(layerId: string, historyLabel?: string, scope: LayerStackScope = 'view'): void {
     const doc = this.activeDoc
     const layer = this.layerById(layerId)
     if (!doc || !layer?.vectorMask) return
+    if (this.refuseLayerTargetScope('Vector Mask', layerId, scope)) return
     if (layer.vectorMask.paths?.length) {
       const primary = layer.vectorMask.paths[0]
       layer.vectorMask = {
@@ -4517,11 +5474,13 @@ export class Engine {
     layerId: string,
     pathId: string,
     operation: 'replace' | VectorMaskOp = 'replace',
+    scope: LayerStackScope = 'view',
   ) {
     const doc = this.activeDoc
     const layer = this.layerById(layerId)
     const path = doc?.savedPaths?.find(p => p.id === pathId)
     if (!doc || !layer || !path || layer.kind === 'adjustment') return
+    if (this.refuseLayerTargetScope('Vector Mask', layerId, scope)) return
 
     const component = {
       anchors: path.anchors.map(a => ({ ...a })),
@@ -4563,10 +5522,11 @@ export class Engine {
     this.emit()
   }
 
-  toggleVectorMask(layerId: string, enabled?: boolean) {
+  toggleVectorMask(layerId: string, enabled?: boolean, scope: LayerStackScope = 'view') {
     const doc = this.activeDoc
     const layer = this.layerById(layerId)
     if (!doc || !layer?.vectorMask) return
+    if (this.refuseLayerTargetScope('Toggle Vector Mask', layerId, scope)) return
     layer.vectorMask = { ...layer.vectorMask, enabled: enabled ?? !layer.vectorMask.enabled }
     layer._mv++
     invalidateFlat(doc)
@@ -4574,10 +5534,11 @@ export class Engine {
     this.emit()
   }
 
-  deleteVectorMask(layerId: string) {
+  deleteVectorMask(layerId: string, scope: LayerStackScope = 'view') {
     const doc = this.activeDoc
     const layer = this.layerById(layerId)
     if (!doc || !layer?.vectorMask) return
+    if (this.refuseLayerTargetScope('Delete Vector Mask', layerId, scope)) return
     layer.vectorMask = null
     layer._mv++
     invalidateFlat(doc)
@@ -5075,7 +6036,7 @@ export class Engine {
       // new layer with decontaminated colors
       const layer = this.activeLayer
       if (layer) {
-        const dup = this.duplicateLayer(layer.id)
+        const dup = this.duplicateLayer(layer.id, { scope: 'view' })
         if (dup) {
           const src = this.layerCanvas(dup.id)
           if (src) {
@@ -5348,10 +6309,11 @@ export class Engine {
     }
   }
 
-  applyAdjustmentToLayer(layerId: string, type: AdjustmentType, params: Record<string, any>): boolean {
+  applyAdjustmentToLayer(layerId: string, type: AdjustmentType, params: Record<string, any>, scope: LayerStackScope = 'view'): boolean {
     const doc = this.activeDoc
     const layer = this.layerById(layerId)
     if (!doc || !layer || layer.locked || layer.kind === 'adjustment' || !imageOps.ADJUSTMENTS[type]) return false
+    if (this.refuseLayerTargetScope('Adjustment', layerId, scope)) return false
     // Camera Raw and HDR Toning need the composite; everything else honours the channel target.
     if ((type === 'camera-raw' || type === 'hdr-toning') &&
         this.refusePartialChannelTarget(`${typeLabel(type)} adjustments`)) return false
@@ -5368,7 +6330,7 @@ export class Engine {
       const originalData = img.data.slice()
       imageOps.applyAdjustment(img, type, params)
       this.applySelectionConstraint(img, originalData, doc)
-      if (!this.commitComputedPixelOp(layer, img, params.target)) return false
+      if (!this.commitComputedPixelOp(layer, img, params.target, scope)) return false
     } catch (err) {
       this.ui?.toast(err instanceof Error ? `Adjustment failed: ${err.message}` : 'Adjustment failed', 'error')
       return false
@@ -5380,16 +6342,17 @@ export class Engine {
     return true
   }
 
-  applyFilterToLayer(layerId: string, type: FilterType, params: Record<string, any>): boolean {
+  applyFilterToLayer(layerId: string, type: FilterType, params: Record<string, any>, scope: LayerStackScope = 'view'): boolean {
     const doc = this.activeDoc
     const layer = this.layerById(layerId)
     if (!doc || !layer || layer.locked || layer.kind === 'adjustment' || !imageOps.FILTERS[type]) return false
+    if (this.refuseLayerTargetScope('Filter', layerId, scope)) return false
     if (doc.workingBitDepth === 32 && layer.kind !== 'smart' && !imageOps.HDR_SAFE_FILTERS.has(type)) {
       this.ui?.toast(`${filterLabel(type)} is not yet supported for 32-bit HDR layers`, 'error')
       return false
     }
     if (layer.kind === 'smart') {
-      this.addSmartFilter(layerId, type, params)
+      this.addSmartFilter(layerId, type, params, scope)
       return true
     }
     if (!this.canCommitHdrRasterOp(doc, layer, filterLabel(type))) return false
@@ -5401,7 +6364,7 @@ export class Engine {
       const originalData = img.data.slice()
       imageOps.applyFilter(img, type, params)
       this.applySelectionConstraint(img, originalData, doc)
-      if (!this.commitComputedPixelOp(layer, img, params.target)) return false
+      if (!this.commitComputedPixelOp(layer, img, params.target, scope)) return false
     } catch (err) {
       this.ui?.toast(err instanceof Error ? `Filter failed: ${err.message}` : 'Filter failed', 'error')
       return false
@@ -5422,10 +6385,12 @@ export class Engine {
     docMask: Uint8ClampedArray | Uint8Array,
     onProgress?: (p: number) => void,
     label = 'Content-Aware Fill',
+    scope: LayerStackScope = 'view',
   ): Promise<void> {
     const doc = this.activeDoc
     const layer = this.activeLayer
     if (!doc || !layer) return
+    if (this.refuseLayerTargetScope('Content-Aware Fill', layer.id, scope)) return
     if (this.refusePartialChannelTarget('Content-Aware Fill')) return
     if (layer.locked || layer.kind === 'adjustment') {
       this.ui?.toast('Unlock a pixel-capable layer before Content-Aware Fill', 'error')
@@ -5452,6 +6417,7 @@ export class Engine {
     const layerVersion = layer._v
     const historyAnchor = doc.history.states[doc.history.index]
     const sourceEpoch = doc._epoch
+    const branchContext = this.captureBranchContext(doc)
     const img = getImageData(sourceCanvas)
     const ox = layer.kind === 'raster' ? Math.round(layer.offsetX ?? 0) : 0
     const oy = layer.kind === 'raster' ? Math.round(layer.offsetY ?? 0) : 0
@@ -5484,8 +6450,9 @@ export class Engine {
     if (this.activeDoc !== doc || !doc.layers.includes(layer) ||
         layer._v !== layerVersion || layer.locked ||
         doc.history.states[doc.history.index] !== historyAnchor ||
-        doc._epoch !== sourceEpoch) return
-    if (layer.kind !== 'raster') this.rasterizeLayer(layer.id, { history: false, emit: false })
+        doc._epoch !== sourceEpoch || !this.branchContextMatches(doc, branchContext) ||
+        !this.layerEligibleForScope(doc, layer.id, scope)) return
+    if (layer.kind !== 'raster') this.rasterizeLayer(layer.id, { history: false, emit: false, scope })
     const live = this.mutateLayerPixels(layer.id)
     if (!live?.canvas || live.canvas.width !== img.width || live.canvas.height !== img.height) return
     putImageData(live.canvas, img)
@@ -5513,10 +6480,11 @@ export class Engine {
   }
 
   /** generic region CPU op with history (dodge/burn/blur tools etc.) */
-  applyRegionOp(layerId: string, op: (img: ImageData) => void, label: string): boolean {
+  applyRegionOp(layerId: string, op: (img: ImageData) => void, label: string, scope: LayerStackScope = 'view'): boolean {
     const doc = this.activeDoc
     const layer = this.layerById(layerId)
     if (!doc || !layer || layer.locked || layer.kind === 'adjustment') return false
+    if (this.refuseLayerTargetScope(label, layerId, scope)) return false
     if (this.refusePartialChannelTarget(label)) return false
     if (doc.workingBitDepth !== 8) {
       this.ui?.toast(`${label} requires an 8-bit document to preserve pixel precision`, 'error')
@@ -5528,7 +6496,7 @@ export class Engine {
       if (!canvas) return false
       const img = getImageData(canvas)
       op(img)
-      if (!this.commitComputedPixelOp(layer, img)) return false
+      if (!this.commitComputedPixelOp(layer, img, undefined, scope)) return false
     } catch (err) {
       this.ui?.toast(err instanceof Error ? `${label} failed: ${err.message}` : `${label} failed`, 'error')
       return false
@@ -5596,7 +6564,7 @@ export class Engine {
 
   /** COW/rasterization happens only after asynchronous computation succeeded,
    * and after the target document and History have been revalidated. */
-  private commitComputedPixelOp(layer: Layer, output: PixelImage, argTarget?: unknown): boolean {
+  private commitComputedPixelOp(layer: Layer, output: PixelImage, argTarget?: unknown, scope: LayerStackScope = 'view'): boolean {
     const doc = this.activeDoc
     if (!doc || !doc.layers.includes(layer) || layer.locked ||
         (doc.workingBitDepth === 32 && layer.kind !== 'raster')) return false
@@ -5634,7 +6602,7 @@ export class Engine {
         putProcessingPixelData(staging, output)
         if (planes) restoreCanvasPlanes(staging, planes)
         const wasRaster = layer.kind === 'raster'
-        if (!wasRaster) this.rasterizeLayer(layer.id, { history: false, emit: false })
+        if (!wasRaster) this.rasterizeLayer(layer.id, { history: false, emit: false, scope })
         const live = this.layerById(layer.id)
         if (!live?.canvas || live.locked) return false
         // Snapshot storage is COW: replacing a canvas leaves frozen History
@@ -5653,7 +6621,7 @@ export class Engine {
     }
 
     if (layer.kind !== 'raster') {
-      this.rasterizeLayer(layer.id, { history: false, emit: false })
+      this.rasterizeLayer(layer.id, { history: false, emit: false, scope })
     }
     const live = this.mutateLayerPixels(layer.id)
     if (!live?.canvas) return false
@@ -5665,10 +6633,11 @@ export class Engine {
 
   /** Async variant of applyRegionOp for worker-capable op descriptors (PixelOpSpec —
    *  closures cannot cross the worker boundary). Sync applyRegionOp stays for tools. */
-  async applyRegionOpAsync(layerId: string, spec: PixelOpSpec, label: string): Promise<boolean> {
+  async applyRegionOpAsync(layerId: string, spec: PixelOpSpec, label: string, scope: LayerStackScope = 'view'): Promise<boolean> {
     const doc = this.activeDoc
     const layer = this.layerById(layerId)
     if (!doc || !layer || layer.kind === 'adjustment' || layer.locked) return false
+    if (this.refuseLayerTargetScope(label, layerId, scope)) return false
     if (this.refusePartialChannelTarget(label)) return false
     if (!this.canCommitHdrRasterOp(doc, layer, label)) return false
     if (doc.workingBitDepth !== 8 &&
@@ -5679,6 +6648,7 @@ export class Engine {
     const layerVersion = layer._v
     const historyAnchor = doc.history.states[doc.history.index]
     const sourceEpoch = doc._epoch
+    const branchContext = this.captureBranchContext(doc)
     let out: PixelImage
     try {
       const computation = this.computePixelOpFromLayer(doc, layer, spec)
@@ -5692,8 +6662,9 @@ export class Engine {
     // closed, switched away from, or replaced while the operation was running.
     if (this.activeDoc !== doc || !doc.layers.includes(layer) || layer._v !== layerVersion ||
         layer.locked || doc.history.states[doc.history.index] !== historyAnchor ||
-        doc._epoch !== sourceEpoch) return false
-    if (!this.commitComputedPixelOp(layer, out)) return false
+        doc._epoch !== sourceEpoch || !this.branchContextMatches(doc, branchContext) ||
+        !this.layerEligibleForScope(doc, layer.id, scope)) return false
+    if (!this.commitComputedPixelOp(layer, out, undefined, scope)) return false
     invalidateFlat(doc)
     this.pushHistory(label, doc)
     this.emit()
@@ -5701,10 +6672,11 @@ export class Engine {
   }
 
   /** Async twin of applyAdjustmentToLayer (dialog OK commits) — pixel math in the worker. */
-  async applyAdjustmentToLayerAsync(layerId: string, type: AdjustmentType, params: Record<string, any>): Promise<void> {
+  async applyAdjustmentToLayerAsync(layerId: string, type: AdjustmentType, params: Record<string, any>, scope: LayerStackScope = 'view'): Promise<void> {
     const doc = this.activeDoc
     const layer = this.layerById(layerId)
     if (!doc || !layer || layer.locked || layer.kind === 'adjustment') return
+    if (this.refuseLayerTargetScope('Adjustment', layerId, scope)) return
     if (!this.canCommitHdrRasterOp(doc, layer, typeLabel(type))) return
     // Camera Raw and HDR Toning need the composite; everything else honours the channel target.
     if ((type === 'camera-raw' || type === 'hdr-toning') &&
@@ -5716,6 +6688,7 @@ export class Engine {
     const layerVersion = layer._v
     const historyAnchor = doc.history.states[doc.history.index]
     const sourceEpoch = doc._epoch
+    const branchContext = this.captureBranchContext(doc)
     let out: PixelImage
     try {
       const computation = this.computePixelOpFromLayer(doc, layer, { kind: 'adjustment', type, params })
@@ -5727,8 +6700,9 @@ export class Engine {
     }
     if (this.activeDoc !== doc || !doc.layers.includes(layer) || layer._v !== layerVersion ||
         layer.locked || doc.history.states[doc.history.index] !== historyAnchor ||
-        doc._epoch !== sourceEpoch) return
-    if (!this.commitComputedPixelOp(layer, out, params.target)) return
+        doc._epoch !== sourceEpoch || !this.branchContextMatches(doc, branchContext) ||
+        !this.layerEligibleForScope(doc, layer.id, scope)) return
+    if (!this.commitComputedPixelOp(layer, out, params.target, scope)) return
     invalidateFlat(doc)
     this.pushHistory(typeLabel(type), doc)
     this.recordStep({ op: 'applyAdjustment', args: { layerId, type, params: { ...params } }, label: typeLabel(type) })
@@ -5736,22 +6710,24 @@ export class Engine {
   }
 
   /** Async twin of applyFilterToLayer (dialog OK commits, menu filter commands) — pixel math in the worker. */
-  async applyFilterToLayerAsync(layerId: string, type: FilterType, params: Record<string, any>): Promise<void> {
+  async applyFilterToLayerAsync(layerId: string, type: FilterType, params: Record<string, any>, scope: LayerStackScope = 'view'): Promise<void> {
     const doc = this.activeDoc
     const layer = this.layerById(layerId)
     if (!doc || !layer || layer.locked || layer.kind === 'adjustment') return
+    if (this.refuseLayerTargetScope('Filter', layerId, scope)) return
     if (doc.workingBitDepth === 32 && layer.kind !== 'smart' && !imageOps.HDR_SAFE_FILTERS.has(type)) {
       this.ui?.toast(`${filterLabel(type)} is not yet supported for 32-bit HDR layers`, 'error')
       return
     }
     if (layer.kind === 'smart') {
-      this.addSmartFilter(layerId, type, params)
+      this.addSmartFilter(layerId, type, params, scope)
       return
     }
     if (!this.canCommitHdrRasterOp(doc, layer, filterLabel(type))) return
     const layerVersion = layer._v
     const historyAnchor = doc.history.states[doc.history.index]
     const sourceEpoch = doc._epoch
+    const branchContext = this.captureBranchContext(doc)
     let out: PixelImage
     try {
       const computation = this.computePixelOpFromLayer(doc, layer, { kind: 'filter', type, params })
@@ -5763,13 +6739,15 @@ export class Engine {
       console.error('[zphoto] filter worker failed safely', err)
       return
     }
-    // A worker can complete after switching tabs or performing a different
-    // edit (without necessarily changing this layer's version). Commit only
-    // to the exact document, source layer, and History state we started from.
+    // A worker can complete after switching tabs, branches, or performing a
+    // different edit (without necessarily changing this layer's version).
+    // Commit only to the exact document, source layer, branch, and History
+    // state we started from.
     if (this.activeDoc !== doc || !doc.layers.includes(layer) || layer._v !== layerVersion ||
         layer.locked || doc.history.states[doc.history.index] !== historyAnchor ||
-        doc._epoch !== sourceEpoch) return
-    if (!this.commitComputedPixelOp(layer, out, params.target)) return
+        doc._epoch !== sourceEpoch || !this.branchContextMatches(doc, branchContext) ||
+        !this.layerEligibleForScope(doc, layer.id, scope)) return
+    if (!this.commitComputedPixelOp(layer, out, params.target, scope)) return
     invalidateFlat(doc)
     this.pushHistory(filterLabel(type), doc)
     this.rememberLastFilter(doc, type, params)
@@ -7022,10 +8000,15 @@ export class Engine {
    *    The old code cropped to the FIRST opaque row (broken early-exit
    *    bounds scan), collapsing the layer to a sliver → invisible.
    *  · Text/shape layers: spec fields scaled about the content center. */
-  freeTransformLayer(id: string, opts: { x?: number; y?: number; scale?: number; rotation?: number }) {
+  freeTransformLayer(
+    id: string,
+    opts: { x?: number; y?: number; scale?: number; rotation?: number },
+    scope: LayerStackScope = 'view',
+  ) {
     const doc = this.activeDoc
     const layer = this.layerById(id)
     if (!doc || !layer) return
+    if (this.refuseLayerTargetScope('Free Transform', id, scope)) return
     if (layer.kind === 'adjustment') { this.ui?.toast('Adjustment layers have no pixels to transform', 'error'); return }
     if (layer.locked) { this.ui?.toast('Layer is locked', 'error'); return }
     // Merge pending Canvas2D painting edits before reading the authoritative
@@ -7252,14 +8235,30 @@ export class Engine {
   }
 
   /** Apply one shared affine transform to selected layers using their union bounds. */
-  transformSelectedLayers(ids: string[], cmd: LayerTransformCommand): boolean {
+  transformSelectedLayers(
+    ids: string[],
+    cmd: LayerTransformCommand,
+    scope: LayerStackScope = 'view',
+  ): boolean {
     const doc = this.activeDoc
     if (!doc) return false
     if (!['free', 'scale', 'rotate', 'skew'].includes(cmd.mode)) {
       this.ui?.toast('Distort, Perspective and Warp remain single-layer operations', 'info')
       return false
     }
-    const layers = [...new Set(ids)].map(id => this.layerById(id)).filter((l): l is Layer => !!l)
+    const requested = [...new Set(ids)]
+    const eligible = scope === 'global'
+      ? new Set(requested)
+      : new Set(layersForActiveArtboard(
+          doc.layers, doc.artboards ?? [], doc.activeArtboardId,
+        ).map(layer => layer.id))
+    // A Pages selection may span branches. A view-scoped transform acts only
+    // on the layers visible in the active artboard; it never rejects or
+    // mutates the rest of the cross-branch selection.
+    const layers = requested
+      .filter(id => eligible.has(id))
+      .map(id => this.layerById(id))
+      .filter((l): l is Layer => !!l)
     if (layers.length < 2) return false
     if (layers.some(l => l.locked || l.kind === 'adjustment')) {
       this.ui?.toast('Unlock all selected pixel layers before transforming the group', 'error')
@@ -7287,7 +8286,7 @@ export class Engine {
         return false
       }
     }
-    for (const layer of layers) this.transformLayer(layer.id, sharedCommand, false, false)
+    for (const layer of layers) this.transformLayer(layer.id, sharedCommand, false, false, scope)
     this.lastTransformCommand = structuredClone(cmd)
     this.pushHistory(`Transform ${layers.length} Layers`)
     this.emit()
@@ -7297,16 +8296,23 @@ export class Engine {
    * Smart Objects retain a projective quad; raster content is resampled once.
    * Text/shape layers remain editable for ordinary uniform Free Transform, but
    * advanced projective transforms rasterize them (with undo available). */
-  transformLayer(id: string, cmd: LayerTransformCommand, remember = true, recordHistory = true) {
+  transformLayer(
+    id: string,
+    cmd: LayerTransformCommand,
+    remember = true,
+    recordHistory = true,
+    scope: LayerStackScope = 'view',
+  ): boolean {
     const doc = this.activeDoc
     const layer = this.layerById(id)
-    if (!doc || !layer) return
-    if (layer.locked) { this.ui?.toast('Layer is locked', 'error'); return }
-    if (layer.kind === 'adjustment') { this.ui?.toast('Adjustment layers have no pixels to transform', 'error'); return }
+    if (!doc || !layer) return false
+    if (this.refuseLayerTargetScope('Transform Layer', id, scope)) return false
+    if (layer.locked) { this.ui?.toast('Layer is locked', 'error'); return false }
+    if (layer.kind === 'adjustment') { this.ui?.toast('Adjustment layers have no pixels to transform', 'error'); return false }
     if (layer.kind === 'raster' && layer.hdrPixels) {
       if (cmd.referenceBounds) {
         this.ui?.toast('Group transforms are not yet supported for 32-bit HDR raster layers', 'info')
-        return
+        return false
       }
       // Free/Scale/Rotate with uniform scaling can be computed exactly in
       // Float32. Perspective, shears and mesh warps still require dedicated
@@ -7317,24 +8323,24 @@ export class Engine {
           x: cmd.x ?? 0, y: cmd.y ?? 0,
           scale: cmd.mode === 'rotate' ? 1 : (cmd.scaleX ?? 1),
           rotation: cmd.mode === 'scale' ? 0 : (cmd.rotation ?? 0),
-        })
+        }, scope)
         if (remember) this.lastTransformCommand = structuredClone(cmd)
-      } else {
-        this.ui?.toast('HDR raster warp, skew and nonuniform scaling require a dedicated Float32 transform', 'info')
+        return true
       }
-      return
+      this.ui?.toast('HDR raster warp, skew and nonuniform scaling require a dedicated Float32 transform', 'info')
+      return false
     }
 
     const base = this.layerTransformQuad(id)
-    if (!base) { this.ui?.toast('This layer has no transformable content', 'error'); return }
+    if (!base) { this.ui?.toast('This layer has no transformable content', 'error'); return false }
 
     if (cmd.mode === 'warp') {
       if (layer.kind === 'raster' && layer.hdrPixels) {
         this.ui?.toast('Warp is disabled for raster layers with 32-bit HDR pixels until mesh rasterization can preserve scene-linear Float32 data', 'info')
-        return
+        return false
       }
       const mesh = validateWarpMesh(cmd.warp)
-      if (!mesh) { this.ui?.toast('Warp mesh is invalid', 'error'); return }
+      if (!mesh) { this.ui?.toast('Warp mesh is invalid', 'error'); return false }
 
       if (layer.kind === 'smart' && layer.source) {
         const t = layer.transform ?? { x: doc.width / 2, y: doc.height / 2, scale: 1, rotation: 0 }
@@ -7344,11 +8350,11 @@ export class Engine {
         if (remember) this.lastTransformCommand = structuredClone(cmd)
         if (recordHistory) this.pushHistory('Transform Warp')
         this.emit()
-        return
+        return true
       }
 
       const r = this.layerContentRect(id)
-      if (!r || r.w < 1 || r.h < 1) return
+      if (!r || r.w < 1 || r.h < 1) return false
       let source: HTMLCanvasElement
       if (layer.kind === 'raster' && layer.canvas) {
         source = layer.canvas
@@ -7358,7 +8364,7 @@ export class Engine {
           : layer.kind === 'shape' && layer.shape
             ? renderShapeCanvas(doc, layer.shape)
             : null
-        if (!full) return
+        if (!full) return false
         source = createCanvas(Math.max(1, Math.ceil(r.w)), Math.max(1, Math.ceil(r.h)))
         ctx2d(source).drawImage(full, -r.x, -r.y)
       }
@@ -7403,11 +8409,11 @@ export class Engine {
       if (remember) this.lastTransformCommand = structuredClone(cmd)
       if (recordHistory) this.pushHistory('Transform Warp')
       this.emit()
-      return
+      return true
     }
 
     const target = this.transformedQuad(base, cmd)
-    if (this.quadArea(target) < 1) { this.ui?.toast('Transform would collapse the layer', 'error'); return }
+    if (this.quadArea(target) < 1) { this.ui?.toast('Transform would collapse the layer', 'error'); return false }
 
     if (layer.kind === 'smart' && layer.source) {
       const t = layer.transform ?? { x: doc.width / 2, y: doc.height / 2, scale: 1, rotation: 0 }
@@ -7419,7 +8425,7 @@ export class Engine {
       if (remember) this.lastTransformCommand = structuredClone(cmd)
       if (recordHistory) this.pushHistory(`Transform ${cmd.mode[0].toUpperCase() + cmd.mode.slice(1)}`)
       this.emit()
-      return
+      return true
     }
 
     // Preserve native editable text/shape for transformations representable by
@@ -7435,13 +8441,13 @@ export class Engine {
         y: cmd.y ?? 0,
         scale: cmd.mode === 'rotate' ? 1 : (cmd.scaleX ?? 1),
         rotation: cmd.mode === 'scale' ? 0 : (cmd.rotation ?? 0),
-      })
+      }, scope)
       if (remember) this.lastTransformCommand = structuredClone(cmd)
-      return
+      return true
     }
 
     const r = this.layerContentRect(id)
-    if (!r || r.w < 1 || r.h < 1) return
+    if (!r || r.w < 1 || r.h < 1) return false
     let source: HTMLCanvasElement
     if (layer.kind === 'raster' && layer.canvas) {
       source = layer.canvas
@@ -7451,7 +8457,7 @@ export class Engine {
         : layer.kind === 'shape' && layer.shape
           ? renderShapeCanvas(doc, layer.shape)
           : null
-      if (!full) return
+      if (!full) return false
       source = createCanvas(Math.max(1, Math.ceil(r.w)), Math.max(1, Math.ceil(r.h)))
       ctx2d(source).drawImage(full, -r.x, -r.y)
     }
@@ -7497,6 +8503,7 @@ export class Engine {
     if (remember) this.lastTransformCommand = structuredClone(cmd)
     if (recordHistory) this.pushHistory(`Transform ${cmd.mode[0].toUpperCase() + cmd.mode.slice(1)}`)
     this.emit()
+    return true
   }
 
   canRepeatTransform() { return !!this.lastTransformCommand }
@@ -7767,7 +8774,7 @@ export class Engine {
       case 'setAdjustmentParams': if (this.layerById(a.id)) this.setLayerAdjustment(a.id, a.type, a.params); break
       case 'contentAwareFill': this.contentAwareFill(); break
       case 'addLayer': this.addRasterLayer(a.name); break
-      case 'flatten': this.flatten(); break
+      case 'flatten': this.flatten({ scope: 'global' }); break
       case 'rotate': this.rotateCanvas(a.deg); break
       case 'flipCanvas': this.flipCanvas(a.dir); break
       case 'invertAdjust': if (layerId) this.applyAdjustmentToLayer(layerId, 'invert', {}); break
@@ -7786,6 +8793,7 @@ export class Engine {
           ctx2d(layer.canvas!).drawImage(flat, 0, 0)
           doc.layers.push(layer)
           doc.activeLayerId = layer.id
+          doc.selectedLayerIds = [layer.id]
           this.pushHistory('Batch Filter')
         }
         break

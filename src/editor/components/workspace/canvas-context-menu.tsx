@@ -5,10 +5,11 @@ import { Fragment } from 'react'
 // duplicate/delete, arrange, flip, rasterize, merge, rename, properties.
 // Rendered inside the Radix <ContextMenu> tree in canvas-workspace.tsx.
 import { ContextMenuContent, ContextMenuItem, ContextMenuLabel, ContextMenuSeparator, ContextMenuShortcut, ContextMenuSub, ContextMenuSubContent, ContextMenuSubTrigger } from '@/components/ui/context-menu'
-import { engine } from '../../engine/engine'
+import { engine, type LayerStackScope } from '../../engine/engine'
 import { useEditorStore } from '../../store'
 import { Frame, Copy, Trash2, FlipHorizontal, FlipVertical, Combine, SquareDashed, Sparkles, ClipboardPaste, Scaling, ArrowUpDown, Pencil, SlidersHorizontal, ArrowUp, ArrowUpToLine, ArrowDown, ArrowDownToLine, Image as ImageIcon, Type, Shapes, Layers } from 'lucide-react'
 import type { Rect } from '../../types'
+import { layersForActiveArtboard } from '../../artboards'
 import { Settings2, Undo2, Redo2, Scissors, Square, Stamp, PenTool, CornerDownRight, ScanLine } from 'lucide-react'
 import { LAYER_CONTEXT_MENU_SECTIONS, normalizeLayerContextPreferences, type LayerContextActionId, type LayerContextMenuPreferences } from './layer-context-menu-config'
 
@@ -24,7 +25,8 @@ const kindIcon: Record<string, typeof ImageIcon> = {
  *  active layer). Re-resolves the layer from the engine at render time so
  *  item state (kind/locked/index) is always current. */
 export function CanvasLayerMenuContent({
-  layerId, preferences, onCustomize, onRename, allowOrdering = true,
+  layerId, preferences, onCustomize, onRename, allowOrdering = true, allowClipping = true,
+  stackScope = 'view', structuralScope = stackScope, discloseGlobalScope = false,
 }: {
   layerId: string
   preferences: LayerContextMenuPreferences
@@ -32,6 +34,14 @@ export function CanvasLayerMenuContent({
   onRename?: () => void
   /** Keep derived views from changing the document's global stack order. */
   allowOrdering?: boolean
+  /** Clipping needs an authoritative base layer from the same displayed stack. */
+  allowClipping?: boolean
+  /** Scope for content/property edits in the current derived view. */
+  stackScope?: LayerStackScope
+  /** Scope for authoritative stack edits such as Duplicate/Delete. */
+  structuralScope?: LayerStackScope
+  /** State that Duplicate/Delete act on the shared global stack. */
+  discloseGlobalScope?: boolean
 }) {
   const openDialog = useEditorStore(s => s.openDialog)
   const setRightPanelTab = useEditorStore(s => s.setRightPanelTab)
@@ -51,22 +61,50 @@ export function CanvasLayerMenuContent({
   const canMask = !layer.locked && !layer.mask
   const hasMask = !!layer.mask
   const hasVectorMask = !!layer.vectorMask
-  const selectedIds = doc.selectedLayerIds?.length ? doc.selectedLayerIds : (doc.activeLayerId ? [doc.activeLayerId] : [])
+  const selectedIds = doc.selectedLayerIds === undefined
+    ? (doc.activeLayerId ? [doc.activeLayerId] : [])
+    : (doc.selectedLayerIds ?? [])
   const selectionSet = new Set(selectedIds)
-  const useGroup = selectionSet.size > 1 && selectionSet.has(layer.id)
   const selectedGroup = doc.layers.filter(item => selectionSet.has(item.id))
+  const useStructuralGroup = selectedGroup.length > 1 && selectionSet.has(layer.id)
   const selectedIndexes = selectedGroup.map(item => doc.layers.findIndex(entry => entry.id === item.id))
-  const notBottom = useGroup ? selectedIndexes.some(index => index > 0) : idx > 0
-  const notTop = useGroup ? selectedIndexes.some(index => index < doc.layers.length - 1) : idx < doc.layers.length - 1
-  const duplicateTarget = () => useGroup ? engine.duplicateSelectedLayers() : engine.duplicateLayer(layer.id)
-  const deleteTarget = () => useGroup ? engine.deleteSelectedLayers() : engine.deleteLayer(layer.id)
-  const moveTarget = (delta: number) => useGroup ? engine.moveSelectedLayersBy(delta) : engine.moveLayerBy(layer.id, delta)
-  const arrangeTarget = (edge: 'front' | 'back') => useGroup ? engine.reorderSelectedLayers(edge) : engine.reorderLayer(layer.id, edge === 'front' ? doc.layers.length - 1 : 0)
+  const notBottom = useStructuralGroup ? selectedIndexes.some(index => index > 0) : idx > 0
+  const notTop = useStructuralGroup ? selectedIndexes.some(index => index < doc.layers.length - 1) : idx < doc.layers.length - 1
+  // Content commands are scoped to the active derived branch. A Pages
+  // selection may intentionally span branches, but Transform/Rasterize and
+  // other content edits must never mutate a layer that is absent from this
+  // branch. Duplicate/Delete use the separately disclosed structural scope.
+  const eligibleIds = stackScope === 'global'
+    ? new Set(selectedIds)
+    : new Set(layersForActiveArtboard(
+        doc.layers, doc.artboards ?? [], doc.activeArtboardId,
+      ).map(item => item.id))
+  const contentSelectedGroup = selectedGroup.filter(item => eligibleIds.has(item.id))
+  const useContentGroup = contentSelectedGroup.length > 1 && contentSelectedGroup.some(item => item.id === layer.id)
+  const contentTargetIds = useContentGroup
+    ? contentSelectedGroup.map(item => item.id)
+    : [layer.id]
+  const canMutateStructuralStack = engine.canMutateLayerStack(structuralScope)
+  const duplicateTarget = () => useStructuralGroup
+    ? engine.duplicateSelectedLayers({ scope: structuralScope })
+    : engine.duplicateLayer(layer.id, { scope: structuralScope })
+  const deleteTarget = () => useStructuralGroup
+    ? engine.deleteSelectedLayers({ scope: structuralScope })
+    : engine.deleteLayer(layer.id, { scope: structuralScope })
+  const moveTarget = (delta: number) => useStructuralGroup
+    ? engine.moveSelectedLayersBy(delta, { scope: structuralScope })
+    : engine.moveLayerBy(layer.id, delta, { scope: structuralScope })
+  const arrangeTarget = (edge: 'front' | 'back') => useStructuralGroup
+    ? engine.reorderSelectedLayers(edge, { scope: structuralScope })
+    : engine.reorderLayer(layer.id, edge === 'front' ? doc.layers.length - 1 : 0, { scope: structuralScope })
   const act = (fn: () => void) => () => fn()
 
   const rename = () => {
     const name = prompt('Layer name:', layer.name)
-    if (name && name.trim()) engine.setLayerProps(layer.id, { name: name.trim() }, { label: 'Rename Layer' })
+    if (name && name.trim()) engine.setLayerProps(layer.id, { name: name.trim() }, {
+      label: 'Rename Layer',
+      scope: stackScope,
+    })
   }
   const K = kindIcon[layer.kind] ?? ImageIcon
 
@@ -74,23 +112,26 @@ export function CanvasLayerMenuContent({
   const actions: Record<LayerContextActionId, React.ReactNode> = {
     'undo': (<ContextMenuItem disabled={doc.history.index <= 0} onClick={() => engine.undo()}><Undo2 />Undo<ContextMenuShortcut>Ctrl+Z</ContextMenuShortcut></ContextMenuItem>),
     'redo': (<ContextMenuItem disabled={doc.history.index >= doc.history.states.length - 1} onClick={() => engine.redo()}><Redo2 />Redo<ContextMenuShortcut>Ctrl+Shift+Z</ContextMenuShortcut></ContextMenuItem>),
-    'cut': (<ContextMenuItem disabled={!canEdit} onClick={() => engine.cutLayer()}><Scissors />Cut Layer<ContextMenuShortcut>Ctrl+X</ContextMenuShortcut></ContextMenuItem>),
-    'paste': (<ContextMenuItem onClick={() => { void engine.pasteLayer() }}><ClipboardPaste />Paste Layer<ContextMenuShortcut>Ctrl+V</ContextMenuShortcut></ContextMenuItem>),
+    'cut': (<ContextMenuItem disabled={!canEdit || (layer.kind !== 'raster' && !engine.canMutateLayerStack(stackScope))} onClick={() => engine.cutLayer(stackScope)}><Scissors />Cut Layer<ContextMenuShortcut>Ctrl+X</ContextMenuShortcut></ContextMenuItem>),
+    'paste': (<ContextMenuItem onClick={() => { void engine.pasteLayer(false, false, false, stackScope) }}><ClipboardPaste />Paste Layer<ContextMenuShortcut>Ctrl+V</ContextMenuShortcut></ContextMenuItem>),
     'expand': (
-      <ContextMenuItem disabled={!canEdit} onClick={act(() => engine.expandLayerToFrame(layer.id))}>
+      <ContextMenuItem disabled={!canEdit} onClick={act(() => engine.expandLayerToFrame(layer.id, stackScope))}>
         <Frame />
         Expand to Fill Frame
       </ContextMenuItem>
     ),
     'transform': (
-      <ContextMenuItem disabled={!canEdit || (useGroup && selectedGroup.some(item => item.locked || item.kind === 'adjustment'))} onClick={act(() => openDialog('transform', { layerId: layer.id, ...(useGroup ? { layerIds: selectedGroup.map(item => item.id) } : {}) }))}>
+      <ContextMenuItem disabled={!canEdit || (useContentGroup && contentSelectedGroup.some(item => item.locked || item.kind === 'adjustment'))} onClick={act(() => openDialog('transform', { layerId: layer.id, scope: stackScope, ...(useContentGroup ? { layerIds: contentTargetIds } : {}) }))}>
         <Scaling />
-        {useGroup ? `Free Transform ${selectedGroup.length} Layers…` : 'Free Transform…'}
+        {useContentGroup ? `Free Transform ${contentSelectedGroup.length} Layers…` : 'Free Transform…'}
         <ContextMenuShortcut>Ctrl+T</ContextMenuShortcut>
       </ContextMenuItem>
     ),
     'style': (
-      <ContextMenuItem disabled={!pixelLayer} onClick={act(() => openDialog('layer-styles', { layerId: layer.id }))}>
+      <ContextMenuItem disabled={!pixelLayer} onClick={act(() => openDialog('layer-styles', {
+        layerId: layer.id,
+        scope: stackScope,
+      }))}>
         <Sparkles />
         Layer Style{layer.fx ? ' (edit)' : '…'}
       </ContextMenuItem>
@@ -102,13 +143,13 @@ export function CanvasLayerMenuContent({
       </ContextMenuItem>
     ),
     'paste-style': (
-      <ContextMenuItem disabled={!pixelLayer || !engine.canPasteLayerStyle} onClick={act(() => engine.pasteLayerStyle(layer.id))}>
+      <ContextMenuItem disabled={!pixelLayer || !engine.canPasteLayerStyle} onClick={act(() => engine.pasteLayerStyle(layer.id, stackScope))}>
         <ClipboardPaste />
         Paste Layer Style
       </ContextMenuItem>
     ),
     'clear-style': (
-      <ContextMenuItem disabled={!layer.fx} onClick={act(() => engine.clearLayerStyle(layer.id))}>
+      <ContextMenuItem disabled={!layer.fx} onClick={act(() => engine.clearLayerStyle(layer.id, stackScope))}>
         <Trash2 />
         Clear Layer Style
       </ContextMenuItem>
@@ -124,17 +165,18 @@ export function CanvasLayerMenuContent({
             const raw = prompt('Defringe width (pixels):', '1')
             if (raw === null) return
             const px = Math.max(1, Math.min(64, Math.round(Number(raw) || 1)))
-            engine.defringeLayer(layer.id, px)
+            engine.defringeLayer(layer.id, px, stackScope)
           })}>Defringe…</ContextMenuItem>
-          <ContextMenuItem onClick={act(() => engine.removeLayerMatte(layer.id, 'black'))}>Remove Black Matte</ContextMenuItem>
-          <ContextMenuItem onClick={act(() => engine.removeLayerMatte(layer.id, 'white'))}>Remove White Matte</ContextMenuItem>
+          <ContextMenuItem onClick={act(() => engine.removeLayerMatte(layer.id, 'black', stackScope))}>Remove Black Matte</ContextMenuItem>
+          <ContextMenuItem onClick={act(() => engine.removeLayerMatte(layer.id, 'white', stackScope))}>Remove White Matte</ContextMenuItem>
         </ContextMenuSubContent>
       </ContextMenuSub>
     ),
     'duplicate': (
-      <ContextMenuItem onClick={act(duplicateTarget)}>
+      <ContextMenuItem disabled={!canMutateStructuralStack} onClick={act(duplicateTarget)}>
         <Copy />
-        {useGroup ? `Duplicate ${selectedGroup.length} Layers` : 'Duplicate Layer'}
+        {useStructuralGroup ? `Duplicate ${selectedGroup.length} Layers` : 'Duplicate Layer'}
+        {discloseGlobalScope ? ' (Global Stack)' : ''}
         <ContextMenuShortcut>Ctrl+J</ContextMenuShortcut>
       </ContextMenuItem>
     ),
@@ -152,9 +194,10 @@ export function CanvasLayerMenuContent({
       </ContextMenuItem>
     ),
     'delete': (
-      <ContextMenuItem variant="destructive" onClick={act(deleteTarget)}>
+      <ContextMenuItem variant="destructive" disabled={!canMutateStructuralStack} onClick={act(deleteTarget)}>
         <Trash2 />
-        {useGroup ? `Delete ${selectedGroup.length} Layers` : 'Delete Layer'}
+        {useStructuralGroup ? `Delete ${selectedGroup.length} Layers` : 'Delete Layer'}
+        {discloseGlobalScope ? ' (Global Stack)' : ''}
       </ContextMenuItem>
     ),
     'arrange': allowOrdering ? (
@@ -164,28 +207,28 @@ export function CanvasLayerMenuContent({
           Arrange
         </ContextMenuSubTrigger>
         <ContextMenuSubContent className="text-xs">
-          <ContextMenuItem disabled={!notTop} onClick={act(() => moveTarget(+1))}><ArrowUp /> {useGroup ? 'Bring Selection Forward' : 'Bring Forward'}</ContextMenuItem>
-          <ContextMenuItem disabled={!notTop} onClick={act(() => arrangeTarget('front'))}><ArrowUpToLine /> {useGroup ? 'Bring Selection to Front' : 'Bring to Front'}</ContextMenuItem>
+          <ContextMenuItem disabled={!notTop} onClick={act(() => moveTarget(+1))}><ArrowUp /> {useStructuralGroup ? 'Bring Selection Forward' : 'Bring Forward'}</ContextMenuItem>
+          <ContextMenuItem disabled={!notTop} onClick={act(() => arrangeTarget('front'))}><ArrowUpToLine /> {useStructuralGroup ? 'Bring Selection to Front' : 'Bring to Front'}</ContextMenuItem>
           <ContextMenuSeparator />
-          <ContextMenuItem disabled={!notBottom} onClick={act(() => moveTarget(-1))}><ArrowDown /> {useGroup ? 'Send Selection Backward' : 'Send Backward'}</ContextMenuItem>
-          <ContextMenuItem onClick={act(() => arrangeTarget('back'))}><ArrowDownToLine /> {useGroup ? 'Send Selection to Back' : 'Send to Back'}</ContextMenuItem>
+          <ContextMenuItem disabled={!notBottom} onClick={act(() => moveTarget(-1))}><ArrowDown /> {useStructuralGroup ? 'Send Selection Backward' : 'Send Backward'}</ContextMenuItem>
+          <ContextMenuItem onClick={act(() => arrangeTarget('back'))}><ArrowDownToLine /> {useStructuralGroup ? 'Send Selection to Back' : 'Send to Back'}</ContextMenuItem>
         </ContextMenuSubContent>
       </ContextMenuSub>
     ) : null,
     'flip-h': (
-      <ContextMenuItem disabled={!canEdit} onClick={act(() => engine.flipLayer(layer.id, 'horizontal'))}>
+      <ContextMenuItem disabled={!canEdit} onClick={act(() => engine.flipLayer(layer.id, 'horizontal', stackScope))}>
         <FlipHorizontal />
         Flip Layer Horizontal
       </ContextMenuItem>
     ),
     'flip-v': (
-      <ContextMenuItem disabled={!canEdit} onClick={act(() => engine.flipLayer(layer.id, 'vertical'))}>
+      <ContextMenuItem disabled={!canEdit} onClick={act(() => engine.flipLayer(layer.id, 'vertical', stackScope))}>
         <FlipVertical />
         Flip Layer Vertical
       </ContextMenuItem>
     ),
     'merge-down': allowOrdering && notBottom ? (
-      <ContextMenuItem onClick={act(() => engine.mergeDown(layer.id))}>
+      <ContextMenuItem onClick={act(() => engine.mergeDown(layer.id, { scope: structuralScope }))}>
         <Combine />
         Merge Down
         <ContextMenuShortcut>Ctrl+E</ContextMenuShortcut>
@@ -198,49 +241,53 @@ export function CanvasLayerMenuContent({
       <ContextMenuItem onClick={act(() => setRightPanelTab('properties'))}><SlidersHorizontal /> Layer Properties…</ContextMenuItem>
     ),
     'mask-selection': (
-      <ContextMenuItem disabled={!canMask} onClick={() => engine.addLayerMask(layer.id, true)}>
+      <ContextMenuItem disabled={!canMask} onClick={() => engine.addLayerMask(layer.id, true, stackScope)}>
         <SquareDashed /> Add Mask from Selection
       </ContextMenuItem>
     ),
     'mask-reveal': (
-      <ContextMenuItem disabled={!canMask} onClick={() => engine.addLayerMask(layer.id, false)}>
+      <ContextMenuItem disabled={!canMask} onClick={() => engine.addLayerMask(layer.id, false, stackScope)}>
         <Square /> Add Mask (Reveal All)
       </ContextMenuItem>
     ),
     'mask-apply': (hasMask ? (
-      <ContextMenuItem disabled={layer.locked || layer.kind !== 'raster' || !layer.maskEnabled} onClick={() => engine.deleteLayerMask(layer.id, true)}>
+      <ContextMenuItem disabled={layer.locked || layer.kind !== 'raster' || !layer.maskEnabled} onClick={() => engine.deleteLayerMask(layer.id, true, stackScope)}>
         <Stamp /> Apply Mask
       </ContextMenuItem>
     ) : null),
     'mask-delete': (hasMask ? (
-      <ContextMenuItem disabled={layer.locked} onClick={() => engine.deleteLayerMask(layer.id, false)}>
+      <ContextMenuItem disabled={layer.locked} onClick={() => engine.deleteLayerMask(layer.id, false, stackScope)}>
         <Trash2 /> Delete Mask
       </ContextMenuItem>
     ) : null),
     'vector-mask-toggle': (hasVectorMask ? (
-      <ContextMenuItem disabled={layer.locked} onClick={() => engine.toggleVectorMask(layer.id)}>
+      <ContextMenuItem disabled={layer.locked} onClick={() => engine.toggleVectorMask(layer.id, undefined, stackScope)}>
         <PenTool /> {layer.vectorMask?.enabled ? 'Disable' : 'Enable'} Vector Mask
       </ContextMenuItem>
     ) : null),
     'vector-mask-delete': (hasVectorMask ? (
-      <ContextMenuItem disabled={layer.locked} onClick={() => engine.deleteVectorMask(layer.id)}>
+      <ContextMenuItem disabled={layer.locked} onClick={() => engine.deleteVectorMask(layer.id, stackScope)}>
         <Trash2 /> Delete Vector Mask
       </ContextMenuItem>
     ) : null),
-    'clip-toggle': (
-      <ContextMenuItem disabled={!notBottom || layer.locked} onClick={() => useGroup ? engine.toggleSelectedClipping() : engine.toggleClipping(layer.id)}>
-        <CornerDownRight /> {useGroup ? 'Toggle Clipping for Selection' : layer.clipped ? 'Release Clipping' : 'Clip to Layer Below'}
+    'clip-toggle': allowClipping ? (
+      <ContextMenuItem disabled={!notBottom || layer.locked} onClick={() => useStructuralGroup
+        ? engine.toggleSelectedClipping({ scope: structuralScope })
+        : engine.toggleClipping(layer.id, { scope: structuralScope })}>
+        <CornerDownRight /> {useStructuralGroup ? 'Toggle Clipping for Selection' : layer.clipped ? 'Release Clipping' : 'Clip to Layer Below'}
       </ContextMenuItem>
-    ),
+    ) : null,
     'trim': (layer.kind === 'raster' ? (
-      <ContextMenuItem disabled={layer.locked} onClick={() => engine.trimLayerToContent(layer.id)}>
+      <ContextMenuItem disabled={layer.locked} onClick={() => engine.trimLayerToContent(layer.id, stackScope)}>
         <ScanLine /> Trim to Content
       </ContextMenuItem>
     ) : null),
     'rasterize': (layer.kind !== 'raster' && !layer.locked ? (
-      <ContextMenuItem onClick={act(() => useGroup ? engine.rasterizeSelectedLayers() : engine.rasterizeLayer(layer.id))}>
+      <ContextMenuItem onClick={act(() => useContentGroup
+        ? engine.rasterizeSelectedLayers(stackScope)
+        : engine.rasterizeLayer(layer.id, { scope: stackScope }))}>
           <SquareDashed />
-          {useGroup ? `Rasterize ${selectedGroup.length} Layers` : 'Rasterize Layer'}
+          {useContentGroup ? `Rasterize ${contentSelectedGroup.length} Layers` : 'Rasterize Layer'}
         </ContextMenuItem>
     ) : null),
   }

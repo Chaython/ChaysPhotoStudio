@@ -9,7 +9,7 @@ import type { PointerEvent as ReactPointerEvent } from 'react'
 import { DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
 import { ControlRenderer } from '../toolbar/tool-options-bar'
-import { engine } from '../../engine/engine'
+import { engine, type LayerStackScope } from '../../engine/engine'
 import { useEditorStore } from '../../store'
 import { defaultFX } from '../../engine/layer-fx'
 import { BLEND_MODES } from '../../constants/tools'
@@ -379,6 +379,7 @@ function compactFX(fx: LayerFX | null): LayerFX | null {
 
 export function LayerStylesDialog({ inst, onClose }: DialogProps) {
   const layerId: string | undefined = inst.props?.layerId ?? engine.activeLayer?.id
+  const scope: LayerStackScope = inst.props?.scope === 'global' ? 'global' : 'view'
   const layer = engine.layerById(layerId ?? '')
   const [fx, setFx] = useState<LayerFX>(() => cloneFX(layer?.fx ?? null))
   const [selected, setSelected] = useState<EffectKey>(() => {
@@ -390,7 +391,7 @@ export function LayerStylesDialog({ inst, onClose }: DialogProps) {
 
   useEffect(() => {
     if (!layerId) return
-    engine.setLayerFX(layerId, compactFX(fx), { history: false, silent: true })
+    engine.setLayerFX(layerId, compactFX(fx), { history: false, silent: true, scope })
     engine.requestRender()
   }, [fx, layerId])
 
@@ -424,7 +425,7 @@ export function LayerStylesDialog({ inst, onClose }: DialogProps) {
   }
 
   const commit = () => {
-    engine.setLayerFX(layerId, compactFX(fx))
+    engine.setLayerFX(layerId, compactFX(fx), { scope })
     onClose()
   }
 
@@ -432,7 +433,7 @@ export function LayerStylesDialog({ inst, onClose }: DialogProps) {
     engine.setLayerFX(
       layerId,
       originalRef.current ? compactFX(cloneFX(originalRef.current)) : null,
-      { history: false, silent: true },
+      { history: false, silent: true, scope },
     )
     engine.requestRender()
     onClose()

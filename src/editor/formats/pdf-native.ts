@@ -4,12 +4,29 @@
 // glyph substitutions, patterns, clipping, forms, and anything not representable
 // by the editor's native TextSpec / ShapeSpec structures.
 import type { ParsedDocumentLayer } from './document-parser-types'
+import { pdfAnnotationIdentity } from './pdf-annotation-identity'
 import type {
   PathAnchor, PdfSourceNamedDestination, PdfSourceOutline, PdfSourceOutlineDest,
 } from '../types'
 
 /**
- * Annotation types the editor keeps inside the imported page image because
+ * Evidence that a recovery was not complete.
+ *
+ * A skipped or partly recovered object cannot be written back into an export
+ * that no longer has the bytes of the source, so the import records the page
+ * (or the whole document) and the PDF export fails closed for it.
+ */
+export interface PdfRecoveryStatus {
+  /** True when something was skipped, truncated or could not be mapped. */
+  incomplete: boolean
+}
+
+/** Create the status record of one recovery. */
+export function pdfRecoveryStatus(): PdfRecoveryStatus {
+  return { incomplete: false }
+}
+
+/** Annotation types the editor keeps inside the imported page image because
  * they cannot be recovered as editable objects.
  *
  * They stay annotations of the exported page: the editor cannot edit them, but
@@ -50,6 +67,7 @@ export function pdfUnsupportedAnnotationWarning(
 export interface PdfOps {
   save: number; restore: number; transform: number
   setLineWidth: number; setFillRGBColor: number; setStrokeRGBColor: number
+  setLineCap?: number; setLineJoin?: number; setMiterLimit?: number
   setFillGray: number; setStrokeGray: number
   setFillCMYKColor: number; setStrokeCMYKColor: number
   constructPath: number; clip: number; eoClip: number; setGState: number
@@ -142,9 +160,33 @@ interface PdfPaintState {
   fill: string | null
   stroke: string | null
   width: number
+  lineJoin: 'miter' | 'round' | 'bevel'
+  miterLimit: number
+  lineCap: 'butt' | 'round' | 'square'
   complex: boolean
 }
-function baseState(): PdfPaintState { return { matrix: ID, fill: '#000000', stroke: '#000000', width: 1, complex: false } }
+function baseState(): PdfPaintState {
+  return {
+    matrix: ID,
+    fill: '#000000',
+    stroke: '#000000',
+    width: 1,
+    lineJoin: 'miter',
+    miterLimit: 10,
+    lineCap: 'butt',
+    complex: false,
+  }
+}
+
+/** The largest singular value of a 2D affine matrix. */
+function maxAffineScale(matrix: PdfMatrix): number {
+  const a = matrix[0] * matrix[0] + matrix[1] * matrix[1]
+  const c = matrix[2] * matrix[2] + matrix[3] * matrix[3]
+  const ac = matrix[0] * matrix[2] + matrix[1] * matrix[3]
+  const discriminant = Math.sqrt(Math.max(0, (a - c) * (a - c) + 4 * ac * ac))
+  const eigenvalue = Math.max(0, (a + c + discriminant) / 2)
+  return Math.sqrt(eigenvalue)
+}
 
 function readPath(input: unknown, matrix: PdfMatrix, width: number, height: number):
   { anchors: PathAnchor[]; closed: boolean } | null {
@@ -337,6 +379,16 @@ export function pdfEditableText(
         tr[0] <= 0 || tr[3] >= 0 || item.dir === 'ttb' || item.dir === 'rtl') continue
     const x = tr[4], y = tr[5] - size * 0.85
     if (!bounded(x, y, width, height)) continue
+    const horizontalScale = Math.hypot(tr[0], tr[1])
+    const sourceTextWidth = typeof item.width === 'number' && Number.isFinite(item.width) && item.width > 0
+      ? item.width * horizontalScale
+      : item.str.length * size * 0.6
+    const sourceCanvasRect = [
+      x,
+      y,
+      Math.max(1, sourceTextWidth),
+      Math.max(1, size * 1.2),
+    ]
     const name = item.str.replace(/\s+/g, ' ').trim().slice(0, 36)
     const family = fontFamily(content.styles?.[item.fontName ?? '']?.fontFamily)
     layers.push({
@@ -348,10 +400,12 @@ export function pdfEditableText(
         color: '#000000', bold: /bold/i.test(family), italic: /italic|oblique/i.test(family),
         align: 'left', lineHeight: 1.2, tracking: 0,
       },
-      metadata: { sourceFormat: 'pdf', pageNumber, editableObject: 'text', 
+      metadata: { sourceFormat: 'pdf', pageNumber, editableObject: 'text',
+        sourceObjectClass: 'content', sourceObjectKind: 'text',
         originalFontName: item.fontName ?? '', sourceTextIndex: itemIndex,
         sourceObjectKey: `pdf:p${pageNumber}:text:${itemIndex}`,
         sourceTextTransform: [...item.transform!], sourceText: item.str, approximateAppearance: true,
+        sourceTextWidth, sourceCanvasRect,
         ...(invisible?.has(itemIndex) ? { sourceInvisibleText: true } : {}) },
     })
   }
@@ -406,6 +460,28 @@ export function pdfEditableVectors(
       else state.width = value
       continue
     }
+    if (op === ops.setLineJoin) {
+      const value = args?.[0]
+      if (value === 0) state.lineJoin = 'miter'
+      else if (value === 1) state.lineJoin = 'round'
+      else if (value === 2) state.lineJoin = 'bevel'
+      else state.complex = true
+      continue
+    }
+    if (op === ops.setMiterLimit) {
+      const value = args?.[0]
+      if (typeof value !== 'number' || !Number.isFinite(value) || value < 1) state.complex = true
+      else state.miterLimit = value
+      continue
+    }
+    if (op === ops.setLineCap) {
+      const value = args?.[0]
+      if (value === 0) state.lineCap = 'butt'
+      else if (value === 1) state.lineCap = 'round'
+      else if (value === 2) state.lineCap = 'square'
+      else state.complex = true
+      continue
+    }
     if (op === ops.setFillRGBColor || op === ops.setFillGray || op === ops.setFillCMYKColor) {
       state.fill = colorFrom(args, op === ops.setFillGray ? 'gray' : op === ops.setFillCMYKColor ? 'cmyk' : 'rgb')
       continue
@@ -447,10 +523,23 @@ export function pdfEditableVectors(
     const minX = Math.min(...allX), minY = Math.min(...allY)
     const maxX = Math.max(...allX), maxY = Math.max(...allY)
     if (![minX, minY, maxX, maxY].every(Number.isFinite)) continue
-    const scaleX = Math.hypot(state.matrix[0], state.matrix[1]) * Math.hypot(viewport[0], viewport[1])
-    const scaleY = Math.hypot(state.matrix[2], state.matrix[3]) * Math.hypot(viewport[2], viewport[3])
-    const sw = state.width * (scaleX + scaleY) / 2
+    const combinedMatrix = multiply(viewport, state.matrix)
+    const maxScale = maxAffineScale(combinedMatrix)
+    const sw = state.width * maxScale
     if (!Number.isFinite(sw) || sw > 2000) continue
+    // PDF strokes are centered on the path. A miter join may extend much
+    // farther than half the stroke width, and an anisotropic transform widens
+    // the stroke by its largest singular scale. Use the conservative PDF
+    // miter limit (or one half-width for round/bevel joins and caps) so a
+    // hidden or deleted stroked vector cannot leave visible fragments in the
+    // visual-reference raster.
+    const joinAllowance = state.lineJoin === 'miter' ? state.miterLimit : 1
+    const strokePadding = stroke && sw > 0 ? sw * joinAllowance / 2 : 0
+    if (!Number.isFinite(strokePadding) || strokePadding > 10_000) continue
+    const paintedMinX = minX - strokePadding
+    const paintedMinY = minY - strokePadding
+    const paintedMaxX = maxX + strokePadding
+    const paintedMaxY = maxY + strokePadding
     result.push({
       kind: 'shape',
       name: `PDF P${pageNumber} · Vector ${result.length + 1}`,
@@ -464,9 +553,16 @@ export function pdfEditableVectors(
         strokeOpacity: 100, pathAnchors: path.anchors, pathClosed: path.closed,
       },
       metadata: { sourceFormat: 'pdf', pageNumber, editableObject: 'vector',
+        sourceObjectClass: 'content', sourceObjectKind: 'vector',
         sourceOperatorIndex: i, sourcePaintOperator: paintOp,
-        sourceObjectKey: `pdf:p${pageNumber}:path:${i}`,
-        sourceTransform: [...state.matrix], approximateAppearance: true },
+        sourceObjectKey: `pdf:p${pageNumber}:vector:${i}`,
+        sourceTransform: [...state.matrix], approximateAppearance: true,
+        sourceCanvasRect: [
+          paintedMinX,
+          paintedMinY,
+          Math.max(1, paintedMaxX - paintedMinX),
+          Math.max(1, paintedMaxY - paintedMinY),
+        ] },
     })
   }
   return result
@@ -769,6 +865,49 @@ export interface PdfTextWidget {
   file?: { filename?: string; rawFilename?: string; description?: string } | null
 }
 
+/** The key of a recovered annotation for its geometry fallback. */
+function pdfAnnotationGeometryKey(annotation: PdfTextWidget): string {
+  const subtype = typeof annotation.subtype === 'string' ? annotation.subtype : ''
+  const rect = Array.isArray(annotation.rect) && annotation.rect.length === 4 &&
+    annotation.rect.every(value => typeof value === 'number' && Number.isFinite(value))
+    ? annotation.rect.map(value => Math.round(value * 1000) / 1000).join(',')
+    : ''
+  return `${subtype}|${rect}`
+}
+
+/**
+ * The ordinal of an annotation among annotations with the same geometry.
+ *
+ * The ordinal is a fallback for a direct annotation that has no indirect
+ * object identity. It is deliberately local to one subtype/rectangle tuple so
+ * PDF.js' display order and the retained PDF's `/Annots` order cannot drift
+ * apart because an unrelated popup or widget was placed elsewhere.
+ */
+function pdfAnnotationOccurrence(
+  annotations: readonly PdfTextWidget[],
+  index: number,
+): number {
+  const current = annotations[index]
+  if (!current) return 0
+  const key = pdfAnnotationGeometryKey(current)
+  let occurrence = 0
+  for (let entry = 0; entry < index; entry++) {
+    if (pdfAnnotationGeometryKey(annotations[entry]) === key) occurrence++
+  }
+  return occurrence
+}
+
+/** The stable identity and geometry fallback ordinal of an annotation. */
+function pdfAnnotationIdentityAt(
+  annotations: readonly PdfTextWidget[],
+  index: number,
+): { sourceAnnotationId?: string; sourceAnnotationOrdinal: number } {
+  const annotation = annotations[index]
+  return annotation
+    ? pdfAnnotationIdentity(annotation, pdfAnnotationOccurrence(annotations, index))
+    : { sourceAnnotationOrdinal: 0 }
+}
+
 /** One AcroForm additional action (`/AA` entry) recovered from a widget. */
 export interface PdfFieldAction {
   /** PDF `/AA` key: K, F, V, C, E, X, D, U, Fo or Bl. */
@@ -879,7 +1018,6 @@ export function pdfEditableTextWidgets(
 ): ParsedDocumentLayer[] {
   const layers: ParsedDocumentLayer[] = []
   for (const [index, annotation] of annotations.slice(0, 2000).entries()) {
-    if (layers.length >= 100) break
     if (annotation.subtype !== 'Widget' || annotation.fieldType !== 'Tx' ||
         (annotation.fieldValue !== undefined && annotation.fieldValue !== null &&
           typeof annotation.fieldValue !== 'string') ||
@@ -913,7 +1051,8 @@ export function pdfEditableTextWidgets(
         lineHeight: 1.2, tracking: 0,
       },
       metadata: {
-        sourceFormat: 'pdf', pageNumber, editableObject: 'formText',
+        sourceFormat: 'pdf', pageNumber,
+        ...pdfAnnotationIdentityAt(annotations, index), editableObject: 'formText', sourceObjectClass: 'form',
         sourceObjectKey: `pdf:p${pageNumber}:widget:${index}`,
         sourceWidgetIndex: index, sourceWidgetId: annotation.id ?? '',
         sourceFieldName: annotation.fieldName ?? '', sourceText: value,
@@ -982,7 +1121,6 @@ export function pdfEditableSignatureWidgets(
 ): ParsedDocumentLayer[] {
   const layers: ParsedDocumentLayer[] = []
   for (const [index, annotation] of annotations.slice(0, 2000).entries()) {
-    if (layers.length >= 100) break
     if (annotation.subtype !== 'Widget' || annotation.fieldType !== 'Sig') continue
     const signed = pdfSignatureIsSigned(annotation, signedFields)
     const rect = widgetRect(annotation, viewport)
@@ -1005,7 +1143,8 @@ export function pdfEditableSignatureWidgets(
         stroke: '#8a8a8a', strokeWidth: 1, strokeOpacity: 100,
       },
       metadata: {
-        sourceFormat: 'pdf', pageNumber, editableObject: 'formSignature',
+        sourceFormat: 'pdf', pageNumber,
+        ...pdfAnnotationIdentityAt(annotations, index), editableObject: 'formSignature', sourceObjectClass: 'form',
         sourceObjectKey: `pdf:p${pageNumber}:widget:${index}`,
         sourceWidgetIndex: index, sourceWidgetId: annotation.id ?? '',
         sourceFieldName: annotation.fieldName ?? '',
@@ -1038,7 +1177,6 @@ export function pdfEditableButtonWidgets(
 ): ParsedDocumentLayer[] {
   const layers: ParsedDocumentLayer[] = []
   for (const [index, annotation] of annotations.slice(0, 2000).entries()) {
-    if (layers.length >= 100) break
     if (annotation.subtype !== 'Widget' || annotation.fieldType !== 'Btn' ||
         (!annotation.checkBox && !annotation.radioButton) ||
         !Array.isArray(annotation.rect) || annotation.rect.length !== 4 ||
@@ -1075,7 +1213,9 @@ export function pdfEditableButtonWidgets(
         stroke: '#333333', strokeWidth: 1, strokeOpacity: 100,
       },
       metadata: {
-        sourceFormat: 'pdf', pageNumber, editableObject: annotation.radioButton ? 'formRadio' : 'formCheckbox',
+        sourceFormat: 'pdf', pageNumber,
+        ...pdfAnnotationIdentityAt(annotations, index), editableObject: annotation.radioButton ? 'formRadio' : 'formCheckbox',
+        sourceObjectClass: 'form',
         sourceObjectKey: `pdf:p${pageNumber}:widget:${index}`,
         sourceWidgetIndex: index, sourceWidgetId: annotation.id ?? '',
         sourceFieldName: annotation.fieldName ?? '',
@@ -1315,44 +1455,72 @@ function pdfInternalLinkDest(
  */
 function pdfLinkQuadPoints(
   annotation: PdfTextWidget, viewport: PdfMatrix,
+  status?: PdfRecoveryStatus,
 ): number[] | null {
   const quads = annotation.quadPoints as ArrayLike<number> | undefined
   if (!quads || quads.length < 8) return null
+  // A link that wraps over many lines keeps only a bounded number of quads.
+  // The rest of the clickable area would be lost, so the page is marked.
+  if (Math.floor(quads.length / 8) > 64 && status) status.incomplete = true
   const count = Math.min(Math.floor(quads.length / 8), 64)
   const points: number[] = []
   for (let index = 0; index < count * 8; index += 2) {
     const x = Number(quads[index])
     const y = Number(quads[index + 1])
-    if (!Number.isFinite(x) || !Number.isFinite(y)) return null
+    if (!Number.isFinite(x) || !Number.isFinite(y)) {
+      if (status) status.incomplete = true
+      return null
+    }
     const point = pt(viewport, x, y)
-    if (!Number.isFinite(point.x) || !Number.isFinite(point.y)) return null
+    if (!Number.isFinite(point.x) || !Number.isFinite(point.y)) {
+      if (status) status.incomplete = true
+      return null
+    }
     points.push(point.x, point.y)
   }
   return points.length ? points : null
 }
 
-/** Recover external link annotations, URI push-button actions and same-page
- * internal links as transparent layers. The rectangle is retained so structured
- * export can write the same clickable annotation. */
+/** Recover external link annotations and same-page internal links as
+ * transparent layers. The rectangle is retained so structured export can write
+ * the same clickable annotation.
+ *
+ * A push button is a form control, not a link. It is recovered by the
+ * push-button path, which keeps the field of the source and its action, so it
+ * is not recovered twice here. */
 export function pdfEditableLinkAnnotations(
   annotations: readonly PdfTextWidget[], viewport: PdfMatrix,
   width: number, height: number, pageNumber: number,
   options?: PdfLinkRecoveryOptions,
+  status?: PdfRecoveryStatus,
 ): ParsedDocumentLayer[] {
   const layers: ParsedDocumentLayer[] = []
   for (const [index, annotation] of annotations.slice(0, 2000).entries()) {
-    if (layers.length >= 100) break
-    if (annotation.hidden || annotation.noView) continue
-    const pushButtonLink = annotation.subtype === 'Widget' &&
-      annotation.fieldType === 'Btn' && annotation.pushButton === true
-    if (annotation.subtype !== 'Link' && !pushButtonLink) continue
+    // A push button carries its action on the widget of the form. The
+    // push-button path recovers it with the field of the source, so the link
+    // path leaves it alone and the button is written exactly once.
+    if (annotation.subtype === 'Widget') continue
+    if (annotation.subtype !== 'Link') continue
+    // A hidden link has no appearance, but it is still an annotation of the
+    // source. It is not represented by a layer, so the page is marked.
+    if (annotation.hidden || annotation.noView) {
+      if (status) status.incomplete = true
+      continue
+    }
     const url = safePdfLinkUrl(annotation.url ?? annotation.unsafeUrl)
     const dest = url ? null : pdfInternalLinkDest(annotation.dest, options)
-    if (!url && !dest) continue
+    if (!url && !dest) {
+      // The target of the link cannot be written back safely.
+      if (status) status.incomplete = true
+      continue
+    }
     const rect = widgetRect(annotation, viewport)
     if (!rect || !bounded(rect.x, rect.y, width, height) ||
         !bounded(rect.x + rect.w, rect.y + rect.h, width, height) ||
-        rect.w > 2048 || rect.h > 2048) continue
+        rect.w > 2048 || rect.h > 2048) {
+      if (status) status.incomplete = true
+      continue
+    }
     const label = url
       ? url.replace(/^[a-z][a-z0-9+.-]*:\/\//i, '')
       : `${dest!.type} destination`
@@ -1367,13 +1535,14 @@ export function pdfEditableLinkAnnotations(
         stroke: '#000000', strokeWidth: 0, strokeOpacity: 0,
       },
       metadata: {
-        sourceFormat: 'pdf', pageNumber, editableObject: 'link',
+        sourceFormat: 'pdf', pageNumber,
+        ...pdfAnnotationIdentityAt(annotations, index), editableObject: 'link', sourceObjectClass: 'annotation',
         sourceObjectKey: `pdf:p${pageNumber}:link:${index}`,
         sourceWidgetIndex: index, sourceWidgetId: annotation.id ?? '',
         sourceWidgetRect: [rect.x, rect.y, rect.w, rect.h],
         // The clickable quads keep the exact area of a link that wraps over
         // several lines, rather than its bounding rectangle alone.
-        sourceQuadPoints: pdfLinkQuadPoints(annotation, viewport),
+        sourceQuadPoints: pdfLinkQuadPoints(annotation, viewport, status),
         // The rectangle in the points of the source document finds the
         // annotation in the retained bytes.
         sourcePdfRect: pdfAnnotationPdfRect(annotation),
@@ -1467,21 +1636,42 @@ function pdfOutlineDest(
 export function pdfEditableOutline(
   outline: readonly PdfOutlineItem[] | null | undefined,
   options: PdfLinkRecoveryOptions,
+  status?: PdfRecoveryStatus,
 ): PdfSourceOutline[] {
   const walk = (
     items: readonly PdfOutlineItem[] | null | undefined, depth: number,
   ): PdfSourceOutline[] => {
-    if (!items?.length || depth > 32) return []
+    if (!items?.length) return []
+    // A bookmark tree keeps a bounded depth and a bounded number of entries.
+    // A deeper or wider tree loses bookmarks, so the document is marked.
+    if (depth > 32) {
+      if (status) status.incomplete = true
+      return []
+    }
+    if (items.length > 2000 && status) status.incomplete = true
     const entries: PdfSourceOutline[] = []
     for (const item of items.slice(0, 2000)) {
-      if (!item || typeof item !== 'object') continue
+      if (!item || typeof item !== 'object') {
+        if (status) status.incomplete = true
+        continue
+      }
       const title = typeof item.title === 'string'
         ? item.title.replace(/\s+/g, ' ').trim().slice(0, 512)
         : ''
       const children = walk(item.items, depth + 1)
-      if (!title && !children.length) continue
-      const url = safePdfLinkUrl(item.url ?? item.unsafeUrl)
+      if (!title && !children.length) {
+        if (status) status.incomplete = true
+        continue
+      }
+      const rawUrl = item.url ?? item.unsafeUrl
+      const url = safePdfLinkUrl(rawUrl)
       const dest = pdfOutlineDest(item.dest, options)
+      // A bookmark that names a target the export cannot reach keeps its title
+      // only. The target of the source is lost, so the document is marked.
+      if ((rawUrl !== undefined && rawUrl !== null && !url) ||
+          (item.dest !== undefined && item.dest !== null && !dest)) {
+        if (status) status.incomplete = true
+      }
       const color = pdfOutlineColor(item.color)
       entries.push({
         title: title || 'Untitled',
@@ -1509,14 +1699,25 @@ export function pdfEditableOutline(
 export function pdfEditableNamedDestinations(
   destinations: ReadonlyMap<string, readonly unknown[]> | null | undefined,
   options: PdfLinkRecoveryOptions,
+  status?: PdfRecoveryStatus,
 ): PdfSourceNamedDestination[] {
   if (!destinations?.size) return []
   const result: PdfSourceNamedDestination[] = []
   const names = [...destinations.keys()].sort((a, b) => a.localeCompare(b))
+  // A document keeps a bounded number of named destinations. The rest would be
+  // lost, so the document is marked.
+  if (names.length > 512 && status) status.incomplete = true
   for (const name of names.slice(0, 512)) {
-    if (!name || name.length > 512 || /[\u0000-\u001f\u007f]/.test(name)) continue
+    if (!name || name.length > 512 || /[\u0000-\u001f\u007f]/.test(name)) {
+      if (status) status.incomplete = true
+      continue
+    }
     const dest = pdfOutlineDest(destinations.get(name), options)
-    if (!dest) continue
+    if (!dest) {
+      // The target of the destination is not part of the export.
+      if (status) status.incomplete = true
+      continue
+    }
     result.push({ name, dest })
   }
   return result
@@ -1542,15 +1743,19 @@ const PDF_MARKUP_SUBTYPES = new Set(['Highlight', 'Underline', 'StrikeOut', 'Squ
 export function pdfEditableMarkupAnnotations(
   annotations: readonly PdfTextWidget[], viewport: PdfMatrix,
   width: number, height: number, pageNumber: number,
+  status?: PdfRecoveryStatus,
 ): ParsedDocumentLayer[] {
   const layers: ParsedDocumentLayer[] = []
   for (const [index, annotation] of annotations.slice(0, 2000).entries()) {
-    if (layers.length >= 100) break
     if (!annotation.subtype || !PDF_MARKUP_SUBTYPES.has(annotation.subtype) ||
         annotation.hidden || annotation.noView) continue
     const quads = annotation.quadPoints as ArrayLike<number> | undefined
     if (!quads || typeof quads.length !== 'number' ||
-        quads.length < 8 || quads.length % 8 !== 0) continue
+        quads.length < 8 || quads.length % 8 !== 0) {
+      // The marked text cannot be placed, so the mark is only partly known.
+      if (status) status.incomplete = true
+      continue
+    }
     const color = pdfAnnotationColor(annotation.color) ??
       (annotation.subtype === 'Highlight' ? '#ffff00' : '#000000')
     const opacity = Math.max(0, Math.min(1, Number(annotation.opacity ?? 1)))
@@ -1561,6 +1766,9 @@ export function pdfEditableMarkupAnnotations(
       annotation.modificationDate.length <= 64 ? annotation.modificationDate : undefined
     const creationDate = typeof annotation.creationDate === 'string' &&
       annotation.creationDate.length <= 64 ? annotation.creationDate : undefined
+    // A mark that spans many lines keeps only a bounded number of quads. The
+    // rest of the mark would be lost, so the page is marked.
+    if (quads.length / 8 > 64 && status) status.incomplete = true
     const quadCount = Math.min(quads.length / 8, 64)
     for (let quad = 0; quad < quadCount; quad++) {
       const base = quad * 8
@@ -1574,7 +1782,10 @@ export function pdfEditableMarkupAnnotations(
         }
         points.push(pt(viewport, x, y))
       }
-      if (points.length !== 4) continue
+      if (points.length !== 4) {
+        if (status) status.incomplete = true
+        continue
+      }
       const xs = points.map(point => point.x)
       const ys = points.map(point => point.y)
       const left = Math.min(...xs), top = Math.min(...ys)
@@ -1583,7 +1794,10 @@ export function pdfEditableMarkupAnnotations(
       if (!bounded(left, top, width, height) ||
           !bounded(left + boxWidth, top + boxHeight, width, height) ||
           boxWidth < 0.5 || boxHeight < 0.5 ||
-          boxWidth > 4096 || boxHeight > 4096) continue
+          boxWidth > 4096 || boxHeight > 4096) {
+        if (status) status.incomplete = true
+        continue
+      }
       let x = left, y = top, w = boxWidth, h = boxHeight
       if (annotation.subtype !== 'Highlight') {
         // Underline, strikeout and squiggly are thin marks rather than a filled
@@ -1606,7 +1820,8 @@ export function pdfEditableMarkupAnnotations(
           stroke: null, strokeWidth: 0, strokeOpacity: 0,
         },
         metadata: {
-          sourceFormat: 'pdf', pageNumber, editableObject: 'annotationMarkup',
+          sourceFormat: 'pdf', pageNumber,
+        ...pdfAnnotationIdentityAt(annotations, index), editableObject: 'annotationMarkup', sourceObjectClass: 'annotation',
           sourceObjectKey: `pdf:p${pageNumber}:annot:${index}:${quad}`,
           sourceAnnotationSubtype: annotation.subtype,
           sourceWidgetRect: [x, y, w, h],
@@ -1619,8 +1834,7 @@ export function pdfEditableMarkupAnnotations(
           approximateAppearance: true,
         },
       })
-      if (layers.length >= 100) break
-    }
+      }
   }
   return layers
 }
@@ -1643,7 +1857,6 @@ export function pdfEditableNoteAnnotations(
 ): ParsedDocumentLayer[] {
   const layers: ParsedDocumentLayer[] = []
   for (const [index, annotation] of annotations.slice(0, 2000).entries()) {
-    if (layers.length >= 100) break
     if (annotation.subtype !== 'Text' || annotation.hidden || annotation.noView) continue
     const rect = widgetRect(annotation, viewport)
     if (!rect || !bounded(rect.x, rect.y, width, height) ||
@@ -1675,7 +1888,8 @@ export function pdfEditableNoteAnnotations(
         stroke: '#000000', strokeWidth: 1, strokeOpacity: 100,
       },
       metadata: {
-        sourceFormat: 'pdf', pageNumber, editableObject: 'annotationNote',
+        sourceFormat: 'pdf', pageNumber,
+        ...pdfAnnotationIdentityAt(annotations, index), editableObject: 'annotationNote', sourceObjectClass: 'annotation',
         sourceObjectKey: `pdf:p${pageNumber}:note:${index}`,
         sourceAnnotationSubtype: 'Text',
         sourceWidgetRect: [rect.x, rect.y, size, size],
@@ -1713,7 +1927,6 @@ export function pdfEditableStampAnnotations(
 ): ParsedDocumentLayer[] {
   const layers: ParsedDocumentLayer[] = []
   for (const [index, annotation] of annotations.slice(0, 2000).entries()) {
-    if (layers.length >= 100) break
     if (annotation.subtype !== 'Stamp' || annotation.hidden || annotation.noView) continue
     const rect = widgetRect(annotation, viewport)
     if (!rect || !bounded(rect.x, rect.y, width, height) ||
@@ -1742,7 +1955,8 @@ export function pdfEditableStampAnnotations(
         dash: 'dashed',
       },
       metadata: {
-        sourceFormat: 'pdf', pageNumber, editableObject: 'annotationStamp',
+        sourceFormat: 'pdf', pageNumber,
+        ...pdfAnnotationIdentityAt(annotations, index), editableObject: 'annotationStamp', sourceObjectClass: 'annotation',
         sourceObjectKey: `pdf:p${pageNumber}:stamp:${index}`,
         sourceAnnotationSubtype: 'Stamp',
         sourceWidgetRect: [rect.x, rect.y, rect.w, rect.h],
@@ -1774,7 +1988,6 @@ export function pdfEditableFileAttachmentAnnotations(
 ): ParsedDocumentLayer[] {
   const layers: ParsedDocumentLayer[] = []
   for (const [index, annotation] of annotations.slice(0, 2000).entries()) {
-    if (layers.length >= 100) break
     if (annotation.subtype !== 'FileAttachment' || annotation.hidden || annotation.noView) continue
     const rect = widgetRect(annotation, viewport)
     if (!rect || !bounded(rect.x, rect.y, width, height) ||
@@ -1794,7 +2007,8 @@ export function pdfEditableFileAttachmentAnnotations(
         stroke: color ?? '#b45309', strokeWidth: 1, strokeOpacity: 100,
       },
       metadata: {
-        sourceFormat: 'pdf', pageNumber, editableObject: 'annotationFileAttachment',
+        sourceFormat: 'pdf', pageNumber,
+        ...pdfAnnotationIdentityAt(annotations, index), editableObject: 'annotationFileAttachment', sourceObjectClass: 'annotation',
         sourceObjectKey: `pdf:p${pageNumber}:attachment:${index}`,
         sourceAnnotationSubtype: 'FileAttachment',
         sourceWidgetRect: [rect.x, rect.y, rect.w, rect.h],
@@ -1817,7 +2031,6 @@ export function pdfEditableFreeTextAnnotations(
 ): ParsedDocumentLayer[] {
   const layers: ParsedDocumentLayer[] = []
   for (const [index, annotation] of annotations.slice(0, 2000).entries()) {
-    if (layers.length >= 100) break
     if (annotation.subtype !== 'FreeText' || annotation.hidden || annotation.noView) continue
     const contents = pdfAnnotationString(annotation, 'contents').replace(/\r\n?/g, '\n')
     if (!contents.trim()) continue
@@ -1840,7 +2053,8 @@ export function pdfEditableFreeTextAnnotations(
         align: 'left', lineHeight: 1.2, tracking: 0,
       },
       metadata: {
-        sourceFormat: 'pdf', pageNumber, editableObject: 'annotationFreeText',
+        sourceFormat: 'pdf', pageNumber,
+        ...pdfAnnotationIdentityAt(annotations, index), editableObject: 'annotationFreeText', sourceObjectClass: 'annotation',
         sourceObjectKey: `pdf:p${pageNumber}:freetext:${index}`,
         sourceAnnotationSubtype: 'FreeText',
         sourceWidgetRect: [rect.x, rect.y, rect.w, rect.h],
@@ -1889,6 +2103,7 @@ function annotationPathLayer(
   fill: string | null, stroke: string | null, strokeWidth: number,
   opacity: number, contents: string, title: string,
   pdfRect: number[] | null,
+  identity: { sourceAnnotationId?: string; sourceAnnotationOrdinal: number },
 ): ParsedDocumentLayer | null {
   const bounds = drawingBounds(anchors)
   if (!bounds) return null
@@ -1908,7 +2123,9 @@ function annotationPathLayer(
     },
     metadata: {
       sourceFormat: 'pdf', pageNumber,
+      ...identity,
       editableObject: subtype === 'Ink' ? 'annotationInk' : 'annotationShape',
+      sourceObjectClass: 'annotation',
       sourceObjectKey: `pdf:p${pageNumber}:${key}:${index}`,
       sourceAnnotationSubtype: subtype,
       sourceWidgetRect: [bounds.x, bounds.y, bounds.w, bounds.h],
@@ -1925,13 +2142,19 @@ function annotationPathLayer(
 export function pdfEditableDrawingAnnotations(
   annotations: readonly PdfTextWidget[], viewport: PdfMatrix,
   width: number, height: number, pageNumber: number,
+  status?: PdfRecoveryStatus,
 ): ParsedDocumentLayer[] {
   const layers: ParsedDocumentLayer[] = []
   const push = (layer: ParsedDocumentLayer | null) => {
-    if (layer && layers.length < 100) layers.push(layer)
+    if (!layer) return
+    if (layers.length < 100) {
+      layers.push(layer)
+      return
+    }
+    // The page keeps a bounded number of drawings. The rest would be lost.
+    if (status) status.incomplete = true
   }
   for (const [index, annotation] of annotations.slice(0, 2000).entries()) {
-    if (layers.length >= 100) break
     const subtype = annotation.subtype
     if (!subtype || !PDF_DRAWING_SUBTYPES.has(subtype) ||
         annotation.hidden || annotation.noView) continue
@@ -1947,11 +2170,15 @@ export function pdfEditableDrawingAnnotations(
     if (subtype === 'Ink') {
       const inkLists = annotation.inkLists
       if (!inkLists || typeof inkLists.length !== 'number') continue
+      // A stroke list keeps a bounded number of strokes, and every stroke a
+      // bounded number of points. The rest of the ink would be lost.
+      if (inkLists.length > 16 && status) status.incomplete = true
       for (let strokeIndex = 0;
-        strokeIndex < Math.min(inkLists.length, 16) && layers.length < 100;
+        strokeIndex < Math.min(inkLists.length, 16);
         strokeIndex++) {
         const points = inkLists[strokeIndex]
         if (!points || typeof points.length !== 'number' || points.length < 4) continue
+        if (points.length > 8000 && status) status.incomplete = true
         const anchors: PathAnchor[] = []
         for (let point = 0;
           point + 1 < points.length && point < 4000;
@@ -1972,7 +2199,7 @@ export function pdfEditableDrawingAnnotations(
           pageNumber, index, `ink${strokeIndex}`,
           `Ink ${strokeIndex + 1}: ${(contents || 'Stroke').slice(0, 40)}`,
           subtype, anchors, false, null, stroke ?? '#000000', strokeWidth,
-          opacity, contents, title, pdfRect))
+          opacity, contents, title, pdfRect, pdfAnnotationIdentityAt(annotations, index)))
       }
       continue
     }
@@ -1991,13 +2218,15 @@ export function pdfEditableDrawingAnnotations(
       push(annotationPathLayer(
         pageNumber, index, 'line', `Line: ${(contents || 'Annotation').slice(0, 40)}`,
         subtype, anchors, false, null, stroke ?? '#000000', strokeWidth,
-        opacity, contents, title, pdfRect))
+        opacity, contents, title, pdfRect, pdfAnnotationIdentityAt(annotations, index)))
       continue
     }
 
     if (subtype === 'PolyLine' || subtype === 'Polygon') {
       const vertices = annotation.vertices
       if (!vertices || typeof vertices.length !== 'number' || vertices.length < 4) continue
+      // A path keeps a bounded number of vertices. The rest would be lost.
+      if (vertices.length > 8000 && status) status.incomplete = true
       const anchors: PathAnchor[] = []
       for (let point = 0;
         point + 1 < vertices.length && point < 4000;
@@ -2018,7 +2247,7 @@ export function pdfEditableDrawingAnnotations(
         pageNumber, index, 'poly',
         `${subtype}: ${(contents || 'Annotation').slice(0, 40)}`,
         subtype, anchors, closed, fill, stroke ?? '#000000', strokeWidth,
-        opacity, contents, title, pdfRect))
+        opacity, contents, title, pdfRect, pdfAnnotationIdentityAt(annotations, index)))
       continue
     }
 
@@ -2064,7 +2293,8 @@ export function pdfEditableDrawingAnnotations(
     push(annotationPathLayer(
       pageNumber, index, 'shape',
       `${subtype}: ${(contents || 'Annotation').slice(0, 40)}`,
-      subtype, anchors, true, fill, stroke, strokeWidth, opacity, contents, title, pdfRect))
+      subtype, anchors, true, fill, stroke, strokeWidth, opacity, contents, title, pdfRect,
+      pdfAnnotationIdentityAt(annotations, index)))
   }
   return layers
 }
@@ -2163,7 +2393,6 @@ export function pdfEditablePushButtonWidgets(
 ): ParsedDocumentLayer[] {
   const layers: ParsedDocumentLayer[] = []
   for (const [index, annotation] of annotations.slice(0, 2000).entries()) {
-    if (layers.length >= 100) break
     if (annotation.subtype !== 'Widget' || annotation.fieldType !== 'Btn' ||
         annotation.pushButton !== true) continue
     const rect = widgetRect(annotation, viewport)
@@ -2173,6 +2402,10 @@ export function pdfEditablePushButtonWidgets(
     const label = (annotation.alternativeText || annotation.fieldName || '').slice(0, 200)
     const actions = pdfFieldActions(annotation)
     const border = pdfWidgetBorderInfo(annotation)
+    // A push button runs its action when the reader clicks it. The web address
+    // of the action is kept, so a button that cannot be written as a field
+    // still opens the same place.
+    const url = safePdfLinkUrl(annotation.url ?? annotation.unsafeUrl)
     layers.push({
       kind: 'shape',
       name: `PDF P${pageNumber} · Push button: ${(label || 'Button').slice(0, 50)}`,
@@ -2186,7 +2419,8 @@ export function pdfEditablePushButtonWidgets(
         strokeWidth: 1, strokeOpacity: 100,
       },
       metadata: {
-        sourceFormat: 'pdf', pageNumber, editableObject: 'formPushButton',
+        sourceFormat: 'pdf', pageNumber,
+        ...pdfAnnotationIdentityAt(annotations, index), editableObject: 'formPushButton', sourceObjectClass: 'form',
         sourceObjectKey: `pdf:p${pageNumber}:widget:${index}`,
         sourceWidgetIndex: index, sourceWidgetId: annotation.id ?? '',
         sourceFieldName: annotation.fieldName ?? '',
@@ -2195,6 +2429,7 @@ export function pdfEditablePushButtonWidgets(
         // The rectangle in the points of the source document finds the widget
         // in the retained bytes, so its original appearance can be copied.
         sourcePdfRect: pdfAnnotationPdfRect(annotation),
+        ...(url ? { sourceUrl: url } : {}),
         sourceFieldActions: actions,
         sourceRequired: annotation.required === true,
         sourceTooltip: typeof annotation.alternativeText === 'string'
@@ -2227,7 +2462,6 @@ export function pdfEditableChoiceWidgets(
 ): ParsedDocumentLayer[] {
   const layers: ParsedDocumentLayer[] = []
   for (const [index, annotation] of annotations.slice(0, 2000).entries()) {
-    if (layers.length >= 100) break
     if (annotation.subtype !== 'Widget' || annotation.fieldType !== 'Ch' ||
         !Array.isArray(annotation.rect) || annotation.rect.length !== 4 ||
         !annotation.rect.every(v => typeof v === 'number' && Number.isFinite(v))) continue
@@ -2269,7 +2503,8 @@ export function pdfEditableChoiceWidgets(
         }),
       },
       metadata: {
-        sourceFormat: 'pdf', pageNumber, editableObject: 'formChoice',
+        sourceFormat: 'pdf', pageNumber,
+        ...pdfAnnotationIdentityAt(annotations, index), editableObject: 'formChoice', sourceObjectClass: 'form',
         sourceObjectKey: `pdf:p${pageNumber}:widget:${index}`,
         sourceWidgetIndex: index, sourceWidgetId: annotation.id ?? '',
         sourceFieldName: annotation.fieldName ?? '',

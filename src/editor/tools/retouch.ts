@@ -296,6 +296,7 @@ function makeRetouch(
         const src0 = opts.sampleAllLayers === true ? getFlatComposite(doc) : engine.layerCanvasDocSpace(layer.id)
         if (!src0) return
         const out = newLayer('raster', `${id[0].toUpperCase()}${id.slice(1)} Retouch`, doc.width, doc.height)
+        engine.assignLayerToActiveArtboard(out, doc)
         doc.layers.push(out)
         doc.activeLayerId = out.id
         doc.selectedLayerIds = [out.id]

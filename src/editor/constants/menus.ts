@@ -51,15 +51,30 @@ function gridSizeLabel(px: number): string {
 
 const openDlg = (type: any, props?: any) => store().openDialog(type, props)
 
+function openTransformDialog(mode: 'free' | 'scale' | 'rotate' | 'skew' | 'distort' | 'perspective' | 'warp', singleLayer = false) {
+  const eligible = engine.selectedLayers('view')
+  const layerIds = singleLayer ? eligible.slice(0, 1).map(layer => layer.id) : eligible.map(layer => layer.id)
+  if (!layerIds.length) {
+    store().pushToast('No layer in the active artboard is available to transform.', 'error')
+    return
+  }
+  openDlg('transform', {
+    layerId: layerIds[0],
+    layerIds,
+    mode,
+    scope: 'view',
+  })
+}
+
 const transformItems: MenuItem[] = [
   { id: 'transform-again', label: 'Again', enabled: () => engine.canRepeatTransform(), run: () => engine.repeatLastTransform() },
   S(),
-  { id: 'transform-scale', label: 'Scale…', run: () => openDlg('transform', { layerId: engine.activeLayer?.id, mode: 'scale' }) },
-  { id: 'transform-rotate', label: 'Rotate…', run: () => openDlg('transform', { layerId: engine.activeLayer?.id, mode: 'rotate' }) },
-  { id: 'transform-skew', label: 'Skew…', run: () => openDlg('transform', { layerId: engine.activeLayer?.id, mode: 'skew' }) },
-  { id: 'transform-distort', label: 'Distort…', run: () => openDlg('transform', { layerId: engine.activeLayer?.id, mode: 'distort' }) },
-  { id: 'transform-perspective', label: 'Perspective…', run: () => openDlg('transform', { layerId: engine.activeLayer?.id, mode: 'perspective' }) },
-  { id: 'transform-warp', label: 'Warp…', run: () => openDlg('transform', { layerId: engine.activeLayer?.id, mode: 'warp' }) },
+  { id: 'transform-scale', label: 'Scale…', run: () => openTransformDialog('scale') },
+  { id: 'transform-rotate', label: 'Rotate…', run: () => openTransformDialog('rotate') },
+  { id: 'transform-skew', label: 'Skew…', run: () => openTransformDialog('skew') },
+  { id: 'transform-distort', label: 'Distort…', run: () => openTransformDialog('distort', true) },
+  { id: 'transform-perspective', label: 'Perspective…', run: () => openTransformDialog('perspective', true) },
+  { id: 'transform-warp', label: 'Warp…', run: () => openTransformDialog('warp', true) },
   S(),
   { id: 'transform-180', label: 'Rotate 180°', run: () => engine.transformLayer(engine.activeLayer?.id ?? '', { mode: 'rotate', rotation: 180 }) },
   { id: 'transform-90cw', label: 'Rotate 90° Clockwise', run: () => engine.transformLayer(engine.activeLayer?.id ?? '', { mode: 'rotate', rotation: 90 }) },
@@ -133,12 +148,12 @@ function arrangeActiveLayer(direction: ArrangeDirection): void {
   const target = direction === 'front' ? last
     : direction === 'forward' ? Math.min(last, idx + 1)
     : direction === 'backward' ? Math.max(0, idx - 1) : 0
-  engine.reorderLayer(layer.id, target)
+  engine.reorderLayer(layer.id, target, { scope: 'view' })
 }
 function canArrangeLayer(direction: ArrangeDirection): boolean {
   const doc = engine.activeDoc
   const layer = engine.activeLayer
-  if (!doc || !layer) return false
+  if (!doc || !layer || !engine.canMutateLayerStack('view')) return false
   const idx = doc.layers.findIndex(l => l.id === layer.id)
   return idx >= 0 && (direction === 'front' || direction === 'forward'
     ? idx < doc.layers.length - 1 : idx > 0)
@@ -403,7 +418,7 @@ export const MENUS: MenuItem[][] = [
     { id: 'edit-clear', label: 'Clear Selection', shortcut: sc('clearSelection'), run: () => engine.deleteSelectionPixels() },
     { id: 'edit-stroke-selection', label: 'Stroke Selection…', enabled: () => !!engine.activeDoc?.selection, run: () => openDlg('stroke-selection') },
     S(),
-    { id: 'edit-transform', label: 'Free Transform…', shortcut: sc('transform'), run: () => openDlg('transform', { layerId: engine.activeLayer?.id, mode: 'free' }) },
+    { id: 'edit-transform', label: 'Free Transform…', shortcut: sc('transform'), run: () => openTransformDialog('free') },
     { id: 'edit-transform-submenu', label: 'Transform', submenu: transformItems },
     { id: 'edit-puppet-warp', label: 'Puppet Warp…', enabled: () => !!engine.activeLayer && engine.activeLayer.kind !== 'adjustment', run: () => openDlg('puppet-warp', { layerId: engine.activeLayer?.id }) },
     { id: 'edit-vanishing-point', label: 'Vanishing Point…', enabled: () => !!engine.activeLayer && engine.activeLayer.kind !== 'adjustment', run: () => openDlg('vanishing-point', { layerId: engine.activeLayer?.id }) },
@@ -466,13 +481,13 @@ export const MENUS: MenuItem[][] = [
     { id: 'layer-new', label: 'New Layer', shortcut: sc('newLayer'), run: () => engine.addRasterLayer() },
     { id: 'layer-via-copy', label: 'Layer via Copy / Duplicate', shortcut: sc('duplicateLayer'),
       enabled: () => !!engine.activeLayer && engine.activeLayer.kind !== 'adjustment',
-      run: () => engine.duplicateLayerOrSelection() },
+      run: () => engine.duplicateLayerOrSelection({ scope: 'global' }) },
     { id: 'layer-via-cut', label: 'Layer via Cut', shortcut: sc('layerViaCut'),
       enabled: () => !!engine.activeDoc?.selection && engine.activeLayer?.kind === 'raster' && !engine.activeLayer.locked,
       run: () => engine.layerViaSelection('cut') },
-    { id: 'layer-duplicate', label: 'Duplicate Entire Layer', run: () => engine.duplicateSelectedLayers() },
+    { id: 'layer-duplicate', label: 'Duplicate Entire Layer', run: () => engine.duplicateSelectedLayers({ scope: 'global' }) },
     { id: 'layer-duplicate-into', label: 'Duplicate Into…', enabled: () => !!engine.activeLayer && engine.docs.length > 1, run: () => openDlg('duplicate-layer', { layerId: engine.activeLayer?.id }) },
-    { id: 'layer-delete', label: 'Delete Layer', shortcut: sc('deleteLayer'), run: () => engine.deleteSelectedLayers() },
+    { id: 'layer-delete', label: 'Delete Layer', shortcut: sc('deleteLayer'), run: () => engine.deleteSelectedLayers({ scope: 'global' }) },
     { id: 'layer-raw-redevelop', label: 'Redevelop RAW Smart Object…',
       enabled: () => engine.activeLayer?.kind === 'smart' && !!engine.activeLayer.rawSmart,
       run: () => { void redevelopActiveRawSmartLayer() } },
@@ -531,7 +546,8 @@ export const MENUS: MenuItem[][] = [
         run: () => { const l = engine.activeLayer; if (l) engine.deleteLayerMask(l.id, false) } },
     ] },
     S(),
-    { id: 'layer-clip', label: 'Create/Release Clipping Mask', shortcut: sc('toggleClipping'), run: () => engine.toggleSelectedClipping() },
+    { id: 'layer-clip', label: 'Create/Release Clipping Mask', shortcut: sc('toggleClipping'),
+      enabled: () => engine.canMutateLayerStack('view'), run: () => engine.toggleSelectedClipping({ scope: 'view' }) },
     S(),
     { id: 'layer-style', label: 'Layer Style…', run: () => openDlg('layer-styles', { layerId: engine.activeLayer?.id }) },
     { id: 'layer-style-copy', label: 'Copy Layer Style', enabled: () => !!engine.activeLayer?.fx, run: () => { const l = engine.activeLayer; if (l) engine.copyLayerStyle(l.id) } },
@@ -553,9 +569,12 @@ export const MENUS: MenuItem[][] = [
     ] },
     S(),
     { id: 'layer-rasterize', label: 'Rasterize Layer', run: () => engine.rasterizeLayer() },
-    { id: 'layer-merge-down', label: 'Merge Down', shortcut: sc('mergeDown'), run: () => engine.mergeDown() },
-    { id: 'layer-merge-visible', label: 'Merge Visible', shortcut: sc('mergeVisible'), run: () => engine.mergeVisible() },
-    { id: 'layer-flatten', label: 'Flatten Image', run: () => engine.flatten() },
+    { id: 'layer-merge-down', label: 'Merge Down', shortcut: sc('mergeDown'),
+      enabled: () => engine.canMutateLayerStack('view'), run: () => engine.mergeDown(undefined, { scope: 'view' }) },
+    { id: 'layer-merge-visible', label: 'Merge Visible', shortcut: sc('mergeVisible'),
+      enabled: () => engine.canMutateLayerStack('view'), run: () => engine.mergeVisible({ scope: 'view' }) },
+    { id: 'layer-flatten', label: 'Flatten Image',
+      enabled: () => engine.canMutateLayerStack('view'), run: () => engine.flatten({ scope: 'view' }) },
   ],
   // ================= SELECT =================
   [

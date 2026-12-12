@@ -396,6 +396,7 @@ async function commitCrop() {
           const fillCanvas = createCanvas(r.w, r.h)
           putImageData(fillCanvas, img)
           const fill = newLayer('raster', 'Content-Aware Crop Fill', r.w, r.h)
+          engine.assignLayerToActiveArtboard(fill, doc)
           fill.canvas = fillCanvas
           fill.offsetX = r.x
           fill.offsetY = r.y

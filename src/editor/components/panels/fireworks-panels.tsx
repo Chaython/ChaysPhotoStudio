@@ -13,7 +13,7 @@ import { useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEv
 import {
   AlignCenterHorizontal, AlignCenterVertical, AlignEndHorizontal, AlignEndVertical,
   AlignStartHorizontal, AlignStartVertical, ChevronDown, ChevronRight, Copy, Eye, EyeOff,
-  FileText, Gauge, Image as ImageIcon, Layers, Layout, Plus, Search, Settings2, Shapes,
+  FileText, Gauge, Image as ImageIcon, Layers, Layout, Lock, Plus, Search, Settings2, Shapes,
   SlidersHorizontal, Trash2, Type, type LucideIcon,
 } from 'lucide-react'
 import { ContextMenu, ContextMenuTrigger } from '@/components/ui/context-menu'
@@ -23,8 +23,9 @@ import { useLayerContextMenuPreferences } from '../workspace/use-layer-context-m
 import type { LayerContextMenuPreferences } from '../workspace/layer-context-menu-config'
 import { engine } from '../../engine/engine'
 import { useEditorStore, type LayerMeta } from '../../store'
-import { normalizeArtboards, partitionLayersByArtboard, MAX_ARTBOARDS } from '../../artboards'
+import { normalizeArtboards, partitionLayersByArtboardForDisplay, MAX_ARTBOARDS } from '../../artboards'
 import { partitionLayersByPdfSourcePage } from '../../formats/pdf-page-groups'
+import type { LayerSelectionModifiers } from '../../layer-selection'
 import { uid } from '../../utils/canvas'
 import { cn } from '@/lib/utils'
 
@@ -154,10 +155,10 @@ export function OptimizePanel() {
 
 export function AlignPanel() {
   const tick = useEditorStore(s => s.renderTick)
-  const selected = useEditorStore(s => s.selectedLayerIds)
   const [reference, setReference] = useState<AlignReference>('selection')
   const doc = engine.activeDoc
   void tick
+  const selected = doc ? engine.selectedLayers('view') : []
   const canAlign = !!doc && selected.length > 0
 
   return (
@@ -192,7 +193,7 @@ export function AlignPanel() {
               title={action.label}
               aria-label={action.label}
               className="flex h-8 items-center justify-center rounded border border-border/70 text-muted-foreground hover:border-primary/50 hover:bg-accent hover:text-foreground disabled:opacity-35"
-              onClick={() => engine.alignSelected(action.kind, reference)}
+              onClick={() => engine.alignSelected(action.kind, reference, 'view')}
             >
               <Icon size={15} />
             </button>
@@ -221,6 +222,16 @@ interface PageTreeGroup {
   children: LayerMeta[]
 }
 
+/** PDF provenance occurrences never own or mutate the shared Canvas layer. */
+function isReadOnlyPageTreeGroup(group: PageTreeGroup): boolean {
+  return group.kind === 'pdf' || group.kind === 'untagged'
+}
+
+/** Build collision-free internal keys from user-controlled artboard/layer ids. */
+function pageTreeKey(...parts: Array<string | number | null | undefined>): string {
+  return JSON.stringify(parts)
+}
+
 interface PageTreeKeyOptions {
   hasChildren: boolean
   expanded: boolean
@@ -233,7 +244,9 @@ function handlePageTreeKeyDown(
   tree: RefObject<HTMLDivElement | null>,
   options: PageTreeKeyOptions,
 ) {
-  const rows = Array.from(tree.current?.querySelectorAll<HTMLElement>('[data-page-tree-row]') ?? [])
+  const rows = Array.from(tree.current?.querySelectorAll<HTMLElement>(
+    '[data-page-tree-row]:not([data-page-tree-readonly="true"])',
+  ) ?? [])
   const index = rows.indexOf(event.currentTarget)
   const level = Number(event.currentTarget.getAttribute('aria-level') || 1)
   const focusAt = (target: number | undefined) => {
@@ -326,100 +339,131 @@ interface PageTreeLayerRowProps {
   renameValue: string
   badge?: string
   onActivate(event: ReactMouseEvent<HTMLDivElement>): void
+  onContextActivate(event: ReactMouseEvent<HTMLDivElement>): void
   onToggleVisibility(): void
   onStartRename(): void
   onRename(value: string): void
   onRenameCancel(): void
   onRenameChange(value: string): void
   onKeyDown(event: ReactKeyboardEvent<HTMLDivElement>): void
+  tabIndex: number
+  onFocus(): void
   preferences: LayerContextMenuPreferences
+  allowClipping: boolean
+  readOnly?: boolean
   onCustomize(): void
 }
 
 function PageTreeLayerRow({
   meta, selected, primary, renaming, renameValue, badge,
-  onActivate, onToggleVisibility, onStartRename, onRename, onRenameCancel,
-  onRenameChange, onKeyDown, preferences, onCustomize,
+  onActivate, onContextActivate, onToggleVisibility, onStartRename, onRename, onRenameCancel,
+  onRenameChange, onKeyDown, tabIndex, onFocus, preferences, allowClipping, readOnly = false, onCustomize,
 }: PageTreeLayerRowProps) {
   const [contextOpen, setContextOpen] = useState(false)
   const cancelRenameRef = useRef(false)
   const KindIcon = PAGE_TREE_LAYER_ICONS[meta.kind] ?? ImageIcon
+  const row = (
+    <div
+      role="treeitem"
+      data-page-tree-row
+      data-page-tree-readonly={readOnly ? 'true' : undefined}
+      data-layer-id={meta.id}
+      aria-level={2}
+      aria-selected={readOnly ? false : selected}
+      aria-disabled={readOnly || undefined}
+      tabIndex={readOnly ? -1 : tabIndex}
+      onFocus={readOnly ? undefined : onFocus}
+      onClick={readOnly ? undefined : onActivate}
+      onContextMenu={readOnly
+        ? event => {
+            event.preventDefault()
+            event.stopPropagation()
+          }
+        : onContextActivate}
+      onDoubleClick={readOnly ? undefined : onStartRename}
+      onKeyDown={readOnly ? event => event.stopPropagation() : onKeyDown}
+      className={cn(
+        'group/page-layer flex min-w-0 items-center gap-1.5 rounded py-1 pr-1 text-left text-[10px]',
+        selected ? 'bg-primary/15 text-primary' : 'hover:bg-accent/60',
+        readOnly && 'cursor-default text-muted-foreground/70',
+      )}
+    >
+      {readOnly ? (
+        <span
+          className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted-foreground/60"
+          title="Read-only PDF provenance"
+          aria-label={`Read-only PDF provenance for ${meta.name}`}
+        >
+          <Lock size={11} />
+        </span>
+      ) : (
+        <button
+          type="button"
+          className={cn('flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted-foreground hover:text-foreground', meta.visible ? '' : 'opacity-45')}
+          onClick={event => { event.stopPropagation(); onToggleVisibility() }}
+          onDoubleClick={event => event.stopPropagation()}
+          tabIndex={-1}
+          onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') event.stopPropagation() }}
+          title={meta.visible ? 'Hide layer' : 'Show layer'}
+          aria-label={meta.visible ? `Hide ${meta.name}` : `Show ${meta.name}`}
+        >
+          {meta.visible ? <Eye size={12} /> : <EyeOff size={12} />}
+        </button>
+      )}
+      <KindIcon size={12} className={cn('shrink-0 text-muted-foreground', primary && 'text-primary')} aria-hidden />
+      <div className="min-w-0 flex-1">
+        {renaming ? (
+          <input
+            autoFocus
+            value={renameValue}
+            onChange={event => onRenameChange(event.target.value)}
+            onFocus={() => { cancelRenameRef.current = false }}
+            onBlur={() => {
+              if (!cancelRenameRef.current) onRename(renameValue)
+            }}
+            onClick={event => event.stopPropagation()}
+            onKeyDown={event => {
+              event.stopPropagation()
+              if (event.key === 'Enter') {
+                cancelRenameRef.current = true
+                onRename(renameValue)
+              }
+              if (event.key === 'Escape') {
+                event.preventDefault()
+                cancelRenameRef.current = true
+                onRenameCancel()
+              }
+            }}
+            className="h-5 w-full rounded border bg-background px-1 text-[10px]"
+            aria-label={`Rename ${meta.name}`}
+          />
+        ) : (
+          <div className="flex min-w-0 items-center gap-1">
+            <span className={cn('truncate', !meta.visible && 'text-muted-foreground/50')}>{meta.name}</span>
+            {badge && <span className="shrink-0 text-[8px] text-muted-foreground">{badge}</span>}
+          </div>
+        )}
+        <div className="truncate text-[8px] text-muted-foreground">
+          {meta.kind === 'adjustment' ? meta.adjustmentType : `${meta.opacity}% · ${meta.blendMode}`}
+        </div>
+      </div>
+    </div>
+  )
 
   return (
     <ContextMenu onOpenChange={setContextOpen}>
-      <ContextMenuTrigger asChild>
-        <div
-          role="treeitem"
-          data-page-tree-row
-          data-layer-id={meta.id}
-          aria-level={2}
-          aria-selected={selected}
-          tabIndex={0}
-          onClick={onActivate}
-          onContextMenu={() => engine.focusLayerFromContextMenu(meta.id)}
-          onDoubleClick={onStartRename}
-          onKeyDown={onKeyDown}
-          className={cn(
-            'group/page-layer flex min-w-0 items-center gap-1.5 rounded py-1 pr-1 text-left text-[10px]',
-            selected ? 'bg-primary/15 text-primary' : 'hover:bg-accent/60',
-          )}
-        >
-          <button
-            type="button"
-            className={cn('flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted-foreground hover:text-foreground', meta.visible ? '' : 'opacity-45')}
-            onClick={event => { event.stopPropagation(); onToggleVisibility() }}
-            onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') event.stopPropagation() }}
-            title={meta.visible ? 'Hide layer' : 'Show layer'}
-            aria-label={meta.visible ? `Hide ${meta.name}` : `Show ${meta.name}`}
-          >
-            {meta.visible ? <Eye size={12} /> : <EyeOff size={12} />}
-          </button>
-          <KindIcon size={12} className={cn('shrink-0 text-muted-foreground', primary && 'text-primary')} aria-hidden />
-          <div className="min-w-0 flex-1">
-            {renaming ? (
-              <input
-                autoFocus
-                value={renameValue}
-                onChange={event => onRenameChange(event.target.value)}
-                onFocus={() => { cancelRenameRef.current = false }}
-                onBlur={() => {
-                  if (!cancelRenameRef.current) onRename(renameValue)
-                }}
-                onClick={event => event.stopPropagation()}
-                onKeyDown={event => {
-                  event.stopPropagation()
-                  if (event.key === 'Enter') {
-                    cancelRenameRef.current = true
-                    onRename(renameValue)
-                  }
-                  if (event.key === 'Escape') {
-                    event.preventDefault()
-                    cancelRenameRef.current = true
-                    onRenameCancel()
-                  }
-                }}
-                className="h-5 w-full rounded border bg-background px-1 text-[10px]"
-                aria-label={`Rename ${meta.name}`}
-              />
-            ) : (
-              <div className="flex min-w-0 items-center gap-1">
-                <span className={cn('truncate', !meta.visible && 'text-muted-foreground/50')}>{meta.name}</span>
-                {badge && <span className="shrink-0 text-[8px] text-muted-foreground">{badge}</span>}
-              </div>
-            )}
-            <div className="truncate text-[8px] text-muted-foreground">
-              {meta.kind === 'adjustment' ? meta.adjustmentType : `${meta.opacity}% · ${meta.blendMode}`}
-            </div>
-          </div>
-        </div>
-      </ContextMenuTrigger>
-      {contextOpen && (
+      {readOnly ? row : <ContextMenuTrigger asChild>{row}</ContextMenuTrigger>}
+      {!readOnly && contextOpen && (
         <CanvasLayerMenuContent
           layerId={meta.id}
           preferences={preferences}
           onCustomize={onCustomize}
           onRename={onStartRename}
           allowOrdering={false}
+          allowClipping={allowClipping}
+          stackScope="view"
+          structuralScope="global"
+          discloseGlobalScope
         />
       )}
     </ContextMenu>
@@ -433,6 +477,9 @@ export function PagesPanel() {
   const selectedLayerIds = useEditorStore(s => s.selectedLayerIds)
   const [query, setQuery] = useState('')
   const [collapsedKeys, setCollapsedKeys] = useState<Set<string>>(() => new Set())
+  const [expandedDerivedKeys, setExpandedDerivedKeys] = useState<Set<string>>(() => new Set())
+  const [searchCollapsedKeys, setSearchCollapsedKeys] = useState<Set<string>>(() => new Set())
+  const [focusedTreeKey, setFocusedTreeKey] = useState<string | null>(null)
   const [renaming, setRenaming] = useState<string | null>(null)
   const [renameValue, setRenameValue] = useState('')
   const [contextPreferences, updateContextPreferences] = useLayerContextMenuPreferences()
@@ -448,10 +495,16 @@ export function PagesPanel() {
 
   const boards = normalizeArtboards(doc.artboards, doc.width, doc.height)
   const activeId = doc.activeArtboardId ?? null
-  const artboardPartition = partitionLayersByArtboard(layers, boards)
+  const artboardPartition = partitionLayersByArtboardForDisplay(doc.layers, boards)
+  const layerMetaById = new Map(layers.map(layer => [layer.id, layer]))
+  const displayMeta = (source: readonly { id: string }[]): LayerMeta[] =>
+    source.flatMap(layer => {
+      const meta = layerMetaById.get(layer.id)
+      return meta ? [meta] : []
+    })
   const pdfPartition = partitionLayersByPdfSourcePage(layers)
   const groups: PageTreeGroup[] = [{
-    key: 'canvas',
+    key: pageTreeKey('canvas'),
     label: 'Canvas',
     detail: `${doc.width}×${doc.height} · Global stack`,
     kind: 'canvas',
@@ -460,40 +513,40 @@ export function PagesPanel() {
 
   for (const group of artboardPartition.artboards) {
     groups.push({
-      key: `artboard:${group.artboard.id}`,
+      key: pageTreeKey('artboard', group.artboard.id),
       label: group.artboard.name,
       detail: `${group.artboard.width}×${group.artboard.height} · ${group.includedLayers.length} included · ${group.excludedLayers.length} excluded`,
       kind: 'artboard',
       artboardId: group.artboard.id,
-      children: group.includedLayers,
+      children: displayMeta(group.includedLayers),
     })
     if (group.excludedLayers.length) {
       groups.push({
-        key: `artboard:${group.artboard.id}:excluded`,
+        key: pageTreeKey('excluded', group.artboard.id),
         label: `Excluded from ${group.artboard.name}`,
         detail: `${group.excludedLayers.length} layers · Not included in this artboard`,
         kind: 'excluded',
         artboardId: group.artboard.id,
-        children: group.excludedLayers,
+        children: displayMeta(group.excludedLayers),
       })
     }
   }
   if (artboardPartition.staleLayers.length) {
     groups.push({
-      key: 'artboard:stale',
+      key: pageTreeKey('stale'),
       label: 'Stale artboard assignments',
       detail: `${artboardPartition.staleLayers.length} layers · Missing artboard`,
       kind: 'unknown',
-      children: artboardPartition.staleLayers,
+      children: displayMeta(artboardPartition.staleLayers),
     })
   }
 
   // PDF source pages are read-only provenance. They never replace the Canvas
   // or artboard branches and never become independent editable page stacks.
-  if (pdfPartition.sourcePages.length || doc.pdfSource) {
+  if (pdfPartition.sourcePages.length || pdfPartition.untaggedPdfLayers.length) {
     for (const sourcePage of pdfPartition.sourcePages) {
       groups.push({
-        key: `pdf:${sourcePage.pageNumber}`,
+        key: pageTreeKey('pdf', sourcePage.pageNumber),
         label: `PDF source page ${sourcePage.pageNumber}`,
         detail: `Read-only provenance · ${sourcePage.layers.length} layers`,
         kind: 'pdf',
@@ -501,13 +554,13 @@ export function PagesPanel() {
         children: sourcePage.layers,
       })
     }
-    if (pdfPartition.untaggedLayers.length) {
+    if (pdfPartition.untaggedPdfLayers.length) {
       groups.push({
-        key: 'pdf:untagged',
+        key: pageTreeKey('untagged'),
         label: 'Untagged PDF layers',
-        detail: `${pdfPartition.untaggedLayers.length} layers · No source page`,
+        detail: `${pdfPartition.untaggedPdfLayers.length} layers · No source page`,
         kind: 'untagged',
-        children: pdfPartition.untaggedLayers,
+        children: pdfPartition.untaggedPdfLayers,
       })
     }
   }
@@ -519,21 +572,55 @@ export function PagesPanel() {
     const children = groupMatches
       ? group.children
       : group.children.filter(layer => `${layer.name} ${layer.kind}`.toLowerCase().includes(normalizedQuery))
-    return groupMatches || children.length ? [{ ...group, children }] : []
+    return groupMatches || children.length
+      ? [{
+          ...group,
+          children,
+          detail: normalizedQuery
+            ? groupMatches ? `${children.length} layers` : `${children.length} matching`
+            : group.detail,
+        }]
+      : []
   })
+  const isGroupExpanded = (group: PageTreeGroup) => normalizedQuery
+    ? !searchCollapsedKeys.has(group.key)
+    : group.kind === 'canvas'
+      ? !collapsedKeys.has(group.key)
+      : expandedDerivedKeys.has(group.key)
+  const focusedGroup = focusedTreeKey
+    ? visibleGroups.find(group =>
+        group.key === focusedTreeKey ||
+        group.children.some(meta => pageTreeKey(group.key, meta.id) === focusedTreeKey))
+    : undefined
+  const focusedKey = focusedGroup
+    ? focusedTreeKey === focusedGroup.key || !isGroupExpanded(focusedGroup)
+      ? focusedGroup.key
+      : focusedTreeKey
+    : visibleGroups[0]?.key ?? null
 
   // Route mutations through the engine facade so handlers always target the
   // live document rather than a render-scoped snapshot.
   const selectArtboard = (id: string | null) => {
     engine.setActiveArtboard(id)
   }
-  const toggleGroup = (key: string) => {
-    setCollapsedKeys(previous => {
+  const toggleGroup = (key: string, kind: PageTreeGroupKind = 'canvas') => {
+    const group = groups.find(candidate => candidate.key === key)
+    if (group && focusedTreeKey && focusedTreeKey !== key &&
+        group.children.some(meta => pageTreeKey(key, meta.id) === focusedTreeKey)) {
+      // A collapsed descendant is no longer a valid roving-focus target.
+      // Keep the tree on the surviving branch row instead of leaving focus on
+      // an unmounted occurrence.
+      setFocusedTreeKey(key)
+    }
+    const update = (previous: Set<string>) => {
       const next = new Set(previous)
       if (next.has(key)) next.delete(key)
       else next.add(key)
       return next
-    })
+    }
+    if (normalizedQuery) setSearchCollapsedKeys(update)
+    else if (kind === 'canvas') setCollapsedKeys(update)
+    else setExpandedDerivedKeys(update)
   }
   const addArtboard = () => {
     const target = engine.activeDoc
@@ -547,7 +634,7 @@ export function PagesPanel() {
     target.artboards = [...current, {
       id, name: `Artboard ${current.length + 1}`, x: 0, y: 0, width: target.width, height: target.height,
     }]
-    target.activeArtboardId = id
+    engine.setActiveArtboard(id, { emit: false })
     engine.pushHistory('Add Artboard', target)
     engine.emit()
   }
@@ -556,48 +643,75 @@ export function PagesPanel() {
     if (!target) return
     const next = normalizeArtboards(target.artboards, target.width, target.height).filter(board => board.id !== id)
     target.artboards = next
-    target.activeArtboardId = next[0]?.id ?? null
+    const nextActive = target.activeArtboardId === id
+      ? next[0]?.id ?? null
+      : target.activeArtboardId ?? null
+    engine.setActiveArtboard(nextActive, { emit: false })
     engine.pushHistory('Delete Artboard', target)
     engine.emit()
   }
-  const selectLayer = (id: string) => {
-    engine.selectLayerInView(id)
+  const activateBranchContext = (group: PageTreeGroup, preserveSelection = false) => {
+    // Diagnostic and PDF occurrences belong to the shared Canvas. Only an
+    // artboard occurrence changes the active derived artboard context.
+    const desired = group.kind === 'artboard' ? group.artboardId ?? null : null
+    if ((engine.activeDoc?.activeArtboardId ?? null) !== desired) {
+      engine.setActiveArtboard(desired, { preserveSelection })
+    }
+  }
+  const selectLayerInBranch = (
+    id: string,
+    group: PageTreeGroup,
+    modifiers: LayerSelectionModifiers = {},
+    order?: readonly string[],
+  ) => {
+    // PDF provenance occurrences are not editable layer rows. They are
+    // completely inert: they do not change the editing context, select,
+    // activate or otherwise mutate the underlying Canvas layer.
+    if (isReadOnlyPageTreeGroup(group)) return
+    const activeArtboardId = group.kind === 'artboard' ? group.artboardId ?? null : null
+    engine.selectLayerInBranch(id, { activeArtboardId, order, ...modifiers })
   }
   const selectVisibleLayer = (
     id: string,
     event: ReactMouseEvent<HTMLDivElement>,
     order: readonly string[],
+    group: PageTreeGroup,
   ) => {
-    engine.selectLayerInView(id, {
-      order,
+    selectLayerInBranch(id, group, {
       shiftKey: event.shiftKey,
       ctrlKey: event.ctrlKey,
       metaKey: event.metaKey,
-    })
+    }, order)
   }
-  const toggleVisibility = (meta: LayerMeta) => {
+  const toggleVisibility = (meta: LayerMeta, group: PageTreeGroup) => {
     const target = engine.activeDoc
     if (!target) return
-    const selected = target.selectedLayerIds?.length
-      ? target.selectedLayerIds
-      : (target.activeLayerId ? [target.activeLayerId] : [])
+    // A derived row is edited in the context of the branch that owns the
+    // occurrence. Keep any cross-branch selection intact, then apply the
+    // view-scope guard so an ineligible layer is never mutated indirectly.
+    activateBranchContext(group, true)
+    const selected = target.selectedLayerIds === undefined
+      ? (target.activeLayerId ? [target.activeLayerId] : [])
+      : (target.selectedLayerIds ?? [])
     const selectedSet = new Set(selected)
     if (selectedSet.has(meta.id) && selectedSet.size > 1) {
-      engine.setSelectedLayerProps({ visible: !meta.visible }, 'Layer Visibility')
+      engine.setSelectedLayerProps({ visible: !meta.visible }, 'Layer Visibility', { scope: 'view' })
     } else {
-      engine.setLayerProps(meta.id, { visible: !meta.visible })
+      engine.setLayerProps(meta.id, { visible: !meta.visible }, { scope: 'view' })
     }
   }
-  const startRename = (occurrenceKey: string, meta: LayerMeta) => {
+  const startRename = (occurrenceKey: string, meta: LayerMeta, group: PageTreeGroup) => {
+    activateBranchContext(group, true)
     setRenaming(occurrenceKey)
     setRenameValue(meta.name)
   }
-  const commitRename = (id: string, value: string) => {
+  const commitRename = (id: string, value: string, group: PageTreeGroup) => {
     const target = engine.activeDoc
     const layer = target?.layers.find(entry => entry.id === id)
     const name = value.trim()
     if (layer && name && name !== layer.name) {
-      engine.setLayerProps(id, { name }, { label: 'Rename Layer' })
+      activateBranchContext(group, true)
+      engine.setLayerProps(id, { name }, { label: 'Rename Layer', scope: 'view' })
     }
     setRenaming(null)
   }
@@ -608,7 +722,7 @@ export function PagesPanel() {
       return layer.artboardId === group.artboardId ? 'Assigned · Excluded' : 'Shared · Excluded'
     }
     if (group.kind === 'pdf') return `PDF p. ${group.pageNumber}`
-    if (group.kind === 'unknown') return 'Stale'
+    if (group.kind === 'unknown') return layer.artboardId ? `Stale · ${layer.artboardId}` : 'Stale'
     if (group.kind === 'untagged') return 'Untagged'
     return undefined
   }
@@ -630,7 +744,10 @@ export function PagesPanel() {
         <Search size={12} className="shrink-0 text-muted-foreground" aria-hidden />
         <input
           value={query}
-          onChange={event => setQuery(event.target.value)}
+          onChange={event => {
+            setQuery(event.target.value)
+            setSearchCollapsedKeys(new Set())
+          }}
           placeholder="Find layer or page…"
           aria-label="Find layer or page"
           className="h-6 min-w-0 flex-1 rounded border border-border bg-background px-2 text-[10px]"
@@ -641,6 +758,7 @@ export function PagesPanel() {
         ref={treeRef}
         role="tree"
         aria-label="Pages and layers tree"
+        aria-multiselectable="true"
         className="min-h-0 flex-1 overflow-auto zphoto-scroll p-1"
       >
         {visibleGroups.map((group, groupIndex) => {
@@ -648,14 +766,18 @@ export function PagesPanel() {
           const hasChildren = group.children.length > 0
           const childOrder = group.children.map(layer => layer.id)
           const groupDomId = `${treeId}-group-${groupIndex}`
-          const expanded = normalizedQuery ? true : !collapsedKeys.has(group.key)
+          const expanded = isGroupExpanded(group)
           const active = group.kind === 'canvas'
             ? activeId === null
             : group.kind === 'artboard' && activeId === group.artboardId
           const activateGroup = () => {
             if (group.kind === 'canvas') selectArtboard(null)
             else if (group.kind === 'artboard') selectArtboard(group.artboardId ?? null)
-            else toggleGroup(group.key)
+            else {
+              // Diagnostic and PDF occurrences belong to the shared Canvas.
+              activateBranchContext(group)
+              toggleGroup(group.key, group.kind)
+            }
           }
           return (
             <div key={group.key} className="mb-0.5">
@@ -666,11 +788,12 @@ export function PagesPanel() {
                 aria-expanded={hasChildren ? expanded : undefined}
                 aria-owns={expanded && hasChildren ? groupDomId : undefined}
                 aria-selected={active}
-                tabIndex={0}
+                tabIndex={focusedKey === group.key ? 0 : -1}
+                onFocus={() => setFocusedTreeKey(group.key)}
                 onKeyDown={event => handlePageTreeKeyDown(event, treeRef, {
                   hasChildren,
                   expanded,
-                  toggle: () => toggleGroup(group.key),
+                  toggle: () => toggleGroup(group.key, group.kind),
                   activate: activateGroup,
                 })}
                 className={cn(
@@ -681,7 +804,8 @@ export function PagesPanel() {
                 <button
                   type="button"
                   className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted-foreground hover:text-foreground disabled:opacity-25"
-                  onClick={event => { event.stopPropagation(); toggleGroup(group.key) }}
+                  onClick={event => { event.stopPropagation(); toggleGroup(group.key, group.kind) }}
+                  tabIndex={-1}
                   onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') event.stopPropagation() }}
                   disabled={!hasChildren}
                   aria-label={expanded ? `Collapse ${group.label}` : `Expand ${group.label}`}
@@ -692,6 +816,7 @@ export function PagesPanel() {
                 <button
                   type="button"
                   onClick={activateGroup}
+                  tabIndex={-1}
                   onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') event.stopPropagation() }}
                   className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
                   aria-label={group.kind === 'artboard' ? `Activate artboard ${group.label}` : group.label}
@@ -708,10 +833,11 @@ export function PagesPanel() {
                 {group.kind === 'artboard' && (
                   <button
                     type="button"
-                    className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted-foreground opacity-0 hover:bg-destructive/15 hover:text-destructive group-hover/page:opacity-100"
+                    className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted-foreground opacity-0 hover:bg-destructive/15 hover:text-destructive focus-visible:opacity-100 group-hover/page:opacity-100"
                     title={`Delete ${group.label}`}
                     aria-label={`Delete ${group.label}`}
                     onClick={event => { event.stopPropagation(); deleteArtboard(group.artboardId!) }}
+                    tabIndex={-1}
                     onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') event.stopPropagation() }}
                   >
                     <Trash2 size={10} />
@@ -726,30 +852,48 @@ export function PagesPanel() {
                   aria-label={`${group.label} layers`}
                   className="ml-3 border-l border-border/40 pl-1.5"
                 >
-                  {group.children.map(meta => (
-                    <PageTreeLayerRow
-                      key={`${group.key}:${meta.id}`}
-                      meta={meta}
-                      selected={selectedSet.has(meta.id)}
-                      primary={meta.id === activeLayerId}
-                      renaming={renaming === `${group.key}:${meta.id}`}
-                      renameValue={renameValue}
-                      badge={groupBadge(group, meta)}
-                      onActivate={event => selectVisibleLayer(meta.id, event, childOrder)}
-                      onToggleVisibility={() => toggleVisibility(meta)}
-                      onStartRename={() => startRename(`${group.key}:${meta.id}`, meta)}
-                      onRename={value => commitRename(meta.id, value)}
-                      onRenameCancel={() => setRenaming(null)}
-                      onRenameChange={setRenameValue}
-                      onKeyDown={event => handlePageTreeKeyDown(event, treeRef, {
-                        hasChildren: false,
-                        expanded: false,
-                        activate: () => selectLayer(meta.id),
-                      })}
-                      preferences={contextPreferences}
-                      onCustomize={() => setEditingContextMenu(true)}
-                    />
-                  ))}
+                  {group.children.map(meta => {
+                    const occurrenceKey = pageTreeKey(group.key, meta.id)
+                    return (
+                      <PageTreeLayerRow
+                        key={occurrenceKey}
+                        meta={meta}
+                        selected={!isReadOnlyPageTreeGroup(group) && selectedSet.has(meta.id)}
+                        primary={!isReadOnlyPageTreeGroup(group) && meta.id === activeLayerId}
+                        renaming={renaming === occurrenceKey}
+                        renameValue={renameValue}
+                        badge={groupBadge(group, meta)}
+                        onActivate={event => selectVisibleLayer(meta.id, event, childOrder, group)}
+                        onContextActivate={() => {
+                          // Preserve a complete cross-branch multi-selection so
+                          // the context menu acts on the same set the user
+                          // selected before the branch context changed.
+                          activateBranchContext(group, true)
+                          if (!isReadOnlyPageTreeGroup(group)) engine.focusLayerFromContextMenu(meta.id)
+                        }}
+                        onToggleVisibility={() => toggleVisibility(meta, group)}
+                        onStartRename={() => startRename(occurrenceKey, meta, group)}
+                        onRename={value => commitRename(meta.id, value, group)}
+                        onRenameCancel={() => setRenaming(null)}
+                        onRenameChange={setRenameValue}
+                        onKeyDown={event => handlePageTreeKeyDown(event, treeRef, {
+                          hasChildren: false,
+                          expanded: false,
+                          activate: () => selectLayerInBranch(meta.id, group, {
+                            shiftKey: event.shiftKey,
+                            ctrlKey: event.ctrlKey,
+                            metaKey: event.metaKey,
+                          }, childOrder),
+                        })}
+                        tabIndex={focusedKey === occurrenceKey ? 0 : -1}
+                        onFocus={() => setFocusedTreeKey(occurrenceKey)}
+                        preferences={contextPreferences}
+                        allowClipping={group.kind === 'canvas'}
+                        readOnly={isReadOnlyPageTreeGroup(group)}
+                        onCustomize={() => setEditingContextMenu(true)}
+                      />
+                    )
+                  })}
                 </div>
               )}
             </div>
@@ -761,7 +905,7 @@ export function PagesPanel() {
       </div>
 
       <div className="border-t border-border/50 px-2 py-1.5 text-[8px] leading-relaxed text-muted-foreground">
-        These are views of the shared Layers stack. Reorder or assign layers from the Layers panel.
+        These are views of the shared Layers stack. Duplicate and Delete act on the global stack; they do not create page-local copies. Reorder or assign layers from the Layers panel.
       </div>
 
       <LayerContextMenuEditor

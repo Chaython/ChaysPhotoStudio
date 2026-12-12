@@ -160,17 +160,64 @@ export function normalizeArtboardLayerIds(value: unknown): string[] | undefined 
   return ids
 }
 
+/** Remove clipped children whose nearest global clipping base is absent. */
+function excludeOrphanedClippedChildren<T extends { id: string; clipped?: boolean }>(
+  layers: readonly T[], included: readonly T[],
+): T[] {
+  const includedIds = new Set(included.map(layer => layer.id))
+
+  // A clipped layer belongs to the nearest unclipped base in the global
+  // stack. If that base is not part of this view, the child must not be
+  // promoted to an independent base and show pixels that should stay clipped.
+  let baseId: string | null = null
+  const clippingBases = new Map<string, string | null>()
+  for (const layer of layers) {
+    if (!layer.clipped) baseId = layer.id
+    clippingBases.set(layer.id, layer.clipped ? baseId : layer.id)
+  }
+  return included.filter(layer => {
+    if (!layer.clipped) return true
+    const base = clippingBases.get(layer.id)
+    return !!base && includedIds.has(base)
+  })
+}
+
 /** Preserve the document's z-order and layer metadata while selecting only
  * page-specific content. This function must not mutate source layer objects. */
-export function layersForArtboard<T extends { id: string; artboardId?: string }>(
+export function layersForArtboard<T extends { id: string; artboardId?: string; clipped?: boolean }>(
   layers: readonly T[], artboard: Artboard,
 ): T[] {
-  let result = layers.filter(layer =>
+  const eligible = layers.filter(layer =>
     layer.artboardId === undefined || layer.artboardId === artboard.id
   )
-  if (artboard.visibleLayerIds === undefined) return result
-  const include = new Set(artboard.visibleLayerIds)
-  return result.filter(layer => include.has(layer.id))
+  const include = artboard.visibleLayerIds === undefined
+    ? null
+    : new Set(artboard.visibleLayerIds)
+  const included = include
+    ? eligible.filter(layer => include.has(layer.id))
+    : eligible
+  return excludeOrphanedClippedChildren(layers, included)
+}
+
+/**
+ * Resolve the effective layer stack for the active artboard.
+ *
+ * A null active id shows the shared Canvas stack. A valid artboard shows its
+ * shared/direct layers plus its explicit inclusion list. If the active id is
+ * stale, only shared layers remain visible; a layer assigned to some other
+ * board must never leak into that view merely because its pixels overlap.
+ */
+export function layersForActiveArtboard<T extends { id: string; artboardId?: string; clipped?: boolean }>(
+  layers: readonly T[], artboards: readonly Artboard[], activeArtboardId?: string | null,
+): T[] {
+  if (!activeArtboardId) return [...layers]
+  const artboard = artboards.find(board => board.id === activeArtboardId)
+  if (artboard) return layersForArtboard(layers, artboard)
+  // A stale artboard context has no explicit inclusion list. It can show
+  // shared layers only, but must still reject a shared clipped child whose
+  // global base is assigned to a different (or missing) artboard.
+  const shared = layers.filter(layer => layer.artboardId === undefined)
+  return excludeOrphanedClippedChildren(layers, shared)
 }
 
 export interface ArtboardLayerGroup<T> {
@@ -230,6 +277,35 @@ export function partitionLayersByArtboard<T extends { id: string; artboardId?: s
     }),
     sharedLayers,
     staleLayers,
+  }
+}
+
+/**
+ * Derive artboard views for a top-to-bottom user interface.
+ *
+ * The authoritative document stack is bottom-to-top, which is required to
+ * resolve clipping bases. The Pages tree displays the reverse order, so it
+ * must partition the authoritative stack first and reverse only the resulting
+ * presentation arrays. Passing the already-reversed UI array to the clipping
+ * logic would treat a clipped child as its own base.
+ */
+export function partitionLayersByArtboardForDisplay<T extends { id: string; artboardId?: string }>(
+  layers: readonly T[],
+  artboards: readonly Artboard[],
+): ArtboardLayerPartition<T> {
+  const partition = partitionLayersByArtboard(layers, artboards)
+  const reverse = <U>(values: readonly U[]): U[] => [...values].reverse()
+  return {
+    sharedLayers: reverse(partition.sharedLayers),
+    staleLayers: reverse(partition.staleLayers),
+    artboards: partition.artboards.map(group => ({
+      ...group,
+      layers: reverse(group.layers),
+      includedLayers: reverse(group.includedLayers),
+      excludedLayers: reverse(group.excludedLayers),
+      sharedLayers: reverse(group.sharedLayers),
+      directlyAssignedLayers: reverse(group.directlyAssignedLayers),
+    })),
   }
 }
 

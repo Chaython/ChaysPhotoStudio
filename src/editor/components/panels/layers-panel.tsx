@@ -24,6 +24,7 @@ import { FancyScroll } from '@/components/ui/fancy-scroll'
  * Radix's Select rejects an empty item value, so the option cannot use
  * `value=""` like the native <select> controls elsewhere do. */
 const ALL_ARTBOARDS_VALUE = '__all_artboards__'
+const MISSING_ARTBOARD_VALUE = '__missing_artboard__'
 
 export function LayersPanel() {
   const layers = useEditorStore(s => s.layers)
@@ -66,7 +67,7 @@ export function LayersPanel() {
   const setActive = (id: string, e: ReactMouseEvent) => {
     if (!doc) return
     engine.selectLayerInView(id, {
-      order: layers.map(layer => layer.id), // display order: top → bottom
+      order: visibleLayers.map(layer => layer.id), // visible display order: top → bottom
       shiftKey: e.shiftKey,
       ctrlKey: e.ctrlKey,
       metaKey: e.metaKey,
@@ -81,18 +82,18 @@ export function LayersPanel() {
     // display index 0 = top → array index = len-1-displayIdx
     if (!doc) return
     if (doc.selectedLayerIds?.includes(id) && doc.selectedLayerIds.length > 1) {
-      engine.reorderSelectedLayersAt(id)
+      engine.reorderSelectedLayersAt(id, { scope: 'global' })
       return
     }
     const arrIdx = doc.layers.length - 1 - displayIdx
-    engine.reorderLayer(id, arrIdx)
+    engine.reorderLayer(id, arrIdx, { scope: 'global' })
   }
 
   const toggleSolo = (id: string) => {
     if (!doc) return
     const backup = soloBackup.current
     if (backup) {
-      for (const l of doc.layers) if (l.id in backup) l.visible = backup[l.id]
+      for (const l of doc.layers) if (l.id in backup) engine.applyLayerVisibility(l, backup[l.id], false)
       soloBackup.current = null
       engine.pushHistory('Restore Layer Visibility')
       engine.emit()
@@ -100,7 +101,7 @@ export function LayersPanel() {
     }
     soloBackup.current = Object.fromEntries(doc.layers.map(l => [l.id, l.visible]))
     const soloIds = selectedSet.has(id) && selectedSet.size > 1 ? selectedSet : new Set([id])
-    for (const l of doc.layers) l.visible = soloIds.has(l.id)
+    for (const l of doc.layers) engine.applyLayerVisibility(l, soloIds.has(l.id), false)
     engine.pushHistory('Solo Layer')
     engine.emit()
   }
@@ -115,7 +116,7 @@ export function LayersPanel() {
           value={activeLayer?.blendMode ?? 'normal'}
           onValueChange={v => {
             const targets = selectedLayers.length ? selectedLayers : (activeLayer ? [activeLayer] : [])
-            if (targets.length) engine.setSelectedLayerProps({ blendMode: v as BlendMode }, 'Layer Blend Modes')
+            if (targets.length) engine.setSelectedLayerProps({ blendMode: v as BlendMode }, 'Layer Blend Modes', { scope: 'global' })
           }}
         >
           <SelectTrigger className="h-6! flex-1 px-1.5 py-0.5 text-[11px]">
@@ -138,7 +139,7 @@ export function LayersPanel() {
           step={1}
           onValueChange={v => {
             const targets = selectedLayers.length ? selectedLayers : (activeLayer ? [activeLayer] : [])
-            if (targets.length) engine.setSelectedLayerProps({ opacity: v[0] }, 'Layer Opacities', { history: false })
+            if (targets.length) engine.setSelectedLayerProps({ opacity: v[0] }, 'Layer Opacities', { history: false, scope: 'global' })
           }}
           onValueCommit={() => {
             if (selectedLayers.length || activeLayer) engine.pushHistory(selectedLayers.length > 1 ? 'Layer Opacities' : 'Layer Opacity')
@@ -153,7 +154,7 @@ export function LayersPanel() {
           <button
             className="w-full rounded border border-border px-2 py-1 text-[10px] hover:bg-accent disabled:opacity-40"
             disabled={activeLayer.locked}
-            onClick={() => engine.createGradientMesh(activeLayer.id, 3, 3)}
+            onClick={() => engine.createGradientMesh(activeLayer.id, 3, 3, 'global')}
             title="Add a 3 × 3 editable color mesh to this vector shape."
           >
             Create Gradient Mesh
@@ -187,7 +188,7 @@ export function LayersPanel() {
             <button
               className="rounded border border-border px-2 py-1 text-[9px] hover:bg-accent disabled:opacity-40"
               disabled={activeLayer.locked || activeGradientMesh.rows >= 12}
-              onClick={() => engine.insertGradientMeshRow(activeLayer.id, selectedMeshRowInterval)}
+              onClick={() => engine.insertGradientMeshRow(activeLayer.id, selectedMeshRowInterval, 'global')}
             >+ Insert Row</button>
             <Select
               value={String(selectedMeshColumnInterval)}
@@ -208,17 +209,17 @@ export function LayersPanel() {
             <button
               className="rounded border border-border px-2 py-1 text-[9px] hover:bg-accent disabled:opacity-40"
               disabled={activeLayer.locked || activeGradientMesh.columns >= 12}
-              onClick={() => engine.insertGradientMeshColumn(activeLayer.id, selectedMeshColumnInterval)}
+              onClick={() => engine.insertGradientMeshColumn(activeLayer.id, selectedMeshColumnInterval, 'global')}
             >+ Insert Column</button>
             <button
               className="rounded border border-border px-1.5 py-1 text-[9px] hover:bg-accent disabled:opacity-40"
               disabled={activeLayer.locked || activeGradientMesh.rows <= 2}
-              onClick={() => engine.removeGradientMeshRow(activeLayer.id)}
+              onClick={() => engine.removeGradientMeshRow(activeLayer.id, 'global')}
             >− Remove Row</button>
             <button
               className="rounded border border-border px-1.5 py-1 text-[9px] hover:bg-accent disabled:opacity-40"
               disabled={activeLayer.locked || activeGradientMesh.columns <= 2}
-              onClick={() => engine.removeGradientMeshColumn(activeLayer.id)}
+              onClick={() => engine.removeGradientMeshColumn(activeLayer.id, 'global')}
             >− Remove Column</button>
           </div>
           <div className="max-h-48 overflow-y-auto space-y-1">
@@ -238,7 +239,7 @@ export function LayersPanel() {
                   disabled={activeLayer.locked}
                   aria-label={`Gradient mesh node ${index + 1} color`}
                   className="h-6 w-full cursor-pointer p-0.5"
-                  onChange={event => engine.setGradientMeshNode(activeLayer.id, index, { color: event.target.value })}
+                  onChange={event => engine.setGradientMeshNode(activeLayer.id, index, { color: event.target.value }, 'global')}
                 />
                 <Input
                   key={`${index}-u-${node.u}`}
@@ -248,7 +249,7 @@ export function LayersPanel() {
                   onBlur={event => {
                     const raw = event.currentTarget.value.trim()
                     const value = Number(raw)
-                    if (raw && Number.isFinite(value)) engine.setGradientMeshNode(activeLayer.id, index, { u: value / 100 })
+                    if (raw && Number.isFinite(value)) engine.setGradientMeshNode(activeLayer.id, index, { u: value / 100 }, 'global')
                     else event.currentTarget.value = String(Math.round(node.u * 100))
                   }}
                 />
@@ -260,7 +261,7 @@ export function LayersPanel() {
                   onBlur={event => {
                     const raw = event.currentTarget.value.trim()
                     const value = Number(raw)
-                    if (raw && Number.isFinite(value)) engine.setGradientMeshNode(activeLayer.id, index, { v: value / 100 })
+                    if (raw && Number.isFinite(value)) engine.setGradientMeshNode(activeLayer.id, index, { v: value / 100 }, 'global')
                     else event.currentTarget.value = String(Math.round(node.v * 100))
                   }}
                 />
@@ -272,7 +273,7 @@ export function LayersPanel() {
                   onBlur={event => {
                     const raw = event.currentTarget.value.trim()
                     const value = Number(raw)
-                    if (raw && Number.isFinite(value)) engine.setGradientMeshNode(activeLayer.id, index, { opacity: value })
+                    if (raw && Number.isFinite(value)) engine.setGradientMeshNode(activeLayer.id, index, { opacity: value }, 'global')
                     else event.currentTarget.value = String(Math.round(node.opacity))
                   }}
                 />
@@ -300,7 +301,7 @@ export function LayersPanel() {
                   disabled={activeLivePaintLocked}
                   aria-label={`Live Paint region ${index + 1} color`}
                   className="h-6 w-9 cursor-pointer p-0.5"
-                  onChange={event => engine.setVectorPaintRegionColor(activeLivePaintLayerId, region.id, event.target.value)}
+                  onChange={event => engine.setVectorPaintRegionColor(activeLivePaintLayerId, region.id, event.target.value, 'global')}
                 />
               </label>
             ))}
@@ -313,7 +314,7 @@ export function LayersPanel() {
           <span className="text-[10px] text-muted-foreground shrink-0">Pathfinder</span>
           <button
             className="flex-1 min-w-0 rounded border border-border px-1 py-1 text-[9px] hover:bg-accent"
-            onClick={() => engine.divideShapeLayers(selectedLayers.map(layer => layer.id))}
+            onClick={() => engine.divideShapeLayers(selectedLayers.map(layer => layer.id), undefined, 'global')}
             title="Split selected closed shapes into independently editable face layers. Source layers remain unchanged."
           >
             Divide
@@ -321,7 +322,7 @@ export function LayersPanel() {
           <button
             disabled={selectedLayers.length < 2}
             className="flex-1 min-w-0 rounded border border-border px-1 py-1 text-[9px] hover:bg-accent disabled:opacity-40 disabled:pointer-events-none"
-            onClick={() => engine.trimShapeLayers(selectedLayers.map(layer => layer.id))}
+            onClick={() => engine.trimShapeLayers(selectedLayers.map(layer => layer.id), 'global')}
             title="Trim overlaps into editable pieces, assigning each region to the uppermost source. Original layers are retained but hidden."
           >
             Trim
@@ -329,7 +330,7 @@ export function LayersPanel() {
           <button
             disabled={selectedLayers.length < 2}
             className="flex-1 min-w-0 rounded border border-border px-1 py-1 text-[9px] hover:bg-accent disabled:opacity-40 disabled:pointer-events-none"
-            onClick={() => engine.mergeShapeLayers(selectedLayers.map(layer => layer.id))}
+            onClick={() => engine.mergeShapeLayers(selectedLayers.map(layer => layer.id), 'global')}
             title="Merge matching-appearance shapes into one editable union, removing internal seams. Original layers are retained but hidden."
           >
             Merge
@@ -337,7 +338,7 @@ export function LayersPanel() {
           <button
             disabled={selectedLayers.length < 2}
             className="flex-1 min-w-0 rounded border border-border px-1 py-1 text-[9px] hover:bg-accent disabled:opacity-40 disabled:pointer-events-none"
-            onClick={() => engine.createVectorLivePaint(selectedLayers.map(layer => layer.id))}
+            onClick={() => engine.createVectorLivePaint(selectedLayers.map(layer => layer.id), 'global')}
             title="Create an editable Live Paint object with independently recolorable vector regions. Original layers are retained but hidden."
           >
             Live Paint
@@ -353,7 +354,7 @@ export function LayersPanel() {
               key={operation}
               disabled={selectedLayers.length < 2}
               className="flex-1 min-w-0 rounded border border-border px-1 py-1 text-[9px] hover:bg-accent disabled:opacity-40 disabled:pointer-events-none"
-              onClick={() => engine.createCompoundShapeFromLayers(selectedLayers.map(layer => layer.id), operation)}
+              onClick={() => engine.createCompoundShapeFromLayers(selectedLayers.map(layer => layer.id), operation, 'global')}
               title={`Create a new compound vector shape: ${operation}. Source layers remain unchanged.`}
             >
               {label}
@@ -365,19 +366,19 @@ export function LayersPanel() {
       {selectedLayers.length > 1 && (
         <div className="flex items-center gap-0.5 px-2 py-1 border-b bg-panel/35" title={`Align ${selectedLayers.length} selected layers to ${alignTo}`}>
           <span className="text-[10px] text-muted-foreground mr-1 tabular-nums">{selectedLayers.length} selected</span>
-          <PanelBtn title="Align left" icon="AlignHorizontalJustifyStart" onClick={() => engine.alignSelected('left', alignTo)} />
-          <PanelBtn title="Align horizontal centers" icon="AlignHorizontalJustifyCenter" onClick={() => engine.alignSelected('hcenter', alignTo)} />
-          <PanelBtn title="Align right" icon="AlignHorizontalJustifyEnd" onClick={() => engine.alignSelected('right', alignTo)} />
-          <PanelBtn title="Align top" icon="AlignVerticalJustifyStart" onClick={() => engine.alignSelected('top', alignTo)} />
-          <PanelBtn title="Align vertical centers" icon="AlignVerticalJustifyCenter" onClick={() => engine.alignSelected('vcenter', alignTo)} />
-          <PanelBtn title="Align bottom" icon="AlignVerticalJustifyEnd" onClick={() => engine.alignSelected('bottom', alignTo)} />
+          <PanelBtn title="Align left" icon="AlignHorizontalJustifyStart" onClick={() => engine.alignSelected('left', alignTo, 'global')} />
+          <PanelBtn title="Align horizontal centers" icon="AlignHorizontalJustifyCenter" onClick={() => engine.alignSelected('hcenter', alignTo, 'global')} />
+          <PanelBtn title="Align right" icon="AlignHorizontalJustifyEnd" onClick={() => engine.alignSelected('right', alignTo, 'global')} />
+          <PanelBtn title="Align top" icon="AlignVerticalJustifyStart" onClick={() => engine.alignSelected('top', alignTo, 'global')} />
+          <PanelBtn title="Align vertical centers" icon="AlignVerticalJustifyCenter" onClick={() => engine.alignSelected('vcenter', alignTo, 'global')} />
+          <PanelBtn title="Align bottom" icon="AlignVerticalJustifyEnd" onClick={() => engine.alignSelected('bottom', alignTo, 'global')} />
           {selectedLayers.length >= 3 && (
             <>
               <span className="w-px h-4 bg-border mx-0.5" />
-              <PanelBtn title="Distribute horizontal centers" icon="GalleryHorizontal" onClick={() => engine.distributeSelected('horizontal')} />
-              <PanelBtn title="Distribute vertical centers" icon="GalleryVertical" onClick={() => engine.distributeSelected('vertical')} />
-              <PanelBtn title="Distribute horizontal spacing" icon="BetweenHorizontalStart" onClick={() => engine.distributeSelectedSpacing('horizontal')} />
-              <PanelBtn title="Distribute vertical spacing" icon="BetweenVerticalStart" onClick={() => engine.distributeSelectedSpacing('vertical')} />
+              <PanelBtn title="Distribute horizontal centers" icon="GalleryHorizontal" onClick={() => engine.distributeSelected('horizontal', 'global')} />
+              <PanelBtn title="Distribute vertical centers" icon="GalleryVertical" onClick={() => engine.distributeSelected('vertical', 'global')} />
+              <PanelBtn title="Distribute horizontal spacing" icon="BetweenHorizontalStart" onClick={() => engine.distributeSelectedSpacing('horizontal', 'global')} />
+              <PanelBtn title="Distribute vertical spacing" icon="BetweenVerticalStart" onClick={() => engine.distributeSelectedSpacing('vertical', 'global')} />
             </>
           )}
         </div>
@@ -386,9 +387,9 @@ export function LayersPanel() {
       {/* fast layer search/filter — important once real projects reach dozens of layers */}
       <div className="flex items-center gap-1.5 px-2 py-1.5 border-b bg-panel/40">
         <Icons.Search size={12} className="text-muted-foreground shrink-0" aria-hidden />
-        <Input value={query} onChange={e => setQuery(e.target.value)} placeholder="Find layer…" className="h-6 min-w-0 flex-1 text-[10px] px-2" />
+        <Input value={query} onChange={e => setQuery(e.target.value)} placeholder="Find layer…" aria-label="Find layer" className="h-6 min-w-0 flex-1 text-[10px] px-2" />
         <Select value={kindFilter} onValueChange={setKindFilter}>
-          <SelectTrigger className="h-6! w-24 px-1.5 py-0 text-[10px]"><SelectValue /></SelectTrigger>
+          <SelectTrigger className="h-6! w-24 px-1.5 py-0 text-[10px]" aria-label="Filter layers by kind"><SelectValue /></SelectTrigger>
           <SelectContent className="z-50">
             <SelectItem value="all" className="text-[10px]">All</SelectItem>
             <SelectItem value="raster" className="text-[10px]">Pixels</SelectItem>
@@ -417,22 +418,29 @@ export function LayersPanel() {
             onToggleVisibility={(solo) => {
               if (solo) toggleSolo(meta.id)
               else if (selectedSet.has(meta.id) && selectedSet.size > 1)
-                engine.setSelectedLayerProps({ visible: !meta.visible }, 'Layer Visibility')
-              else engine.setLayerProps(meta.id, { visible: !meta.visible })
+                engine.setSelectedLayerProps({ visible: !meta.visible }, 'Layer Visibility', { scope: 'global' })
+              else engine.setLayerProps(meta.id, { visible: !meta.visible }, { scope: 'global' })
             }}
             onStartRename={() => { setRenaming(meta.id); setRenameValue(meta.name) }}
             onRename={v => {
-              engine.setLayerProps(meta.id, { name: v })
+              const name = v.trim()
+              const layer = engine.activeDoc?.layers.find(entry => entry.id === meta.id)
+              if (layer && name && name !== layer.name) engine.setLayerProps(meta.id, { name }, { scope: 'global' })
               setRenaming(null)
             }}
+            onRenameCancel={() => setRenaming(null)}
             onRenameChange={setRenameValue}
             onDragStart={() => { dragId.current = meta.id }}
             onDropAt={targetId => {
               if (dragId.current && dragId.current !== targetId) reorder(dragId.current, idxOf(targetId))
               dragId.current = null
             }}
-            onMoveUp={displayIdx > 0 ? () => selectedSet.has(meta.id) && selectedSet.size > 1 ? engine.moveSelectedLayersBy(1) : engine.moveLayerBy(meta.id, 1) : undefined}
-            onMoveDown={displayIdx < layers.length - 1 ? () => selectedSet.has(meta.id) && selectedSet.size > 1 ? engine.moveSelectedLayersBy(-1) : engine.moveLayerBy(meta.id, -1) : undefined}
+            onMoveUp={displayIdx > 0 ? () => selectedSet.has(meta.id) && selectedSet.size > 1
+              ? engine.moveSelectedLayersBy(1, { scope: 'global' })
+              : engine.moveLayerBy(meta.id, 1, { scope: 'global' }) : undefined}
+            onMoveDown={displayIdx < layers.length - 1 ? () => selectedSet.has(meta.id) && selectedSet.size > 1
+              ? engine.moveSelectedLayersBy(-1, { scope: 'global' })
+              : engine.moveLayerBy(meta.id, -1, { scope: 'global' }) : undefined}
             preferences={contextPreferences}
             onContextActivate={() => activateContextLayer(meta.id)}
             onCustomize={() => setEditingContextMenu(true)}
@@ -463,7 +471,7 @@ export function LayersPanel() {
                 e.preventDefault()
                 setDragOverArtboard(null)
                 if (dragId.current && dragId.current !== ab.id) {
-                  engine.setLayerProps(dragId.current, { artboardId: ab.id }, { label: `Add to Artboard ${ab.name}` })
+                  engine.setLayerProps(dragId.current, { artboardId: ab.id }, { label: `Add to Artboard ${ab.name}`, scope: 'global' })
                   dragId.current = null
                 }
               }}
@@ -483,24 +491,26 @@ export function LayersPanel() {
       {/* footer buttons */}
       <div className="flex items-center gap-0.5 p-1 border-t bg-panel/50">
         <PanelBtn title="New layer" icon="Plus" onClick={() => engine.addRasterLayer()} />
-        <PanelBtn title="Duplicate" icon="Copy" onClick={() => { if (selectedLayers.length) engine.duplicateSelectedLayers(); else if (activeLayer) engine.duplicateLayer(activeLayer.id) }} />
-        <PanelBtn title="Add mask from selection" icon="SquareDashed" onClick={() => { if (activeLayer) engine.addLayerMask(activeLayer.id, true) }} />
+        <PanelBtn title="Duplicate" icon="Copy" onClick={() => { if (selectedLayers.length) engine.duplicateSelectedLayers({ scope: 'global' }); else if (activeLayer) engine.duplicateLayer(activeLayer.id, { scope: 'global' }) }} />
+        <PanelBtn title="Add mask from selection" icon="SquareDashed" onClick={() => { if (activeLayer) engine.addLayerMask(activeLayer.id, true, 'global') }} />
         <PanelBtn
           title={activeLayer?.clipped ? 'Release clipping' : 'Clip to layer below'}
           icon="ArrowDownToLine"
           active={activeLayer?.clipped}
-          onClick={() => selectedLayers.length > 1 ? engine.toggleSelectedClipping() : activeLayer && engine.toggleClipping(activeLayer.id)}
+          onClick={() => selectedLayers.length > 1
+            ? engine.toggleSelectedClipping({ scope: 'global' })
+            : activeLayer && engine.toggleClipping(activeLayer.id, { scope: 'global' })}
         />
-        <PanelBtn title="Rasterize" icon="Grid2x2" onClick={() => selectedLayers.length > 1 ? engine.rasterizeSelectedLayers() : engine.rasterizeLayer()} />
-        <PanelBtn title="Merge down" icon="Combine" onClick={() => engine.mergeDown()} />
+        <PanelBtn title="Rasterize" icon="Grid2x2" onClick={() => selectedLayers.length > 1 ? engine.rasterizeSelectedLayers('global') : engine.rasterizeLayer(undefined, { scope: 'global' })} />
+        <PanelBtn title="Merge down" icon="Combine" onClick={() => engine.mergeDown(undefined, { scope: 'global' })} />
         <span className="flex-1" />
-        <PanelBtn title="Delete layer" icon="Trash2" danger onClick={() => engine.deleteSelectedLayers()} />
+        <PanelBtn title="Delete layer" icon="Trash2" danger onClick={() => engine.deleteSelectedLayers({ scope: 'global' })} />
       </div>
     </div>
   )
 }
 
-function LayerRow({ meta, tick, active, primary, renaming, renameValue, onActivate, onToggleVisibility, onStartRename, onRename, onRenameChange, onDragStart, onDropAt, onMoveUp, onMoveDown, preferences, onContextActivate, onCustomize }: {
+function LayerRow({ meta, tick, active, primary, renaming, renameValue, onActivate, onToggleVisibility, onStartRename, onRename, onRenameCancel, onRenameChange, onDragStart, onDropAt, onMoveUp, onMoveDown, preferences, onContextActivate, onCustomize }: {
   meta: LayerMeta
   tick: number
   active: boolean
@@ -511,6 +521,7 @@ function LayerRow({ meta, tick, active, primary, renaming, renameValue, onActiva
   onToggleVisibility(solo: boolean): void
   onStartRename(): void
   onRename(v: string): void
+  onRenameCancel(): void
   onRenameChange(v: string): void
   onDragStart(): void
   onDropAt(targetId: string): void
@@ -559,8 +570,9 @@ function LayerRow({ meta, tick, active, primary, renaming, renameValue, onActiva
   const kind = kindBadge(meta)
   const KindIcon = (Icons as any)[kind.icon] ?? Icons.Image
   const artboards = engine.activeDoc?.artboards ?? []
-  const activeArtboardId = meta.artboardId
-  const activeArtboard = artboards.find(a => a.id === activeArtboardId)
+  const assignedArtboardId = meta.artboardId
+  const assignedArtboard = artboards.find(a => a.id === assignedArtboardId)
+  const missingArtboard = typeof assignedArtboardId === 'string' && !assignedArtboard
 
   return (
     <ContextMenu onOpenChange={setContextOpen}>
@@ -612,7 +624,7 @@ function LayerRow({ meta, tick, active, primary, renaming, renameValue, onActiva
                   !meta.vectorMaskEnabled && 'opacity-40',
                 )}
                 title={meta.vectorMaskEnabled ? 'Vector mask enabled · click to disable' : 'Vector mask disabled · click to enable'}
-                onClick={e => { e.stopPropagation(); engine.toggleVectorMask(meta.id) }}
+                onClick={e => { e.stopPropagation(); engine.toggleVectorMask(meta.id, undefined, 'global') }}
               >
                 <Icons.PenTool size={12} />
               </button>
@@ -627,7 +639,13 @@ function LayerRow({ meta, tick, active, primary, renaming, renameValue, onActiva
                 value={renameValue}
                 onChange={e => onRenameChange(e.target.value)}
                 onBlur={() => onRename(renameValue)}
-                onKeyDown={e => { if (e.key === 'Enter') onRename(renameValue); if (e.key === 'Escape') onRename(meta.name) }}
+                onKeyDown={e => {
+                  if (e.key === 'Enter') onRename(renameValue)
+                  if (e.key === 'Escape') {
+                    e.preventDefault()
+                    onRenameCancel()
+                  }
+                }}
                 className="w-full h-6 text-[11px] bg-background border rounded px-1"
                 onClick={e => e.stopPropagation()}
               />
@@ -653,29 +671,39 @@ function LayerRow({ meta, tick, active, primary, renaming, renameValue, onActiva
                     className="text-primary shrink-0 hover:scale-110 transition-transform"
                     title="Layer Style — click to edit"
                     aria-label="Layer style effects"
-                    onClick={e => { e.stopPropagation(); useEditorStore.getState().openDialog('layer-styles', { layerId: meta.id }) }}
+                    onClick={e => { e.stopPropagation(); useEditorStore.getState().openDialog('layer-styles', { layerId: meta.id, scope: 'global' }) }}
                   >
                     <Icons.Sparkles size={10} />
                   </button>
                 )}
                 {meta.locked && <Icons.Lock size={10} className="text-muted-foreground shrink-0" />}
-                {artboards.length > 0 && (
+                {(artboards.length > 0 || typeof meta.artboardId === 'string') && (
                   <Select
-                    value={meta.artboardId ?? ALL_ARTBOARDS_VALUE}
+                    value={missingArtboard ? MISSING_ARTBOARD_VALUE : (meta.artboardId ?? ALL_ARTBOARDS_VALUE)}
                     onValueChange={v => {
                       if (!doc) return
-                      const artboardId = v === ALL_ARTBOARDS_VALUE ? undefined : v
-                      engine.setLayerProps(meta.id, { artboardId }, { label: `Artboard ${artboardId ?? 'all'}` })
+                      const artboardId = v === ALL_ARTBOARDS_VALUE || v === MISSING_ARTBOARD_VALUE
+                        ? undefined
+                        : v
+                      engine.setLayerProps(meta.id, { artboardId }, { label: `Artboard ${artboardId ?? 'all'}`, scope: 'global' })
                     }}
                   >
-                    <SelectTrigger className="h-6 w-20 px-1 py-0 text-[9px]">
-                      <SelectValue>{activeArtboard?.name ?? 'All'}</SelectValue>
+                    <SelectTrigger className="h-6 w-20 px-1 py-0 text-[9px]" aria-label={`Artboard assignment for ${meta.name}`}>
+                      <SelectValue>
+                        {assignedArtboard?.name
+                          ?? (missingArtboard ? `Missing: ${assignedArtboardId.slice(0, 12)}` : 'All')}
+                      </SelectValue>
                     </SelectTrigger>
                     <SelectContent className="z-50 min-w-[24px] text-[10px]">
                       {/* Radix rejects an empty item value ("must have a value prop
                           that is not an empty string"), so the "no artboard"
                           option uses a sentinel that maps back to undefined. */}
                       <SelectItem value={ALL_ARTBOARDS_VALUE} className="text-[10px]">All</SelectItem>
+                      {missingArtboard && (
+                        <SelectItem value={MISSING_ARTBOARD_VALUE} className="text-[10px]">
+                          Missing board — clear
+                        </SelectItem>
+                      )}
                       {artboards.map(a => (
                         <SelectItem key={a.id} value={a.id} className="text-[10px]">{a.name}</SelectItem>
                       ))}
@@ -705,7 +733,7 @@ function LayerRow({ meta, tick, active, primary, renaming, renameValue, onActiva
         </div>
       </ContextMenuTrigger>
       {contextOpen && <CanvasLayerMenuContent layerId={meta.id} preferences={preferences}
-        onCustomize={onCustomize} onRename={onStartRename} />}
+        onCustomize={onCustomize} onRename={onStartRename} stackScope="global" />}
     </ContextMenu>
   )
 }

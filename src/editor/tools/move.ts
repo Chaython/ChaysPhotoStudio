@@ -11,6 +11,7 @@ import { mapVectorPaintGeometry } from '../engine/vector-live-paint'
 import { inferOneSidedSpacing } from './smart-spacing'
 import { formatMoveDistance } from './move-distance-utils'
 import { moveNudgeDelta } from './move-nudge-utils'
+import { layersForActiveArtboard } from '../artboards'
 
 let drag = newDrag()
 let live: LiveLayerDrag | null = null
@@ -47,7 +48,10 @@ function smartSnapRect(rect: Rect, dx: number, dy: number, moving: string[], zoo
   const xs: number[] = [0, doc.width / 2, doc.width]
   const ys: number[] = [0, doc.height / 2, doc.height]
   const others: Rect[] = []
-  for (const l of doc.layers) {
+  const scopedLayers = layersForActiveArtboard(
+    doc.layers, doc.artboards ?? [], doc.activeArtboardId,
+  )
+  for (const l of scopedLayers) {
     if (!l.visible || moving.includes(l.id) || l.kind === 'adjustment') continue
     const r = engine.layerContentRect(l.id)
     if (!r || r.w <= 0 || r.h <= 0) continue
@@ -226,9 +230,12 @@ function restoreTransformSnapshot(snapshot: Layer) {
 function selectedTransformIds(): string[] {
   const doc = engine.activeDoc
   if (!doc?.activeLayerId) return []
+  const scoped = new Set(layersForActiveArtboard(
+    doc.layers, doc.artboards ?? [], doc.activeArtboardId,
+  ).map(layer => layer.id))
   const ids = (doc.selectedLayerIds ?? []).filter(id => {
     const l = engine.layerById(id)
-    return !!l && !l.locked && l.kind !== 'adjustment'
+    return !!l && scoped.has(id) && !l.locked && l.kind !== 'adjustment'
   })
   return ids.length > 1 && ids.includes(doc.activeLayerId) ? ids : []
 }
@@ -292,7 +299,10 @@ function transformableLayerId(): string | null {
   if (!doc?.activeLayerId) return null
   const l = engine.layerById(doc.activeLayerId)
   if (!l || l.locked || l.kind === 'adjustment') return null
-  return l.id
+  const scoped = layersForActiveArtboard(
+    doc.layers, doc.artboards ?? [], doc.activeArtboardId,
+  ).some(layer => layer.id === l.id)
+  return scoped ? l.id : null
 }
 
 function setCursor(css: string) {
@@ -387,10 +397,13 @@ export const moveTool: Tool = {
             uniformOnly, mode: 'rotate', sx: 1, sy: 1, rotation: 0,
             cx: center.x, cy: center.y,
           }
-          const idx = doc.layers.findIndex(l => l.id === target0)
+          const scoped = layersForActiveArtboard(
+            doc.layers, doc.artboards ?? [], doc.activeArtboardId,
+          )
+          const idx = scoped.findIndex(l => l.id === target0)
           let end = idx + 1
-          while (end < doc.layers.length && doc.layers[end].clipped) end++
-          movingIds = doc.layers.slice(idx, end).map(l => l.id)
+          while (end < scoped.length && scoped[end].clipped) end++
+          movingIds = scoped.slice(idx, end).map(l => l.id)
           engine.requestRender()
           return
         }
@@ -422,13 +435,16 @@ export const moveTool: Tool = {
             cx: center.x, cy: center.y,
           }
           // clip-stack extent (children transform with their base)
-          const idx = doc.layers.findIndex(l => l.id === target0)
+          const scoped = layersForActiveArtboard(
+            doc.layers, doc.artboards ?? [], doc.activeArtboardId,
+          )
+          const idx = scoped.findIndex(l => l.id === target0)
           const end = (function scan(): number {
             let j = idx + 1
-            while (j < doc.layers.length && doc.layers[j].clipped) j++
+            while (j < scoped.length && scoped[j].clipped) j++
             return j
           })()
-          movingIds = doc.layers.slice(idx, end).map(l => l.id)
+          movingIds = scoped.slice(idx, end).map(l => l.id)
           engine.requestRender()
           return
         }
@@ -469,9 +485,12 @@ export const moveTool: Tool = {
     // whole selection together. The single-layer below/stack/above cache can't
     // represent arbitrary non-contiguous stacks, so groups use the exact full
     // composite while moving and commit one history entry on release.
+    const scopedIds = new Set(layersForActiveArtboard(
+      doc.layers, doc.artboards ?? [], doc.activeArtboardId,
+    ).map(layer => layer.id))
     const selected = (doc.selectedLayerIds ?? []).filter(id => {
       const l = engine.layerById(id)
-      return !!l && !l.locked && l.kind !== 'adjustment'
+      return !!l && scopedIds.has(id) && !l.locked && l.kind !== 'adjustment'
     })
     if (!p.alt && selected.length > 1 && selected.includes(target)) {
       movingIds = selected
@@ -487,14 +506,19 @@ export const moveTool: Tool = {
     // then 3 drawImages instead of the full pipeline (60fps drag)
     const ld = buildLiveDrag(doc, target)
     if (!ld) return
-    // clip-stack extent: a base drags its clipped children too
-    const idx = doc.layers.findIndex(l => l.id === target)
+    // clip-stack extent: a base drags its clipped children too. The preview
+    // and the commit use the same effective artboard stack, so a child from
+    // another board can never move behind the editor's back.
+    const scoped = layersForActiveArtboard(
+      doc.layers, doc.artboards ?? [], doc.activeArtboardId,
+    )
+    const idx = scoped.findIndex(l => l.id === target)
     const end = idx < 0 ? idx : (function scan(): number {
       let j = idx + 1
-      while (j < doc.layers.length && doc.layers[j].clipped) j++
+      while (j < scoped.length && scoped[j].clipped) j++
       return j
     })()
-    movingIds = doc.layers.slice(idx, end).map(l => l.id)
+    movingIds = scoped.slice(idx, end).map(l => l.id)
     doc._liveDrag = ld
     live = ld
     drag = { startX: p.docX, startY: p.docY, lastX: p.docX, lastY: p.docY, active: true }
@@ -763,12 +787,15 @@ export const moveTool: Tool = {
       const delta = moveNudgeDelta(e.key, e.shiftKey)
       const doc = engine.activeDoc
       if (delta && doc) {
-        const selected = doc.selectedLayerIds?.length
-          ? doc.selectedLayerIds
-          : (doc.activeLayerId ? [doc.activeLayerId] : [])
+        const selected = doc.selectedLayerIds === undefined
+          ? (doc.activeLayerId ? [doc.activeLayerId] : [])
+          : (doc.selectedLayerIds ?? [])
+        const scopedIds = new Set(layersForActiveArtboard(
+          doc.layers, doc.artboards ?? [], doc.activeArtboardId,
+        ).map(layer => layer.id))
         const movable = selected.filter(id => {
           const layer = doc.layers.find(item => item.id === id)
-          return !!layer && !layer.locked && layer.kind !== 'adjustment'
+          return !!layer && scopedIds.has(id) && !layer.locked && layer.kind !== 'adjustment'
         })
         if (movable.length) {
           engine.translateLayers(movable, delta.dx, delta.dy, movable.length > 1 ? 'Nudge Layers' : 'Nudge Layer')

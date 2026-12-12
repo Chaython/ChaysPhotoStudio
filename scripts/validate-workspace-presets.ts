@@ -12,7 +12,7 @@ import {
 } from '../src/editor/store'
 import type { ToolbarSection, ToolId } from '../src/editor/types'
 import { TOOL_DEFS } from '../src/editor/constants/tools'
-import { COMMANDS } from '../src/editor/shortcuts'
+import { COMMANDS, findCommandByCombo } from '../src/editor/shortcuts'
 import { DOCKABLE_PANEL_IDS, isDockablePanelId } from '../src/editor/constants/panel-ids'
 import {
   TOOL_CLUSTERS, TOOL_CLUSTER_PANEL_IDS, isToolClusterPanelId, toolClusterPanelId,
@@ -29,6 +29,16 @@ for (const preset of presetList) {
 }
 // Application shortcut profiles must target registered commands/tools only.
 const commandIds = new Set<string>(COMMANDS.map(command => command.id))
+assert.equal(commandIds.has('clear'), false,
+  'the ambiguous Clear command must not shadow the Delete shortcut')
+assert.equal(findCommandByCombo('delete'), 'deleteLayer',
+  'Delete owns the default Delete shortcut')
+assert.equal(findCommandByCombo('backspace'), 'clearSelection',
+  'Backspace clears the selected pixels')
+assert.equal(defaultWorkspaceShortcutProfile('gimp').deleteLayer, 'delete',
+  'the GIMP profile keeps Delete bound to Delete Layer')
+assert.equal(defaultWorkspaceShortcutProfile('gimp').clearSelection, 'backspace',
+  'the GIMP profile keeps Backspace bound to pixel clearing')
 const toolIds = new Set<string>(TOOL_DEFS.map(tool => tool.id))
 for (const preset of presetList) {
   const profile = defaultWorkspaceShortcutProfile(preset)
