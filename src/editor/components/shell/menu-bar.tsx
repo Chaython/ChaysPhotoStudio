@@ -226,8 +226,14 @@ export function MenuBar({ theme, setTheme, mobileMode, setMobileMode, setWorkspa
 
         {!mobileMode && <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <button type="button" className="flex items-center gap-1 px-2 h-6 rounded hover:bg-accent text-[11px] text-muted-foreground hover:text-foreground" title="Choose workspace template" aria-label="Workspace template">
-              <LayoutGrid size={13} /><span className="hidden 2xl:inline">{workspacePreset === 'classic' ? 'Classic' : WORKSPACE_PRESET_LABELS[workspacePreset]}</span>
+            <button type="button" className="flex items-center gap-1 px-2 h-6 rounded hover:bg-accent text-[11px] text-muted-foreground hover:text-foreground"
+              title={workspaceLocks.panels || workspaceLocks.tools
+                ? `Workspace template — ${[workspaceLocks.tools && 'tools', workspaceLocks.panels && 'panels'].filter(Boolean).join(' and ')} layout locked in this workspace`
+                : 'Choose workspace template'}
+              aria-label={workspaceLocks.panels || workspaceLocks.tools ? 'Workspace template (layout locked)' : 'Workspace template'}>
+              <LayoutGrid size={13} />
+              {(workspaceLocks.panels || workspaceLocks.tools) && <Lock size={11} className="text-primary" aria-hidden />}
+              <span className="hidden 2xl:inline">{workspacePreset === 'classic' ? 'Classic' : WORKSPACE_PRESET_LABELS[workspacePreset]}</span>
             </button>
           </DropdownMenuTrigger>
           <DropdownMenuContent side="bottom" align="end" className="w-72 max-w-[calc(100vw-1rem)]">

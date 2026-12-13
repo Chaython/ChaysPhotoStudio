@@ -237,6 +237,11 @@ async function main() {
   await shoot(cdp, "locked-workspace")
   report.scenarios.push({ kind: "locked", ...lockProbe })
   assert("locked: floatPanel rejected while panels locked", lockProbe.floatBlocked)
+  const lockBadge = await evaluate(cdp, `(() => {
+    const btn = Array.from(document.querySelectorAll('button[aria-label]')).find((b) => (b.getAttribute('aria-label') || '').includes('Workspace template'))
+    return { found: !!btn, locked: !!btn && (btn.getAttribute('aria-label') || '').includes('locked') }
+  })()`)
+  assert("locked: workspace selector shows lock badge", lockBadge.found && lockBadge.locked)
   await evaluate(cdp, `(() => { const s = window.__gv.store(); s.setWorkspaceLayoutLock('panels', false); s.setWorkspaceLayoutLock('tools', false); return true })()`)
   await sleep(300)
 
