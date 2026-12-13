@@ -414,7 +414,7 @@ export function ControlRenderer({ control, value, onChange, compact = true }: {
     case 'toggle':
       return (
         <div className="flex items-center gap-1.5 shrink-0 h-7">
-          <Switch checked={!!value} onCheckedChange={v => onChange(v)} className="scale-75 data-[state=checked]:bg-primary" />
+          <Switch checked={!!value} onCheckedChange={v => onChange(v)} />
           {label}
         </div>
       )
