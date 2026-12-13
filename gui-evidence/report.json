@@ -1,0 +1,208 @@
+{
+  "app": "http://127.0.0.1:3000",
+  "scenarios": [
+    {
+      "kind": "home",
+      "preset": "classic",
+      "toolsModule": true,
+      "toolsFloating": false,
+      "toolsDocked": null,
+      "ribbon": false
+    },
+    {
+      "kind": "doc",
+      "preset": "classic",
+      "doc": true,
+      "canvas": true,
+      "workspace": true
+    },
+    {
+      "kind": "home",
+      "preset": "photoshop",
+      "toolsModule": true,
+      "toolsFloating": false,
+      "toolsDocked": null,
+      "ribbon": false
+    },
+    {
+      "kind": "doc",
+      "preset": "photoshop",
+      "doc": true,
+      "canvas": true,
+      "workspace": true
+    },
+    {
+      "kind": "home",
+      "preset": "illustrator",
+      "toolsModule": true,
+      "toolsFloating": false,
+      "toolsDocked": null,
+      "ribbon": false
+    },
+    {
+      "kind": "doc",
+      "preset": "illustrator",
+      "doc": true,
+      "canvas": true,
+      "workspace": true
+    },
+    {
+      "kind": "home",
+      "preset": "gimp",
+      "toolsModule": true,
+      "toolsFloating": false,
+      "toolsDocked": null,
+      "ribbon": false
+    },
+    {
+      "kind": "doc",
+      "preset": "gimp",
+      "doc": true,
+      "canvas": true,
+      "workspace": true
+    },
+    {
+      "kind": "home",
+      "preset": "fireworks",
+      "toolsModule": true,
+      "toolsFloating": false,
+      "toolsDocked": null,
+      "ribbon": false
+    },
+    {
+      "kind": "doc",
+      "preset": "fireworks",
+      "doc": true,
+      "canvas": true,
+      "workspace": true
+    },
+    {
+      "kind": "home",
+      "preset": "paint",
+      "toolsModule": true,
+      "toolsFloating": false,
+      "toolsDocked": null,
+      "ribbon": true
+    },
+    {
+      "kind": "doc",
+      "preset": "paint",
+      "doc": true,
+      "canvas": true,
+      "workspace": true
+    },
+    {
+      "kind": "floated",
+      "exists": true,
+      "pinButton": true,
+      "pinned": false
+    },
+    {
+      "kind": "locked",
+      "floatBlocked": true
+    },
+    {
+      "kind": "context-menu",
+      "tool": "brush",
+      "open": true,
+      "items": 25
+    }
+  ],
+  "assertions": [
+    {
+      "name": "home-classic: workspace applied",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "doc-classic: document open on canvas",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "home-photoshop: workspace applied",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "doc-photoshop: document open on canvas",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "home-illustrator: workspace applied",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "doc-illustrator: document open on canvas",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "home-gimp: workspace applied",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "doc-gimp: document open on canvas",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "home-fireworks: workspace applied",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "doc-fireworks: document open on canvas",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "home-paint: workspace applied",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "doc-paint: document open on canvas",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "floated: window exists with pin button",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "pinned: drag attempt leaves window in place",
+      "ok": true,
+      "detail": "{\"before\":{\"x\":500,\"y\":220,\"w\":300,\"h\":420},\"after\":{\"x\":500,\"y\":220,\"w\":300,\"h\":420}}"
+    },
+    {
+      "name": "pinned: visual + aria state",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "unpinned: drag moves window again",
+      "ok": true,
+      "detail": "{\"after\":{\"x\":500,\"y\":220,\"w\":300,\"h\":420},\"afterUnpin\":{\"x\":620,\"y\":270,\"w\":300,\"h\":420}}"
+    },
+    {
+      "name": "locked: floatPanel rejected while panels locked",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "locked: workspace selector shows lock badge",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "context menu: opens with non-move tool",
+      "ok": true,
+      "detail": ""
+    }
+  ]
+}

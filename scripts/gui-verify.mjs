@@ -246,20 +246,55 @@ async function main() {
   await sleep(300)
 
   // ---- context menus: canvas right-click with a NON-move tool ----
+  // Dock the floating window out of the way first: it can sit exactly over the
+  // canvas centre and swallow the right-click.
+  await evaluate(cdp, `window.__gv.store().dockPanel('layers')`)
+  await sleep(600)
   await evaluate(cdp, `window.__gv.store().setTool('brush')`)
   await sleep(400)
-  const canvasPos = await evaluate(cdp, `window.__gv.centerOf('[data-workspace] canvas')`)
+  // Hidden (md:hidden / collapsed) subtrees also contain canvases with 0x0 rects
+  // at the origin — pick the largest VISIBLE canvas instead.
+  const canvasPos = await evaluate(cdp, `(() => {
+    const candidates = Array.from(document.querySelectorAll('[data-workspace] canvas'))
+      .map((el) => ({ el, r: el.getBoundingClientRect() }))
+      .filter((c) => c.r.width > 50 && c.r.height > 50)
+    if (!candidates.length) return null
+    candidates.sort((a, b) => b.r.width * b.r.height - a.r.width * a.r.height)
+    const r = candidates[0].r
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2 }
+  })()`)
   if (canvasPos) {
     await cdp.send("Input.dispatchMouseEvent", { type: "mousePressed", x: canvasPos.x, y: canvasPos.y, button: "right", clickCount: 1 })
     await cdp.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: canvasPos.x, y: canvasPos.y, button: "right" })
   }
   await sleep(700)
   const menuState = await evaluate(cdp, `window.__gv.menu()`)
+  // Diagnostics when the menu did not open (helps future debugging).
+  if (!menuState.open) {
+    const diag = await evaluate(cdp, `(() => {
+      const s = window.__gv.store()
+      const doc = window.__zphotoEngine.activeDoc
+      return {
+        canvasPos: window.__gv.centerOf('[data-workspace] canvas'),
+        activeLayerId: doc ? doc.activeLayerId : null,
+        activeTool: s.activeTool,
+        hasDoc: !!s.activeDocId,
+        workspaceEl: !!document.querySelector('[data-workspace]'),
+        elementAtPoint: (() => {
+          const p = window.__gv.centerOf('[data-workspace] canvas')
+          if (!p) return null
+          const el = document.elementFromPoint(p.x, p.y)
+          return el ? el.tagName + '.' + String(el.className).slice(0, 60) : null
+        })(),
+      }
+    })()`)
+    console.log("CTX MENU DIAG:", JSON.stringify(diag))
+  }
   await shoot(cdp, "canvas-context-menu-brush-tool")
   report.scenarios.push({ kind: "context-menu", tool: "brush", ...menuState })
   assert("context menu: opens with non-move tool", menuState.open && menuState.items > 3)
-  await cdp.send("Input.dispatchMouseEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 })
-  await cdp.send("Input.dispatchMouseEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 })
+  await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27, nativeVirtualKeyCode: 27 })
+  await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27, nativeVirtualKeyCode: 27 })
   await sleep(400)
 
   const failed = report.assertions.filter((a) => !a.ok)
