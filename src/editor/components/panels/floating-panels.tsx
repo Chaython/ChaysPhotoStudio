@@ -490,11 +490,16 @@ const FloatingWindow = memo(function FloatingWindow({ id }: FloatingWindowProps)
             (panelsLocked || pinned) && 'cursor-default',
           )}
           title={pinned
-            ? `${def.label} — pinned in place; use the pin button or right-click to unpin`
+            ? `${def.label} — pinned in place; double-click to collapse · use the pin button or right-click to unpin`
             : panelsLocked
               ? `${def.label} — panel position locked; right-click for options`
-              : `${def.label} — drag to move · pin to keep it in place · right-click for panel options`}
+              : `${def.label} — drag to move · pin to keep it in place · double-click to collapse · right-click for panel options`}
           onPointerDown={onTitlePointerDown}
+          onDoubleClick={event => {
+            if ((event.target as HTMLElement).closest('button')) return
+            if (panelsLocked) return
+            useEditorStore.getState().collapsePanel(id, !rect.collapsed)
+          }}
         >
           <Icon size={11} className="text-primary shrink-0" />
           <span className="text-[11px] font-medium truncate flex-1 pl-0.5">{def.label}</span>
