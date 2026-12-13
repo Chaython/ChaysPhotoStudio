@@ -4,6 +4,19 @@ Real-GUI validation for the workspace/tool-anchoring objective.
 
 ## How to run
 
+**One command (recommended, on any unrestricted desktop):**
+
+```
+npm run gui:verify
+```
+
+`scripts/gui-verify-run.mjs` starts the standalone server if needed, launches
+headless Edge/Chromium with CDP if needed, runs the harness below, prints the
+report and cleans up (`--keep-open` to leave both running). In sandboxed
+environments the browser step reports the named-pipe denial and exits 1.
+
+**Manual steps:**
+
 1. Serve the app (production standalone build):
    - `node scripts/post-build.mjs` after a `next build --webpack`
    - `node .next/standalone/server.js` with `PORT=3000 HOSTNAME=127.0.0.1`
