@@ -600,7 +600,12 @@ function RibbonClusterGroup({
   const id = toolClusterPanelId(cluster.id)
   const floating = useEditorStore(s => !!s.panels.floating[id])
   const dockSide = useEditorStore(s => s.panels.dockSide[id])
-  const panelsLocked = useEditorStore(s => s.workspaceLayoutLocks[s.workspacePreset].panels)
+  // Ribbon groups are toolbox content: they obey the workspace tools lock as
+  // well as the panels lock.
+  const panelsLocked = useEditorStore(s => {
+    const locks = s.workspaceLayoutLocks[s.workspacePreset]
+    return locks.panels || locks.tools
+  })
   const pull = useRef<{ x: number; y: number; handed: boolean } | null>(null)
 
   if (windows && (floating || dockSide)) return null
@@ -697,7 +702,10 @@ export function ToolClusterMenu({ showLabel = false }: { showLabel?: boolean }) 
   const workspacePreset = useEditorStore(s => s.workspacePreset)
   const floating = useEditorStore(s => s.panels.floating)
   const dockSide = useEditorStore(s => s.panels.dockSide)
-  const panelsLocked = useEditorStore(s => s.workspaceLayoutLocks[s.workspacePreset].panels)
+  const panelsLocked = useEditorStore(s => {
+    const locks = s.workspaceLayoutLocks[s.workspacePreset]
+    return locks.panels || locks.tools
+  })
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>

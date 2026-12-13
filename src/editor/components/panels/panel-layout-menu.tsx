@@ -3,7 +3,7 @@
 // PANEL_MAP lookup; toolbox clusters use it directly so the toolbar can offer
 // the same float/dock/return actions without importing the panel registry.
 import { useRef, useState } from 'react'
-import { ArrowUp, Check, ChevronDown, ChevronUp, Home, Maximize2, PanelLeft, PanelRight } from 'lucide-react'
+import { ArrowUp, Check, ChevronDown, ChevronUp, Home, Maximize2, PanelLeft, PanelRight, Pin, PinOff } from 'lucide-react'
 import { useEditorStore, type DockSide } from '../../store'
 import {
   ContextMenu,
@@ -49,6 +49,7 @@ export function PanelLayoutContextMenu({
     afterContextMenuClose(closeMenu, action)
   }
   const panelsLocked = useEditorStore(s => s.workspaceLayoutLocks[s.workspacePreset].panels)
+  const pinned = useEditorStore(s => s.pinnedPanels.includes(id))
   const dockSide = useEditorStore(s => s.panels.dockSide)
   const floatingRect = useEditorStore(s => s.panels.floating[id])
 
@@ -89,6 +90,14 @@ export function PanelLayoutContextMenu({
 
         {floatingRect ? (
           <>
+            <ContextMenuItem
+              className="gap-2 text-xs"
+              onSelect={event => choose(event, () => useEditorStore.getState().togglePanelPinned(id))}
+            >
+              {pinned ? <PinOff size={13} /> : <Pin size={13} />}
+              <span className="flex-1">{pinned ? 'Unpin window' : 'Pin in place'}</span>
+              {pinned && <Check size={12} className="text-primary" />}
+            </ContextMenuItem>
             <ContextMenuItem
               className="gap-2 text-xs"
               onSelect={event => choose(event, () => useEditorStore.getState().collapsePanel(id, !floatingRect.collapsed))}

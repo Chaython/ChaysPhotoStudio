@@ -762,11 +762,12 @@ export class Viewport {
   }
 
   private onContextMenu = (e: Event) => {
-    // Move tool + a layer: let the event bubble UN-prevented so the Radix
+    // A layer is active: let the event bubble UN-prevented so the Radix
     // context menu (canvas-workspace, layer functions at the pointer) can
     // open — Radix suppresses the native menu itself when it takes over.
-    // Everything else: keep suppressing the browser's context menu on canvas.
-    if (engine.activeDoc?.activeLayerId && currentToolId() === 'move') return
+    // The menu is available with every tool; no tool consumes the right
+    // button. Everything else: keep suppressing the browser's menu on canvas.
+    if (engine.activeDoc?.activeLayerId) return
     e.preventDefault()
   }
 

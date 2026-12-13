@@ -17,6 +17,7 @@
 // the broad top toolbox drop area: toolbox groups return to their ribbon
 // home there, while other panels dock to Top.
 import { memo, useEffect, useState } from 'react'
+import { Pin, PinOff } from 'lucide-react'
 import { useEditorStore, type PanelRect, type DockSide, type WorkspacePreset } from '../../store'
 import { PANEL_MAP } from './panel-registry'
 import { PanelContextMenu } from './panel-actions-menu'
@@ -197,7 +198,8 @@ function onSessionMove(e: PointerEvent) {
   const s = session
   if (!s || e.pointerId !== s.pointerId) return
   const state = useEditorStore.getState()
-  if (state.workspaceLayoutLocks[state.workspacePreset].panels) {
+  if (state.workspaceLayoutLocks[state.workspacePreset].panels || state.pinnedPanels.includes(s.id)) {
+    // Locked layout or a window pinned mid-drag: snap back, never reposition.
     commitSession(true)
     return
   }
@@ -308,9 +310,10 @@ function commitSession(cancel: boolean) {
   setDockDrop(null)
   releaseChrome(s)
   const store = useEditorStore.getState()
-  // Pointer-up may be the first event after another control locks the layout.
-  // Never leave the directly mutated DOM at an unsaved position.
-  if (store.workspaceLayoutLocks[store.workspacePreset].panels) cancel = true
+  // Pointer-up may be the first event after another control locks the layout
+  // or pins the window. Never leave the directly mutated DOM off the saved
+  // position.
+  if (store.workspaceLayoutLocks[store.workspacePreset].panels || store.pinnedPanels.includes(s.id)) cancel = true
 
   if (cancel) {
     if (s.originHome) {
@@ -358,7 +361,7 @@ function startSession(
   opts: { origin?: PanelRect | null; originDocked?: boolean; originHome?: boolean } = {},
 ) {
   const state = useEditorStore.getState()
-  if (state.workspaceLayoutLocks[state.workspacePreset].panels) return
+  if (state.workspaceLayoutLocks[state.workspacePreset].panels || state.pinnedPanels.includes(id)) return
   if (session) commitSession(false) // one gesture at a time
   session = {
     id,
@@ -394,7 +397,7 @@ function beginWindowDragImpl(
   const def = PANEL_MAP[id]
   if (!def && !hint?.defaultFloat) return
   const store = useEditorStore.getState()
-  if (store.workspaceLayoutLocks[store.workspacePreset].panels) return
+  if (store.workspaceLayoutLocks[store.workspacePreset].panels || store.pinnedPanels.includes(id)) return
   const existing = store.panels.floating[id]
   const hadExplicitDock = !!store.panels.dockSide[id]
   const hasHome = hint?.home ?? !!def?.home
@@ -432,6 +435,7 @@ interface FloatingWindowProps {
 
 const FloatingWindow = memo(function FloatingWindow({ id }: FloatingWindowProps) {
   const panelsLocked = useEditorStore(s => s.workspaceLayoutLocks[s.workspacePreset].panels)
+  const pinned = useEditorStore(s => s.pinnedPanels.includes(id))
   const rect = useEditorStore(s => s.panels.floating[id])
   const def = PANEL_MAP[id]
   if (!rect || !def) return null
@@ -441,7 +445,7 @@ const FloatingWindow = memo(function FloatingWindow({ id }: FloatingWindowProps)
   const focus = () => useEditorStore.getState().focusPanel(id)
 
   const onTitlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (panelsLocked || e.button !== 0) return
+    if (panelsLocked || pinned || e.button !== 0) return
     if ((e.target as HTMLElement).closest('button')) return // chrome buttons handle themselves
     const r = useEditorStore.getState().panels.floating[id]
     if (!r) return
@@ -451,7 +455,7 @@ const FloatingWindow = memo(function FloatingWindow({ id }: FloatingWindowProps)
   }
 
   const startResize = (mode: DragMode) => (e: React.PointerEvent<HTMLDivElement>) => {
-    if (panelsLocked || e.button !== 0) return
+    if (panelsLocked || pinned || e.button !== 0) return
     e.preventDefault()
     e.stopPropagation()
     const r = useEditorStore.getState().panels.floating[id]
@@ -463,9 +467,11 @@ const FloatingWindow = memo(function FloatingWindow({ id }: FloatingWindowProps)
   return (
     <div
       data-floating-panel={id}
+      data-pinned={pinned ? '1' : undefined}
       className={cn(
         'panel-window pointer-events-auto bg-panel border border-border rounded-md shadow-2xl',
-        'animate-in fade-in zoom-in-95 duration-150'
+        'animate-in fade-in zoom-in-95 duration-150',
+        pinned && 'border-primary/50 ring-1 ring-primary/25'
       )}
       style={{
         left: rect.x,
@@ -479,12 +485,33 @@ const FloatingWindow = memo(function FloatingWindow({ id }: FloatingWindowProps)
       {/* title bar = drag handle; right-click exposes all window actions */}
       <PanelContextMenu id={id}>
         <div
-          className="panel-window-titlebar h-7 flex items-center gap-1 px-1.5 border-b bg-panel/80 flex-shrink-0"
-          title={panelsLocked ? `${def.label} — panel position locked; right-click for options` : `${def.label} — drag to move · right-click for panel options`}
+          className={cn(
+            'panel-window-titlebar h-7 flex items-center gap-1 px-1.5 border-b bg-panel/80 flex-shrink-0',
+            (panelsLocked || pinned) && 'cursor-default',
+          )}
+          title={pinned
+            ? `${def.label} — pinned in place; use the pin button or right-click to unpin`
+            : panelsLocked
+              ? `${def.label} — panel position locked; right-click for options`
+              : `${def.label} — drag to move · pin to keep it in place · right-click for panel options`}
           onPointerDown={onTitlePointerDown}
         >
           <Icon size={11} className="text-primary shrink-0" />
           <span className="text-[11px] font-medium truncate flex-1 pl-0.5">{def.label}</span>
+          <button
+            type="button"
+            onClick={event => { event.stopPropagation(); useEditorStore.getState().togglePanelPinned(id) }}
+            onPointerDown={event => event.stopPropagation()}
+            className={cn(
+              'rounded p-0.5 shrink-0 transition-colors hover:bg-accent',
+              pinned ? 'text-primary' : 'text-muted-foreground/60 hover:text-foreground',
+            )}
+            title={pinned ? 'Unpin window — allow dragging and resizing again' : 'Pin in place — lock this window where it is'}
+            aria-label={pinned ? `Unpin ${def.label} window` : `Pin ${def.label} window in place`}
+            aria-pressed={pinned}
+          >
+            {pinned ? <PinOff size={11} /> : <Pin size={11} />}
+          </button>
         </div>
       </PanelContextMenu>
 
@@ -495,8 +522,9 @@ const FloatingWindow = memo(function FloatingWindow({ id }: FloatingWindowProps)
         </div>
       )}
 
-      {/* eight-way resize handles — every floating panel behaves like a real window */}
-      {!rect.collapsed && !panelsLocked && (
+      {/* eight-way resize handles — every floating panel behaves like a real
+          window unless the layout is locked or the window is pinned */}
+      {!rect.collapsed && !panelsLocked && !pinned && (
         <>
           <ResizeHandle edge="n" onPointerDown={startResize('resize-n')} />
           <ResizeHandle edge="ne" onPointerDown={startResize('resize-ne')} />

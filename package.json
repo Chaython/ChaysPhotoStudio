@@ -91,6 +91,7 @@
     "psd:real-validate": "PSD_REAL_CORPUS=1 bun scripts/validate-psd-roundtrip.ts",
     "raw-corpus:validate": "bun scripts/validate-camera-raw-corpus.ts",
     "dock-routing:validate": "bun scripts/validate-dock-routing.ts",
+    "panel-pinning:validate": "bun scripts/validate-panel-pinning.ts",
     "lensfun:validate": "bun scripts/validate-lensfun-xml.ts",
     "blur-gallery:validate": "bun scripts/validate-blur-gallery-preview.ts",
     "lut-formats:validate": "bun scripts/validate-lut-formats.ts",

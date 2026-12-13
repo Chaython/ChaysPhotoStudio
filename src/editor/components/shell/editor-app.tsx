@@ -379,6 +379,21 @@ export function EditorApp() {
     }
   }, [])
 
+  // Suppress the browser/webview-native context menu across the whole editor
+  // so the app's custom menus (canvas, layers, panels, toolbar) are the only
+  // right-click surface — in Chrome, Edge, Electron and the Tauri webview.
+  // Text-editing fields keep the native menu for copy/paste/select-all.
+  useEffect(() => {
+    const EDITABLE = 'input[type="text"], input[type="search"], input[type="email"], input[type="url"], input[type="tel"], input[type="password"], input[type="number"], textarea, [contenteditable=""], [contenteditable="true"]'
+    const onContextMenu = (event: MouseEvent) => {
+      const target = event.target as HTMLElement | null
+      if (target?.closest?.(EDITABLE)) return
+      event.preventDefault()
+    }
+    window.addEventListener('contextmenu', onContextMenu)
+    return () => window.removeEventListener('contextmenu', onContextMenu)
+  }, [])
+
   // keep zoom display fresh
   useEffect(() => {
     const id = setInterval(() => {

@@ -108,11 +108,12 @@ Find tools and customize the appearance of the studio.
 1. Choose Window → Layers, History, Channels, Metadata or other panels to reveal them.
 2. Rearrange panels to match your workflow.
 3. On desktop, dock panels left/right/top, group tabs or float windows; reveal hidden panels from Window.
-4. Choose the Classic, Photoshop-style, Illustrator-style, GIMP-style, Fireworks-style or MS Paint-style workspace from the top-right workspace selector; each workspace remembers independent tool and panel layouts. Each named workspace also keeps its own editable keyboard-shortcut profile; the first switch saves a one-time copy of your existing custom hotkey overrides. Open Help → Keyboard Shortcuts and choose **Restore my hotkeys** to restore that personal snapshot. In that menu you can independently **Lock panels layout** or **Lock tools layout** for the active workspace; these guards preserve positions, grouping and sizing while still allowing you to select tools and existing panels. Unlock before restoring a workspace template or applying a saved preset that changes a locked layout. Locks are stored per workspace, not embedded in exported presets. The MS Paint-style workspace keeps its ribbon above the canvas. Its Selection, Image, Tools, Brushes, Shapes and Retouch groups are real toolbox windows in every workspace: drag a group caption, use its pop-out button, or choose Window → Toolbox Groups (also the Groups menu on the toolbar) to float it or dock it to any of the eight destinations. Drag a group back onto the Paint ribbon to restore it, or use the same menu to return it to its ribbon/home slot. The ribbon is also the Top toolbox drop area: drag other panels onto it to dock them to Top.
-5. In the stacked-inspector workspaces (Photoshop-, Illustrator-, GIMP- and Fireworks-style), drag inspector tabs within or between the upper and lower stacks; Alt+Left/Right reorders and Alt+Up/Down moves a tab between stacks. Use Window → Show Panel or the + menu to add another panel (such as Metadata or Timeline) to the lower inspector stack; move it between stacks like any other tab. On wide screens, Show second inspector column adds a separately resizable column. Press Split in its header to add an independently resizable upper/lower pair (Combine merges all tabs back without losing them); drag tabs between all four groups. Alt+Shift+Right moves a tab to the secondary upper group, Alt+Shift+Down to secondary lower, Alt+Shift+Up to secondary upper, and Alt+Shift+Left back to primary lower. On narrower screens, both secondary groups fold into the primary lower tabs without changing the saved layout. The collapsed icon rail follows your custom grouping. The reset icon restores the default tab groups of the active template and closes the secondary column without removing named layouts. Each template arranges familiar panels: Photoshop-style groups Color/Adjustments/Properties above Layers/Channels/Paths/History/Actions; Illustrator-style emphasizes Properties and Layers/Paths; GIMP-style places Tool Options beneath the left toolbox and mirrors the Layers/Channels/Paths/Undo dock; Fireworks-style mirrors Expanded Mode: a two-column Select/Bitmap/Vector/Web/Colors/View toolbox, a standard command toolbar, the Original/Preview/2-Up/4-Up view bar, Optimize/History/Align above Pages/States/Layers, and the Properties strip at the bottom with contextual tool options and Symbol Properties.
-6. Use the theme menu for Dark, Light, OLED black, Photoshop-inspired colors or the Fireworks (Expanded) light-gray theme; the Fireworks workspace applies that theme automatically and restores your previous theme when you switch away. If you pick another theme while inside the Fireworks workspace, that choice survives a reload; switching into the workspace again reapplies the Expanded chrome. Settings also offers Touch / mobile mode.
-7. Choose Settings → Reset panel layout if a panel is difficult to locate.
-8. On desktop, use eight dock destinations: Left, Right, Top, Bottom, Top Left, Top Right, Bottom Left and Bottom Right. Docks fit their contents by default; drag the dock divider for a fixed size or double-click it to return to automatic sizing.
+4. Pin a floating window to keep it exactly where you put it: use the pin button in its title bar or right-click → Pin in place. Pinned windows ignore dragging, resizing and drop-to-dock until unpinned; pins survive reloads and workspace switches. For whole-workspace protection use the workspace selector's Lock panels layout / Lock tools layout instead — the tools lock also freezes the toolbox rail and ribbon groups.
+5. Choose the Classic, Photoshop-style, Illustrator-style, GIMP-style, Fireworks-style or MS Paint-style workspace from the top-right workspace selector; each workspace remembers independent tool and panel layouts. Each named workspace also keeps its own editable keyboard-shortcut profile; the first switch saves a one-time copy of your existing custom hotkey overrides. Open Help → Keyboard Shortcuts and choose **Restore my hotkeys** to restore that personal snapshot. In that menu you can independently **Lock panels layout** or **Lock tools layout** for the active workspace; these guards preserve positions, grouping and sizing while still allowing you to select tools and existing panels. Unlock before restoring a workspace template or applying a saved preset that changes a locked layout. Locks are stored per workspace, not embedded in exported presets. The MS Paint-style workspace keeps its ribbon above the canvas. Its Selection, Image, Tools, Brushes, Shapes and Retouch groups are real toolbox windows in every workspace: drag a group caption, use its pop-out button, or choose Window → Toolbox Groups (also the Groups menu on the toolbar) to float it or dock it to any of the eight destinations. Drag a group back onto the Paint ribbon to restore it, or use the same menu to return it to its ribbon/home slot. The ribbon is also the Top toolbox drop area: drag other panels onto it to dock them to Top.
+6. In the stacked-inspector workspaces (Photoshop-, Illustrator-, GIMP- and Fireworks-style), drag inspector tabs within or between the upper and lower stacks; Alt+Left/Right reorders and Alt+Up/Down moves a tab between stacks. Use Window → Show Panel or the + menu to add another panel (such as Metadata or Timeline) to the lower inspector stack; move it between stacks like any other tab. On wide screens, Show second inspector column adds a separately resizable column. Press Split in its header to add an independently resizable upper/lower pair (Combine merges all tabs back without losing them); drag tabs between all four groups. Alt+Shift+Right moves a tab to the secondary upper group, Alt+Shift+Down to secondary lower, Alt+Shift+Up to secondary upper, and Alt+Shift+Left back to primary lower. On narrower screens, both secondary groups fold into the primary lower tabs without changing the saved layout. The collapsed icon rail follows your custom grouping. The reset icon restores the default tab groups of the active template and closes the secondary column without removing named layouts. Each template arranges familiar panels: Photoshop-style groups Color/Adjustments/Properties above Layers/Channels/Paths/History/Actions; Illustrator-style emphasizes Properties and Layers/Paths; GIMP-style places Tool Options beneath the left toolbox and mirrors the Layers/Channels/Paths/Undo dock; Fireworks-style mirrors Expanded Mode: a two-column Select/Bitmap/Vector/Web/Colors/View toolbox, a standard command toolbar, the Original/Preview/2-Up/4-Up view bar, Optimize/History/Align above Pages/States/Layers, and the Properties strip at the bottom with contextual tool options and Symbol Properties.
+7. Use the theme menu for Dark, Light, OLED black, Photoshop-inspired colors or the Fireworks (Expanded) light-gray theme; the Fireworks workspace applies that theme automatically and restores your previous theme when you switch away. If you pick another theme while inside the Fireworks workspace, that choice survives a reload; switching into the workspace again reapplies the Expanded chrome. Settings also offers Touch / mobile mode.
+8. Choose Settings → Reset panel layout if a panel is difficult to locate.
+9. On desktop, use eight dock destinations: Left, Right, Top, Bottom, Top Left, Top Right, Bottom Left and Bottom Right. Docks fit their contents by default; drag the dock divider for a fixed size or double-click it to return to automatic sizing.
 
 **Notes and tips:**
 
@@ -780,9 +781,9 @@ Discover compatible GIMP assets and use supported external GIMP procedures witho
 
 Use one customizable set of layer commands across both editing surfaces.
 
-**Where:** Move tool → canvas right-click / Layers panel → layer right-click
+**Where:** Any tool → canvas right-click / Layers panel → layer right-click
 
-1. Right-click a layer on the canvas with the Move tool, or right-click its row in the Layers panel.
+1. Right-click a layer on the canvas with any tool active, or right-click its row in the Layers panel.
 2. Both menus honor the same action visibility and order; choose Edit context menu… from either location.
 3. The shared Masks and clipping section includes Add Mask, Apply/Delete Mask, vector mask operations and clipping; Convert and merge also includes Trim to Content.
 4. Right-clicking an unselected layer row makes it the active target before Cut or Copy; right-clicking an already-selected row retains the current multi-selection.
@@ -792,15 +793,15 @@ Use one customizable set of layer commands across both editing surfaces.
 
 - Unavailable commands remain disabled or are omitted when the active layer type does not support them.
 - Old saved menu layouts are preserved; newly introduced commands and sections are appended automatically.
-- Other editing tools' canvas right-click gestures are unaffected.
+- No canvas tool consumes the right mouse button, so the layer menu is available with every active tool.
 
 ## Customize the canvas right-click menu
 
 Choose which layer commands appear when right-clicking the canvas.
 
-**Where:** Move tool (V) → right-click a layer → Edit context menu…
+**Where:** Any tool → right-click a layer → Edit context menu…
 
-1. Activate Move (V), right-click a layer on the canvas, then choose Edit context menu… at the bottom.
+1. Right-click a layer on the canvas with any tool active, then choose Edit context menu… at the bottom.
 2. Use checkboxes to show or hide an action, and arrow buttons to move it up or down within its section.
 3. Choose Reset defaults to restore all actions and their original order, or Done to close the editor.
 4. Use the Edit section for Undo, Redo, Cut Layer and Paste Layer, alongside transforms, layer styles, arrange and merge.
@@ -809,7 +810,7 @@ Choose which layer commands appear when right-clicking the canvas.
 
 - Preferences persist locally in the current browser or desktop-app profile.
 - The Edit context menu… entry cannot be hidden, so the layout can always be restored.
-- The context menu remains scoped to the Move tool to avoid interfering with other tools' right-click gestures.
+- The menu works with every tool; the browser/webview-native context menu is suppressed across the whole editor, so these custom menus are the only right-click surface (text fields keep the native menu for copy/paste).
 - Commands that do not apply to the active layer may be disabled or omitted.
 
 ## Artboard and Count canvas tools

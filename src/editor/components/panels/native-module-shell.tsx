@@ -22,6 +22,12 @@ export function NativeModuleShell({
 }) {
   const floating = useEditorStore(s => !!s.panels.floating[id])
   const dockSide = useEditorStore(s => s.panels.dockSide[id])
+  // The toolbox module obeys the workspace's tools lock as well as the panels
+  // lock; every other native module only obeys the panels lock.
+  const layoutLocked = useEditorStore(s => {
+    const locks = s.workspaceLayoutLocks[s.workspacePreset]
+    return locks.panels || (id === 'tools' && locks.tools)
+  })
   const pull = useRef<{ x: number; y: number; handed: boolean } | null>(null)
   const def = PANEL_MAP[id]
 
@@ -29,14 +35,14 @@ export function NativeModuleShell({
   if (!def || floating || dockSide) return null
 
   const onDown = (e: React.PointerEvent<HTMLElement>) => {
-    if (e.button !== 0) return
+    if (layoutLocked || e.button !== 0) return
     if ((e.target as HTMLElement).closest('button')) return
     pull.current = { x: e.clientX, y: e.clientY, handed: false }
     e.currentTarget.setPointerCapture(e.pointerId)
   }
   const onMove = (e: React.PointerEvent<HTMLElement>) => {
     const d = pull.current
-    if (!d || d.handed) return
+    if (!d || d.handed || layoutLocked) return
     if (Math.hypot(e.clientX - d.x, e.clientY - d.y) >= PULL_THRESHOLD) {
       d.handed = true
       beginWindowDrag(id, e)
@@ -59,17 +65,20 @@ export function NativeModuleShell({
         <div
           className={cn(
             'flex items-center justify-center flex-shrink-0 text-muted-foreground hover:text-primary hover:bg-primary/10',
-            'cursor-grab active:cursor-grabbing select-none',
-            vertical ? 'h-6 border-b' : 'w-7 border-r',
+            'select-none',
+            layoutLocked ? 'cursor-default' : 'cursor-grab active:cursor-grabbing',
+            vertical ? 'h-4 border-b' : 'w-5 border-r',
           )}
-          title={`${def.label} — drag/double-click to float · right-click for panel options`}
-          onDoubleClick={() => useEditorStore.getState().floatPanel(id, def.defaultFloat)}
+          title={layoutLocked
+            ? `${def.label} — locked in this workspace; right-click for panel options`
+            : `${def.label} — drag/double-click to float · right-click for panel options`}
+          onDoubleClick={() => { if (!layoutLocked) useEditorStore.getState().floatPanel(id, def.defaultFloat) }}
           onPointerDown={onDown}
           onPointerMove={onMove}
           onPointerUp={onUp}
           onPointerCancel={onUp}
         >
-          {vertical ? <GripHorizontal size={13} /> : <GripVertical size={13} />}
+          {vertical ? <GripHorizontal size={10} /> : <GripVertical size={10} />}
         </div>
       </PanelContextMenu>
       <div className="flex-1 min-w-0 min-h-0 overflow-hidden">

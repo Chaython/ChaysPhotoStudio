@@ -108,12 +108,14 @@ export function CanvasWorkspace({ mobile = false }: { mobile?: boolean }) {
   // (drag & drop lives at the app level — see editor-app.tsx: single window
   // entry point, smart-place vs open routing + the drop overlay)
 
-  // ---- right-click layer context menu (Move tool) ----
+  // ---- right-click layer context menu ----
   // Radix opens the menu on right-click over the canvas host; this handler
   // runs FIRST (Radix composes it before its own) and picks the subject: the
   // layer under the cursor (also made active, Photoshop-style) or the active
-  // layer. The engine's Viewport lets the event through un-prevented when the
-  // move tool is active (see render.ts onContextMenu) so Radix can open.
+  // layer. Works with every tool — no tool consumes the right button — so the
+  // layer menu is always one right-click away. The engine's Viewport lets the
+  // event through un-prevented when a layer is active (see render.ts
+  // onContextMenu) so Radix can open.
   const [ctxLayerId, setCtxLayerId] = useState<string | null>(null)
   const onCanvasContextMenu = useCallback((e: React.MouseEvent) => {
     const doc = engine.activeDoc
@@ -127,7 +129,7 @@ export function CanvasWorkspace({ mobile = false }: { mobile?: boolean }) {
     engine.focusLayerFromContextMenu(subject)
     setCtxLayerId(subject)
   }, [])
-  const ctxMenuEnabled = activeTool === 'move' && !!activeDocId
+  const ctxMenuEnabled = !!activeDocId
   const activeArtboardScope = !!engine.activeDoc?.activeArtboardId
 
   return (

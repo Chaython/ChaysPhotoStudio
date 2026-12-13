@@ -216,6 +216,23 @@ function persistWorkspaceLocks(locks: WorkspaceLayoutLocks) {
   try { localStorage.setItem(WORKSPACE_LOCKS_KEY, JSON.stringify(locks)) }
   catch { throw Error('Cannot save workspace lock settings. Check browser storage permissions.') }
 }
+
+// ---- pinned floating windows -------------------------------------------------
+// A pinned window stays exactly where it was placed: title-bar drags, resize
+// handles and drop-to-dock gestures are ignored until it is unpinned. Pins are
+// per window id and persist across sessions and workspace switches.
+const PINNED_PANELS_KEY = 'zphoto-pinned-panels-v1'
+function readPinnedPanels(): string[] {
+  try {
+    const saved = JSON.parse(localStorage.getItem(PINNED_PANELS_KEY) || '[]')
+    return Array.isArray(saved) ? [...new Set(saved.filter((id): id is string => typeof id === 'string' && id.length > 0))] : []
+  } catch { return [] }
+}
+function persistPinnedPanels(ids: string[]) {
+  if (typeof localStorage === 'undefined') return
+  try { localStorage.setItem(PINNED_PANELS_KEY, JSON.stringify(ids)) }
+  catch { /* Storage can be disabled (private browsing); pins stay in-session only. */ }
+}
 const LEGACY_CLASSIC_BACKUP_KEY = 'zphoto-classic-layout-backup'
 
 /** Workspace templates: Classic plus application-inspired arrangements. */
@@ -1022,6 +1039,9 @@ interface EditorStore {
   setWorkspacePreset(preset: WorkspacePreset): void
   workspaceLayoutLocks: WorkspaceLayoutLocks
   setWorkspaceLayoutLock(kind: WorkspaceLayoutLockKind, locked: boolean): void
+  /** Floating windows pinned in place (drag/resize/dock gestures ignored). */
+  pinnedPanels: string[]
+  togglePanelPinned(id: string): void
   /** Reapply this workspace's original panel and tool templates without touching saved profiles. */
   resetWorkspaceLayout(): void
   savedLayouts: SavedWorkspaceLayout[]
@@ -1182,6 +1202,13 @@ let toastSeq = 1
 export const useEditorStore = create<EditorStore>((set, get) => ({
   workspacePreset: loadWorkspacePreset(),
   workspaceLayoutLocks: readWorkspaceLocks(),
+  pinnedPanels: readPinnedPanels(),
+  togglePanelPinned: (id) => set(s => {
+    const pinned = s.pinnedPanels.includes(id)
+    const pinnedPanels = pinned ? s.pinnedPanels.filter(p => p !== id) : [...s.pinnedPanels, id]
+    persistPinnedPanels(pinnedPanels)
+    return { pinnedPanels }
+  }),
   setWorkspaceLayoutLock: (kind, locked) => set(s => {
     const preset = s.workspacePreset
     if (s.workspaceLayoutLocks[preset][kind] === locked) return {}
@@ -1657,7 +1684,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   },
 
   movePanel: (id, x, y) => set(s => {
-    if (s.workspaceLayoutLocks[s.workspacePreset].panels) return {}
+    if (s.workspaceLayoutLocks[s.workspacePreset].panels || s.pinnedPanels.includes(id)) return {}
     const r = s.panels.floating[id]
     if (!r) return {}
     const vw = typeof window !== 'undefined' ? window.innerWidth : 1280
@@ -1674,7 +1701,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   }),
 
   resizePanel: (id, w, h) => set(s => {
-    if (s.workspaceLayoutLocks[s.workspacePreset].panels) return {}
+    if (s.workspaceLayoutLocks[s.workspacePreset].panels || s.pinnedPanels.includes(id)) return {}
     const r = s.panels.floating[id]
     if (!r) return {}
     const vw = typeof window !== 'undefined' ? window.innerWidth : 1280
@@ -1691,7 +1718,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   }),
 
   setPanelRect: (id, next) => set(s => {
-    if (s.workspaceLayoutLocks[s.workspacePreset].panels) return {}
+    if (s.workspaceLayoutLocks[s.workspacePreset].panels || s.pinnedPanels.includes(id)) return {}
     const r = s.panels.floating[id]
     if (!r) return {}
     const vw = typeof window !== 'undefined' ? window.innerWidth : 1280
