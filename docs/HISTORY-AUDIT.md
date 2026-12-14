@@ -2,7 +2,9 @@
 
 **Task:** P3-10 parity history-model audit vs docs/PHOTOCRAFT-INSPIRATION.md §4.5/5 item 10 (reference model: crates/ops/src/lib.rs).
 **Scope:** audit only — no fixes implemented. Write target: this file only (docs/HISTORY-AUDIT.md).
-**Evidence base:** local source read at base_ref: 99ef7aa; reference facts from docs/PHOTOCRAFT-INSPIRATION.md §2.2 "History" and §4.5.
+**Evidence base:** local source read at base_ref: 99ef7aa; reference facts from docs/PHOTOCRAFT-INSPIRATION.md
+
+> **UPDATE 2026-12-14:** Gap A (per-state canvas view restore) was IMPLEMENTED in commit `fdc0910`: `HistoryState.view` is now captured in `captureState` and restored in `restoreState` (legacy-safe — older states keep the current view). Statements below about the view not being captured/restored describe the pre-fix state. §2.2 "History" and §4.5.
 
 ## 1. Local history model — what is stored per state
 
@@ -97,7 +99,7 @@ Effort: S = small (<1 day), M = medium (few days), L = large.
 
 | # | Gap | Recommendation | Effort | File pointers |
 |---|---|---|---|---|
-| A | Canvas view (zoom/pan/rotation) not restored per state | Add view to HistoryState, capture it in captureState, restore it in restoreState so undo/redo returns to the same canvas view | S | types.ts:560 HistoryState (add view), engine.ts:1459 captureState, engine.ts:1497 restoreState, engine.ts:1577/1585 undo/redo |
+| A | (RESOLVED in fdc0910, 2026-12-14) Canvas view (zoom/pan/rotation) not restored per state | Add view to HistoryState, capture it in captureState, restore it in restoreState so undo/redo returns to the same canvas view | S | types.ts:560 HistoryState (add view), engine.ts:1459 captureState, engine.ts:1497 restoreState, engine.ts:1577/1585 undo/redo |
 | B | COW granularity is whole layer, not tile | Consider tile-level COW (e.g. 256² sparse tiles like Photocraft) to reduce memory cost per changed state on large multi-layer docs. Lower priority because the 256 MiB byte budget already bounds worst-case memory. | L | engine.ts:1393 cloneHistoryLayer, types.ts Layer type (_v/_mv at types.ts:506,508) |
 
 ### 3.3 Not flagged
