@@ -1,0 +1,22 @@
+const CDP = 'http://127.0.0.1:9222'
+const list = await (await fetch(CDP + '/json')).json()
+const page = list.find(t => t.type === 'page' && t.url.includes('127.0.0.1:3000'))
+const ws = new WebSocket(page.webSocketDebuggerUrl)
+await new Promise((r, j) => { ws.addEventListener('open', r, { once: true }); ws.addEventListener('error', j) })
+let id = 0; const pending = new Map()
+ws.addEventListener('message', ev => { const m = JSON.parse(ev.data); if (m.id != null && pending.has(m.id)) { const p = pending.get(m.id); pending.delete(m.id); m.error ? p.reject(new Error(JSON.stringify(m.error))) : p.resolve(m.result) } })
+const send = (method, params = {}) => new Promise((res, rej) => { const i = ++id; pending.set(i, { resolve: res, reject: rej }); ws.send(JSON.stringify({ id: i, method, params })) })
+const ev = async (expr) => { const r = await send('Runtime.evaluate', { expression: expr, returnByValue: true, awaitPromise: true }); if (r.exceptionDetails) return 'EXC: ' + JSON.stringify(r.exceptionDetails).slice(0, 200); return r.result.value }
+const sleep = ms => new Promise(r => setTimeout(r, ms))
+await ev(`(async () => { const c = document.createElement('canvas'); c.width = 400; c.height = 300; const g = c.getContext('2d'); g.fillStyle = '#336699'; g.fillRect(0, 0, 400, 300); const blob = await new Promise((r) => c.toBlob(r, 'image/png')); const file = new File([blob], 'd.png', { type: 'image/png' }); window.dispatchEvent(new CustomEvent('chays:open-file', { detail: [file] })); return true })()`)
+for (let i = 0; i < 30; i++) { if ((await ev('!!window.__zphotoEngine.activeDoc')) === true) break; await sleep(500) }
+await sleep(1000)
+await ev(`(() => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'p', code: 'KeyP', ctrlKey: true, altKey: true, shiftKey: true, bubbles: true })); return true })()`)
+await sleep(600)
+console.log('items with doc:', await ev(`document.querySelectorAll('[role=dialog] [role=menuitem]').length`))
+console.log('first 12 labels:', await ev(`JSON.stringify(Array.from(document.querySelectorAll('[role=dialog] [role=menuitem]')).slice(0, 12).map(x => x.textContent.trim().slice(0, 30)))`))
+console.log('filter:', await ev(`(() => { const inp = document.querySelector('[role=dialog] input'); const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set; setter.call(inp, 'layer'); inp.dispatchEvent(new Event('input', { bubbles: true })); return 'ok' })()`))
+await sleep(500)
+console.log('filtered count:', await ev(`document.querySelectorAll('[role=dialog] [role=menuitem]').length`))
+console.log('filtered labels:', await ev(`JSON.stringify(Array.from(document.querySelectorAll('[role=dialog] [role=menuitem]')).slice(0, 8).map(x => x.textContent.trim().slice(0, 30)))`))
+ws.close()

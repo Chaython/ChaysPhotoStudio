@@ -3,8 +3,9 @@
 // ============================================================
 // Chay's Photo Studio — command palette (TASK 21)
 // Modal command palette: fuzzy-filtered, category-grouped list of
-// every registered command with shortcut hints and arrow/enter/
-// escape keyboard navigation. Opened with Ctrl+Alt+Shift+P.
+// every *available* registered command with shortcut hints and
+// arrow/enter/escape keyboard navigation. Opened with Ctrl+Alt+Shift+P.
+// Unavailable commands are filtered out (the dispatcher no-ops them).
 // Shortcut choice: Ctrl+Shift+P is bound to Posterize and Ctrl+P to
 // the Color Replacement tool, so the palette uses Ctrl+Alt+Shift+P.
 // ============================================================
@@ -58,17 +59,30 @@ function fuzzyScore(text: string, pattern: string): number | null {
 
 type Command = import('../commands/registry').Command
 
-/** Flat list of (category, command) pairs matching the query, best match first. */
-function matching(query: string): { category: string; cmd: Command; score: number }[] {
+interface ListedCommand {
+  cmd: Command
+  category: string
+  score: number
+}
+
+/** Commands that are currently available and match the fuzzy query. */
+function listed(query: string): ListedCommand[] {
   const q = query.trim()
-  const out: { category: string; cmd: Command; score: number }[] = []
+  const out: ListedCommand[] = []
   for (const cmd of commands.list()) {
+    if (cmd.available && !cmd.available()) continue
     const haystack = cmd.title + ' ' + cmd.id + ' ' + cmd.category
     if (q && fuzzyScore(haystack, q) === null) continue
-    const s = q ? fuzzyScore(haystack, q) ?? 0 : 0
-    out.push({ category: cmd.category, cmd, score: s })
+    out.push({ cmd, category: cmd.category, score: q ? fuzzyScore(haystack, q) ?? 0 : 0 })
   }
-  out.sort((a, b) => b.score - a.score || a.cmd.title.localeCompare(b.cmd.title))
+  // Primary sort: category order, then fuzzy score, then title.
+  const catRank = (c: string) => CATEGORY_ORDER.indexOf(c)
+  out.sort((a, b) => {
+    const ra = catRank(a.category), rb = catRank(b.category)
+    if (ra !== rb) return ra - rb
+    if (b.score !== a.score) return b.score - a.score
+    return a.cmd.title.localeCompare(b.cmd.title)
+  })
   return out
 }
 
@@ -79,36 +93,39 @@ export function CommandPalette() {
   const inputRef = useRef<HTMLInputElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
 
-  const items = useMemo(() => matching(query), [query])
+  const listedCommands = useMemo(() => listed(query), [query])
 
+  // Clamp activeIndex into the visible button list.
   useEffect(() => {
-    if (activeIndex < 0 || activeIndex >= items.length) {
-      setActiveIndex(items.length > 0 ? 0 : -1)
+    if (activeIndex < 0 || activeIndex >= listedCommands.length) {
+      setActiveIndex(listedCommands.length > 0 ? 0 : -1)
     }
-  }, [items, activeIndex])
+  }, [listedCommands, activeIndex])
 
+  // Focus the search input when the dialog opens. NOTE: must NOT depend on
+  // listedCommands or clear the query here — that effect re-runs on every
+  // keystroke (query -> listedCommands -> effect -> setQuery('')) and wipes
+  // the user's search. Resetting on close/run is handled by the callers.
   useEffect(() => {
     if (!open) return
     inputRef.current?.focus()
-    setQuery('')
-    setActiveIndex(items.length > 0 ? 0 : -1)
-  }, [open, items])
+  }, [open])
 
   const runActive = useCallback(() => {
-    if (activeIndex >= 0 && activeIndex < items.length) {
-      void commands.execute(items[activeIndex].cmd.id)
+    if (activeIndex >= 0 && activeIndex < listedCommands.length) {
+      void commands.execute(listedCommands[activeIndex].cmd.id)
       setOpen(false)
       setQuery('')
     }
-  }, [activeIndex, items])
+  }, [activeIndex, listedCommands])
 
   const handleKeyDown = useCallback((e: React.KeyboardEvent) => {
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault()
       const dir = e.key === 'ArrowDown' ? 1 : -1
       setActiveIndex(i => {
-        let next = (i + dir + items.length) % items.length
-        if (next < 0) next += items.length
+        let next = (i + dir + listedCommands.length) % listedCommands.length
+        if (next < 0) next += listedCommands.length
         return next
       })
       const activeEl = listRef.current?.querySelector('[data-active="true"]')
@@ -117,7 +134,7 @@ export function CommandPalette() {
     }
     if (e.key === 'Enter') { e.preventDefault(); runActive() }
     if (e.key === 'Escape') { setOpen(false); setQuery('') }
-  }, [items, runActive])
+  }, [listedCommands, runActive])
 
   const toggle = useCallback(() => setOpen(o => !o), [])
 
@@ -140,6 +157,28 @@ export function CommandPalette() {
     return combo ? formatCombo(combo) : null
   }
 
+  const categoryHeader = (category: string) => (
+    <div key={'cat-' + category} className='px-4 py-2 text-xs font-semibold text-muted-foreground uppercase tracking-wider'>
+      {category}
+    </div>
+  )
+
+  // Group listed commands by category, preserving CATEGORY_ORDER.
+  const byCategory = useMemo(() => {
+    const map = new Map<string, ListedCommand[]>()
+    for (const entry of listedCommands) {
+      const bucket = map.get(entry.category) ?? []
+      bucket.push(entry)
+      map.set(entry.category, bucket)
+    }
+    return map
+  }, [listedCommands])
+
+  const orderedCategories = useMemo(() => {
+    const seen = new Set(byCategory.keys())
+    return [...CATEGORY_ORDER.filter(c => seen.has(c)), ...[...byCategory.keys()].filter(c => !seen.has(c))]
+  }, [byCategory])
+
   return (
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogContent aria-label="Command Palette" className="max-w-[640px] w-full p-0">
@@ -157,39 +196,38 @@ export function CommandPalette() {
           />
         </div>
         <div ref={listRef} className="max-h-[60vh] overflow-y-auto">
-          {items.length === 0 ? (
+          {listedCommands.length === 0 ? (
             <div className="px-4 py-4 text-center text-sm text-muted-foreground">No matching commands</div>
           ) : (
             <>
-              {items.map((entry, i) => {
-                const isFirstInCategory = i === 0 || entry.category !== items[i - 1].category
-                if (isFirstInCategory) {
-                  return (
-                    <div key={"cat-" + entry.category} className="px-4 py-2 text-xs font-semibold text-muted-foreground uppercase tracking-wider">
-                      {entry.category}
-                    </div>
-                  )
-                }
-                const cmd = entry.cmd
-                const hint = shortcutHint(cmd)
-                const disabled = cmd.available ? !cmd.available() : false
-                const base = 'w-full text-left px-4 py-2.5 text-sm border-b border-border/50 focus:outline-none'
-                const active = i === activeIndex ? 'bg-accent text-accent-foreground' : 'hover:bg-accent/50'
-                const off = disabled ? 'text-muted-foreground/50 pointer-events-none' : ''
+              {orderedCategories.map(category => {
+                const entries = byCategory.get(category) ?? []
                 return (
-                  <button
-                    key={cmd.id}
-                    role="menuitem"
-                    aria-disabled={disabled}
-                    data-active={i === activeIndex ? 'true' : undefined}
-                    disabled={disabled}
-                    onClick={() => { void commands.execute(cmd.id); setOpen(false); setQuery('') }}
-                    onKeyDown={handleKeyDown}
-                    className={base + ' ' + active + ' ' + off}
-                  >
-                    {cmd.title}
-                    {hint && <span className="ml-auto text-xs text-muted-foreground/70">{hint}</span>}
-                  </button>
+                  <>
+{categoryHeader(category)}
+                    {entries.map((entry, i) => {
+                      const cmd = entry.cmd
+                      const hint = shortcutHint(cmd)
+                      const disabled = cmd.available ? !cmd.available() : false
+                      const base = 'w-full text-left px-4 py-2.5 text-sm border-b border-border/50 focus:outline-none'
+                      const active = (i === activeIndex) ? 'bg-accent text-accent-foreground' : 'hover:bg-accent/50'
+                      const off = disabled ? 'text-muted-foreground/50 pointer-events-none' : ''
+                      return (
+                        <button
+                          key={cmd.id}
+                          role="menuitem"
+                          aria-disabled={disabled}
+                          data-active={i === activeIndex ? 'true' : undefined}
+                          disabled={disabled}
+                          onClick={() => { void commands.execute(cmd.id); setOpen(false); setQuery('') }}
+                          onKeyDown={handleKeyDown}
+                          className={base + ' ' + active + ' ' + off}
+                        >
+                          {cmd.title}
+                          {hint && <span className="ml-auto text-xs text-muted-foreground/70">{hint}</span>}
+                        </button>
+                      )
+                    })}</>
                 )
               })}
             </>
