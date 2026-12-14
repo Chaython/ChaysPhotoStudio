@@ -127,7 +127,7 @@ function adjLabel(t: string): string {
 const newAdjLayerItems: MenuItem[] = ([
   'curves', 'levels', 'brightness-contrast', 'exposure', 'vibrance', 'hue-saturation',
   'color-balance', 'black-white', 'photo-filter', 'channel-mixer', 'selective-color',
-  'gradient-map', 'posterize', 'threshold', 'camera-raw', 'shadow-highlight',
+  'gradient-map', 'posterize', 'threshold', 'camera-raw', 'invert', 'shadow-highlight',
   'color-lookup', 'equalize', 'desaturate', 'hdr-toning',
 ] as AdjustmentType[]).map(t => ({
   id: `al-${t}`,

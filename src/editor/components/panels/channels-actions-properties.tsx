@@ -310,6 +310,7 @@ const QUICK_ADJUSTMENTS: { type: AdjustmentType; label: string }[] = [
   { type: 'color-balance', label: 'Color Balance' },
   { type: 'black-white', label: 'Black & White' },
   { type: 'photo-filter', label: 'Photo Filter' },
+  { type: 'shadow-highlight', label: 'Shadow/Highlight' },
   { type: 'color-lookup', label: 'Color Lookup' },
   { type: 'channel-mixer', label: 'Channel Mixer' },
   { type: 'selective-color', label: 'Selective Color' },

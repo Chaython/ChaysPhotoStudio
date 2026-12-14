@@ -63,7 +63,7 @@ const ADJUSTMENT_TYPES: DialogType[] = [
   'curves', 'levels', 'brightness-contrast', 'exposure', 'vibrance', 'hue-saturation',
   'color-balance', 'black-white', 'photo-filter', 'channel-mixer', 'selective-color',
   'gradient-map', 'posterize', 'threshold', 'camera-raw', 'invert', 'shadow-highlight',
-  'desaturate', 'hdr-toning',
+  'desaturate', 'hdr-toning', 'color-lookup', 'equalize',
 ]
 
 const FILTER_TYPES: DialogType[] = [
@@ -73,11 +73,6 @@ const FILTER_TYPES: DialogType[] = [
   'clouds', 'lens-flare', 'newsprint', 'vignette', 'bloom', 'chromatic-aberration',
 ]
 
-// TASK 9-b — Color Lookup / Equalize adjustments + the 11 new filters. Their
-// type strings already exist in AdjustmentType/FilterType (types.ts) and are
-// wired in the menus, but the DialogType union has not caught up yet, hence
-// the opaque double cast (the store passes dialog types through as strings).
-const NEW_ADJUSTMENT_TYPES: DialogType[] = (['color-lookup', 'equalize'] as const) as unknown as DialogType[]
 const NEW_FILTER_TYPES: DialogType[] = ([
   'average', 'diffuse-glow', 'glass', 'ocean-ripple', 'zigzag', 'pinch',
   'shear', 'displace', 'fibers', 'difference-clouds', 'lens-correction', 'offset',
@@ -128,6 +123,5 @@ export const DIALOG_COMPONENTS: Partial<Record<DialogType, (props: DialogProps) 
   // schema-driven dialogs
   ...Object.fromEntries(ADJUSTMENT_TYPES.map(t => [t, GenericAdjustmentDialog])),
   ...Object.fromEntries(FILTER_TYPES.map(t => [t, GenericFilterDialog])),
-  ...Object.fromEntries(NEW_ADJUSTMENT_TYPES.map(t => [t, GenericAdjustmentDialog])),
   ...Object.fromEntries(NEW_FILTER_TYPES.map(t => [t, GenericFilterDialog])),
 } as any
