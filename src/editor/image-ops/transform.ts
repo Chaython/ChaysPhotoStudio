@@ -1,4 +1,4 @@
-import type { TransformWarpSpec } from '../types'
+import type { TransformWarpSpec, Rect } from '../types'
 import { createCanvas, ctx2d, clamp } from '../utils/canvas'
 import { homography, projectPoint, type Point2 } from './perspective'
 
@@ -20,6 +20,71 @@ function sampleBilinear(src: ImageData, x: number, y: number, out: Uint8ClampedA
   }
 }
 
+
+/** Resampling quality used by the transform rasterizers. */
+export type InterpQuality = 'none' | 'linear' | 'cubic'
+
+export interface QuadWarpOptions {
+  /** Resampling quality: 'none' = nearest neighbor, 'linear' = bilinear, 'cubic' = bicubic. */
+  interpolation?: InterpQuality
+  /** When true, clamp the transformed result to the source layer rectangle (GIMP 'clip'). */
+  clip?: boolean
+  /** Source layer bounds in document space (same space as `quad`); required when clip is true. */
+  sourceRect?: Rect
+}
+
+export interface MeshWarpOptions {
+  /** Resampling quality: 'none' = nearest neighbor, 'linear' = bilinear, 'cubic' = bicubic. */
+  interpolation?: InterpQuality
+  /** When true, clamp the transformed result to the source layer rectangle (GIMP 'clip'). */
+  clip?: boolean
+  /** Source layer bounds in document space (same space as destinationPoints); required when clip is true. */
+  sourceRect?: Rect
+}
+
+function sampleNearest(src: ImageData, x: number, y: number, out: Uint8ClampedArray, j: number) {
+  const xi = Math.round(x), yi = Math.round(y)
+  if (xi < 0 || yi < 0 || xi >= src.width || yi >= src.height) return
+  const i = (yi * src.width + xi) * 4
+  for (let c = 0; c < 4; c++) out[j + c] = src.data[i + c]
+}
+
+function bicubicWeight(t: number): number {
+  const a = -0.75
+  const at = Math.abs(t)
+  if (at <= 1) return (a + 2) * at * at * at - (a + 3) * at * at + 1
+  if (at < 2) return a * at * at * at - 5 * a * at * at + 8 * a * at - 4 * a
+  return 0
+}
+
+function sampleBicubic(src: ImageData, x: number, y: number, out: Uint8ClampedArray, j: number) {
+  if (x < 0 || y < 0 || x >= src.width || y >= src.height) return
+  const x0 = Math.floor(x), y0 = Math.floor(y)
+  const dx = x - x0, dy = y - y0
+  let r = 0, g = 0, b = 0, al = 0
+  for (let cy = -1; cy <= 2; cy++) {
+    const sy = y0 + cy
+    const wy = bicubicWeight(dy - cy)
+    if (sy < 0 || sy >= src.height) continue
+    for (let cx = -1; cx <= 2; cx++) {
+      const sx = x0 + cx
+      const wx = bicubicWeight(dx - cx)
+      if (sx < 0 || sx >= src.width) continue
+      const w = wy * wx
+      if (!w) continue
+      const i = (sy * src.width + sx) * 4
+      r += src.data[i] * w
+      g += src.data[i + 1] * w
+      b += src.data[i + 2] * w
+      al += src.data[i + 3] * w
+    }
+  }
+  out[j] = clamp(Math.round(r), 0, 255)
+  out[j + 1] = clamp(Math.round(g), 0, 255)
+  out[j + 2] = clamp(Math.round(b), 0, 255)
+  out[j + 3] = clamp(Math.round(al), 0, 255)
+}
+
 /**
  * Project a source canvas into an arbitrary document-space quad.
  * Returns a tightly bounded output canvas plus its document-space registration.
@@ -28,38 +93,54 @@ function sampleBilinear(src: ImageData, x: number, y: number, out: Uint8ClampedA
 export function warpCanvasToQuad(
   source: HTMLCanvasElement,
   quad: Point2[],
+  opts?: QuadWarpOptions,
 ): { canvas: HTMLCanvasElement; offsetX: number; offsetY: number } {
   if (quad.length !== 4 || source.width < 1 || source.height < 1) {
     return { canvas: createCanvas(1, 1), offsetX: 0, offsetY: 0 }
   }
 
-  const minX = Math.floor(Math.min(...quad.map(p => p.x))) - 2
-  const minY = Math.floor(Math.min(...quad.map(p => p.y))) - 2
-  const maxX = Math.ceil(Math.max(...quad.map(p => p.x))) + 2
-  const maxY = Math.ceil(Math.max(...quad.map(p => p.y))) + 2
+  const interp = opts?.interpolation ?? 'linear'
+  const clip = opts?.clip === true
+  const srcRect = opts?.sourceRect
+
+  let minX = Math.floor(Math.min(...quad.map(p => p.x))) - 2
+  let minY = Math.floor(Math.min(...quad.map(p => p.y))) - 2
+  let maxX = Math.ceil(Math.max(...quad.map(p => p.x))) + 2
+  let maxY = Math.ceil(Math.max(...quad.map(p => p.y))) + 2
+
+  // GIMP 'clip' semantics: do not grow beyond the source layer rectangle.
+  if (clip && srcRect) {
+    minX = Math.max(minX, Math.floor(srcRect.x))
+    minY = Math.max(minY, Math.floor(srcRect.y))
+    maxX = Math.min(maxX, Math.ceil(srcRect.x + srcRect.w))
+    maxY = Math.min(maxY, Math.ceil(srcRect.y + srcRect.h))
+  }
+
   const width = Math.max(1, maxX - minX + 1)
   const height = Math.max(1, maxY - minY + 1)
   const localQuad = quad.map(p => ({ x: p.x - minX, y: p.y - minY }))
 
-  const srcRect = [
+  const srcRectUnit = [
     { x: 0, y: 0 },
     { x: source.width - 1, y: 0 },
     { x: source.width - 1, y: source.height - 1 },
     { x: 0, y: source.height - 1 },
   ]
   // Destination-local -> source mapping used for inverse rasterization.
-  const inv = homography(localQuad, srcRect)
+  const inv = homography(localQuad, srcRectUnit)
   const out = createCanvas(width, height)
   if (!inv) return { canvas: out, offsetX: minX, offsetY: minY }
 
   const src = ctx2d(source).getImageData(0, 0, source.width, source.height)
   const dc = ctx2d(out)
   const dst = dc.createImageData(width, height)
+  const sample =
+    interp === 'none' ? sampleNearest : interp === 'cubic' ? sampleBicubic : sampleBilinear
 
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
       const p = projectPoint(inv, { x, y })
-      sampleBilinear(src, p.x, p.y, dst.data, (y * width + x) * 4)
+      sample(src, p.x, p.y, dst.data, (y * width + x) * 4)
     }
   }
   dc.putImageData(dst, 0, 0)
@@ -361,6 +442,7 @@ function drawAffineTriangle(
   offsetY: number,
   sa: Point2, sb: Point2, sc: Point2,
   da: Point2, db: Point2, dc: Point2,
+  opts?: QuadWarpOptions,
 ) {
   const den = sa.x * (sb.y - sc.y) + sb.x * (sc.y - sa.y) + sc.x * (sa.y - sb.y)
   if (Math.abs(den) < 1e-9) return
@@ -400,15 +482,27 @@ export function warpCanvasToMesh(
   source: HTMLCanvasElement,
   mesh: TransformWarpSpec,
   destinationPoints: Point2[],
+  opts?: MeshWarpOptions,
 ): { canvas: HTMLCanvasElement; offsetX: number; offsetY: number } {
   const m = validateWarpMesh(mesh)
   if (!m || destinationPoints.length !== m.points.length || source.width < 1 || source.height < 1) {
     return { canvas: createCanvas(1, 1), offsetX: 0, offsetY: 0 }
   }
-  const minX = Math.floor(Math.min(...destinationPoints.map(p => p.x))) - 2
-  const minY = Math.floor(Math.min(...destinationPoints.map(p => p.y))) - 2
-  const maxX = Math.ceil(Math.max(...destinationPoints.map(p => p.x))) + 2
-  const maxY = Math.ceil(Math.max(...destinationPoints.map(p => p.y))) + 2
+  const interp = opts?.interpolation ?? 'linear'
+  const clip = opts?.clip === true
+  const srcRect = opts?.sourceRect
+
+  // GIMP 'clip' semantics: do not grow beyond the source layer rectangle.
+  let minX = Math.floor(Math.min(...destinationPoints.map(p => p.x))) - 2
+  let minY = Math.floor(Math.min(...destinationPoints.map(p => p.y))) - 2
+  let maxX = Math.ceil(Math.max(...destinationPoints.map(p => p.x))) + 2
+  let maxY = Math.ceil(Math.max(...destinationPoints.map(p => p.y))) + 2
+  if (clip && srcRect) {
+    minX = Math.max(minX, Math.floor(srcRect.x))
+    minY = Math.max(minY, Math.floor(srcRect.y))
+    maxX = Math.min(maxX, Math.ceil(srcRect.x + srcRect.w))
+    maxY = Math.min(maxY, Math.ceil(srcRect.y + srcRect.h))
+  }
   const out = createCanvas(Math.max(1, maxX - minX + 1), Math.max(1, maxY - minY + 1))
   const dc = ctx2d(out)
 
@@ -424,8 +518,8 @@ export function warpCanvasToMesh(
       const s10 = { x: m.u[col + 1] * source.width, y: m.v[row] * source.height }
       const s11 = { x: m.u[col + 1] * source.width, y: m.v[row + 1] * source.height }
       const s01 = { x: m.u[col] * source.width, y: m.v[row + 1] * source.height }
-      drawAffineTriangle(dc, source, minX, minY, s00, s10, s11, d00, d10, d11)
-      drawAffineTriangle(dc, source, minX, minY, s00, s11, s01, d00, d11, d01)
+      drawAffineTriangle(dc, source, minX, minY, s00, s10, s11, d00, d10, d11, { interpolation: interp })
+      drawAffineTriangle(dc, source, minX, minY, s00, s11, s01, d00, d11, d01, { interpolation: interp })
     }
   }
   return { canvas: out, offsetX: minX, offsetY: minY }

@@ -17,12 +17,13 @@
 // pixels exactly. Mesh tools draw their control grid on the overlay and
 // commit through the engine's warp/distort paths on release/Enter.
 // ============================================================
-import type { LiveLayerDrag, PointerInfo, Rect, Tool, ViewportState } from '../types'
+import type { LiveLayerDrag, Layer, PointerInfo, Rect, Tool, ToolId, ViewportState } from '../types'
 import { engine } from '../engine/engine'
-import { buildLiveDrag } from '../engine/document'
+import { buildLiveDrag, invalidateFlat } from '../engine/document'
 import { getOptions, pickLayerAt } from './shared'
 import { clamp } from '../utils/canvas'
 import { homography, projectPoint, isValidPerspectiveQuad, type Point2 } from '../image-ops/perspective'
+import { warpCanvasToQuad, warpCanvasToMesh, type InterpQuality, type QuadWarpOptions, type MeshWarpOptions } from '../image-ops/transform'
 import { useEditorStore } from '../store'
 import { layersForActiveArtboard } from '../artboards'
 
@@ -144,12 +145,89 @@ function clearLive() {
   engine.requestRender()
 }
 
-function commitAffine(ids: string[], id: string, spec: LiveTransform) {
+
+// ------------------------------------------------------------------
+// Interpolation + clipping for the transform commit path.
+//
+// The engine rasterizers (engine.ts) are out of scope for this fix, so the
+// raster resample is performed here through the repo's resampling helpers
+// in image-ops/transform.ts, which now honor interpolation quality and
+// GIMP-style clipping. Complex layers (masks, HDR, smart, text/shape) fall
+// back to the engine path, which keeps its existing defaults.
+// ------------------------------------------------------------------
+
+function normalizeInterp(value: string | undefined): InterpQuality {
+  // GIMP offers none / linear / cubic / LoHalo / NoHalo. This repo's
+  // resamplers provide nearest / bilinear / bicubic, so LoHalo/NoHalo fall
+  // back to bicubic (the best available helper); anything unrecognized
+  // defaults to bilinear.
+  switch (value) {
+    case 'none': return 'none'
+    case 'cubic': return 'cubic'
+    case 'linear': return 'linear'
+    case 'lohalo':
+    case 'nohalo':
+    default: return 'cubic'
+  }
+}
+
+function readTransformOptions(toolId: string | undefined): { interpolation: InterpQuality; clip: boolean } {
+  const id = toolId as ToolId
+  const interpolation: InterpQuality = id ? normalizeInterp(getOptions(id).interpolation) : 'linear'
+  return { interpolation, clip: id ? getOptions(id).clipping === 'clip' : false }
+}
+
+function isSimpleRaster(layer: Layer): boolean {
+  return layer.kind === 'raster'
+    && !!layer.canvas
+    && !layer.mask
+    && !layer.vectorMask
+    && !(layer.smartFilters?.length ?? false)
+    && !layer.hdrPixels
+}
+
+/** Resample a single simple raster layer through a document-space quad,
+ * honoring interpolation quality and optional clipping to the layer bounds.
+ * Returns false when the layer cannot be resampled here (caller falls back
+ * to the engine path). */
+function applyRasterTransformQuad(layer: Layer, destQuad: Point2[], opts: { interpolation: InterpQuality; clip: boolean; sourceRect?: Rect }): boolean {
+  const source = layer.canvas
+  if (!source || source.width < 1 || source.height < 1) return false
+  const warped = warpCanvasToQuad(source, destQuad, opts)
+  layer.canvas = warped.canvas
+  layer.offsetX = warped.offsetX
+  layer.offsetY = warped.offsetY
+  layer._v++
+  const doc = engine.activeDoc
+  if (doc) invalidateFlat(doc)
+  return true
+}
+
+function commitAffine(ids: string[], id: string, spec: LiveTransform, toolId?: string) {
   if (Math.abs(1 - (spec.shearX ?? 0) * (spec.shearY ?? 0)) < 1e-6) {
     toast('This transform would collapse the layer', 'error')
     return
   }
   const unique = [...new Set(ids)]
+  const opts = toolId ? readTransformOptions(toolId) : { interpolation: 'linear' as InterpQuality, clip: false }
+  const layer = engine.layerById(id)
+  // Single simple raster layer: resample through the quality-aware helper,
+  // honoring interpolation and GIMP-style clipping ('clip' does not grow
+  // beyond the source layer rectangle; 'adjust' keeps current behavior).
+  // Groups, masks, HDR, smart and text/shape layers keep the engine path.
+  if (unique.length === 1 && layer && isSimpleRaster(layer)) {
+    const rect = engine.layerContentRect(id)
+    if (rect) {
+      const destQuad = mapCorners(rect, spec)
+      if (applyRasterTransformQuad(layer, destQuad, { ...opts, sourceRect: rect })) {
+        layer.transform = null
+        layer.smartFilters = []
+        engine.pushHistory('Free Transform')
+        engine.emit()
+        return
+      }
+    }
+  }
   if (unique.length > 1) {
     // Apply the identical gesture map to every selected layer. This keeps the
     // configured pivot (unlike transformSelectedLayers' union center) and
@@ -190,29 +268,64 @@ function commitAffine(ids: string[], id: string, spec: LiveTransform) {
   })
 }
 
-function commitSkew(ids: string[], id: string, pivot: Point2, shearX: number, shearY: number) {
+function commitSkew(ids: string[], id: string, pivot: Point2, shearX: number, shearY: number, toolId?: string) {
   if (Math.abs(1 - shearX * shearY) < 0.02) {
     toast('The shear would collapse the layer', 'error')
     return
   }
-  commitAffine(ids, id, { sx: 1, sy: 1, rotation: 0, ax: pivot.x, ay: pivot.y, shearX, shearY })
+  commitAffine(ids, id, { sx: 1, sy: 1, rotation: 0, ax: pivot.x, ay: pivot.y, shearX, shearY }, toolId)
 }
 
-function commitWarp(id: string, base: Point2[], u: number[], v: number[], dest: Point2[]): boolean {
+function commitWarp(id: string, base: Point2[], u: number[], v: number[], dest: Point2[], toolId?: string): boolean {
   const inv = homography(base, UNIT_QUAD)
   if (!inv) {
     toast('This layer has no transformable content', 'error')
     return false
   }
   const points = dest.map(p => projectPoint(inv, p))
+  const opts = readTransformOptions(toolId)
+  const layer = engine.layerById(id)
+  if (layer && isSimpleRaster(layer)) {
+    const sourceRect = engine.layerContentRect(id)
+    const source = layer.canvas
+    if (source && sourceRect) {
+      const mesh = { u: [...u], v: [...v], points }
+      const warped = warpCanvasToMesh(source, mesh, points, { ...opts, sourceRect })
+      if (warped) {
+      layer.canvas = warped.canvas
+      layer.offsetX = warped.offsetX
+      layer.offsetY = warped.offsetY
+      layer.transform = null
+      layer.smartFilters = []
+      layer._v++
+      const doc = engine.activeDoc
+      if (doc) invalidateFlat(doc)
+      engine.pushHistory('Transform Warp')
+      engine.emit()
+      return true
+    }
+  }
+  }
   engine.transformLayer(id, { mode: 'warp', warp: { u: [...u], v: [...v], points } })
   return true
 }
 
-function commitQuad(id: string, base: Point2[], dest: Point2[]): boolean {
+function commitQuad(id: string, base: Point2[], dest: Point2[], toolId?: string): boolean {
   if (!isValidPerspectiveQuad(dest)) {
     toast('The perspective quad would collapse or self-intersect', 'error')
     return false
+  }
+  const opts = readTransformOptions(toolId)
+  const layer = engine.layerById(id)
+  if (layer && isSimpleRaster(layer)) {
+    const sourceRect = engine.layerContentRect(id)
+    if (sourceRect && applyRasterTransformQuad(layer, dest, { ...opts, sourceRect })) {
+      layer.transform = null
+      layer.smartFilters = []
+      engine.pushHistory('Transform Perspective')
+      engine.emit()
+      return true
+    }
   }
   const cornerOffsets = dest.map((p, i) => ({ x: p.x - base[i].x, y: p.y - base[i].y })) as [Point2, Point2, Point2, Point2]
   engine.transformLayer(id, { mode: 'distort', cornerOffsets })
@@ -342,7 +455,7 @@ function applyRotateOption() {
   const angle = clamp(Number(opts.angle ?? 0), -180, 180)
   if (Math.abs(angle) < 0.01) return
   const pivot = pivotFor(rect, opts)
-  commitAffine(target.ids, target.id, { sx: 1, sy: 1, rotation: angle * RAD, ax: pivot.x, ay: pivot.y })
+  commitAffine(target.ids, target.id, { sx: 1, sy: 1, rotation: angle * RAD, ax: pivot.x, ay: pivot.y }, 'rotate')
 }
 
 export const rotateTool: Tool = {
@@ -388,7 +501,7 @@ export const rotateTool: Tool = {
     rotateDrag = null
     clearLive()
     if (d.moved) {
-      commitAffine(d.ids, d.id, { sx: 1, sy: 1, rotation: d.rotation, ax: d.pivot.x, ay: d.pivot.y })
+      commitAffine(d.ids, d.id, { sx: 1, sy: 1, rotation: d.rotation, ax: d.pivot.x, ay: d.pivot.y }, 'rotate')
     }
   },
 
@@ -471,7 +584,7 @@ function applyScaleOption() {
   const sy = clamp(Number(opts.height ?? 100), 0.01, 1000) / 100
   if (Math.abs(sx - 1) < 0.001 && Math.abs(sy - 1) < 0.001) return
   const pivot = pivotFor(rect, opts)
-  commitAffine(target.ids, target.id, { sx, sy, rotation: 0, ax: pivot.x, ay: pivot.y })
+  commitAffine(target.ids, target.id, { sx, sy, rotation: 0, ax: pivot.x, ay: pivot.y }, 'scale')
 }
 
 export const scaleTool: Tool = {
@@ -540,7 +653,7 @@ export const scaleTool: Tool = {
     if (!d) return
     scaleDrag = null
     clearLive()
-    if (d.moved) commitAffine(d.ids, d.id, { sx: d.sx, sy: d.sy, rotation: 0, ax: d.pivot.x, ay: d.pivot.y })
+    if (d.moved) commitAffine(d.ids, d.id, { sx: d.sx, sy: d.sy, rotation: 0, ax: d.pivot.x, ay: d.pivot.y }, 'scale')
   },
 
   onDoubleClick() {
@@ -615,7 +728,7 @@ function applyShearOption() {
   const ax = clamp(Number(opts.angleX ?? 0), -80, 80)
   const ay = clamp(Number(opts.angleY ?? 0), -80, 80)
   if (Math.abs(ax) < 0.01 && Math.abs(ay) < 0.01) return
-  commitSkew(target.ids, target.id, pivotFor(rect, opts), Math.tan(ax * RAD), Math.tan(ay * RAD))
+  commitSkew(target.ids, target.id, pivotFor(rect, opts), Math.tan(ax * RAD), Math.tan(ay * RAD), 'shear')
 }
 
 export const shearTool: Tool = {
@@ -666,7 +779,7 @@ export const shearTool: Tool = {
     if (!d) return
     shearDrag = null
     clearLive()
-    if (d.moved) commitSkew(d.ids, d.id, d.pivot, d.shearX, d.shearY)
+    if (d.moved) commitSkew(d.ids, d.id, d.pivot, d.shearX, d.shearY, 'shear')
   },
 
   onDoubleClick() {
@@ -739,7 +852,7 @@ function commitPerspective(d: PerspectiveDrag): boolean {
     toast('The transformed layer is no longer available', 'error')
     return false
   }
-  return commitQuad(d.id, d.base, d.quad)
+  return commitQuad(d.id, d.base, d.quad, 'perspective')
 }
 
 export const perspectiveTool: Tool = {
@@ -943,7 +1056,7 @@ function applyUnifiedOptions() {
   // Simple scale/rotate stays on the affine path so text and shape layers
   // remain editable; only shear/perspective need the projective quad.
   if (shearX === 0 && shearY === 0 && px === 0 && py === 0) {
-    commitAffine([target.id], target.id, { sx, sy, rotation: rot, ax: cx, ay: cy })
+    commitAffine([target.id], target.id, { sx, sy, rotation: rot, ax: cx, ay: cy }, 'unified-transform')
     return
   }
   const cos = Math.cos(rot), sin = Math.sin(rot)
@@ -961,7 +1074,7 @@ function applyUnifiedOptions() {
     if (i === 2 || i === 3) y -= py
     return { x, y }
   })
-  commitQuad(target.id, base, dest)
+  commitQuad(target.id, base, dest, 'unified-transform')
 }
 
 export const unifiedTransformTool: Tool = {
@@ -1093,9 +1206,9 @@ export const unifiedTransformTool: Tool = {
     if (d.mode === 'move') {
       engine.translateLayers(d.ids, d.dx, d.dy, 'Unified Transform')
     } else if (d.mode === 'rotate') {
-      commitAffine(d.ids, d.id, { sx: 1, sy: 1, rotation: d.rotation, ax: d.pivot.x, ay: d.pivot.y })
+      commitAffine(d.ids, d.id, { sx: 1, sy: 1, rotation: d.rotation, ax: d.pivot.x, ay: d.pivot.y }, 'unified-transform')
     } else {
-      commitAffine(d.ids, d.id, { sx: d.sx, sy: d.sy, rotation: 0, ax: d.anchor.x, ay: d.anchor.y })
+      commitAffine(d.ids, d.id, { sx: d.sx, sy: d.sy, rotation: 0, ax: d.anchor.x, ay: d.anchor.y }, 'unified-transform')
     }
   },
 
@@ -1232,7 +1345,7 @@ function commitMesh(m: MeshState): boolean {
     toast('The transformed layer is no longer available', 'error')
     return false
   }
-  return commitWarp(m.id, m.base, m.u, m.v, m.dest)
+  return commitWarp(m.id, m.base, m.u, m.v, m.dest, m.toolId)
 }
 
 function makeMeshTool(toolId: MeshToolId, label: string): Tool {
