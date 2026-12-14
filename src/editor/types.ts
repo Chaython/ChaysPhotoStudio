@@ -560,6 +560,9 @@ export interface SelectionState {
 export interface HistoryState {
   label: string
   time: number
+  /** Canvas viewport (zoom/pan/rotation) captured with this state. Legacy
+   *  states lack the field; undo then preserves the current view. */
+  view?: import('./types').ViewportState
   layers: Layer[]
   activeLayerId: string | null
   /**

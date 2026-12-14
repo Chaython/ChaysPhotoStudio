@@ -1468,6 +1468,7 @@ export class Engine {
           ? null
           : [...doc.selectedLayerIds],
       selection: this.cloneHistorySelection(doc.selection, previous?.selection),
+      view: { ...doc.view },
       width: doc.width, height: doc.height,
       resolutionPpi: doc.resolutionPpi ?? 72,
       channelView: doc.channelView,
@@ -1565,6 +1566,9 @@ export class Engine {
       // keep the active editing target inside the restored branch.
       doc.activeLayerId = eligibleSelection[eligibleSelection.length - 1] ?? null
     }
+    // Canvas viewport is view context captured with the History state; legacy
+    // states lack it, so preserve the current view rather than wiping it.
+    if ('view' in st && st.view) doc.view = { ...st.view }
     if ('showArtboardOutlines' in st) doc.showArtboardOutlines = st.showArtboardOutlines !== false
     if ('linkedDesignStyles' in st) doc.linkedDesignStyles = st.linkedDesignStyles?.map(t => structuredClone(t))
     doc._stroke = null; doc._strokeLayerId = null; doc._strokeBlendMode = 'normal'; doc._strokeBbox = null
