@@ -184,6 +184,8 @@ export async function applyLayerEffects(
     'gradient-overlay',
     'pattern-overlay',
     'stroke',
+    'stroke-gradient',
+    'stroke-pattern',
   ]
 
   let currentCanvas = sourceCanvas
@@ -231,6 +233,12 @@ async function applySingleEffect(
       return applyPatternOverlay(canvas, params as PatternOverlayParams)
     case 'stroke':
       return applyStroke(canvas, params as StrokeParams)
+    // stroke-gradient / stroke-pattern share the stroke geometry; the fill is
+    // forced so a mis-set fillType param cannot silently degrade them.
+    case 'stroke-gradient':
+      return applyStroke(canvas, { ...(params as StrokeParams), fillType: 'gradient' })
+    case 'stroke-pattern':
+      return applyStroke(canvas, { ...(params as StrokeParams), fillType: 'pattern' })
     default:
       return canvas
   }
@@ -469,9 +477,20 @@ function applyStroke(
   const output = createCanvas(canvas.width, canvas.height)
   const ctx = ctx2d(output)
 
-  // Draw stroke first
+  // Draw stroke first. fillType selects the paint: solid color (default),
+  // gradient stops via the shared createGradient, or a repeating pattern.
   ctx.lineWidth = params.size
-  ctx.strokeStyle = params.color || '#000000'
+  let strokeStyle: string | CanvasGradient | CanvasPattern = params.color || '#000000'
+  if (params.fillType === 'gradient' && params.gradient && params.gradient.length > 0) {
+    strokeStyle = createGradient(ctx, {
+      style: params.gradientStyle ?? 'linear',
+      gradient: params.gradient,
+      angle: params.gradientAngle ?? 0,
+    } as GradientOverlayParams)
+  } else if (params.fillType === 'pattern' && params.pattern) {
+    strokeStyle = ctx.createPattern(params.pattern, 'repeat') ?? strokeStyle
+  }
+  ctx.strokeStyle = strokeStyle
   ctx.globalAlpha = (params.opacity || 100) / 100
   ctx.globalCompositeOperation = params.blendMode as GlobalCompositeOperation
 
