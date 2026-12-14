@@ -36,9 +36,9 @@
 // Single engine.beginStroke/endStroke per stroke; symmetry expands each
 // dab into N positions on the shared stroke buffer.
 // ============================================================
-import type { Tool, PointerInfo } from '../types'
+import type { Tool, PointerInfo, PsDocument } from '../types'
 import { engine } from '../engine/engine'
-import { clamp, createCanvas, ctx2d } from '../utils/canvas'
+import { clamp, createCanvas, ctx2d, hexToRgb, rgbToHsv, hsvToRgb, rgbToHex } from '../utils/canvas'
 import {
   getOptions, brushSettingsFrom, getFgColor, getBgColor, walkDabsEach, softDab, pencilDab, drawBrushCursor,
   symmetricPointsInto, symmetricPoints, drawSymmetryOverlay, ema,
@@ -214,6 +214,8 @@ interface StrokeState {
   palette: string[] | null
   /** last dab position (doc space) — travel-direction measurement */
   lastDab: { x: number; y: number } | null
+  /** pulled-string: the paint point the cursor pulls along the string */
+  pullPos: { x: number; y: number } | null
   /** EMA-smoothed travel direction unit vector (wrap-safe angle) */
   dirX: number
   dirY: number
@@ -231,7 +233,7 @@ function makeBrush(kind: 'brush' | 'pencil'): Tool {
     active: false, last: null, filtered: null, prevRaw: null, traveled: 0, speed: 0,
     lastT: 0, lastP: null, airbrushPos: null, airbrushTimer: null, stamp: null,
     tipId: 'round-soft', palette: null, lastDab: null, dirX: 1, dirY: 0, hasDir: false,
-    strokeColor: null, symmetryPoints: [],
+    strokeColor: null, symmetryPoints: [], pullPos: null,
   }
   let connectFrom: { x: number; y: number } | null = null
   let connectDocId: string | null = null
@@ -277,6 +279,136 @@ function makeBrush(kind: 'brush' | 'pencil'): Tool {
       return Math.atan2(st.dirY, st.dirX) / RAD + offset
     }
     return offset
+  }
+
+  // ---------- Task 20 — brush dynamics additions ----------
+
+  /**
+   * Color Dynamics (Task 20-1): per-dab HSB jitter around the foreground
+   * color, drifting a random amount toward the background color
+   * (colorDynamicsJitter = fg-bg jitter amount). purity scales how far the
+   * jitter may deviate from the base color (100 = full jitter range,
+   * 0 = the flat fg→bg mix only). Returns null when the feature is off.
+   */
+  function colorDynamics(base: string, opts: Record<string, any>): string | null {
+    if (opts.colorDynamics !== true) return null
+    const jitter = clamp(Number(opts.colorDynamicsJitter ?? 0), 0, 100) / 100
+    const purity = clamp(Number(opts.colorDynamicsPurity ?? 100), 0, 100) / 100
+    if (jitter <= 0) return base
+    const [r1, g1, b1] = hexToRgb(base)
+    const [r2, g2, b2] = hexToRgb(getBgColor())
+    const mix = Math.random() * jitter
+    const r = r1 + (r2 - r1) * mix
+    const g = g1 + (g2 - g1) * mix
+    const b = b1 + (b2 - b1) * mix
+    const [h, s, v] = rgbToHsv(r, g, b)
+    const dev = (Math.random() * 2 - 1) * jitter * purity
+    const h2 = (h + dev * 120 + 360) % 360
+    const s2 = clamp(Math.round(s + dev * 25), 0, 100)
+    const v2 = clamp(Math.round(v + dev * 25), 0, 100)
+    return rgbToHex(...hsvToRgb(h2, s2, v2))
+  }
+
+  /**
+   * Transfer (Task 20-2): per-dab flow ramp-in multiplier from the stroke
+   * start (0 → 1 over transferScale px), shaped by transferSmoothness.
+   * Returns 1 when the feature is off.
+   */
+  function transferRampIn(st: StrokeState, opts: Record<string, any>): number {
+    if (opts.transfer !== true) return 1
+    const scale = clamp(Number(opts.transferScale ?? 60), 1, 2000)
+    const t = clamp(st.traveled / scale, 0, 1)
+    const smooth = clamp(Number(opts.transferSmoothness ?? 50), 0, 100) / 100
+    const smoothstep = t * t * (3 - 2 * t)
+    return (1 - smooth) * t + smooth * smoothstep
+  }
+
+  /** separable 2-pass box blur of a single alpha plane (edges replicated) */
+  function boxBlurAlpha(alpha: Float32Array, w: number, h: number, r: number): Float32Array {
+    if (r < 1) return Float32Array.from(alpha)
+    const tmp = new Float32Array(w * h)
+    const out = new Float32Array(w * h)
+    const norm = 1 / (r * 2 + 1)
+    for (let y = 0; y < h; y++) {
+      const row = y * w
+      let acc = 0
+      for (let i = -r; i <= r; i++) acc += alpha[row + clamp(i, 0, w - 1)]
+      for (let x = 0; x < w; x++) {
+        tmp[row + x] = acc * norm
+        acc += alpha[row + clamp(x + r + 1, 0, w - 1)] - alpha[row + clamp(x - r, 0, w - 1)]
+      }
+    }
+    for (let x = 0; x < w; x++) {
+      let acc = 0
+      for (let i = -r; i <= r; i++) acc += tmp[clamp(i, 0, h - 1) * w + x]
+      for (let y = 0; y < h; y++) {
+        out[y * w + x] = acc * norm
+        acc += tmp[clamp(y + r + 1, 0, h - 1) * w + x] - tmp[clamp(y - r, 0, h - 1) * w + x]
+      }
+    }
+    return out
+  }
+
+  /**
+   * Post-stroke pass over the stroke buffer, run right before endStroke:
+   * Transfer ramp-out fades alpha toward the release point; Wet Edges
+   * darkens pigment at stroke edges where the stroke overlaps itself.
+   * Mutates doc._stroke in place. No-op unless either feature is on.
+   */
+  function finalizeStroke(doc: PsDocument, opts: Record<string, any>, endpoint: { x: number; y: number } | null): void {
+    const cv = doc._stroke
+    if (!cv) return
+    if (opts.transfer !== true && opts.wetEdges !== true) return
+    const b = doc._strokeBbox
+    if (!b) return
+    const ctx = ctx2d(cv)
+    const scale = clamp(Number(opts.transferScale ?? 60), 1, 2000)
+    const pad = Math.ceil(scale) + 2
+    const x0 = clamp(Math.floor(b.x - pad), 0, cv.width)
+    const y0 = clamp(Math.floor(b.y - pad), 0, cv.height)
+    const x1 = clamp(Math.ceil(b.x + b.w + pad), 0, cv.width)
+    const y1 = clamp(Math.ceil(b.y + b.h + pad), 0, cv.height)
+    const w = x1 - x0, h = y1 - y0
+    if (w <= 0 || h <= 0) return
+    const img = ctx.getImageData(x0, y0, w, h)
+    const data = img.data
+    const n = w * h
+    const alpha = new Float32Array(n)
+    for (let i = 0; i < n; i++) alpha[i] = data[i * 4 + 3] / 255
+
+    // Wet edges: blur the alpha plane, darken pixels at alpha edges
+    // (pigment accumulating at the stroke rim where it overlaps itself).
+    if (opts.wetEdges === true) {
+      const blur = boxBlurAlpha(alpha, w, h, 2)
+      const strength = clamp(Number(opts.wetEdgesStrength ?? 60), 0, 100) / 100
+      for (let i = 0; i < n; i++) {
+        const edge = clamp(alpha[i] - blur[i], 0, 1)
+        const m = 1 - edge * strength
+        data[i * 4] *= m
+        data[i * 4 + 1] *= m
+        data[i * 4 + 2] *= m
+      }
+    }
+
+    // Transfer ramp-out: fade alpha toward the stroke endpoint.
+    if (opts.transfer === true && endpoint) {
+      const smooth = clamp(Number(opts.transferSmoothness ?? 50), 0, 100) / 100
+      const ex = endpoint.x - x0, ey = endpoint.y - y0
+      for (let i = 0; i < n; i++) {
+        const px = (i % w) - ex
+        const py = Math.floor(i / w) - ey
+        let m = clamp((scale - Math.hypot(px, py)) / scale, 0, 1)
+        if (m > 0) {
+          const smoothstep = m * m * (3 - 2 * m)
+          m = (1 - smooth) * m + smooth * smoothstep
+          alpha[i] *= m
+        }
+        data[i * 4 + 3] = Math.round(clamp(alpha[i], 0, 1) * 255)
+      }
+    } else {
+      for (let i = 0; i < n; i++) data[i * 4 + 3] = Math.round(clamp(alpha[i], 0, 1) * 255)
+    }
+    ctx.putImageData(img, x0, y0)
   }
 
   // ---------- image-stamp resolution (Task 7-A) ----------
@@ -360,7 +492,8 @@ function makeBrush(kind: 'brush' | 'pencil'): Tool {
       flowEff *= 1 - 0.6 * clamp(st.speed / 2, 0, 1)
     }
 
-    const flow = clamp(flowEff, 0, 1)
+    // Transfer (Task 20-2): flow ramp-in from the stroke start
+    const flow = clamp(flowEff * transferRampIn(st, opts), 0, 1)
     if (flow <= 0) return
 
     // ---- size dynamics: pressure, jitter and legacy velocity controls ----
@@ -379,11 +512,12 @@ function makeBrush(kind: 'brush' | 'pencil'): Tool {
       radius *= Math.max(minDiameter, 1 - Math.random() * sizeJitter)
     }
 
-    // ---- per-dab color: jittered palette entry or the fg color ----
+    // ---- per-dab color: color dynamics, jittered palette or the fg color ----
     const baseColor = kind === 'pencil' ? (st.strokeColor ?? getFgColor()) : getFgColor()
+    const dynamicsColor = kind === 'brush' ? colorDynamics(baseColor, opts) : null
     const color = (kind === 'brush' && !st.stamp && st.palette && st.palette.length > 0)
       ? st.palette[Math.floor(Math.random() * st.palette.length)]
-      : baseColor
+      : dynamicsColor ?? baseColor
 
     const tip = kind === 'brush' && !st.stamp ? getTip(st.tipId) : undefined
     let tipAngle = tip?.rotatable ? dabAngle(opts, p) : 0
@@ -430,9 +564,18 @@ function makeBrush(kind: 'brush' | 'pencil'): Tool {
     // outside the nominal brush circle. Texture/Dual Brush decorate only the
     // Brush family; Pencil remains exact hard-pixel output.
     const extent = tip ? tipExtentMul(st.tipId) : 1
-    const drawFn = kind === 'brush'
+    let drawFn = kind === 'brush'
       ? decorateBrushDab(rawDrawFn, opts, radius, extent, tipAngle, settings.hardness)
       : rawDrawFn
+    // Build-up (Task 20-4): additive compositing, so overlapping dabs
+    // within one stroke accumulate opacity toward full (watercolor build-up).
+    if (opts.buildUp === true) {
+      const inner = drawFn
+      drawFn = (ctx: CanvasRenderingContext2D, dx: number, dy: number) => {
+        ctx.globalCompositeOperation = 'lighter'
+        inner(ctx, dx, dy)
+      }
+    }
 
     // ---- symmetry expansion (positions may land off-canvas; dabs just clip) ----
     const pts = st.symmetryPoints
@@ -545,6 +688,8 @@ function makeBrush(kind: 'brush' | 'pencil'): Tool {
       st.hasDir = false
       if (st.airbrushPos) { st.airbrushPos.x = p.docX; st.airbrushPos.y = p.docY }
       else st.airbrushPos = { x: p.docX, y: p.docY }
+      // Pulled-string: the paint point starts at first contact.
+      st.pullPos = { x: p.docX, y: p.docY }
 
       const canConnect = p.shift && connectFrom && connectDocId === doc.id && connectLayerId === layer.id
       if (canConnect && connectFrom) {
@@ -578,6 +723,36 @@ function makeBrush(kind: 'brush' | 'pencil'): Tool {
       if (st.prevRaw) { st.prevRaw.x = p.docX; st.prevRaw.y = p.docY }
       else st.prevRaw = { x: p.docX, y: p.docY }
 
+      const mode = typeof opts.smoothingMode === 'string' ? opts.smoothingMode : 'lazy'
+      if (mode === 'pulled-string') {
+        // Pulled-string smoothing (Task 20-5): the paint point is the end of
+        // a string the cursor pulls along; it only paints once the string is
+        // taut, simplifying the stroke into smoother, corner-cutting segments.
+        const target = { x: p.docX, y: p.docY }
+        if (!st.pullPos) st.pullPos = { ...target }
+        const maxSlack = 60
+        const slack = (clamp(opts.smoothing ?? 0, 0, 90) / 100) * maxSlack
+        const pdx = target.x - st.pullPos.x
+        const pdy = target.y - st.pullPos.y
+        const d = Math.hypot(pdx, pdy)
+        st.filtered.x = target.x
+        st.filtered.y = target.y
+        if (st.airbrushPos) { st.airbrushPos.x = target.x; st.airbrushPos.y = target.y }
+        else st.airbrushPos = { ...target }
+        if (d > slack && d > 0.01) {
+          const paintX = st.pullPos.x + pdx * (d - slack) / d
+          const paintY = st.pullPos.y + pdy * (d - slack) / d
+          const spacing = strokeSpacing(opts, st.stamp)
+          const walked = walkDabsEach(st.pullPos.x, st.pullPos.y, paintX, paintY, spacing, (x, y) => stampDab(x, y, p))
+          st.traveled += Math.hypot(paintX - st.pullPos.x, paintY - st.pullPos.y)
+          st.pullPos.x = paintX
+          st.pullPos.y = paintY
+          st.last = { x: st.pullPos.x, y: st.pullPos.y }
+          if (walked.count) engine.requestRender()
+        }
+        st.lastP = p
+        return
+      }
       // ---- lazy-brush smoothing: filtered cursor chases the raw pointer ----
       const follow = 1 - (clamp(opts.smoothing ?? 0, 0, 100) / 100) * 0.88
       st.filtered.x += (p.docX - st.filtered.x) * follow
@@ -604,12 +779,23 @@ function makeBrush(kind: 'brush' | 'pencil'): Tool {
       stopAirbrush()
       const docId = engine.activeDoc?.id ?? null
       const layerId = engine.activeLayer?.id ?? null
+      const opts = getOptions(toolId)
       const endpoint = st.filtered ?? st.last
       if (endpoint && docId && layerId) {
         connectFrom = { ...endpoint }
         connectDocId = docId
         connectLayerId = layerId
       }
+      // Pulled string: paint the remaining slack up to the release point.
+      if (opts.smoothingMode === 'pulled-string' && st.pullPos && endpoint) {
+        const spacing = strokeSpacing(opts, st.stamp)
+        const walked = walkDabsEach(st.pullPos.x, st.pullPos.y, endpoint.x, endpoint.y, spacing, (x, y) => stampDab(x, y, null))
+        st.traveled += Math.hypot(endpoint.x - st.pullPos.x, endpoint.y - st.pullPos.y)
+        if (walked.count) engine.requestRender()
+      }
+      st.pullPos = null
+      // Transfer ramp-out / Wet Edges post-stroke pass over the stroke buffer.
+      finalizeStroke(engine.activeDoc!, opts, endpoint)
       st.active = false
       st.last = null
       st.filtered = null
@@ -628,10 +814,21 @@ function makeBrush(kind: 'brush' | 'pencil'): Tool {
     onDeactivate() {
       // tool switched mid-stroke: stop the airbrush and commit cleanly
       stopAirbrush()
+      const opts = getOptions(toolId)
+      const endpoint = st.filtered ?? st.last
       connectFrom = null
       connectDocId = null
       connectLayerId = null
       if (st.active) {
+        // Pulled string: paint the remaining slack up to the release point.
+        if (opts.smoothingMode === 'pulled-string' && st.pullPos && endpoint) {
+          const spacing = strokeSpacing(opts, st.stamp)
+          const walked = walkDabsEach(st.pullPos.x, st.pullPos.y, endpoint.x, endpoint.y, spacing, (x, y) => stampDab(x, y, null))
+          st.traveled += Math.hypot(endpoint.x - st.pullPos.x, endpoint.y - st.pullPos.y)
+          if (walked.count) engine.requestRender()
+        }
+        st.pullPos = null
+        finalizeStroke(engine.activeDoc!, opts, endpoint)
         st.active = false
         st.last = null
         st.filtered = null
