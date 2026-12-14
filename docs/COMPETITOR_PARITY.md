@@ -1,6 +1,6 @@
 # Cross-application feature parity matrix
 
-**Documentation refresh:** 8 December 2026. The feature inventory reflects repository documentation and implementation notes available for this refresh; it is **not** a fresh line-by-line source audit or a guarantee of runtime parity. The earlier implementation snapshot was dated 14 October 2026. Verify each ✓/◐ against the current build and fixtures before release. This matrix complements the [76-tool Photoshop-oriented audit](../TOOL_PARITY.md) and the [format-specific limitations](FEATURES_AND_FORMATS.md).
+**Documentation refresh:** 8 December 2026. The feature inventory reflects repository documentation and implementation notes available for this refresh; it is **not** a fresh line-by-line source audit or a guarantee of runtime parity. The earlier implementation snapshot was dated 14 October 2026. Verify each ✓/◐ against the current build and fixtures before release. A verified **Status update — 2026-12-14** section near the top of this file records what the 2026-12-13/14 change record changed and what remains open. This matrix complements the [85-tool Photoshop-oriented audit](../TOOL_PARITY.md) and the [format-specific limitations](FEATURES_AND_FORMATS.md).
 
 **Compared products:** Adobe Photoshop (desktop), **GIMP 3.2**, **Adobe Fireworks CS6** (legacy/discontinued), Adobe Illustrator (desktop), and **PhotoCraft** (the `storytold/photocraft` open-source Photoshop-targeting editor). See the [companion comparison of Canva, Adobe Express, Figma, Affinity, Photopea, Pixlr, Krita, Inkscape and Clip Studio Paint](CREATIVE_SUITE_PARITY.md) for template, publishing, UI-design and drawing workflows. Fireworks is compared against CS6, not a current Adobe release. Competitor columns identify whether each product has that *kind* of workflow; they do **not** imply compatible file formats or identical semantics.
 
@@ -11,6 +11,29 @@
 - **—** = no corresponding native workflow identified, or not a primary capability.
 - The **Studio** column rates current behavior; **a feature name, recognized file extension, dialog or optional bridge does not by itself earn ✓**. External installed programs, downloads and optional ComfyUI workflows are not treated as built-in parity.
 - The **Other products** columns are reference capability checks, not exhaustive compatibility tests.
+
+## Status update — 2026-12-14
+
+**Scope:** verification of the 2026-12-13/14 change record against the current tree at `12c558a`. Every claim below was re-checked in source or by running the stated test; nothing here is inherited from the change record alone. This section supersedes conflicting statements in the older sections; the historical analysis is retained, not rewritten.
+
+**Now at parity (verified in source or by test):**
+
+- **Blend modes — 25 Photoshop modes, GPU-computed.** Typed `BlendMode` union (`src/editor/types.ts`), 25-entry `BLEND_MODES` list (`src/editor/constants/tools.ts`), GPU shader table (`src/editor/engine/gl/gl-composite.ts`, shader modes 17–24), the Fireworks layer-properties blend list, PDF export null-map (the 8 new modes map to `null`) and PSD export keys (`APP_TO_PSD` in `src/editor/formats/psd.ts`). `dissolve` is **withheld** (stochastic; it appears only in the XCF mode-name table, not as an exposed mode). Paint.NET variants were **not** added.
+- **Adjustment layers — 21 types** (`AdjustmentType` union), live, maskable and reorderable.
+- **Layer styles — 10 FX effects** (`LayerFX`: drop shadow, inner shadow, outer glow, inner glow, bevel & emboss, satin, color overlay, gradient overlay, pattern overlay, stroke) live with a dialog, Copy/Paste/Clear Layer Style menu items and project serialization.
+- **Tools — 7 new ids** (`note`, `add-point`, `delete-point`, `convert-point`, `star`, `custom-shape`, `adjustment-brush`) in the `ToolId` union and `TOOL_DEFS`; the shape tool now has a 23-shape registry (`SHAPE_PRESETS`) and a visual `ShapePicker` with canvas previews.
+- **Brush engine** — color dynamics, transfer, wet edges, build-up, pulled-string smoothing, brush pose, bounded stroke replay, and Define Brush from Selection (session-only tips, cap 8).
+- **Command registry foundation** — 46 typed commands with a dispatcher and a Ctrl+Alt+Shift+P palette; menus route through the registry.
+- **Render corpus** — `npm run test:corpus`: CPU oracle with sha256-pinned fixtures covering the 25 blend modes, opacity, masks, clipped stacks and compositing. Re-run 2026-12-14: **34 passed / 0 failed** (exit 0). GPU-vs-CPU cross-test is a **phase-2 scaffold only** (noted in `scripts/run-render-corpus.mjs`).
+- **History** — 256 MiB byte budget + 50-state cap (`MAX_HISTORY_BYTES`, `MAX_HISTORY`) and per-state canvas-view restore (zoom/pan/rotation), `fdc0910`.
+- **P0 audits** — symmetry is axis-based (no delete-guard needed, `SYMMETRY-AUDIT.md`); canvas/layer context menus compliant; sliders release on mouse-up; all 13 formerly-broken tools verified working (`BROKEN-TOOLS-VERIFICATION.md`); transform interpolation and crop/clipping semantics honored.
+- **Classic rail** — workflow-grouped tool rail with tooltips, separators and live shortcut badges.
+- **Transform Again — basic form only** — Edit → Again via `engine.repeatLastTransform()` / `canRepeatTransform()`; **full parity deferred**.
+
+**Remains open / deferred:** Transform Again full parity; the `dissolve` blend mode (stochastic, deliberately withheld); GPU corpus cross-test (phase 2).
+
+**Doc claims disproved by audit:** none found. The conservative ✓/◐/— ratings survived the 2026-12-13/14 work — no row claimed something the code does not support, and no row was found that the change record invalidated. Rows updated in place below are refinements (new evidence for existing ratings), not corrections of false claims. The one stale factual reference found was the "76-tool" audit link count, corrected to 85 per `TOOL_PARITY.md`.
+
 
 ## Additional popular and adjacent editors
 
@@ -46,7 +69,7 @@ The following workflows are still **absent** rather than merely incomplete; prio
 | HDR Toning adjustment layer | ✓ | ✓ | **Studio:** Exposure/Gamma and Local Adaptation (base/detail split in log luminance, re-keyed to the scene's own middle grey), on 8-bit sRGB and 32-bit scene-linear buffers. **Missing:** a user-editable toning curve and a separate edge-glow pass. |
 | Desaturate adjustment layer | ✓ | ✓ | **Studio:** available as a destructive adjustment and as an adjustment layer, with two distinct neutral definitions (Rec.709 luminance and HSL lightness). **Missing:** per-channel desaturate weights. |
 | Blur throughput on large documents | ✓ | ✓ | **Studio:** the shared blur core was rewritten — an unclamped middle region in the row pass, a transposed cache-resident strip in the column pass and a fused interleaved RGB path — for roughly **2×** the previous throughput at 1024×1024, with byte-identical output. |
-| Brush responsiveness / pen pressure and feel | ◐ | ◐ | Studio should run large brush pressure/tilt, spacing and latency benchmarks; PhotoCraft also documents brush lag and feel gaps. |
+| Brush responsiveness / pen pressure and feel | ◐ | ◐ | Studio's brush engine now includes color dynamics, transfer, wet edges, build-up, pulled-string smoothing, brush pose and bounded stroke replay, plus Define Brush from Selection (session tips, cap 8); large-document pressure/tilt, spacing and latency benchmarks are still outstanding. PhotoCraft also documents brush lag and feel gaps. |
 | PSD/PSB deep, editable interchange with Photoshop | ◐ | ◐ | Both can open/edit meaningful PSD structures but **neither establishes universal Photoshop round trips**. Add a shared oracle corpus with Photoshop-authored fixtures, Smart Objects, type, CMYK, adjustment and complex masks; never conflate file opening with object fidelity. |
 | Artboards within one document | ◐ | ✓ | **Studio:** named artboards on the main canvas (create/move/resize/nudge), per-artboard layer inclusion via `artboardId`, previews and individual raster exports. **Still missing:** independent layer trees/canvases and off-canvas page authoring; PhotoCraft documents working artboards. |
 | Native Photoshop Actions `.atn` import/export | ◐ | ◐ | **Closed in Studio:** the Actions panel loads and writes `.atn` — version 16 read/written, the version 12 (Photoshop 5) legacy dialect read — with a full Action Descriptor reader/writer, 33 Photoshop events mapped to studio operations, parameters clamped to the studio's control ranges, and steps the studio cannot play faithfully kept verbatim and preserved on re-export. PhotoCraft also reports mapped `.atn` actions; its mapping is likewise not exhaustive. Remaining for both: conditional steps, plug-in events and full event coverage |
@@ -65,7 +88,7 @@ Here **?** means unverified from PhotoCraft's referenced audit; ratings are qual
 
 | Workflow | Studio | Photoshop | GIMP | Fireworks CS6 | Illustrator | What Studio has / still lacks |
 |---|:---:|:---:|:---:|:---:|:---:|---|
-| Raster layers, blending, masks, editable effects | ✓ | ✓ | ✓ | ✓ | ◐ | Native layer stack, masks, adjustments, layer styles, Smart Objects/Filters; operation-depth restrictions still apply. |
+| Raster layers, blending, masks, editable effects | ✓ | ✓ | ✓ | ✓ | ◐ | Native layer stack, masks, 21 adjustment-layer types, 10 live layer-style FX (dialog + copy/paste + serialization), 25 GPU-computed blend modes and Smart Objects/Filters; operation-depth restrictions still apply. |
 | Retouch / healing / content-aware operations | ✓ | ✓ | ◐ | ◐ | ◐ | Dedicated painting and selection tools exist; learned model quality, very-high-depth and edge cases differ. |
 | Full-fidelity PSD / PSB interoperability | ◐ | ✓ | ◐ | ◐ | ◐ | Studio now includes a PSD Import/Export plugin and reads/writes selected layered PSD/PSB (8-/16-bit RGB, simple 32-bit Float32 RGB with preserved Photoshop-origin `hdrt` color-mode metadata). Native Photoshop text, adjustments, groups, Smart Objects, CMYK and complex HDR are **not** fully interchangeable. |
 | GIMP XCF editable round-trip | ◐ | ◐ | ✓ | — | — | Studio's XCF parser reconstructs supported **raster layers**; it does not implement full GIMP live effects, group semantics or XCF export. |
@@ -157,11 +180,11 @@ This matrix is deliberately conservative; upgrade ✓/◐/— ratings **only aft
 | Embedded Smart Object comps | — | ✓ | No documented equivalent for selecting embedded source comps and propagating variants to instances. | Change source comp; switch instance variant; save/reopen with masks/transforms intact. |
 | Vector masks and shape semantics | ◐ | ✓ | Improve editable paths, multiple subpaths, fill rules, transforms, feathering and PSD round trips. | Holes, self-intersections, compound paths and transformed-mask fixtures. |
 | Nested groups and group compositing | ◐ | ✓ | Imported nested folders remain read-only context; editing/rendering all foreign adjustments and group semantics is incomplete. | Deep PSD with pass-through, clipping, blend modes, masks and adjustments. |
-| Multiple layer effects | ◐ | ✓ | Multiple instances per effect, order, per-effect blend/opacity, contours, texture and style import/export. | Import-edit-export-reopen multi-effect styles and compare bounds/pixels. |
+| Multiple layer effects | ◐ | ✓ | The 10 core FX are now live (one instance each) with dialog, copy/paste and serialization; multiple instances per effect, order, per-effect blend/opacity, contours, texture and style import/export remain. | Import-edit-export-reopen multi-effect styles and compare bounds/pixels. |
 | Puppet Warp depth | ◐ | ✓ | Tool exists; verify pins, constraints, mesh density, overlap, distortion modes and high-resolution stability. | Known pin/mesh fixtures, deformation tolerance, undo and reopen. |
 | Camera Raw / lens profiles | ◐ | ✓ | RAW and lens paths do not prove camera, codec, profile, masking or parameter parity. | Versioned camera/lens corpus and redevelopable settings round trips. |
 | Face-aware Liquify | ◐ | ✓ | Liquify exists; face landmarks and constrained facial feature editing are not established. | Synthetic portrait fixtures, landmark stability, manual override and undo. |
-| Brush engine and tablet feel | ◐ | ✓ | Pressure/tilt needs latency, spacing, rotation, scatter, texture, wet media and stabilization benchmarks. | Synthetic replay and real tablet tests; report latency percentiles and stroke diffs. |
+| Brush engine and tablet feel | ◐ | ✓ | Wet-media and color-dynamics brush features (wet edges, transfer, color dynamics, build-up, pulled-string, brush pose) and bounded stroke replay are implemented; pressure/tilt latency, spacing, rotation, scatter, texture and stabilization benchmarks remain. | Synthetic replay and real tablet tests; report latency percentiles and stroke diffs. |
 | Conditional Actions | ◐ | ✓ | ATN reader/writer and mapped events are not full playback; conditional steps, plug-in events, modal steps and error handling remain. | Action corpus with conditionals, missing plug-ins, unsupported descriptors and round trips. |
 | Libraries and collaboration | — | ✓ | Local templates/brand kits are not shared asset libraries, permissions, review comments or cloud collaboration. | Optional service, access control, conflict handling, audit and offline behavior. |
 
@@ -223,15 +246,15 @@ Fireworks is a **legacy benchmark**. Its distinctive value is the integration of
 | Color management | Profiles, soft proof and gamut warning documented | Profile assignment vs conversion, embedded-profile policy, CMYK editing, spot inks, overprint, total ink and PDF/X | Colorimetric fixtures with ΔE tolerances and profile checks. |
 | HDR/high bit depth | Float16/Float32 and selected HDR operations | Per-tool precision, scene/display-referred boundaries, HDR output, EXR/PSD interchange and gamut | Tool/format precision matrix; refuse silent quantization. |
 | Typography | Editable text | Shaping, variable fonts, OpenType, text flow, styles, embedding/licensing and substitution | Multilingual shaping corpus and deterministic exports. |
-| Brush/tablet | Pressure/tilt and painting tools | Latency, stabilization, rotation, wet media, texture, symmetry and device compatibility | Input replay plus Windows Ink/tablet smoke tests. |
+| Brush/tablet | Pressure/tilt and painting tools; brush color dynamics, transfer, wet edges, build-up, pulled-string smoothing, brush pose, bounded stroke replay and Define Brush from Selection | Latency, stabilization, rotation, texture and device compatibility; wet-media dynamics await tablet validation; symmetry risk resolved by the axis-based P0 audit | Input replay plus Windows Ink/tablet smoke tests. |
 | Printing/prepress | Partial CMYK/proofing | Bleed, trim, slug, imposition, separations, spot colors, overprint, PDF/X and preflight | Print-ready export and preflight corpus. |
 | Asset management | Local templates, brand kits and Smart Objects | Linked assets, relinking, dependency graph, metadata search, stock/licensing and shared libraries | Portable local asset manager and dependency report. |
 | Animation | GIF/APNG timeline and onion skin | Audio/video tracks, keyframes, easing, codecs, scene management and color | Explicit 2D motion-editor milestone; do not equate GIF with video editing. |
-| Automation | Actions, scripting, plugins, selected UXP/GIMP bridges | Conditional actions, API stability, permissions, headless batch and event coverage | Versioned API, sandbox tests and deterministic batch corpus. |
+| Automation | Actions, scripting, plugins, selected UXP/GIMP bridges; 46-command typed registry with Ctrl+Alt+Shift+P palette | Conditional actions, API stability, permissions, headless batch and event coverage | Versioned API, sandbox tests and deterministic batch corpus. |
 | GPU acceleration | Some accelerated paths may exist | Per-operation coverage, transfer overhead, memory pressure, fallback and determinism | CPU/GPU benchmark per operation with correctness diff. |
 | Accessibility | Shortcuts and touch mode | Screen reader, focus order, contrast, scalable UI and keyboard-only operation | Keyboard-only workflow and accessibility audit. |
 | Localization | Partial UI localization | RTL, complex scripts, locale units/numbers and translated help | RTL, pseudo-localization and locale-input tests. |
-| Reliability | Undo, snapshots and recovery exports | Huge-document stability, autosave corruption, crash recovery and atomic save | Fault injection and recovery corpus. |
+| Reliability | Undo, snapshots, recovery exports; history byte budget (256 MiB), 50-state cap and per-state view restore | Huge-document stability, autosave corruption, crash recovery and atomic save | Fault injection and recovery corpus. |
 | Privacy/offline | Local-first processing with optional remote AI | Network boundaries, provider consent, retention and offline capability | Network-observed tests with remote services disabled. |
 
 ### Parity scoring and evidence policy
@@ -262,6 +285,8 @@ Record competitor version, Studio build, platform/runtime, date, test corpus, ev
 | Automation | Actions, scripts, plugin permissions, missing dependencies, cancellation and failure | Deterministic output, safe failure and no partial corruption. |
 | Web assets | Polygon slices, maps, responsive layouts, retina variants and mixed formats | Bounds, links, accessibility labels and clean package. |
 
+**First corpus landed (2026-12-14):** `npm run test:corpus` runs a CPU-oracle render corpus (`scripts/run-render-corpus.mjs`, fixtures under `scripts/render-corpus/fixtures/`) — 34 sha256-pinned fixtures covering the 25 blend modes, opacity, masks, clipped stacks and compositing; re-run 2026-12-14: 34 passed / 0 failed. GPU-vs-CPU cross-test is scaffolded for phase 2 only. The rows above remain the full requirement set.
+
 ### Revised implementation order
 
 | Priority | Workstream | Why | Definition of done |
@@ -274,7 +299,7 @@ Record competitor version, Studio build, platform/runtime, date, test corpus, ev
 | **P1** | GIMP 3.2 interoperability | Current GIMP has vector/link/filter/PSB workflows | XCF writer and vector/link/filter support with round-trip fixtures. |
 | **P1** | Photoshop deep interchange | Important migration and installed-user workflow | Nested groups, relinking, editable styles, expanded Actions and PSD/PSB fixtures. |
 | **P2** | Fireworks web-production completion | Distinctive and bounded workflow | Layered PNG metadata, states/symbols, polygon slices, per-slice optimization and 2-Up/4-Up. |
-| **P2** | Brush engine and performance | Essential for illustration and large documents | Tablet latency suite, brush presets and CPU/GPU benchmarks. |
+| **P2** | Brush engine and performance | Essential for illustration and large documents | Tablet latency suite and CPU/GPU benchmarks remain; brush presets are partially covered by Define Brush from Selection (session tips, cap 8) and the 34-fixture CPU render corpus. |
 | **P2** | Automation/plugin ecosystem | Multiplies power-user productivity | Stable API, conditional Actions, permission controls and headless batch. |
 | **P3** | Collaboration, publishing, video and 3D | Separate product/service expansions | Opt-in modules with security, privacy, storage and support plans. |
 
