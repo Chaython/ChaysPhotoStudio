@@ -654,11 +654,13 @@ export function defaultToolbarLayout(preset: WorkspacePreset = 'classic'): Toolb
       ['eraser', 'background-eraser', 'magic-eraser'],
       ['gradient', 'paint-bucket'],
       ['blur', 'sharpen', 'smudge'],
-      ['dodge', 'burn', 'sponge'],
+      ['dodge', 'burn', 'sponge', 'adjustment-brush'],
       ['pen', 'pen-freeform', 'pen-curvature'],
+      ['add-point', 'delete-point', 'convert-point'],
       ['text', 'type-mask-horizontal', 'type-mask-vertical'],
+      ['note'],
       ['path-select', 'direct-select'],
-      ['shape'],
+      ['shape', 'star', 'custom-shape'],
       ['hand', 'rotate-view'],
       ['zoom'],
     ],
@@ -680,6 +682,10 @@ export function defaultToolbarLayout(preset: WorkspacePreset = 'classic'): Toolb
       ['hand'],
       ['zoom'],
       // Additional selection tools.
+      ['add-point', 'delete-point', 'convert-point'],
+      ['note'],
+      ['star', 'custom-shape'],
+      // Additional selection tools.
       ['marquee-rect', 'marquee-ellipse', 'marquee-row', 'marquee-column', 'magnetic-lasso', 'selection-brush', 'quick-mask', 'object-select', 'quick-select'],
       // Artboard-adjacent and web/export utilities.
       ['crop', 'perspective-crop', 'slice', 'slice-select', 'hotspot', 'frame', 'measure', 'count'],
@@ -688,7 +694,7 @@ export function defaultToolbarLayout(preset: WorkspacePreset = 'classic'): Toolb
       // Raster cleanup and tonal tools retained for compatibility.
       ['eraser', 'background-eraser', 'magic-eraser'],
       ['clone-stamp', 'pattern-stamp', 'remove', 'healing-brush', 'spot-healing', 'patch', 'content-aware-move', 'red-eye'],
-      ['blur', 'sharpen', 'smudge', 'dodge', 'burn', 'sponge'],
+      ['blur', 'sharpen', 'smudge', 'dodge', 'burn', 'sponge', 'adjustment-brush'],
     ],
     // GIMP-style: selection suite first (rect/ellipse/free/fuzzy), then
     // measure/crop/text/fill, the paint tools family, and Paths at the end.
@@ -712,6 +718,7 @@ export function defaultToolbarLayout(preset: WorkspacePreset = 'classic'): Toolb
       ['cage-transform', 'warp-transform'],
       ['text', 'path-select'],
       ['direct-select', 'pen'],
+      ['add-point', 'delete-point', 'convert-point'],
       ['pen-freeform', 'pen-curvature'],
       ['paint-bucket', 'gradient'],
       ['pencil', 'brush'],
@@ -725,11 +732,12 @@ export function defaultToolbarLayout(preset: WorkspacePreset = 'classic'): Toolb
       ['patch', 'content-aware-move'],
       ['red-eye', 'blur'],
       ['sharpen', 'smudge'],
-      ['dodge', 'burn'],
+      ['dodge', 'burn', 'adjustment-brush'],
       ['sponge', 'hand'],
       ['artboard', 'slice'],
       ['slice-select', 'hotspot'],
       ['frame', 'shape'],
+      ['frame', 'shape', 'star', 'custom-shape', 'note'],
     ],
     // MS Paint-style ribbon: the toolbox clusters are the single source of
     // truth, so the Groups menu, floating windows and More menu stay in sync.
@@ -745,11 +753,12 @@ export function defaultToolbarLayout(preset: WorkspacePreset = 'classic'): Toolb
       ['eyedropper', 'color-sampler', 'measure'],
       ['text', 'type-mask-horizontal', 'type-mask-vertical'],
       ['pen', 'pen-freeform', 'pen-curvature'],
-      ['shape'],
+      ['add-point', 'delete-point', 'convert-point'],
+      ['shape', 'star', 'custom-shape', 'note'],
       ['brush', 'pencil', 'mixer-brush', 'color-replacement', 'history-brush', 'art-history-brush'],
       ['eraser', 'background-eraser', 'magic-eraser'],
       ['clone-stamp', 'pattern-stamp', 'remove', 'healing-brush', 'spot-healing', 'patch', 'content-aware-move', 'red-eye'],
-      ['blur', 'sharpen', 'smudge', 'dodge', 'burn', 'sponge'],
+      ['blur', 'sharpen', 'smudge', 'dodge', 'burn', 'sponge', 'adjustment-brush'],
       ['paint-bucket', 'gradient'],
       ['hand', 'zoom'],
     ],

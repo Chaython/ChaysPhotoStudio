@@ -46,6 +46,11 @@ import { frameTool } from './frame-tool'
 import { alignmentTool, rotateTool, scaleTool, shearTool, perspectiveTool, unifiedTransformTool, handleTransformTool, flipTool, cageTransformTool, warpTransformTool } from './gimp-transform'
 import { scissorsSelectTool, foregroundSelectTool } from './gimp-selection'
 import { airbrushTool, inkTool, mypaintBrushTool } from './gimp-paint'
+import { noteTool } from './note'
+import { addPointTool, deletePointTool, convertPointTool } from './point-tools'
+import { starTool } from './star'
+import { customShapeTool } from './custom-shape'
+import { adjustmentBrushTool } from './adjustment-brush'
 
 export const TOOLS: Record<ToolId, Tool> = {
   'move': moveTool,
@@ -129,6 +134,13 @@ export const TOOLS: Record<ToolId, Tool> = {
   'airbrush': airbrushTool,
   'ink': inkTool,
   'mypaint-brush': mypaintBrushTool,
+  'note': noteTool,
+  'add-point': addPointTool,
+  'delete-point': deletePointTool,
+  'convert-point': convertPointTool,
+  'star': starTool,
+  'custom-shape': customShapeTool,
+  'adjustment-brush': adjustmentBrushTool,
 }
 
 let activeToolId: ToolId = 'move'

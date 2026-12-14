@@ -21,6 +21,8 @@ export type ToolId =
   | 'dodge' | 'burn' | 'sponge' | 'text' | 'type-mask-horizontal' | 'type-mask-vertical' | 'shape' | 'pen' | 'pen-freeform' | 'pen-curvature' | 'path-select' | 'direct-select' | 'hand' | 'zoom' | 'rotate-view' | 'frame'
   | 'alignment' | 'rotate' | 'scale' | 'shear' | 'perspective' | 'unified-transform' | 'handle-transform' | 'flip' | 'cage-transform' | 'warp-transform'
   | 'scissors-select' | 'foreground-select'
+  | 'note' | 'add-point' | 'delete-point' | 'convert-point'
+  | 'star' | 'custom-shape' | 'adjustment-brush'
   | 'airbrush' | 'ink' | 'mypaint-brush' | 'shape-builder' | 'live-paint-bucket'
 
 export type SelectionCombine = 'new' | 'add' | 'subtract' | 'intersect'
@@ -503,6 +505,23 @@ export interface Layer {
   _v: number
   /** mask version */
   _mv: number
+}
+
+// ---------- Canvas annotations (Note tool) ----------
+/** A sticky-note / text callout annotation stored on the document. */
+export interface Note {
+  id: string
+  x: number
+  y: number
+  w: number
+  h: number
+  text: string
+  /** Note paper color. */
+  color: string
+  /** Text color. */
+  textColor: string
+  createdAt: number
+  updatedAt: number
 }
 
 // ---------- Paths ----------
@@ -1049,6 +1068,8 @@ export interface PsDocument {
   guides: Guide[]
   /** Persistent numbered Color Sampler points, stored in document coordinates. */
   colorSamplers?: { id: string; x: number; y: number }[]
+  /** Canvas annotations (sticky notes / text callouts) created with the Note tool. */
+  notes?: Note[]
   /** Saved ruler/measurement sets for inspection/export. */
   measurements?: SavedMeasurement[]
   /** Named editable vector paths, Photoshop Paths-panel style. */

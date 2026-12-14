@@ -76,6 +76,24 @@ const paintBlendOptions = [
   { label: 'Luminosity', value: 'luminosity' },
 ]
 
+
+// Curated preset library for the Custom Shape tool. Each entry reuses the
+// standard ShapeSpec rendering pipeline (traceShapePath / addShapeLayer).
+export const CUSTOM_SHAPE_PRESETS: { id: string; label: string; shape: string; sides?: number; starInset?: number; radius?: number }[] = [
+  { id: 'rect', label: 'Rectangle', shape: 'rect' },
+  { id: 'ellipse', label: 'Ellipse', shape: 'ellipse' },
+  { id: 'rounded-rect', label: 'Rounded Rectangle', shape: 'rounded-rect', radius: 12 },
+  { id: 'triangle', label: 'Triangle', shape: 'triangle' },
+  { id: 'pentagon', label: 'Pentagon', shape: 'pentagon', sides: 5 },
+  { id: 'hexagon', label: 'Hexagon', shape: 'hexagon' },
+  { id: 'diamond', label: 'Diamond', shape: 'diamond' },
+  { id: 'star', label: 'Star', shape: 'star', sides: 5, starInset: 45 },
+  { id: 'star-4', label: '4-Point Star', shape: 'star-4' },
+  { id: 'star-5', label: '5-Point Star', shape: 'star-5' },
+  { id: 'star-6', label: '6-Point Star', shape: 'star-6' },
+  { id: 'line', label: 'Line', shape: 'line' },
+]
+
 export const TOOL_DEFS: ToolDef[] = [
   // group 0 — navigation / arrangement
   { id: 'move', label: 'Move', group: 0, shortcut: 'V', icon: 'Move', defaults: { autoSelect: true, showTransformControls: true, smartGuides: true, showDistances: true, unit: 'px', useDocResolution: true, pixelsPerUnit: 1, alignTo: 'selection' } as any, options: [
@@ -413,6 +431,18 @@ export const TOOL_DEFS: ToolDef[] = [
   { id: 'burn', label: 'Burn', group: 6, shortcut: 'O', icon: 'Moon', cursor: 'none', requiresLayer: true, defaults: { size: 60, hardness: 60, exposure: 30, range: 'midtones', protectTones: true, pressure: true, airbrush: false, tip: 'round-soft', angle: 0, roundness: 100, tiltAngle: false, tiltRoundness: false, twistAngle: false }, options: [{ key: 'size', label: 'Size', type: 'slider', min: 4, max: 400, step: 1, unit: 'px' }, { key: 'hardness', label: 'Hardness', type: 'slider', min: 0, max: 100, step: 1, unit: '%' }, ...retouchTipCtls, { key: 'exposure', label: 'Exposure', type: 'slider', min: 1, max: 100, step: 1, unit: '%' }, { key: 'range', label: 'Range', type: 'select', options: [{ label: 'Shadows', value: 'shadows' }, { label: 'Midtones', value: 'midtones' }, { label: 'Highlights', value: 'highlights' }] }, { key: 'protectTones', label: 'Protect Tones', type: 'toggle', hint: 'Preserve hue/chroma while changing luminance' }, { key: 'pressure', label: 'Pen Pressure', type: 'toggle' }, { key: 'airbrush', label: 'Airbrush', type: 'toggle', hint: 'Build exposure continuously while the pointer is held still' }] },
   { id: 'sponge', label: 'Sponge', group: 6, shortcut: 'O', icon: 'Paintbrush', cursor: 'none', requiresLayer: true, defaults: { size: 60, hardness: 60, flow: 30, mode: 'saturate', vibrance: true, pressure: true, airbrush: false, tip: 'round-soft', angle: 0, roundness: 100, tiltAngle: false, tiltRoundness: false, twistAngle: false }, options: [{ key: 'size', label: 'Size', type: 'slider', min: 4, max: 400, step: 1, unit: 'px' }, { key: 'hardness', label: 'Hardness', type: 'slider', min: 0, max: 100, step: 1, unit: '%' }, ...retouchTipCtls, { key: 'flow', label: 'Flow', type: 'slider', min: 1, max: 100, step: 1, unit: '%' }, { key: 'mode', label: 'Mode', type: 'select', options: [{ label: 'Saturate', value: 'saturate' }, { label: 'Desaturate', value: 'desaturate' }] }, { key: 'vibrance', label: 'Vibrance', type: 'toggle' }, { key: 'pressure', label: 'Pen Pressure', type: 'toggle' }, { key: 'airbrush', label: 'Airbrush', type: 'toggle', hint: 'Build saturation continuously while the pointer is held still' }] },
 
+  { id: 'adjustment-brush', label: 'Adjustment Brush', group: 6, shortcut: '', icon: 'Sliders', cursor: 'none', requiresLayer: true, defaults: { size: 40, hardness: 60, opacity: 50, flow: 100, exposure: 1, brightness: 0, contrast: 0, saturation: 0, temperature: 0 }, options: [
+    { key: 'exposure', label: 'Exposure', type: 'slider', min: -5, max: 5, step: 0.05, hint: 'Stops of brightness' },
+    { key: 'brightness', label: 'Brightness', type: 'slider', min: -100, max: 100, step: 1, unit: '%' },
+    { key: 'contrast', label: 'Contrast', type: 'slider', min: -100, max: 100, step: 1, unit: '%' },
+    { key: 'saturation', label: 'Saturation', type: 'slider', min: -100, max: 100, step: 1, unit: '%' },
+    { key: 'temperature', label: 'Temperature', type: 'slider', min: -100, max: 100, step: 1, unit: '%', hint: 'Positive warms, negative cools' },
+    { key: 'size', label: 'Size', type: 'slider', min: 1, max: 500, step: 1, unit: 'px' },
+    { key: 'hardness', label: 'Hardness', type: 'slider', min: 0, max: 100, step: 1, unit: '%' },
+    { key: 'opacity', label: 'Opacity', type: 'slider', min: 1, max: 100, step: 1, unit: '%' },
+    { key: 'flow', label: 'Flow', type: 'slider', min: 1, max: 100, step: 1, unit: '%' },
+  ] },
+
   // group 6 — fill & type
   { id: 'gradient', label: 'Gradient', group: 7, shortcut: 'G', icon: 'Blend', cursor: 'crosshair', requiresLayer: true, defaults: {
     mode: 'linear', dither: true, reverse: false, opacity: 100, type: 'fg-bg',
@@ -494,6 +524,36 @@ export const TOOL_DEFS: ToolDef[] = [
   },
 { id: 'pen', label: 'Pen', group: 7, shortcut: 'P', icon: 'PenTool', cursor: 'crosshair', defaults: { mode: 'new', feather: 0, antiAlias: true, action: 'selection', strokeSize: 8, strokeOpacity: 100 }, options: [selMode, featherCtl, antialiasCtl, { key: 'action', label: 'On Commit', type: 'select', options: [{ label: 'Save Work Path', value: 'path' }, { label: 'Make Selection', value: 'selection' }, { label: 'Stroke Path', value: 'stroke' }, { label: 'Fill Path', value: 'fill' }], hint: 'Enter commits the path · Escape cancels' }, { key: 'strokeSize', label: 'Stroke Size', type: 'slider', min: 1, max: 200, step: 1, unit: 'px' }, { key: 'strokeOpacity', label: 'Stroke Opacity', type: 'slider', min: 1, max: 100, step: 1, unit: '%' }] },
   { id: 'shape', label: 'Shape', group: 7, shortcut: 'U', icon: 'Shapes', cursor: 'crosshair', defaults: { shape: 'rect', radius: 12, fill: '#e8a33d', fillOpacity: 100, stroke: '#ffffff', strokeEnabled: false, strokeWidth: 4, strokeOpacity: 100, strokeAlign: 'center', lineCap: 'round', dash: 'solid', dashLength: 12, gapLength: 8, arrowStart: false, arrowEnd: false, sides: 5, starInset: 45 }, options: [{ key: 'shape', label: 'Shape', type: 'select', options: [{ label: 'Line', value: 'line' }, { label: 'Curve', value: 'curve' }, { label: 'Oval', value: 'ellipse' }, { label: 'Rectangle', value: 'rect' }, { label: 'Rounded Rectangle', value: 'rounded-rect' }, { label: 'Triangle', value: 'triangle' }, { label: 'Right Triangle', value: 'right-triangle' }, { label: 'Diamond', value: 'diamond' }, { label: 'Pentagon', value: 'pentagon' }, { label: 'Hexagon', value: 'hexagon' }, { label: 'Right Arrow', value: 'right-arrow' }, { label: 'Left Arrow', value: 'left-arrow' }, { label: 'Up Arrow', value: 'up-arrow' }, { label: 'Down Arrow', value: 'down-arrow' }, { label: '4-Point Star', value: 'star-4' }, { label: '5-Point Star', value: 'star-5' }, { label: '6-Point Star', value: 'star-6' }, { label: 'Rounded Callout', value: 'rounded-rect-callout' }, { label: 'Oval Callout', value: 'oval-callout' }, { label: 'Cloud Callout', value: 'cloud-callout' }, { label: 'Lightning Bolt', value: 'lightning-bolt' }] }, { key: 'fill', label: 'Fill', type: 'color' }, { key: 'fillOpacity', label: 'Fill Opacity', type: 'slider', min: 0, max: 100, step: 1, unit: '%' }, { key: 'strokeEnabled', label: 'Stroke', type: 'toggle' }, { key: 'stroke', label: 'Stroke Color', type: 'color' }, { key: 'strokeWidth', label: 'Stroke Width', type: 'slider', min: 1, max: 100, step: 1, unit: 'px' }, { key: 'strokeOpacity', label: 'Stroke Opacity', type: 'slider', min: 0, max: 100, step: 1, unit: '%' }, { key: 'strokeAlign', label: 'Stroke Align', type: 'select', options: [{ label: 'Inside', value: 'inside' }, { label: 'Center', value: 'center' }, { label: 'Outside', value: 'outside' }] }, { key: 'lineCap', label: 'Line Cap', type: 'select', options: [{ label: 'Round', value: 'round' }, { label: 'Butt', value: 'butt' }, { label: 'Square', value: 'square' }] }, { key: 'dash', label: 'Stroke Style', type: 'select', options: [{ label: 'Solid', value: 'solid' }, { label: 'Dashed', value: 'dashed' }, { label: 'Dotted', value: 'dotted' }, { label: 'Custom', value: 'custom' }] }, { key: 'dashLength', label: 'Dash', type: 'number', min: 1, max: 1000, step: 1, unit: 'px' }, { key: 'gapLength', label: 'Gap', type: 'number', min: 1, max: 1000, step: 1, unit: 'px' }, { key: 'arrowStart', label: 'Start Arrow', type: 'toggle' }, { key: 'arrowEnd', label: 'End Arrow', type: 'toggle' }, { key: 'radius', label: 'Corner Radius', type: 'slider', min: 0, max: 200, step: 1, unit: 'px' }, { key: 'sides', label: 'Sides / Points', type: 'slider', min: 3, max: 16, step: 1 }, { key: 'starInset', label: 'Star Inset', type: 'slider', min: 10, max: 90, step: 1, unit: '%' }] },
+
+  { id: 'note', label: 'Note', group: 7, shortcut: '', icon: 'StickyNote', cursor: 'default', defaults: { text: 'Note', color: '#fff3b0', textColor: '#373737', w: 160, h: 100 }, options: [
+    { key: 'text', label: 'Text', type: 'text', hint: 'Entered when the note is created; double-click a note to edit its text' },
+    { key: 'color', label: 'Paper Color', type: 'color' },
+    { key: 'textColor', label: 'Text Color', type: 'color' },
+    { key: 'w', label: 'Width', type: 'number', min: 80, max: 1200, step: 1 },
+    { key: 'h', label: 'Height', type: 'number', min: 60, max: 800, step: 1 },
+  ] },
+  { id: 'add-point', label: 'Add Point', group: 7, shortcut: '', icon: 'Pin', cursor: 'crosshair', defaults: {}, options: [] },
+  { id: 'delete-point', label: 'Delete Point', group: 7, shortcut: '', icon: 'Trash', cursor: 'crosshair', defaults: {}, options: [] },
+  { id: 'convert-point', label: 'Convert Point', group: 7, shortcut: '', icon: 'Edit', cursor: 'crosshair', defaults: {}, options: [] },
+  { id: 'star', label: 'Star', group: 7, shortcut: '', icon: 'Star', cursor: 'crosshair', defaults: { fill: '#e8a33d', fillOpacity: 100, stroke: '#ffffff', strokeEnabled: false, strokeWidth: 4, strokeOpacity: 100, strokeAlign: 'center', lineCap: 'round', dash: 'solid', sides: 5, starInset: 45 }, options: [
+    { key: 'sides', label: 'Points', type: 'slider', min: 3, max: 32, step: 1 },
+    { key: 'starInset', label: 'Inner Radius', type: 'slider', min: 10, max: 90, step: 1, unit: '%' },
+    { key: 'fill', label: 'Fill', type: 'color' },
+    { key: 'fillOpacity', label: 'Fill Opacity', type: 'slider', min: 0, max: 100, step: 1, unit: '%' },
+    { key: 'strokeEnabled', label: 'Stroke', type: 'toggle' },
+    { key: 'stroke', label: 'Stroke Color', type: 'color' },
+    { key: 'strokeWidth', label: 'Stroke Width', type: 'slider', min: 1, max: 100, step: 1, unit: 'px' },
+    { key: 'strokeOpacity', label: 'Stroke Opacity', type: 'slider', min: 0, max: 100, step: 1, unit: '%' },
+  ] },
+  { id: 'custom-shape', label: 'Custom Shape', group: 7, shortcut: '', icon: 'Layers', cursor: 'crosshair', defaults: { preset: 'rect', fill: '#e8a33d', fillOpacity: 100, stroke: '#ffffff', strokeEnabled: false, strokeWidth: 4, strokeOpacity: 100 }, options: [
+    { key: 'preset', label: 'Shape', type: 'select', options: CUSTOM_SHAPE_PRESETS.map(p => ({ label: p.label, value: p.id })) },
+    { key: 'fill', label: 'Fill', type: 'color' },
+    { key: 'fillOpacity', label: 'Fill Opacity', type: 'slider', min: 0, max: 100, step: 1, unit: '%' },
+    { key: 'strokeEnabled', label: 'Stroke', type: 'toggle' },
+    { key: 'stroke', label: 'Stroke Color', type: 'color' },
+    { key: 'strokeWidth', label: 'Stroke Width', type: 'slider', min: 1, max: 100, step: 1, unit: 'px' },
+    { key: 'strokeOpacity', label: 'Stroke Opacity', type: 'slider', min: 0, max: 100, step: 1, unit: '%' },
+  ] },
 
   // group 7 — view
   { id: 'slice-select', label: 'Slice Select', group: 2, shortcut: 'K', icon: 'MousePointer2', cursor: 'default', defaults: { showLabels: true }, options: [{ key: 'showLabels', label: 'Show Slice Labels', type: 'toggle' }] },
