@@ -13,6 +13,7 @@ import { TopDock } from '../panels/top-dock'
 import { FloatingPanels } from '../panels/floating-panels'
 import { NativeModuleShell } from '../panels/native-module-shell'
 import { DialogManager } from '../dialogs/dialog-manager'
+import { CommandPalette } from '../command-palette'
 import { WelcomeScreen } from './welcome-screen'
 import { useKeyboardShortcuts } from '../../keyboard-shortcuts'
 import { useEditorStore, isInspectorPreset, type WorkspacePreset } from '../../store'
@@ -555,6 +556,7 @@ export function EditorApp() {
           </div>
         </div>
       )}
+      <CommandPalette />
     </div>
   )
 }

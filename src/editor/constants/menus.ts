@@ -13,6 +13,10 @@ import { TOOL_CLUSTERS, toolClusterPanelId } from './tool-clusters'
 import { openPrompt } from '../components/dialogs/prompt-dialog'
 import { IMPORT_ACCEPT } from '../formats'
 import { openSponsorsPage } from '../utils/open-sponsors'
+import { commands } from '../commands/registry'
+import { seedCommands } from '../commands'
+seedCommands(commands)
+
 
 export interface MenuItem {
   id: string
@@ -308,9 +312,9 @@ const pluginsMenuStatic: MenuItem[] = [
 export const MENUS: MenuItem[][] = [
   // ================= FILE =================
   [
-    { id: 'file-new', label: 'New…', shortcut: sc('newDoc'), run: () => openDlg('new-doc') },
+    { id: 'file-new', label: 'New…', shortcut: sc('newDoc'), run: () => { void commands.execute('file-new') } },
     { id: 'file-new-clipboard', label: 'New from Clipboard', run: () => { void newDocumentFromClipboard() } },
-    { id: 'file-open', label: 'Open…', shortcut: sc('open'), run: () => fileInput(IMPORT_ACCEPT, true, files => openFiles(Array.from(files))) },
+    { id: 'file-open', label: 'Open…', shortcut: sc('open'), run: () => { void commands.execute('file-open') } },
     { id: 'file-open-as-layer', label: 'Open as Layer…', run: () => fileInput(IMPORT_ACCEPT, true, files => openFiles(Array.from(files), true)) },
     { id: 'file-place', label: 'Place (Smart Object)…', run: () => fileInput(IMPORT_ACCEPT, false, files => placeImageAsSmartLayer(files[0])) },
     { id: 'file-ai-generate', label: 'AI Generate Image…', run: () => openDlg('ai-generate') },
@@ -322,9 +326,9 @@ export const MENUS: MenuItem[][] = [
     { id: 'file-bulk-design', label: 'Bulk Create from CSV…', enabled: () => !!engine.activeDoc, run: () => openDlg('bulk-design') },
     { id: 'file-info', label: 'File Info / Metadata…', enabled: () => !!engine.activeDoc, run: () => store().revealPanel('metadata') },
     S(),
-    { id: 'file-save-project', label: 'Save Project', shortcut: sc('save'), run: () => { void saveProject() } },
-    { id: 'file-save-project-as', label: 'Save Project As…', shortcut: sc('saveAs'), run: () => { void saveProject({ saveAs: true }) } },
-    { id: 'file-export', label: 'Export As…', shortcut: sc('export'), run: () => openDlg('export') },
+    { id: 'file-save-project', label: 'Save Project', shortcut: sc('save'), run: () => { void commands.execute('file-save-project') } },
+    { id: 'file-save-project-as', label: 'Save Project As…', shortcut: sc('saveAs'), run: () => { void commands.execute('file-save-project-as') } },
+    { id: 'file-export', label: 'Export As…', shortcut: sc('export'), run: () => { void commands.execute('file-export') } },
     { id: 'file-batch-raw-export', label: 'Batch Export RAW Photos…', run: () => openDlg('raw-batch-export') },
     { id: 'file-export-layers', label: 'Export Layers to Files…', enabled: () => !!engine.activeDoc?.layers.some(layer => layer.kind !== 'adjustment'), run: () => openDlg('export-layers') },
     { id: 'file-web-assets', label: 'Web Slices & Hotspots…', enabled: () => !!engine.activeDoc, run: () => openDlg('web-assets') },
@@ -384,17 +388,17 @@ export const MENUS: MenuItem[][] = [
       if (doc) await engine.exportActive({ format: 'pdf', quality: 92, scale: 1, fileName: exportBaseName(doc.name) })
     } },
     S(),
-    { id: 'file-close', label: 'Close', run: () => { const d = engine.activeDoc; if (d) engine.closeDocument(d.id) } },
+    { id: 'file-close', label: 'Close', run: () => { void commands.execute('file-close') } },
   ],
   // ================= EDIT =================
   [
-    { id: 'edit-undo', label: 'Undo', shortcut: sc('undo'), enabled: () => (engine.activeDoc?.history.index ?? 0) > 0, run: () => engine.undo() },
-    { id: 'edit-redo', label: 'Redo', shortcut: sc('redo'), enabled: () => (engine.activeDoc?.history.index ?? -1) < (engine.activeDoc?.history.states.length ?? 0) - 1, run: () => engine.redo() },
+    { id: 'edit-undo', label: 'Undo', shortcut: sc('undo'), enabled: () => (engine.activeDoc?.history.index ?? 0) > 0, run: () => { void commands.execute('edit-undo') } },
+    { id: 'edit-redo', label: 'Redo', shortcut: sc('redo'), enabled: () => (engine.activeDoc?.history.index ?? -1) < (engine.activeDoc?.history.states.length ?? 0) - 1, run: () => { void commands.execute('edit-redo') } },
     S(),
-    { id: 'edit-copy', label: 'Copy Layer', shortcut: sc('copy'), run: () => engine.copyLayer(false) },
+    { id: 'edit-copy', label: 'Copy Layer', shortcut: sc('copy'), run: () => { void commands.execute('edit-copy') } },
     { id: 'edit-copy-merged', label: 'Copy Merged', shortcut: sc('copyMerged'), run: () => engine.copyLayer(true) },
-    { id: 'edit-cut', label: 'Cut', shortcut: sc('cut'), run: () => engine.cutLayer() },
-    { id: 'edit-paste', label: 'Paste', shortcut: sc('paste'), run: () => engine.pasteLayer() },
+    { id: 'edit-cut', label: 'Cut', shortcut: sc('cut'), run: () => { void commands.execute('edit-cut') } },
+    { id: 'edit-paste', label: 'Paste', shortcut: sc('paste'), run: () => { void commands.execute('edit-paste') } },
     { id: 'edit-paste-into', label: 'Paste Into Selection', shortcut: sc('pasteInto'),
       enabled: () => engine.canPasteIntoSelection(), run: () => { void engine.pasteIntoSelection() } },
     { id: 'edit-paste-outside', label: 'Paste Outside Selection',
@@ -414,9 +418,9 @@ export const MENUS: MenuItem[][] = [
           run: () => { void engine.pasteFromSystemClipboard(false, true) } },
       ] },
     S(),
-    { id: 'edit-fill-fg', label: 'Fill with Foreground', shortcut: sc('fillFg'), run: () => engine.fillSelection(store().fgColor) },
-    { id: 'edit-fill-bg', label: 'Fill with Background', shortcut: sc('fillBg'), run: () => engine.fillSelection(store().bgColor) },
-    { id: 'edit-clear', label: 'Clear Selection', shortcut: sc('clearSelection'), run: () => engine.deleteSelectionPixels() },
+    { id: 'edit-fill-fg', label: 'Fill with Foreground', shortcut: sc('fillFg'), run: () => { void commands.execute('edit-fill-fg') } },
+    { id: 'edit-fill-bg', label: 'Fill with Background', shortcut: sc('fillBg'), run: () => { void commands.execute('edit-fill-bg') } },
+    { id: 'edit-clear', label: 'Clear Selection', shortcut: sc('clearSelection'), run: () => { void commands.execute('edit-clear') } },
     { id: 'edit-stroke-selection', label: 'Stroke Selection…', enabled: () => !!engine.activeDoc?.selection, run: () => openDlg('stroke-selection') },
     S(),
     { id: 'edit-transform', label: 'Free Transform…', shortcut: sc('transform'), run: () => openTransformDialog('free') },
@@ -433,19 +437,19 @@ export const MENUS: MenuItem[][] = [
   [
     { id: 'img-duplicate', label: 'Duplicate…', enabled: () => !!engine.activeDoc, run: () => engine.duplicateDocument() },
     S(),
-    { id: 'img-size', label: 'Image Size…', shortcut: sc('imageSize'), run: () => openDlg('image-size') },
+    { id: 'img-size', label: 'Image Size…', shortcut: sc('imageSize'), run: () => { void commands.execute('img-size') } },
     { id: 'img-ai-upscale', label: 'AI Upscale…', shortcut: sc('aiUpscale'), run: () => openDlg('ai-upscale') },
     { id: 'img-ca-scale', label: 'Content-Aware Scale…', run: () => openDlg('content-aware-scale') },
-    { id: 'img-canvas-size', label: 'Canvas Size…', shortcut: sc('canvasSize'), run: () => openDlg('canvas-size') },
+    { id: 'img-canvas-size', label: 'Canvas Size…', shortcut: sc('canvasSize'), run: () => { void commands.execute('img-canvas-size') } },
     S(),
-    { id: 'img-auto-tone', label: 'Auto Tone', shortcut: sc('autoTone'), run: () => void engine.autoCorrectAsync('tone') },
+    { id: 'img-auto-tone', label: 'Auto Tone', shortcut: sc('autoTone'), run: () => { void commands.execute('img-auto-tone') } },
     { id: 'img-auto-contrast', label: 'Auto Contrast', shortcut: sc('autoContrast'), run: () => void engine.autoCorrectAsync('contrast') },
     { id: 'img-auto-color', label: 'Auto Color', shortcut: sc('autoColor'), run: () => void engine.autoCorrectAsync('color') },
     S(),
-    { id: 'img-rotate-90cw', label: 'Rotate 90° CW', run: () => engine.rotateCanvas(90) },
+    { id: 'img-rotate-90cw', label: 'Rotate 90° CW', run: () => { void commands.execute('img-rotate-90cw') } },
     { id: 'img-rotate-90ccw', label: 'Rotate 90° CCW', run: () => engine.rotateCanvas(-90) },
     { id: 'img-rotate-180', label: 'Rotate 180°', run: () => engine.rotateCanvas(180) },
-    { id: 'img-flip-h', label: 'Flip Canvas Horizontal', run: () => engine.flipCanvas('horizontal') },
+    { id: 'img-flip-h', label: 'Flip Canvas Horizontal', run: () => { void commands.execute('img-flip-h') } },
     { id: 'img-flip-v', label: 'Flip Canvas Vertical', run: () => engine.flipCanvas('vertical') },
     S(),
     { id: 'img-crop-selection', label: 'Crop to Selection', run: () => {
@@ -479,16 +483,16 @@ export const MENUS: MenuItem[][] = [
   ],
   // ================= LAYER =================
   [
-    { id: 'layer-new', label: 'New Layer', shortcut: sc('newLayer'), run: () => engine.addRasterLayer() },
+    { id: 'layer-new', label: 'New Layer', shortcut: sc('newLayer'), run: () => { void commands.execute('layer-new') } },
     { id: 'layer-via-copy', label: 'Layer via Copy / Duplicate', shortcut: sc('duplicateLayer'),
       enabled: () => !!engine.activeLayer && engine.activeLayer.kind !== 'adjustment',
       run: () => engine.duplicateLayerOrSelection({ scope: 'global' }) },
     { id: 'layer-via-cut', label: 'Layer via Cut', shortcut: sc('layerViaCut'),
       enabled: () => !!engine.activeDoc?.selection && engine.activeLayer?.kind === 'raster' && !engine.activeLayer.locked,
       run: () => engine.layerViaSelection('cut') },
-    { id: 'layer-duplicate', label: 'Duplicate Entire Layer', run: () => engine.duplicateSelectedLayers({ scope: 'global' }) },
+    { id: 'layer-duplicate', label: 'Duplicate Entire Layer', run: () => { void commands.execute('layer-duplicate') } },
     { id: 'layer-duplicate-into', label: 'Duplicate Into…', enabled: () => !!engine.activeLayer && engine.docs.length > 1, run: () => openDlg('duplicate-layer', { layerId: engine.activeLayer?.id }) },
-    { id: 'layer-delete', label: 'Delete Layer', shortcut: sc('deleteLayer'), run: () => engine.deleteSelectedLayers({ scope: 'global' }) },
+    { id: 'layer-delete', label: 'Delete Layer', shortcut: sc('deleteLayer'), run: () => { void commands.execute('layer-delete') } },
     { id: 'layer-raw-redevelop', label: 'Redevelop RAW Smart Object…',
       enabled: () => engine.activeLayer?.kind === 'smart' && !!engine.activeLayer.rawSmart,
       run: () => { void redevelopActiveRawSmartLayer() } },
@@ -497,8 +501,8 @@ export const MENUS: MenuItem[][] = [
     { id: 'layer-new-adj', label: 'New Adjustment Layer', submenu: newAdjLayerItems },
     S(),
     { id: 'layer-arrange', label: 'Arrange', enabled: () => (engine.activeDoc?.layers.length ?? 0) > 1, submenu: layerArrangeMenu },
-    { id: 'layer-lock', label: 'Lock Selected Layers', enabled: () => engine.canSetSelectedLayersLocked(true), run: () => engine.setSelectedLayersLocked(true) },
-    { id: 'layer-unlock', label: 'Unlock Selected Layers', enabled: () => engine.canSetSelectedLayersLocked(false), run: () => engine.setSelectedLayersLocked(false) },
+    { id: 'layer-lock', label: 'Lock Selected Layers', enabled: () => engine.canSetSelectedLayersLocked(true), run: () => { void commands.execute('layer-lock') } },
+    { id: 'layer-unlock', label: 'Unlock Selected Layers', enabled: () => engine.canSetSelectedLayersLocked(false), run: () => { void commands.execute('layer-unlock') } },
     { id: 'layer-align', label: 'Align', enabled: () => engine.selectedLayers().length > 0, submenu: layerAlignMenu },
     { id: 'layer-distribute', label: 'Distribute', enabled: () => engine.selectedLayers().length >= 3, submenu: layerDistributeMenu },
     S(),
@@ -571,18 +575,18 @@ export const MENUS: MenuItem[][] = [
     S(),
     { id: 'layer-rasterize', label: 'Rasterize Layer', run: () => engine.rasterizeLayer() },
     { id: 'layer-merge-down', label: 'Merge Down', shortcut: sc('mergeDown'),
-      enabled: () => engine.canMutateLayerStack('view'), run: () => engine.mergeDown(undefined, { scope: 'view' }) },
+      enabled: () => engine.canMutateLayerStack('view'), run: () => { void commands.execute('layer-merge-down') } },
     { id: 'layer-merge-visible', label: 'Merge Visible', shortcut: sc('mergeVisible'),
-      enabled: () => engine.canMutateLayerStack('view'), run: () => engine.mergeVisible({ scope: 'view' }) },
+      enabled: () => engine.canMutateLayerStack('view'), run: () => { void commands.execute('layer-merge-visible') } },
     { id: 'layer-flatten', label: 'Flatten Image',
-      enabled: () => engine.canMutateLayerStack('view'), run: () => engine.flatten({ scope: 'view' }) },
+      enabled: () => engine.canMutateLayerStack('view'), run: () => { void commands.execute('layer-flatten') } },
   ],
   // ================= SELECT =================
   [
-    { id: 'sel-all', label: 'All', shortcut: sc('selectAll'), run: () => engine.selectAll() },
-    { id: 'sel-deselect', label: 'Deselect', shortcut: sc('deselect'), run: () => engine.deselect() },
-    { id: 'sel-reselect', label: 'Reselect', shortcut: sc('reselect'), enabled: () => engine.canReselectSelection(), run: () => engine.reselectSelection() },
-    { id: 'sel-inverse', label: 'Inverse', shortcut: sc('invertSelection'), run: () => engine.invertSelection() },
+    { id: 'sel-all', label: 'All', shortcut: sc('selectAll'), run: () => { void commands.execute('sel-all') } },
+    { id: 'sel-deselect', label: 'Deselect', shortcut: sc('deselect'), run: () => { void commands.execute('sel-deselect') } },
+    { id: 'sel-reselect', label: 'Reselect', shortcut: sc('reselect'), enabled: () => engine.canReselectSelection(), run: () => { void commands.execute('sel-reselect') } },
+    { id: 'sel-inverse', label: 'Inverse', shortcut: sc('invertSelection'), run: () => { void commands.execute('sel-inverse') } },
     { id: 'sel-layer-alpha', label: 'Load Layer Transparency', enabled: () => !!engine.activeLayer && engine.activeLayer.kind !== 'adjustment',
       submenu: [
         { id: 'sel-layer-alpha-new', label: 'Replace Selection', run: () => engine.loadLayerTransparency('new') },
@@ -626,7 +630,7 @@ export const MENUS: MenuItem[][] = [
   filterMenu.length === 1 ? filterMenu[0].submenu! : [
     { id: 'filter-last', label: 'Last Filter', shortcut: sc('repeatFilter'),
       enabled: () => engine.canRepeatLastFilter(),
-      run: () => { void engine.repeatLastFilter() } },
+      run: () => { void commands.execute('filter-last') } },
     S(),
     { id: 'filter-liquify', label: 'Liquify…', shortcut: sc('liquify'), run: () => openDlg('liquify') },
     S(),
@@ -636,17 +640,17 @@ export const MENUS: MenuItem[][] = [
   pluginsMenuStatic,
   // ================= VIEW =================
   [
-    { id: 'view-zoom-in', label: 'Zoom In', shortcut: sc('zoomIn'), run: () => engine.zoomBy(1.25) },
-    { id: 'view-zoom-out', label: 'Zoom Out', shortcut: sc('zoomOut'), run: () => engine.zoomBy(1 / 1.25) },
-    { id: 'view-fit', label: 'Fit to Page (Fit on Screen)', shortcut: sc('zoomFit'), run: () => { const v = (window as any).__zphotoViewport; v?.fit() } },
+    { id: 'view-zoom-in', label: 'Zoom In', shortcut: sc('zoomIn'), run: () => { void commands.execute('view-zoom-in') } },
+    { id: 'view-zoom-out', label: 'Zoom Out', shortcut: sc('zoomOut'), run: () => { void commands.execute('view-zoom-out') } },
+    { id: 'view-fit', label: 'Fit to Page (Fit on Screen)', shortcut: sc('zoomFit'), run: () => { void commands.execute('view-fit') } },
     { id: 'view-fit-content', label: 'Fit Blank Space (Content)', shortcut: sc('zoomFitContent'), run: () => { const v = (window as any).__zphotoViewport; v?.fitContent() } },
-    { id: 'view-100', label: 'Actual Pixels (100%)', shortcut: sc('zoom100'), run: () => engine.setZoom(1) },
+    { id: 'view-100', label: 'Actual Pixels (100%)', shortcut: sc('zoom100'), run: () => { void commands.execute('view-100') } },
     S(),
     { id: 'view-proof-setup', label: 'Proof Setup…', enabled: () => !!engine.activeDoc, run: () => openDlg('proof-setup') },
     { id: 'view-proof-colors', label: 'Proof Colors', shortcut: sc('proofColors'), checked: () => !!engine.activeDoc?.proof?.enabled, enabled: () => !!engine.activeDoc, run: () => engine.toggleProofColors() },
     { id: 'view-gamut-warning', label: 'Gamut Warning', shortcut: sc('gamutWarning'), checked: () => !!engine.activeDoc?.proof?.gamutWarning, enabled: () => !!engine.activeDoc, run: () => engine.toggleGamutWarning() },
     S(),
-    { id: 'view-rulers', label: 'Rulers', shortcut: sc('toggleRulers'), checked: () => store().view.showRulers, run: () => store().setViewPref('showRulers', !store().view.showRulers) },
+    { id: 'view-rulers', label: 'Rulers', shortcut: sc('toggleRulers'), checked: () => store().view.showRulers, run: () => { void commands.execute('view-rulers') } },
     { id: 'view-ruler-units', label: 'Ruler Units', submenu: [
       { id: 'view-ru-px', label: 'Pixels', checked: () => store().view.rulerUnits === 'px', run: () => store().setViewPref('rulerUnits', 'px') },
       { id: 'view-ru-in', label: 'Inches', checked: () => store().view.rulerUnits === 'in', run: () => store().setViewPref('rulerUnits', 'in') },
@@ -664,7 +668,7 @@ export const MENUS: MenuItem[][] = [
     } },
     { id: 'view-clear-guides', label: 'Clear Guides', enabled: () => (engine.activeDoc?.guides?.length ?? 0) > 0, run: () => engine.clearGuides() },
     S(),
-    { id: 'view-grid', label: 'Show Grid', shortcut: sc('toggleGrid'), checked: () => store().view.showGrid, run: () => store().setViewPref('showGrid', !store().view.showGrid) },
+    { id: 'view-grid', label: 'Show Grid', shortcut: sc('toggleGrid'), checked: () => store().view.showGrid, run: () => { void commands.execute('view-grid') } },
     { id: 'view-grid-labels', label: 'Grid Coordinate Labels', checked: () => store().view.showGridLabels, enabled: () => store().view.showGrid, run: () => store().setViewPref('showGridLabels', !store().view.showGridLabels) },
     { id: 'view-grid-snap', label: 'Snap to Grid', shortcut: sc('toggleSnapGrid'), checked: () => store().view.snapGrid, run: () => store().setViewPref('snapGrid', !store().view.snapGrid) },
     { id: 'view-grid-size', label: `Grid Size: ${gridSizeLabel(store().view.gridSize)}`, run: () => {
@@ -677,7 +681,7 @@ export const MENUS: MenuItem[][] = [
     } },
     { id: 'view-pixel-grid', label: 'Pixel Grid', checked: () => store().view.showPixelGrid !== false, run: () => store().setViewPref('showPixelGrid', !(store().view.showPixelGrid !== false)) },
     S(),
-    { id: 'view-gpu', label: 'GPU Acceleration', checked: () => engine.isGpuEnabled(), enabled: () => engine.gpuInfo().supported, run: () => engine.setGpuAccelerated(!engine.isGpuEnabled()) },
+    { id: 'view-gpu', label: 'GPU Acceleration', checked: () => engine.isGpuEnabled(), enabled: () => engine.gpuInfo().supported, run: () => { void commands.execute('view-gpu') } },
     S(),
     { id: 'view-ch-rgb', label: 'RGB Channels', checked: () => engine.activeDoc?.channelView === 'rgb', run: () => engine.setChannelView('rgb') },
     { id: 'view-ch-r', label: 'Red Channel', checked: () => engine.activeDoc?.channelView === 'r', run: () => engine.setChannelView('r') },
