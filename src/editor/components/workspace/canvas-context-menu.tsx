@@ -6,6 +6,7 @@ import { Fragment } from 'react'
 // Rendered inside the Radix <ContextMenu> tree in canvas-workspace.tsx.
 import { ContextMenuContent, ContextMenuItem, ContextMenuLabel, ContextMenuSeparator, ContextMenuShortcut, ContextMenuSub, ContextMenuSubContent, ContextMenuSubTrigger } from '@/components/ui/context-menu'
 import { engine, type LayerStackScope } from '../../engine/engine'
+import { openPrompt } from '../dialogs/prompt-dialog'
 import { useEditorStore } from '../../store'
 import { Frame, Copy, Trash2, FlipHorizontal, FlipVertical, Combine, SquareDashed, Sparkles, ClipboardPaste, Scaling, ArrowUpDown, Pencil, SlidersHorizontal, ArrowUp, ArrowUpToLine, ArrowDown, ArrowDownToLine, Image as ImageIcon, Type, Shapes, Layers } from 'lucide-react'
 import type { Rect } from '../../types'
@@ -99,8 +100,8 @@ export function CanvasLayerMenuContent({
     : engine.reorderLayer(layer.id, edge === 'front' ? doc.layers.length - 1 : 0, { scope: structuralScope })
   const act = (fn: () => void) => () => fn()
 
-  const rename = () => {
-    const name = prompt('Layer name:', layer.name)
+  const rename = async () => {
+    const name = await openPrompt({ title: 'Rename Layer', label: 'Layer name:', value: layer.name })
     if (name && name.trim()) engine.setLayerProps(layer.id, { name: name.trim() }, {
       label: 'Rename Layer',
       scope: stackScope,
@@ -161,8 +162,8 @@ export function CanvasLayerMenuContent({
           Matting
         </ContextMenuSubTrigger>
         <ContextMenuSubContent className="text-xs">
-          <ContextMenuItem onClick={act(() => {
-            const raw = prompt('Defringe width (pixels):', '1')
+          <ContextMenuItem onClick={act(async () => {
+            const raw = await openPrompt({ title: 'Defringe', label: 'Width (pixels):', type: 'number', value: '1', min: 1, max: 64 })
             if (raw === null) return
             const px = Math.max(1, Math.min(64, Math.round(Number(raw) || 1)))
             engine.defringeLayer(layer.id, px, stackScope)

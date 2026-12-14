@@ -8,6 +8,7 @@
 import { useEffect, useRef, useState } from 'react'
 import * as Icons from 'lucide-react'
 import { engine } from '../../engine/engine'
+import { openPrompt } from '../dialogs/prompt-dialog'
 import { useEditorStore } from '../../store'
 import { getFlatComposite } from '../../engine/document'
 import { getViewport } from '../../engine/render'
@@ -46,22 +47,22 @@ export function HistoryPanel() {
 
   useEffect(() => () => { if (clearTimer.current) clearTimeout(clearTimer.current) }, [])
 
-  const createSnapshot = () => {
+  const createSnapshot = async () => {
     const next = (engine.activeDoc?.historySnapshots?.length ?? 0) + 1
-    const name = window.prompt('Snapshot name:', `Snapshot ${next}`)
+    const name = await openPrompt({ title: 'New Snapshot', label: 'Snapshot name:', value: `Snapshot ${next}` })
     if (name === null) return
     const snap = engine.createHistorySnapshot(name)
     if (snap) useEditorStore.getState().pushToast(`Created “${snap.name}”`, 'success')
   }
 
-  const renameSnapshot = (id: string, current: string) => {
-    const name = window.prompt('Rename snapshot:', current)
+  const renameSnapshot = async (id: string, current: string) => {
+    const name = await openPrompt({ title: 'Rename Snapshot', label: 'Rename snapshot:', value: current })
     if (name === null) return
     engine.renameHistorySnapshot(id, name)
   }
 
-  const editSnapshotNote = (id: string, current = '') => {
-    const note = window.prompt('Snapshot note:', current)
+  const editSnapshotNote = async (id: string, current = '') => {
+    const note = await openPrompt({ title: 'Snapshot Note', type: 'textarea', value: current })
     if (note === null) return
     engine.setHistorySnapshotNote(id, note)
   }

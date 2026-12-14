@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { Download, Save, SlidersHorizontal, Trash2, Upload } from 'lucide-react'
 import { TOOL_MAP } from '../../constants/tools'
 import { useEditorStore } from '../../store'
+import { openPrompt } from '../dialogs/prompt-dialog'
 import {
   deleteToolPreset, exportToolPresets, importToolPresets, listToolPresets, renameToolPreset, saveToolPreset,
 } from '../../tools/tool-presets'
@@ -68,8 +69,8 @@ export function ToolPresetsPanel() {
         <span className="flex-1" />
         <button
           className="rounded border border-border px-2 py-1 hover:bg-accent flex items-center gap-1"
-          onClick={() => {
-            const name = prompt('Preset name:', `${toolLabel} preset`)?.trim()
+          onClick={async () => {
+            const name = (await openPrompt({ title: 'Save Tool Preset', label: 'Preset name:', value: `${toolLabel} preset` }))?.trim()
             if (!name) return
             saveToolPreset(activeTool, name, toolOptions[activeTool] ?? {})
             pushToast(`Saved “${name}”`, 'success')
@@ -89,8 +90,8 @@ export function ToolPresetsPanel() {
             <button
               className="min-w-0 flex-1 text-left rounded px-1 py-1 hover:bg-accent"
               onClick={() => apply(p.options)}
-              onDoubleClick={() => {
-                const next = prompt('Preset name:', p.name)?.trim()
+              onDoubleClick={async () => {
+                const next = (await openPrompt({ title: 'Rename Tool Preset', label: 'Preset name:', value: p.name }))?.trim()
                 if (next) renameToolPreset(p.id, next)
               }}
               title="Click to apply · double-click to rename"

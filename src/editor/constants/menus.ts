@@ -10,6 +10,7 @@ import { importPatternFile } from '../tools/patterns'
 import type { AdjustmentType, FilterType } from '../types'
 import { commandCombo, formatCombo, type CommandId } from '../shortcuts'
 import { TOOL_CLUSTERS, toolClusterPanelId } from './tool-clusters'
+import { openPrompt } from '../components/dialogs/prompt-dialog'
 import { IMPORT_ACCEPT } from '../formats'
 import { openSponsorsPage } from '../utils/open-sponsors'
 
@@ -556,10 +557,10 @@ export const MENUS: MenuItem[][] = [
     { id: 'layer-expand-frame', label: 'Expand to Fill Frame', run: () => { const l = engine.activeLayer; if (l) engine.expandLayerToFrame(l.id) } },
     { id: 'layer-trim-content', label: 'Trim Layer to Content', run: () => { const l = engine.activeLayer; if (l) engine.trimLayerToContent(l.id) } },
     { id: 'layer-matting', label: 'Matting', enabled: () => !!engine.activeLayer && engine.activeLayer.kind !== 'adjustment' && !engine.activeLayer.locked, submenu: [
-      { id: 'layer-matting-defringe', label: 'Defringe…', run: () => {
+      { id: 'layer-matting-defringe', label: 'Defringe…', run: async () => {
         const l = engine.activeLayer
         if (!l) return
-        const raw = prompt('Defringe width (pixels):', '1')
+        const raw = await openPrompt({ title: 'Defringe', label: 'Width (pixels):', type: 'number', value: '1', min: 1, max: 64 })
         if (raw === null) return
         const px = Math.max(1, Math.min(64, Math.round(Number(raw) || 0)))
         if (px > 0) engine.defringeLayer(l.id, px)
@@ -603,17 +604,17 @@ export const MENUS: MenuItem[][] = [
     { id: 'sel-focus', label: 'Focus Area…', run: () => engine.focusAreaSelect({ threshold: 6 }) },
     { id: 'sel-color-grow', label: 'Grow (Similar Colors)…',
       enabled: () => !!engine.activeDoc?.selection,
-      run: () => { const raw = prompt('Grow color tolerance (0–100):', '32'); if (raw !== null && raw.trim()) void engine.selectionColorMatch('grow', Number(raw)) } },
+      run: async () => { const raw = await openPrompt({ title: 'Grow', label: 'Color tolerance (0–100):', type: 'number', value: '32', min: 0, max: 100 }); if (raw !== null && raw.trim()) void engine.selectionColorMatch('grow', Number(raw)) } },
     { id: 'sel-color-similar', label: 'Similar…',
       enabled: () => !!engine.activeDoc?.selection,
-      run: () => { const raw = prompt('Select Similar tolerance (0–100):', '32'); if (raw !== null && raw.trim()) void engine.selectionColorMatch('similar', Number(raw)) } },
+      run: async () => { const raw = await openPrompt({ title: 'Select Similar', label: 'Tolerance (0–100):', type: 'number', value: '32', min: 0, max: 100 }); if (raw !== null && raw.trim()) void engine.selectionColorMatch('similar', Number(raw)) } },
     S(),
     { id: 'sel-modify', label: 'Modify', enabled: () => !!engine.activeDoc?.selection, submenu: [
-      { id: 'sel-border', label: 'Border…', run: () => { const raw = prompt('Border width (pixels):', '8'); if (raw !== null) engine.selectionModify('border', Number(raw)) } },
-      { id: 'sel-smooth', label: 'Smooth…', run: () => { const raw = prompt('Smooth radius (pixels):', '4'); if (raw !== null) engine.selectionModify('smooth', Number(raw)) } },
-      { id: 'sel-grow', label: 'Expand…', run: () => { const raw = prompt('Expand by (pixels):', '4'); if (raw !== null) engine.selectionModify('grow', Number(raw)) } },
-      { id: 'sel-contract', label: 'Contract…', run: () => { const raw = prompt('Contract by (pixels):', '4'); if (raw !== null) engine.selectionModify('contract', Number(raw)) } },
-      { id: 'sel-feather', label: 'Feather…', run: () => { const raw = prompt('Feather radius (pixels):', '5'); if (raw !== null) engine.selectionModify('feather', Number(raw)) } },
+      { id: 'sel-border', label: 'Border…', run: async () => { const raw = await openPrompt({ title: 'Border', label: 'Border width (pixels):', type: 'number', value: '8', min: 0 }); if (raw !== null) engine.selectionModify('border', Number(raw)) } },
+      { id: 'sel-smooth', label: 'Smooth…', run: async () => { const raw = await openPrompt({ title: 'Smooth', label: 'Smooth radius (pixels):', type: 'number', value: '4', min: 0 }); if (raw !== null) engine.selectionModify('smooth', Number(raw)) } },
+      { id: 'sel-grow', label: 'Expand…', run: async () => { const raw = await openPrompt({ title: 'Expand', label: 'Expand by (pixels):', type: 'number', value: '4', min: 0 }); if (raw !== null) engine.selectionModify('grow', Number(raw)) } },
+      { id: 'sel-contract', label: 'Contract…', run: async () => { const raw = await openPrompt({ title: 'Contract', label: 'Contract by (pixels):', type: 'number', value: '4', min: 0 }); if (raw !== null) engine.selectionModify('contract', Number(raw)) } },
+      { id: 'sel-feather', label: 'Feather…', run: async () => { const raw = await openPrompt({ title: 'Feather', label: 'Feather radius (pixels):', type: 'number', value: '5', min: 0 }); if (raw !== null) engine.selectionModify('feather', Number(raw)) } },
     ] },
     S(),
     { id: 'sel-refine', label: 'Select and Mask…', shortcut: sc('selectMask'), run: () => openDlg('select-mask') },
@@ -654,8 +655,8 @@ export const MENUS: MenuItem[][] = [
     ] },
     { id: 'view-show-guides', label: 'Show Guides', shortcut: sc('toggleGuides'), checked: () => store().view.showGuides, run: () => store().setViewPref('showGuides', !store().view.showGuides) },
     { id: 'view-snap-guides', label: 'Snap to Guides', checked: () => store().view.snapGuides, run: () => store().setViewPref('snapGuides', !store().view.snapGuides) },
-    { id: 'view-new-guide', label: 'New Guide…', run: () => {
-      const v = prompt('New guide — enter "h 200" for a horizontal guide at y=200, or "v 350" for a vertical guide at x=350:', 'h 200')
+    { id: 'view-new-guide', label: 'New Guide…', run: async () => {
+      const v = await openPrompt({ title: 'New Guide', label: 'Enter "h 200" for a horizontal guide at y=200, or "v 350" for a vertical guide at x=350:', value: 'h 200' })
       if (!v) return
       const m = v.trim().match(/^(h|v)\s+(-?\d+(?:\.\d+)?)$/i)
       if (!m) { store().pushToast('Invalid guide spec — use "h 200" or "v 350"', 'error'); return }

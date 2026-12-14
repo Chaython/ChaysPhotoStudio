@@ -11,7 +11,7 @@ import { ctx2d, clamp } from '../utils/canvas'
 import { compositeDocument } from './document'
 import { proofDisplayCanvas } from './color-proof'
 import { drawAnts } from './selection'
-import { getTool } from '../tools/registry'
+import { getTool, getActiveToolId } from '../tools/registry'
 import { renderPersistentMeasurementOverlay } from '../tools/measure'
 import { engine } from './engine'
 import { RULER_W, drawRulers, drawGuides, drawGrid, drawPixelGrid, hitGuide } from './guides'
@@ -404,7 +404,7 @@ export class Viewport {
     ctx.translate(w / 2, h / 2)
     ctx.rotate((Number(v.rotation) || 0) * Math.PI / 180)
     ctx.translate(-w / 2, -h / 2)
-    const activeToolId = ((engine as any)._activeToolId ?? currentToolId()) as ToolId
+    const activeToolId = getActiveToolId()
     // Selection Brush mirrors current Photoshop behavior: while it is active,
     // the selection is represented by its colored paint overlay; marching ants
     // return immediately when another tool is selected.
@@ -530,7 +530,7 @@ export class Viewport {
     ctx.translate(w / 2, h / 2)
     ctx.rotate((Number(doc.view.rotation) || 0) * Math.PI / 180)
     ctx.translate(-w / 2, -h / 2)
-    const tool = getTool(((engine as any)._activeToolId ?? currentToolId()) as ToolId)
+    const tool = getTool(getActiveToolId())
     if (tool?.renderCursor) tool.renderCursor(ctx, doc.view, w, h, this.lastMouse)
     ctx.restore()
   }

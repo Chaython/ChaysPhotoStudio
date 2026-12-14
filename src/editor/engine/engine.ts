@@ -76,6 +76,13 @@ import {
 } from './channel-target'
 
 export const MAX_HISTORY = 50
+/**
+ * Soft cap on the combined pixel bytes pinned by the rolling history buffer.
+ * States are evicted oldest-first until under budget; the 50-state count cap
+ * remains the hard upper bound. A single state larger than the budget is
+ * retained (bounded by document size) rather than dropping the newest state.
+ */
+export const MAX_HISTORY_BYTES = 256 * 1024 * 1024
 
 const HISTORY_SNAPSHOT_PREFS_KEY = 'zphoto-history-snapshot-prefs'
 export interface HistorySnapshotPreferences {
@@ -1332,6 +1339,27 @@ export class Engine {
   }
 
   // ================================================== history
+  /** Estimated bytes pinned by one history state: canvas + source + mask
+   *  pixel buffers (RGBA8-equivalent), plus the HDR Float32 store when present.
+   *  Purely dimensional — no pixel readback, so pushing history stays cheap. */
+  private estimatedStateBytes(st: HistoryState): number {
+    const bpp = 4 // HTMLCanvasElement layers/masks are RGBA8
+    let bytes = 0
+    for (const layer of st.layers) {
+      if (layer.canvas) bytes += layer.canvas.width * layer.canvas.height * bpp
+      if (layer.source) bytes += layer.source.width * layer.source.height * bpp
+      if (layer.mask) bytes += layer.mask.width * layer.mask.height * bpp
+      if (layer.hdrPixels) bytes += layer.hdrPixels.byteLength
+    }
+    return bytes
+  }
+
+  private estimatedHistoryBytes(states: HistoryState[]): number {
+    let total = 0
+    for (const st of states) total += this.estimatedStateBytes(st)
+    return total
+  }
+
   pushHistory(label: string, doc: PsDocument = this.activeDoc!) {
     if (!doc) return
     this.syncPendingHdrCanvasEdits(doc)
@@ -1341,7 +1369,10 @@ export class Engine {
     const st = this.captureState(doc, label, h.states[h.index])
     h.states = h.states.slice(0, h.index + 1)
     h.states.push(st)
-    while (h.states.length > MAX_HISTORY) {
+    while (
+      h.states.length > 1 &&
+      (h.states.length > MAX_HISTORY || this.estimatedHistoryBytes(h.states) > MAX_HISTORY_BYTES)
+    ) {
       h.states.shift()
       if (typeof doc.historyBrushSourceIndex === 'number') doc.historyBrushSourceIndex--
     }

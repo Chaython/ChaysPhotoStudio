@@ -609,8 +609,9 @@ export function SelectMaskDialog({ onClose }: DialogProps) {
   }, [paintVersion, radius, contrast, feather, shiftEdge, smooth, view, onionOpacity, realTime])
 
   const pointerDoc = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    const d = engine.activeDoc!
-    const canvas = previewRef.current!
+    const d = engine.activeDoc
+    const canvas = previewRef.current
+    if (!d || !canvas) return null
     const rect = canvas.getBoundingClientRect()
     return {
       x: clamp(((e.clientX - rect.left) / rect.width) * d.width, 0, Math.max(0, d.width - .001)),
@@ -636,6 +637,7 @@ export function SelectMaskDialog({ onClose }: DialogProps) {
     if (!d || !alpha || e.button !== 0) return
     e.currentTarget.setPointerCapture(e.pointerId)
     const p = pointerDoc(e)
+    if (!p) return
     const mode: SmBrushMode = e.altKey ? 'subtract' : e.shiftKey ? 'add' : brushMode
     // Refine Edge computes one high-quality target at stroke start, then the
     // brush locally blends toward it. This avoids recomputing refinement for
@@ -658,6 +660,7 @@ export function SelectMaskDialog({ onClose }: DialogProps) {
     const st = paintRef.current
     if (!st || st.pointerId !== e.pointerId) return
     const p = pointerDoc(e)
+    if (!p) return
     const dx = p.x - st.lastX, dy = p.y - st.lastY
     const dist = Math.hypot(dx, dy)
     const spacing = Math.max(1, brushSize * .14)

@@ -10,6 +10,7 @@
 // ============================================================
 import type { Tool, PointerInfo, Note } from '../types'
 import { engine } from '../engine/engine'
+import { openPrompt } from '../components/dialogs/prompt-dialog'
 import { drawCross, getOptions } from './shared'
 
 type Hit = { index: number } | null
@@ -105,14 +106,14 @@ export const noteTool: Tool = {
     if (hit) activeNoteIndex = hit.index
   },
 
-  onDoubleClick(p: PointerInfo) {
+  async onDoubleClick(p: PointerInfo) {
     const doc = engine.activeDoc
     if (!doc?.notes?.length) return
     const hit = hitNote(p)
     if (!hit) return
     activeNoteIndex = hit.index
     const no = doc.notes[hit.index]
-    const next = window.prompt('Edit note text', no.text)
+    const next = await openPrompt({ title: 'Edit Note', type: 'textarea', value: no.text })
     if (next !== null) {
       no.text = next
       no.updatedAt = Date.now()

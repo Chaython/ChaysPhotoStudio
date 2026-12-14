@@ -58,6 +58,7 @@ const ContentAwareFillDialog = deferredDialog(() => import('./advanced-dialogs')
 const BatchDialog = deferredDialog(() => import('./advanced-dialogs').then(m => ({ default: m.BatchDialog })))
 const ScriptConsoleDialog = deferredDialog(() => import('./advanced-dialogs').then(m => ({ default: m.ScriptConsoleDialog })))
 const AboutDialog = deferredDialog(() => import('./advanced-dialogs').then(m => ({ default: m.AboutDialog })))
+const PromptDialog = deferredDialog(() => import('./prompt-dialog').then(m => ({ default: m.PromptDialog })))
 
 const ADJUSTMENT_TYPES: DialogType[] = [
   'curves', 'levels', 'brightness-contrast', 'exposure', 'vibrance', 'hue-saturation',
@@ -120,6 +121,7 @@ export const DIALOG_COMPONENTS: Partial<Record<DialogType, (props: DialogProps) 
   'customize-toolbar': ToolbarCustomizeDialog,
   'about': AboutDialog,
   'recovery': RecoveryDialog,
+  'prompt': PromptDialog,
   // schema-driven dialogs
   ...Object.fromEntries(ADJUSTMENT_TYPES.map(t => [t, GenericAdjustmentDialog])),
   ...Object.fromEntries(FILTER_TYPES.map(t => [t, GenericFilterDialog])),

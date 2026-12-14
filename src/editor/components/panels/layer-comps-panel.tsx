@@ -6,6 +6,7 @@ import {
   RotateCcw, Trash2, TriangleAlert,
 } from 'lucide-react'
 import { engine } from '../../engine/engine'
+import { openPrompt } from '../dialogs/prompt-dialog'
 import { useEditorStore } from '../../store'
 import { encodeCanvas } from '../../formats'
 import { downloadBlob } from '../../utils/canvas'
@@ -35,8 +36,8 @@ export function LayerCompsPanel() {
     useEditorStore.getState().pushToast(`Created “${comp.name}”`, 'success')
   }
 
-  const rename = (id: string, current: string) => {
-    const next = window.prompt('Rename Layer Comp:', current)
+  const rename = async (id: string, current: string) => {
+    const next = await openPrompt({ title: 'Rename Layer Comp', label: 'Rename Layer Comp:', value: current })
     if (next === null) return
     engine.renameLayerComp(id, next)
   }

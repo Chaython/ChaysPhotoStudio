@@ -4,6 +4,7 @@ import { useMemo, useState } from 'react'
 import { BookmarkPlus, Copy, Crosshair, Download, Info, Ruler, Save, Trash2 } from 'lucide-react'
 import { engine } from '../../engine/engine'
 import { useEditorStore } from '../../store'
+import { openPrompt } from '../dialogs/prompt-dialog'
 import { readColor } from '../../tools/color-readout'
 import { refreshMeasurementReadout, saveCurrentMeasurement } from '../../tools/measure'
 import {
@@ -85,8 +86,8 @@ export function InfoPanel() {
     refreshMeasurementReadout()
   }
 
-  const saveScalePreset = () => {
-    const name = prompt('Measurement scale preset name:', `Scale ${customScalePresets.length + 1}`)?.trim()
+  const saveScalePreset = async () => {
+    const name = (await openPrompt({ title: 'Save Scale Preset', label: 'Measurement scale preset name:', value: `Scale ${customScalePresets.length + 1}` }))?.trim()
     if (!name) return
     const saved = saveMeasurementScalePreset(name, scaleValues)
     setCustomScalePresets(saved)
@@ -287,8 +288,8 @@ export function InfoPanel() {
           <span className="flex-1" />
           <button
             className="h-7 px-2 rounded border border-border hover:bg-accent flex items-center gap-1"
-            onClick={() => {
-              const name = prompt('Measurement name:', `Measurement ${measurements.length + 1}`)?.trim()
+            onClick={async () => {
+              const name = (await openPrompt({ title: 'Save Measurement', label: 'Measurement name:', value: `Measurement ${measurements.length + 1}` }))?.trim()
               if (name !== undefined) saveCurrentMeasurement(name || undefined)
             }}
             title="Save the current Ruler measurement"
@@ -360,8 +361,8 @@ export function InfoPanel() {
                 <button
                   className="block max-w-full truncate text-left font-medium hover:underline"
                   title="Double-click to rename"
-                  onDoubleClick={() => {
-                    const next = prompt('Measurement name:', m.name)?.trim()
+                  onDoubleClick={async () => {
+                    const next = (await openPrompt({ title: 'Rename Measurement', label: 'Measurement name:', value: m.name }))?.trim()
                     if (next) engine.renameMeasurement(m.id, next)
                   }}
                 >

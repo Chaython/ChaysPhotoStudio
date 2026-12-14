@@ -3,6 +3,7 @@
 import { useMemo, useState } from 'react'
 import { Copy, Eye, EyeOff, MousePointer2, PenTool, Shapes, ShieldCheck, Trash2 } from 'lucide-react'
 import { engine } from '../../engine/engine'
+import { openPrompt } from '../dialogs/prompt-dialog'
 import { useEditorStore } from '../../store'
 import type { SavedPath } from '../../types'
 import { loadSavedPathIntoPen } from '../../tools/pen'
@@ -29,8 +30,8 @@ export function PathsPanel() {
     loadSavedPathIntoPen(path)
   }
 
-  const rename = (path: SavedPath) => {
-    const next = prompt('Path name:', path.name)?.trim()
+  const rename = async (path: SavedPath) => {
+    const next = (await openPrompt({ title: 'Rename Path', label: 'Path name:', value: path.name }))?.trim()
     if (!next || next === path.name) return
     engine.updateSavedPath(path.id, { name: next }, 'Rename Path')
   }
