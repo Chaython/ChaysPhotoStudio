@@ -11,29 +11,29 @@ Total registered tool ids: 43
 | Tool ID | Implementation File | Exported Tool Name | Status | Missing |
 |---------|-------------------|-------------------|--------|---------|
 | airbrush | gimp-paint.ts | airbrushTool | complete |  |
-| alignment | N/A | N/A | broken | no implementation file |
+| alignment | gimp-transform.ts | alignmentTool | complete |  |
 | art-history-brush | art-history-brush.ts | artHistoryBrushTool | complete |  |
-| artboard | N/A | N/A | broken | no implementation file |
+| artboard | artboard-tool.ts | artboardTool | complete |  |
 | brush | brush.ts | brushTool | complete |  |
-| cage-transform | N/A | N/A | broken | no implementation file |
+| cage-transform | gimp-transform.ts | cageTransformTool | complete |  |
 | color-replacement | color-replacement.ts | colorReplacementTool | complete |  |
 | count | count.ts | countTool | complete |  |
 | crop | crop.ts | cropTool | complete |  |
 | eyedropper | color-sampler.ts | colorSamplerTool | complete |  |
-| flip | N/A | N/A | broken | no implementation file |
-| foreground-select | N/A | N/A | broken | no implementation file |
-| frame | N/A | N/A | broken | no implementation file |
+| flip | gimp-transform.ts | flipTool | complete |  |
+| foreground-select | gimp-selection.ts | foregroundSelectTool | complete |  |
+| frame | frame-tool.ts | frameTool | complete |  |
 | handle-transform | gimp-transform.ts | handleTransformTool | complete |  |
 | history-brush | history-brush.ts | historyBrushTool | complete |  |
-| hotspot | N/A | N/A | broken | no implementation file |
+| hotspot | web-region-tools.ts | hotspotTool | complete |  |
 | ink | gimp-paint.ts | inkTool | complete |  |
 | lasso | lasso.ts | lassoTool | complete |  |
 | magic-wand | wand.ts | magicWandTool | complete |  |
-| magnetic-lasso | N/A | N/A | broken | no implementation file |
-| marquee-column | N/A | N/A | broken | no implementation file |
-| marquee-ellipse | N/A | N/A | broken | no implementation file |
-| marquee-rect | N/A | N/A | broken | no implementation file |
-| marquee-row | N/A | N/A | broken | no implementation file |
+| magnetic-lasso | magnetic-lasso.ts | magneticLassoTool | complete |  |
+| marquee-column | marquee.ts | marqueeColumnTool | complete |  |
+| marquee-ellipse | marquee.ts | marqueeEllipseTool | complete |  |
+| marquee-rect | marquee.ts | marqueeRectTool | complete |  |
+| marquee-row | marquee.ts | marqueeRowTool | complete |  |
 | measure | measure.ts | measureTool | complete |  |
 | mixer-brush | mixer-brush.ts | mixerBrushTool | complete |  |
 | move | move.ts | moveTool | complete |  |
@@ -43,7 +43,7 @@ Total registered tool ids: 43
 | perspective | gimp-transform.ts | perspectiveTool | complete |  |
 | perspective-crop | perspective-crop.ts | perspectiveCropTool | complete |  |
 | polygon-lasso | polygon-lasso.ts | polygonLassoTool | complete |  |
-| quick-mask | N/A | N/A | broken | no implementation file |
+| quick-mask | quick-mask.ts | quickMaskTool | complete |  |
 | quick-select | select-tools.ts | quickSelectTool | complete |  |
 | rotate | gimp-transform.ts | rotateTool | complete |  |
 | scale | gimp-transform.ts | scaleTool | complete |  |
@@ -62,4 +62,4 @@ Total registered tool ids: 43
 - Tools marked "broken" have no implementation file mapping found in the automated analysis; however, some implementation files exist but under different export names or not directly mapped (e.g., crop.ts exports cropTool, frame-tool.ts exports frameTool, magnetic-lasso.ts exports magneticLassoTool).
 - Tools marked "partial" may have incomplete implementations or TODOs.
 - The following implementation files exist but are not directly mapped to tool IDs in TOOL_DEFS: background-eraser, clone-stamp, color-readout, dab-utils, eraser, fill, gimp-paint (partial mappings), gimp-selection, magic-eraser, pattern-stamp, red-eye, retouch-stroke-guards, sampler-report, select-tools (partial), selection-brush, shared, slice-select, text-shapes.
-- Cross-check: 27 tools have complete implementations, 16 tools are marked broken (no implementation file mapping), and some tools have implementation files that exist but the export name mapping did not match the tool ID convention.
+- Cross-check (CORRECTED 2026-12-14): all 13 previously-marked-broken tools were verified WORKING by docs/BROKEN-TOOLS-VERIFICATION.md (task-5 audit: each is registered in src/editor/tools/registry.ts with a complete implementation). The original broken rows were automated file-name mapping false positives. Cosmetic audit note: cage-transform interpolation/clipping TOOL_DEFS options are declared but not consumed at mesh commit (shared with handle/warp-transform).
