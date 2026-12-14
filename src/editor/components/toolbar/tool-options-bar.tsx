@@ -116,6 +116,7 @@ type ToolGradientStop = { pos: number; color: string; opacity: number }
 
 function GradientToolStopsControl({ value, onChange }: { value: unknown; onChange: (v: ToolGradientStop[]) => void }) {
   const [, setPresetVersion] = useState(0)
+  const [importedGradient, setImportedGradient] = useState('')
   useEffect(() => gradientPresets.onChange(() => setPresetVersion(v => v + 1)), [])
   const presets = gradientPresets.list()
 
@@ -211,11 +212,12 @@ function GradientToolStopsControl({ value, onChange }: { value: unknown; onChang
         </div>
 
         <div className="mb-3 flex items-center gap-2">
-          <select
-            className="h-7 min-w-0 flex-1 rounded border border-border bg-background px-1.5 text-[10px]"
-            defaultValue=""
-            onChange={e => {
-              const preset = gradientPresets.getById(e.target.value)
+          <Select
+            value={importedGradient}
+            onValueChange={newValue => {
+              setImportedGradient(newValue)
+              if (!newValue) return
+              const preset = gradientPresets.getById(newValue)
               if (!preset) return
               const next = preset.stops.slice(0, 16).map(s => ({
                 pos: Math.min(1, Math.max(0, s.pos)),
@@ -226,13 +228,18 @@ function GradientToolStopsControl({ value, onChange }: { value: unknown; onChang
                 onChange(next)
                 setSelected(0)
               }
-              e.currentTarget.value = ''
+              setImportedGradient('')
             }}
             aria-label="Imported gradient preset"
           >
-            <option value="">Imported gradient…</option>
-            {presets.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
-          </select>
+            <SelectTrigger className="h-7 min-w-0 flex-1 rounded border border-border bg-background px-1.5 text-[10px]">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="">Imported gradient…</SelectItem>
+              {presets.map(p => <SelectItem key={p.id} value={p.id}>{p.name}</SelectItem>)}
+            </SelectContent>
+          </Select>
           <button
             type="button"
             className="h-7 rounded border border-border px-2 text-[10px] hover:bg-accent"
@@ -367,15 +374,17 @@ function ReleasableSlider({
   }, [onChange, value])
 
   useEffect(() => {
-    if (!dragging.current) return undefined
-    const onUp = () => commit()
+    const onUp = () => {
+      if (!dragging.current) return
+      commit()
+    }
     window.addEventListener('pointerup', onUp, { passive: true })
     window.addEventListener('mouseup', onUp, { passive: true })
     return () => {
       window.removeEventListener('pointerup', onUp)
       window.removeEventListener('mouseup', onUp)
     }
-  }, [dragging.current, commit])
+  }, [commit])
 
   return (
     <Slider

@@ -2046,7 +2046,3 @@ useEditorStore.subscribe((next, previous) => {
   }
 })
 
-/** convenience hook: get tool options for the active tool */
-export function useToolOptions(tool: ToolId): Record<string, any> {
-  return useEditorStore(s => s.toolOptions[tool]) ?? TOOL_MAP[tool].defaults
-}
