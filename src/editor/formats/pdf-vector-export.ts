@@ -345,6 +345,14 @@ const PDF_BLEND_MODES: Record<BlendMode, PdfBlendModeName | null> = {
   saturation: 'Saturation',
   color: 'Color',
   luminosity: 'Luminosity',
+  'linear-burn': null,
+  'lighter-color': null,
+  'vivid-light': null,
+  'linear-light': null,
+  'pin-light': null,
+  'hard-mix': null,
+  'subtract': null,
+  'divide': null,
 }
 
 /** Map an editor blend mode to a PDF blend mode, or null when PDF cannot express it. */

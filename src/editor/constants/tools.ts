@@ -74,6 +74,15 @@ const paintBlendOptions = [
   { label: 'Saturation', value: 'saturation' },
   { label: 'Color', value: 'color' },
   { label: 'Luminosity', value: 'luminosity' },
+  { label: 'Linear Dodge (Add)', value: 'linear-dodge' },
+  { label: 'Linear Burn', value: 'linear-burn' },
+  { label: 'Lighter Color', value: 'lighter-color' },
+  { label: 'Vivid Light', value: 'vivid-light' },
+  { label: 'Linear Light', value: 'linear-light' },
+  { label: 'Pin Light', value: 'pin-light' },
+  { label: 'Hard Mix', value: 'hard-mix' },
+  { label: 'Subtract', value: 'subtract' },
+  { label: 'Divide', value: 'divide' },
 ]
 
 
@@ -617,7 +626,7 @@ export const TOOL_CYCLES: ToolId[][] = [
 ]
 
 // ---------- Blend modes ----------
-export const BLEND_MODES: { value: BlendMode; label: string; gco: GlobalCompositeOperation }[] = [
+export const BLEND_MODES: { value: BlendMode; label: string; gco?: GlobalCompositeOperation }[] = [
   { value: 'normal', label: 'Normal', gco: 'source-over' },
   { value: 'multiply', label: 'Multiply', gco: 'multiply' },
   { value: 'screen', label: 'Screen', gco: 'screen' },
@@ -635,11 +644,19 @@ export const BLEND_MODES: { value: BlendMode; label: string; gco: GlobalComposit
   { value: 'saturation', label: 'Saturation', gco: 'saturation' },
   { value: 'color', label: 'Color', gco: 'color' },
   { value: 'luminosity', label: 'Luminosity', gco: 'luminosity' },
+  { value: 'linear-burn', label: 'Linear Burn' },
+  { value: 'lighter-color', label: 'Lighter Color' },
+  { value: 'vivid-light', label: 'Vivid Light' },
+  { value: 'linear-light', label: 'Linear Light' },
+  { value: 'pin-light', label: 'Pin Light' },
+  { value: 'hard-mix', label: 'Hard Mix' },
+  { value: 'subtract', label: 'Subtract' },
+  { value: 'divide', label: 'Divide' },
 ]
 
-export const BLEND_GCO: Record<BlendMode, GlobalCompositeOperation> = Object.fromEntries(
+export const BLEND_GCO: Record<BlendMode, GlobalCompositeOperation | undefined> = Object.fromEntries(
   BLEND_MODES.map(b => [b.value, b.gco])
-) as Record<BlendMode, GlobalCompositeOperation>
+) as Record<BlendMode, GlobalCompositeOperation | undefined>
 
 export const ADJUSTMENT_ICONS: Record<string, string> = {
   'curves': 'Spline',

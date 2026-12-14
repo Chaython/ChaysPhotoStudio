@@ -10,7 +10,7 @@ import * as Icons from 'lucide-react'
 import { engine } from '../../engine/engine'
 import { useEditorStore } from '../../store'
 import { getFlatComposite, invalidateFlat } from '../../engine/document'
-import { ADJUSTMENT_ICONS } from '../../constants/tools'
+import { ADJUSTMENT_ICONS, BLEND_MODES } from '../../constants/tools'
 import { getImageData, uid, downloadBlob, clamp } from '../../utils/canvas'
 import { ADJUSTMENTS, FILTERS, listLuts, getLut, parseLutFile, sampleLUT } from '../../image-ops'
 import { readAtnActions, writeAtnActions } from '../../formats/atn-actions'
@@ -889,8 +889,7 @@ function FireworksLayerProperties({ layerId }: { layerId: string }) {
         <select value={layer.blendMode}
           onChange={e => update({ blendMode: e.target.value as typeof layer.blendMode })}
           className="h-6 min-w-0 w-36 rounded border bg-background px-1 text-[10px]" aria-label="Fireworks blend mode">
-          {(['normal', 'multiply', 'screen', 'overlay', 'darken', 'lighten', 'color-dodge', 'color-burn', 'linear-dodge', 'hard-light', 'soft-light', 'difference', 'exclusion', 'hue', 'saturation', 'color', 'luminosity'] as const)
-            .map(mode => <option key={mode} value={mode}>{mode.replace('-', ' ')}</option>)}
+          {BLEND_MODES.map(mode => <option key={mode.value} value={mode.value}>{mode.label}</option>)}
         </select>
       </label>
       <div className="grid grid-cols-2 gap-1">

@@ -31,6 +31,8 @@ const BLEND_ID: Record<BlendMode, number> = {
   'normal': 0, 'multiply': 1, 'screen': 2, 'overlay': 3, 'darken': 4, 'lighten': 5,
   'color-dodge': 6, 'color-burn': 7, 'linear-dodge': 8, 'hard-light': 9, 'soft-light': 10,
   'difference': 11, 'exclusion': 12, 'hue': 13, 'saturation': 14, 'color': 15, 'luminosity': 16,
+  'linear-burn': 17, 'lighter-color': 18, 'linear-light': 19, 'pin-light': 20, 'hard-mix': 21,
+  'subtract': 22, 'divide': 23, 'vivid-light': 24,
 }
 
 // adjustment modes implemented in the shader (order = uAdjMode)
@@ -102,6 +104,15 @@ float softLightChan(float cb, float cs) {
   return cb + (2.0 * cs - 1.0) * (d - cb);
 }
 
+float linearBurnChan(float cb, float cs) { return max(cb + cs - 1.0, 0.0); }
+float linearLightChan(float cb, float cs) { return clamp(cb + 2.0 * cs - 1.0, 0.0, 1.0); }
+float pinLightChan(float cb, float cs) { return cs <= 0.5 ? min(cb, 2.0 * cs) : max(cb, 2.0 * cs - 1.0); }
+float hardMixChan(float cb, float cs) { return (cb + cs < 1.0) ? 0.0 : 1.0; }
+float divideChan(float cb, float cs) { return cs <= 0.0 ? 1.0 : min(cb / cs, 1.0); }
+float vividLightChan(float cb, float cs) {
+  return cs < 0.5 ? 1.0 - (1.0 - cb) / (2.0 * cs + 1e-6) : cb / (2.0 - 2.0 * cs + 1e-6);
+}
+
 vec3 blendB(int mode, vec3 Cb, vec3 Cs) {
   if (mode == 0) return Cs;                                    // normal
   if (mode == 1) return Cb * Cs;                               // multiply
@@ -133,7 +144,17 @@ vec3 blendB(int mode, vec3 Cb, vec3 Cs) {
   if (mode == 13) return SetLum(SetSat(Cs, Sat(Cb)), Lum(Cb)); // hue
   if (mode == 14) return SetLum(SetSat(Cb, Sat(Cs)), Lum(Cb)); // saturation
   if (mode == 15) return SetLum(SetSat(Cs, Sat(Cb)), Lum(Cb)); // color
-  if (mode == 16) return SetLum(Cb, Lum(Cs));                  // luminosity
+  if (mode == 17) return vec3(linearBurnChan(Cb.r, Cs.r), linearBurnChan(Cb.g, Cs.g), linearBurnChan(Cb.b, Cs.b)); // linear-burn
+  if (mode == 18) {                                            // lighter color (whole pixel)
+    float sb = dot(Cb, vec3(1.0)), ss = dot(Cs, vec3(1.0));
+    return ss > sb ? Cs : Cb;
+  }
+  if (mode == 19) return vec3(linearLightChan(Cb.r, Cs.r), linearLightChan(Cb.g, Cs.g), linearLightChan(Cb.b, Cs.b)); // linear-light
+  if (mode == 20) return vec3(pinLightChan(Cb.r, Cs.r), pinLightChan(Cb.g, Cs.g), pinLightChan(Cb.b, Cs.b)); // pin-light
+  if (mode == 21) return vec3(hardMixChan(Cb.r, Cs.r), hardMixChan(Cb.g, Cs.g), hardMixChan(Cb.b, Cs.b)); // hard-mix
+  if (mode == 22) return vec3(max(Cb.r - Cs.r, 0.0), max(Cb.g - Cs.g, 0.0), max(Cb.b - Cs.b, 0.0)); // subtract
+  if (mode == 23) return vec3(divideChan(Cb.r, Cs.r), divideChan(Cb.g, Cs.g), divideChan(Cb.b, Cs.b)); // divide
+  if (mode == 24) return vec3(vividLightChan(Cb.r, Cs.r), vividLightChan(Cb.g, Cs.g), vividLightChan(Cb.b, Cs.b)); // vivid-light
   return Cb;
 }
 

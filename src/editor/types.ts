@@ -11,6 +11,7 @@ export type BlendMode =
   | 'normal' | 'multiply' | 'screen' | 'overlay' | 'darken' | 'lighten'
   | 'color-dodge' | 'color-burn' | 'linear-dodge' | 'hard-light' | 'soft-light'
   | 'difference' | 'exclusion' | 'hue' | 'saturation' | 'color' | 'luminosity'
+  | 'linear-burn' | 'lighter-color' | 'vivid-light' | 'linear-light' | 'pin-light' | 'hard-mix' | 'subtract' | 'divide'
 
 // ---------- Tools ----------
 export type ToolId =

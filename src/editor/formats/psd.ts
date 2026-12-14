@@ -34,6 +34,14 @@ const APP_TO_PSD: Record<BlendMode, string> = {
   'linear-dodge': 'lddg', 'hard-light': 'hLit', 'soft-light': 'sLit',
   difference: 'diff', exclusion: 'smud', hue: 'hue ', saturation: 'sat ',
   color: 'colr', luminosity: 'lum ',
+  'linear-burn': 'lbrn',
+  'lighter-color': 'lbrg',
+  'vivid-light': 'vlig',
+  'linear-light': 'llig',
+  'pin-light': 'plig',
+  'hard-mix': 'hMix',
+  'subtract': 'subt',
+  'divide': 'dvid',
 }
 
 export function psdBlendKeyToMode(key: string): BlendMode {
