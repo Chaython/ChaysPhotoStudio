@@ -35,6 +35,21 @@
 // between strokes, and brush/pencil each get their own closure.
 // Single engine.beginStroke/endStroke per stroke; symmetry expands each
 // dab into N positions on the shared stroke buffer.
+// Brush engine parity part 2 (Task 22 — P2-7b):
+//  · Brush Pose (22-1): the `pose` option ('off' | 'direction' |
+//    'pressure') drives the nib azimuth/roundness per dab from the
+//    stroke direction or pen pressure THROUGH the same angle/roundness
+//    channels as the existing tilt options (mapping documented at the
+//    pose code inside stampDabWith). Off by default.
+//  · Stroke replay (22-2): every committed brush/pencil stroke records
+//    its raw input (points + pressure) and an options snapshot in
+//    bounded engine-level state (last 10 strokes, session-only, never
+//    persisted); replayLastStroke() re-executes the newest through its
+//    own tool's dab pipeline. Exposed via the command registry.
+//  · Define Brush from Selection (22-3): the selection's pixels (merged
+//    composite, mask-clipped) become a new session-scoped procedural tip
+//    — the tip library does not persist, see brush-tips.ts — and become
+//    the active Brush tip. Exposed via the command registry.
 // ============================================================
 import type { Tool, PointerInfo, PsDocument } from '../types'
 import { engine } from '../engine/engine'
@@ -44,7 +59,9 @@ import {
   symmetricPointsInto, symmetricPoints, drawSymmetryOverlay, ema,
 } from './shared'
 import { getActiveId, getById, getCachedStampCanvas, warmPreset } from '../plugins/brush-presets'
-import { getTip, drawTipCursor, jitterPalette, tipExtentMul } from './brush-tips'
+import { getTip, drawTipCursor, jitterPalette, tipExtentMul, registerSessionTip } from './brush-tips'
+import type { TipDrawParams, TipDef } from './brush-tips'
+import { compositeDocument } from '../engine/document'
 import { useEditorStore } from '../store'
 
 /** airbrush build-up: stamp cadence (ms) and flow reduction while stationary */
@@ -60,6 +77,185 @@ let decoratedDabCanvas: HTMLCanvasElement | null = null
 let dualMaskCanvas: HTMLCanvasElement | null = null
 const textureTiles = new Map<string, HTMLCanvasElement>()
 const MAX_TEXTURE_TILES = 128
+
+// ============================================================
+// Stroke recording + replay (Task 22-2)
+// ============================================================
+// Committed brush/pencil strokes record their RAW input (doc-space
+// points + pen pressure) plus an options snapshot in engine-level,
+// session-only state — bounded to the last MAX_RECORDED_STROKES, never
+// persisted, shared by both makeBrush closures. replayLastStroke()
+// re-executes the newest recording through the recorded tool's own dab
+// pipeline (the replay driver lives inside makeBrush).
+// ============================================================
+
+/** One recorded committed stroke. */
+interface RecordedStroke {
+  docId: string
+  layerId: string
+  kind: 'brush' | 'pencil'
+  /** shallow snapshot of the tool options at stroke start */
+  opts: Record<string, any>
+  /** beginStroke parameters captured at stroke start */
+  strokeOpacity: number
+  strokeBlend: string
+  /** Pencil Auto-Erase resolved color (null for brush strokes) */
+  strokeColor: string | null
+  /** raw pointer input: doc-space position + pen pressure (pen only) */
+  points: { x: number; y: number; pressure: number; pen: boolean }[]
+}
+
+/** bounded history: the last N committed strokes survive */
+const MAX_RECORDED_STROKES = 10
+/** per-stroke point cap (points are coalesced below 0.5 px / Δ0.01 pressure) */
+const MAX_RECORDED_POINTS = 2048
+
+let recordedStrokes: RecordedStroke[] = []
+/** stroke currently being recorded — null between strokes */
+let activeRecording: RecordedStroke | null = null
+/** per-kind replay drivers, registered by each makeBrush closure */
+const replayDrivers: Partial<Record<'brush' | 'pencil', (rec: RecordedStroke) => void>> = {}
+
+/** start recording a committed stroke (call right after beginStroke) */
+function recordStrokeStart(docId: string, layerId: string, kind: 'brush' | 'pencil', opts: Record<string, any>, strokeColor: string | null): void {
+  activeRecording = {
+    docId, layerId, kind,
+    opts: { ...opts },
+    strokeOpacity: Number(opts.opacity ?? 100),
+    strokeBlend: typeof opts.blendMode === 'string' ? opts.blendMode : 'normal',
+    strokeColor,
+    points: [],
+  }
+}
+
+/** record one raw pointer input point (coalesced near-duplicates) */
+function recordStrokePoint(p: PointerInfo): void {
+  const rec = activeRecording
+  if (!rec || rec.points.length >= MAX_RECORDED_POINTS) return
+  const pressure = clamp(p.pressure, 0, 1)
+  const last = rec.points[rec.points.length - 1]
+  if (last && Math.hypot(p.docX - last.x, p.docY - last.y) < 0.5 && Math.abs(pressure - last.pressure) < 0.01) return
+  rec.points.push({ x: p.docX, y: p.docY, pressure, pen: p.pointerType === 'pen' })
+}
+
+/** commit the in-progress recording (call after endStroke) */
+function recordStrokeEnd(): void {
+  const rec = activeRecording
+  activeRecording = null
+  if (!rec || rec.points.length === 0) return
+  recordedStrokes.push(rec)
+  if (recordedStrokes.length > MAX_RECORDED_STROKES) {
+    recordedStrokes.splice(0, recordedStrokes.length - MAX_RECORDED_STROKES)
+  }
+}
+
+/** number of strokes currently available for replay (0..MAX_RECORDED_STROKES) */
+export function recordedStrokeCount(): number {
+  return recordedStrokes.length
+}
+
+/**
+ * Replay the most recent recorded stroke through its own tool's dab
+ * pipeline: recorded options snapshot + recorded pressure, dabs re-walked
+ * between the recorded points at the recorded spacing, committed through
+ * the same begin/endStroke path (one undo step).
+ *
+ * Replays into the ACTIVE document — which must be the document the
+ * stroke was recorded in; the recorded layer is reused when it still
+ * exists, else the active layer.
+ *
+ * Known limitations (input-only recording, per spec): the lazy-brush
+ * filter / pulled-string state is not re-simulated (the recorded raw
+ * path is re-walked directly), airbrush dwell stamping does not repeat,
+ * and speed-driven dynamics replay at rest speed. Stylus tilt/twist are
+ * not recorded; options that read them fall back to the base pose.
+ */
+export function replayLastStroke(): void {
+  const rec = recordedStrokes[recordedStrokes.length - 1]
+  if (!rec) return
+  const doc = engine.activeDoc
+  if (!doc) return
+  if (doc.id !== rec.docId) {
+    useEditorStore.getState().pushToast('Replay: switch to the document where the stroke was recorded', 'info')
+    return
+  }
+  replayDrivers[rec.kind]?.(rec)
+}
+
+/**
+ * Task 22-3 — Define Brush from Selection.
+ *
+ * Captures the current selection's pixels — the merged visual composite,
+ * cropped to the selection bounds and clipped by the selection mask's
+ * alpha — as a new procedural tip, registers it in the tip library as a
+ * SESSION-scoped tip (brush-tips.ts does not persist; captured tips are
+ * lost on reload — the deliberate choice, see registerSessionTip), makes
+ * it the active Brush tip and reports via toast. Returns the new tip id
+ * or null when nothing could be captured.
+ */
+export function defineBrushFromSelection(): string | null {
+  const toast = (msg: string, type: 'info' | 'success' | 'error' = 'info') =>
+    useEditorStore.getState().pushToast(msg, type)
+  const doc = engine.activeDoc
+  if (!doc) { toast('Define Brush needs an open document'); return null }
+  const sel = doc.selection
+  if (!sel) { toast('Define Brush from Selection needs a selection'); return null }
+  const b = sel.bounds
+  const x0 = clamp(Math.floor(b.x), 0, doc.width - 1)
+  const y0 = clamp(Math.floor(b.y), 0, doc.height - 1)
+  const cw = clamp(Math.ceil(b.x + b.w), 0, doc.width) - x0
+  const ch = clamp(Math.ceil(b.y + b.h), 0, doc.height) - y0
+  if (cw < 1 || ch < 1) { toast('The selection is empty'); return null }
+  // merged visual composite (channel-edit targets ignored), cropped to the
+  // selection bounds, then clipped by the selection mask (alpha carries the
+  // selection value — destination-in multiplies it into the capture).
+  const flat = compositeDocument(doc, undefined, { applyChannelTarget: false })
+  const cap = createCanvas(cw, ch)
+  const cc = ctx2d(cap)
+  cc.drawImage(flat, x0, y0, cw, ch, 0, 0, cw, ch)
+  cc.globalCompositeOperation = 'destination-in'
+  cc.drawImage(sel.mask, x0, y0, cw, ch, 0, 0, cw, ch)
+  // downscale huge captures so the session tip library stays bounded
+  const MAX_TIP_SIDE = 512
+  let captured = cap
+  if (Math.max(cw, ch) > MAX_TIP_SIDE) {
+    const s = MAX_TIP_SIDE / Math.max(cw, ch)
+    const dw = Math.max(1, Math.round(cw * s)), dh = Math.max(1, Math.round(ch * s))
+    captured = createCanvas(dw, dh)
+    ctx2d(captured).drawImage(cap, 0, 0, dw, dh)
+  }
+  const w = captured.width, h = captured.height
+  const id = `selection-${Date.now().toString(36)}-${Math.floor(Math.random() * 46656).toString(36)}`
+  const previews = new Map<number, HTMLCanvasElement>()
+  const tipDef: TipDef = {
+    id,
+    label: 'From Selection',
+    rotatable: false,
+    defaults: { spacing: 15, hardness: 80, flow: 100 },
+    drawDab(ctx: CanvasRenderingContext2D, x: number, y: number, p: TipDrawParams) {
+      // axis-aligned, aspect-preserving: the largest dimension = brush size
+      const scale = p.size / Math.max(w, h)
+      const dw = Math.max(1, w * scale), dh = Math.max(1, h * scale)
+      ctx.drawImage(captured, x - dw / 2, y - dh / 2, dw, dh)
+    },
+    preview(size = 28) {
+      let cv = previews.get(size)
+      if (!cv) {
+        cv = createCanvas(size, size)
+        const scale = (size * 0.86) / Math.max(w, h)
+        const dw = Math.max(1, w * scale), dh = Math.max(1, h * scale)
+        ctx2d(cv).drawImage(captured, (size - dw) / 2, (size - dh) / 2, dw, dh)
+        previews.set(size, cv)
+      }
+      return cv
+    },
+    cursorShape: () => null,
+  }
+  registerSessionTip(tipDef)
+  useEditorStore.getState().setToolOption('brush', 'tip', id)
+  toast(`Brush tip defined from selection (${w}×${h} px) — now the active Brush tip`, 'success')
+  return id
+}
 
 function scratchCanvas(which: 'dab' | 'dual', size: number): HTMLCanvasElement {
   const s = Math.max(4, Math.ceil(size))
@@ -442,29 +638,36 @@ function makeBrush(kind: 'brush' | 'pencil'): Tool {
    * mirrored position independently, then draw with the effective flow
    * (flow · fade · pressure · airbrush · dynamics) and the dynamics-scaled
    * radius, tip angle and jittered color.
+   *
+   * Parameterized by (opts, stState) so the replay driver (Task 22-2) can
+   * re-execute a recorded stroke with a recorded options snapshot and a
+   * fresh stroke state; live strokes go through stampDab() below, which
+   * passes the live options and the closure stroke state.
    */
-  function stampDab(x: number, y: number, p: PointerInfo | null, flowScale = 1) {
+  function stampDabWith(
+    x: number, y: number, p: PointerInfo | null, flowScale: number,
+    opts: Record<string, any>, stState: StrokeState,
+  ) {
     const doc = engine.activeDoc
-    if (!doc || !st.active || !doc._stroke) return
-    const opts = getOptions(toolId)
+    if (!doc || !stState.active || !doc._stroke) return
     const settings = brushSettingsFrom(opts)
 
     // ---- travel-direction EMA (wrap-safe vector average, updated per dab) ----
-    if (st.lastDab) {
-      const ddx = x - st.lastDab.x, ddy = y - st.lastDab.y
+    if (stState.lastDab) {
+      const ddx = x - stState.lastDab.x, ddy = y - stState.lastDab.y
       const dd = Math.hypot(ddx, ddy)
       if (dd > 0.5) {
-        st.dirX = ema(st.dirX, ddx / dd, DIR_EMA)
-        st.dirY = ema(st.dirY, ddy / dd, DIR_EMA)
-        st.hasDir = true
+        stState.dirX = ema(stState.dirX, ddx / dd, DIR_EMA)
+        stState.dirY = ema(stState.dirY, ddy / dd, DIR_EMA)
+        stState.hasDir = true
       }
     }
-    if (st.lastDab) { st.lastDab.x = x; st.lastDab.y = y }
-    else st.lastDab = { x, y }
+    if (stState.lastDab) { stState.lastDab.x = x; stState.lastDab.y = y }
+    else stState.lastDab = { x, y }
 
     // ---- fade: effective flow multiplier over traveled stroke length ----
     const fade = clamp(opts.fade ?? 0, 0, 600)
-    const fadeMul = fade > 0 ? Math.max(0, 1 - st.traveled / fade) : 1
+    const fadeMul = fade > 0 ? Math.max(0, 1 - stState.traveled / fade) : 1
     if (fadeMul <= 0) return // stroke fully faded out
 
     const penPressure = p && p.pointerType === 'pen'
@@ -489,7 +692,7 @@ function makeBrush(kind: 'brush' | 'pencil'): Tool {
 
     // ---- velocity → opacity dynamics: fast strokes go lighter ----
     if (opts.dynamics === 'velocity-opacity') {
-      flowEff *= 1 - 0.6 * clamp(st.speed / 2, 0, 1)
+      flowEff *= 1 - 0.6 * clamp(stState.speed / 2, 0, 1)
     }
 
     // Transfer (Task 20-2): flow ramp-in from the stroke start
@@ -499,7 +702,7 @@ function makeBrush(kind: 'brush' | 'pencil'): Tool {
     // ---- size dynamics: pressure, jitter and legacy velocity controls ----
     let radius = settings.size / 2
     if (opts.dynamics === 'velocity') {
-      const k = clamp(1 - st.speed / (settings.size * 10), 0.35, 1)
+      const k = clamp(1 - stState.speed / (settings.size * 10), 0.35, 1)
       radius *= k
     }
     if ((opts.dynamics === 'pressure' || opts.pressureSize === true) && p?.pointerType === 'pen') {
@@ -513,14 +716,34 @@ function makeBrush(kind: 'brush' | 'pencil'): Tool {
     }
 
     // ---- per-dab color: color dynamics, jittered palette or the fg color ----
-    const baseColor = kind === 'pencil' ? (st.strokeColor ?? getFgColor()) : getFgColor()
+    const baseColor = kind === 'pencil' ? (stState.strokeColor ?? getFgColor()) : getFgColor()
     const dynamicsColor = kind === 'brush' ? colorDynamics(baseColor, opts) : null
-    const color = (kind === 'brush' && !st.stamp && st.palette && st.palette.length > 0)
-      ? st.palette[Math.floor(Math.random() * st.palette.length)]
+    const color = (kind === 'brush' && !stState.stamp && stState.palette && stState.palette.length > 0)
+      ? stState.palette[Math.floor(Math.random() * stState.palette.length)]
       : dynamicsColor ?? baseColor
 
-    const tip = kind === 'brush' && !st.stamp ? getTip(st.tipId) : undefined
+    const tip = kind === 'brush' && !stState.stamp ? getTip(stState.tipId) : undefined
     let tipAngle = tip?.rotatable ? dabAngle(opts, p) : 0
+    // ---- Brush Pose (Task 22-1) ----
+    // Per-dab nib pose driven coherently by stroke direction or pen
+    // pressure, routed through the SAME angle/roundness channels as the
+    // existing tilt/angle-follow options (no parallel draw path).
+    // Mapping:
+    //  · 'direction' — the nib azimuth tracks the EMA-smoothed travel
+    //    direction (the same vector source as angleFollow/tilt, so the
+    //    pose stays coherent within the stroke), keeping the roundness
+    //    squash axis perpendicular to travel: the calligraphy-nib pose.
+    //    The static `angle` offset still applies and angle jitter still
+    //    follows below. Rotatable tips only — round tips have no visible
+    //    azimuth.
+    //  · 'pressure' — the nib leans/flattens under load: roundness is
+    //    scaled by the tiltRoundness curve (1 − 0.72·pressure) with the
+    //    per-dab pen pressure. Pen pointers only — mouse/touch carry no
+    //    pressure data and keep the base pose.
+    const poseMode = typeof opts.pose === 'string' ? opts.pose : 'off'
+    if (poseMode === 'direction' && tip?.rotatable && stState.hasDir) {
+      tipAngle = Math.atan2(stState.dirY, stState.dirX) / RAD + clamp(opts.angle ?? 0, -360, 720)
+    }
     if (tip?.rotatable) {
       const angleJitter = clamp(Number(opts.angleJitter ?? 0), 0, 100) / 100
       if (angleJitter > 0) tipAngle += (Math.random() * 2 - 1) * 180 * angleJitter
@@ -531,6 +754,11 @@ function makeBrush(kind: 'brush' | 'pencil'): Tool {
       const tilt = clamp(Math.hypot(p.tiltX, p.tiltY) / 90, 0, 1)
       roundness = clamp(roundness * (1 - tilt * 0.72), 10, 100)
     }
+    // Brush Pose (Task 22-1): pressure-loaded nib flattening — see the
+    // mapping comment at the pose-angle block above.
+    if (poseMode === 'pressure' && p?.pointerType === 'pen') {
+      roundness = clamp(roundness * (1 - 0.72 * penPressure), 10, 100)
+    }
     const roundnessJitter = clamp(Number(opts.roundnessJitter ?? 0), 0, 100) / 100
     if (roundnessJitter > 0) {
       const minRoundness = clamp(Number(opts.minRoundness ?? 25), 1, 100)
@@ -539,9 +767,9 @@ function makeBrush(kind: 'brush' | 'pencil'): Tool {
 
     const rawDrawFn: (ctx: CanvasRenderingContext2D, dx: number, dy: number) => void = kind === 'pencil'
       ? (ctx, dx, dy) => pencilDab(ctx, dx, dy, radius, color)
-      : st.stamp
+      : stState.stamp
         ? (() => {
-            const stampCv = st.stamp!.canvas
+            const stampCv = stState.stamp!.canvas
             const scale = (radius * 2) / Math.max(stampCv.width, stampCv.height)
             const dw = Math.max(1, stampCv.width * scale)
             const dh = Math.max(1, stampCv.height * scale)
@@ -563,7 +791,7 @@ function makeBrush(kind: 'brush' | 'pencil'): Tool {
     // Conservative radius multiplier covers tips whose painted hull extends
     // outside the nominal brush circle. Texture/Dual Brush decorate only the
     // Brush family; Pencil remains exact hard-pixel output.
-    const extent = tip ? tipExtentMul(st.tipId) : 1
+    const extent = tip ? tipExtentMul(stState.tipId) : 1
     let drawFn = kind === 'brush'
       ? decorateBrushDab(rawDrawFn, opts, radius, extent, tipAngle, settings.hardness)
       : rawDrawFn
@@ -578,7 +806,7 @@ function makeBrush(kind: 'brush' | 'pencil'): Tool {
     }
 
     // ---- symmetry expansion (positions may land off-canvas; dabs just clip) ----
-    const pts = st.symmetryPoints
+    const pts = stState.symmetryPoints
     const pointCount = symmetricPointsInto(x, y, symmetryConfig(opts, doc.width, doc.height), pts)
 
     // ---- Photoshop-style scattering + count ----
@@ -596,10 +824,10 @@ function makeBrush(kind: 'brush' | 'pencil'): Tool {
       for (let n = 0; n < count; n++) {
         let px = pt.x, py = pt.y
         if (scatterR > 0.5) {
-          if (opts.scatterBothAxes === false && st.hasDir) {
+          if (opts.scatterBothAxes === false && stState.hasDir) {
             const across = (Math.random() * 2 - 1) * scatterR
-            px += -st.dirY * across
-            py += st.dirX * across
+            px += -stState.dirY * across
+            py += stState.dirX * across
           } else {
             const sr = scatterR * Math.sqrt(Math.random())
             const a = Math.PI * 2 * Math.random()
@@ -610,6 +838,11 @@ function makeBrush(kind: 'brush' | 'pencil'): Tool {
         engine.dab(px, py, drawFn, flow, Math.max(4, radius * extent), true)
       }
     }
+  }
+
+  /** live-stroke entry point: current options + the closure stroke state */
+  function stampDab(x: number, y: number, p: PointerInfo | null, flowScale = 1) {
+    stampDabWith(x, y, p, flowScale, getOptions(toolId), st)
   }
 
   // ---------- airbrush ----------
@@ -629,6 +862,76 @@ function makeBrush(kind: 'brush' | 'pencil'): Tool {
       engine.requestRender()
     }, AIRBRUSH_INTERVAL_MS)
   }
+
+  // ---------- stroke replay driver (Task 22-2) ----------
+
+  /** synthetic PointerInfo for a recorded input point. Tilt/twist are not
+   *  recorded, so options that read them fall back to the base pose. */
+  function replayPointer(pt: RecordedStroke['points'][number]): PointerInfo {
+    return {
+      docX: pt.x, docY: pt.y, rawX: pt.x, rawY: pt.y,
+      shift: false, alt: false, ctrl: false, meta: false,
+      pressure: pt.pressure, tiltX: 0, tiltY: 0, twist: 0,
+      button: 0, pointerType: pt.pen ? 'pen' : 'mouse',
+      isStart: false, isEnd: false,
+    }
+  }
+
+  /**
+   * Re-execute one recorded stroke with THIS closure's pipeline (kind
+   * matters: pencil keeps aliased dabs, brush resolves tips/stamps).
+   * Fresh stroke state built from the recorded options; dabs re-walked
+   * between the recorded points at the recorded spacing; committed
+   * through the same finalizeStroke + begin/endStroke path as a live
+   * stroke (one undo step via engine.endStroke).
+   */
+  function replayRecordedStroke(rec: RecordedStroke): void {
+    const doc = engine.activeDoc
+    if (!doc) return
+    const opts = rec.opts
+    let layerId = rec.layerId
+    if (!engine.layerById(layerId)) layerId = engine.activeLayer?.id ?? layerId
+    const layer = engine.layerById(layerId)
+    if (!layer || layer.locked) {
+      useEditorStore.getState().pushToast('Replay: the recorded layer is no longer available', 'error')
+      return
+    }
+    const stamp = kind === 'brush' ? resolveStamp(opts) : null
+    const rst: StrokeState = {
+      active: true, last: null, filtered: null, prevRaw: null, traveled: 0, speed: 0,
+      lastT: 0, lastP: null, airbrushPos: null, airbrushTimer: null, stamp,
+      tipId: tipFor(opts),
+      palette: kind === 'brush' && !stamp && clamp(Number(opts.jitter ?? 0), 0, 100) > 0
+        ? jitterPalette(getFgColor(), Number(opts.jitter ?? 0))
+        : null,
+      lastDab: null, pullPos: null, dirX: 1, dirY: 0, hasDir: false,
+      strokeColor: rec.strokeColor,
+      symmetryPoints: [],
+    }
+    engine.beginStroke(layerId, { opacity: rec.strokeOpacity, blendMode: rec.strokeBlend })
+    if (!engine.activeDoc?._stroke) return // beginStroke refused (e.g. adjustment layer)
+    const spacing = strokeSpacing(opts, stamp)
+    let ax = rec.points[0].x, ay = rec.points[0].y
+    stampDabWith(ax, ay, replayPointer(rec.points[0]), 1, opts, rst)
+    for (let i = 1; i < rec.points.length; i++) {
+      const pt = rec.points[i]
+      let vx = ax, vy = ay
+      const walked = walkDabsEach(ax, ay, pt.x, pt.y, spacing, (x, y) => {
+        rst.traveled += Math.hypot(x - vx, y - vy)
+        vx = x; vy = y
+        stampDabWith(x, y, replayPointer(pt), 1, opts, rst)
+      })
+      ax = walked.lastX; ay = walked.lastY
+    }
+    const endpoint = rec.points[rec.points.length - 1]
+    finalizeStroke(doc, opts, { x: endpoint.x, y: endpoint.y })
+    rst.active = false
+    engine.endStroke(kind === 'pencil' ? 'Pencil Stroke' : 'Brush Stroke')
+    engine.requestRender()
+  }
+
+  // this closure drives replays of its own kind (see replayLastStroke)
+  replayDrivers[kind] = replayRecordedStroke
 
   // ---------- tool ----------
 
@@ -666,6 +969,12 @@ function makeBrush(kind: 'brush' | 'pencil'): Tool {
       }
       engine.beginStroke(layer.id, { opacity: opts.opacity ?? 100, blendMode: opts.blendMode ?? 'normal' })
       st.active = true
+      // Stroke recording (Task 22-2): capture raw input for replay — only
+      // when a stroke buffer actually opened (adjustment layers refuse).
+      if (engine.activeDoc?._stroke) {
+        recordStrokeStart(doc.id, layer.id, kind, opts, st.strokeColor)
+        recordStrokePoint(p)
+      }
       // image stamp resolved LIVE at stroke start (Task 7-A); held for the whole stroke
       st.stamp = resolveStamp(opts)
       // procedural tip resolved at stroke start (Task 1-A)
@@ -710,6 +1019,7 @@ function makeBrush(kind: 'brush' | 'pencil'): Tool {
 
     onPointerMove(p: PointerInfo) {
       if (!st.active || !st.last || !st.filtered) return
+      recordStrokePoint(p) // Task 22-2: raw input recording for replay
       const opts = getOptions(toolId)
       const now = performance.now()
 
@@ -809,6 +1119,7 @@ function makeBrush(kind: 'brush' | 'pencil'): Tool {
       st.hasDir = false
       st.strokeColor = null
       engine.endStroke(kind === 'pencil' ? 'Pencil Stroke' : 'Brush Stroke')
+      recordStrokeEnd() // Task 22-2: commit the stroke recording
     },
 
     onDeactivate() {
@@ -842,6 +1153,7 @@ function makeBrush(kind: 'brush' | 'pencil'): Tool {
         st.hasDir = false
         st.strokeColor = null
         engine.endStroke(kind === 'pencil' ? 'Pencil Stroke' : 'Brush Stroke')
+        recordStrokeEnd() // Task 22-2: commit the stroke recording
       }
     },
 

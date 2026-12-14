@@ -15,6 +15,7 @@ import { openFiles, saveProject, newDocumentFromClipboard } from '../engine/io'
 import { IMPORT_ACCEPT } from '../formats'
 import { commands } from './registry'
 import type { Command } from './registry'
+import { replayLastStroke, recordedStrokeCount, defineBrushFromSelection } from '../tools/brush'
 
 const store = () => useEditorStore.getState()
 const openDlg = (type: any, props?: any) => store().openDialog(type, props)
@@ -93,6 +94,14 @@ const C: Command[] = [
   { id: 'f-motion-blur', title: 'Motion Blur…', category: 'Filter', available: () => !!engine.activeLayer, run: () => openDlg('motion-blur', { layerId: engine.activeLayer?.id }) },
   { id: 'f-twirl', title: 'Twirl…', category: 'Filter', available: () => !!engine.activeLayer, run: () => openDlg('twirl', { layerId: engine.activeLayer?.id }) },
   { id: 'f-clouds', title: 'Clouds…', category: 'Filter', available: () => !!engine.activeLayer, run: () => openDlg('clouds', { layerId: engine.activeLayer?.id }) },
+
+  // ---------- Brush (Task 22 — brush engine parity P2-7b) ----------
+  // Stroke replay: the last committed brush/pencil stroke (bounded engine-
+  // level recording in tools/brush.ts — session-only, never persisted).
+  { id: 'brush-replay-stroke', title: 'Replay Last Stroke', category: 'Brush', available: () => recordedStrokeCount() > 0, run: () => { replayLastStroke() } },
+  // Define Brush from Selection: the selection's pixels become a new
+  // session-scoped tip in the procedural tip library and the active Brush tip.
+  { id: 'brush-define-from-selection', title: 'Define Brush from Selection', category: 'Brush', available: () => !!engine.activeDoc?.selection, run: () => { defineBrushFromSelection() } },
 ]
 
 export const SEEDED_COMMANDS = C

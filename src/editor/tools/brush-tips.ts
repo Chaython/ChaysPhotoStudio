@@ -692,6 +692,57 @@ export function tipIds(): string[] {
   return TIP_DEFS.map(t => t.id)
 }
 
+// ============================================================
+// Session-scoped dynamic tips (Task 22-3 — Define Brush from Selection)
+// ============================================================
+//
+// The procedural tip library is NOT persisted (this module must stay
+// storage-free), so tips captured from document pixels are SESSION-scoped:
+// they join TIP_MAP and TIP_DEFS — so tip pickers, getTip() and the
+// `tip` option can address them — but are lost on reload. That is the
+// deliberate choice for captured brushes; persisting them would require
+// storage access this module is not allowed to have.
+//
+// Note: constants/tools.ts snapshots TIP_DEFS into static select options at
+// module-init time, so the options-bar Tip select may not list captured
+// tips; the tip picker panel (which reads TIP_DEFS at render time) does.
+
+/** cap on simultaneously registered captured tips (oldest evicted first) */
+const MAX_SESSION_TIPS = 8
+const sessionTipIds: string[] = []
+
+/**
+ * Register a session-scoped tip (in-memory only — never persisted).
+ * Re-registering an id replaces the previous entry. Captured square
+ * stamps reach √2·r at their corners, so they get the same conservative
+ * extent the flat/marker tip uses. Eviction keeps the library bounded;
+ * an evicted tip selected by the user falls back to 'round-soft' via the
+ * existing `getTip(id) ? id : 'round-soft'` guards in the tools.
+ */
+export function registerSessionTip(def: TipDef): void {
+  const prior = TIP_DEFS.findIndex(t => t.id === def.id)
+  if (prior >= 0) TIP_DEFS.splice(prior, 1)
+  TIP_DEFS.push(def)
+  TIP_MAP.set(def.id, def)
+  TIP_EXTENT[def.id] = 1.45
+  if (!sessionTipIds.includes(def.id)) sessionTipIds.push(def.id)
+  while (sessionTipIds.length > MAX_SESSION_TIPS) {
+    const idx = sessionTipIds.findIndex(id => id !== def.id)
+    if (idx < 0) break // never evict the tip just registered
+    const evicted = sessionTipIds[idx]
+    sessionTipIds.splice(idx, 1)
+    const dIdx = TIP_DEFS.findIndex(t => t.id === evicted)
+    if (dIdx >= 0) TIP_DEFS.splice(dIdx, 1)
+    TIP_MAP.delete(evicted)
+    delete TIP_EXTENT[evicted]
+  }
+}
+
+/** ids of the session-captured tips currently in the library (newest last) */
+export function getSessionTipIds(): string[] {
+  return [...sessionTipIds]
+}
+
 /** tips the eraser offers (procedural; the eraser has no image stamps) */
 export const ERASER_TIP_IDS: readonly string[] = ['round-soft', 'round-hard', 'flat', 'angled', 'spray', 'noise']
 
