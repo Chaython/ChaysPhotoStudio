@@ -61,3 +61,14 @@ webview/src-tauri/tauri.conf.release.json
 
 # internal development log (never distributed)
 worklog.md
+
+# harness / session leftovers (never committed)
+.edge-profile/
+.server-log.txt
+.server-err.txt
+.ptc-repl-*.js
+.diff-tmp.txt
+.smoke-probe.mjs
+.note-probe.mjs
+GOAL-STATE.md
+GOAL-HANDOFF-2026-12-12.md
