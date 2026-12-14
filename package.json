@@ -107,7 +107,8 @@
     "sw:precache": "node scripts/generate-sw-precache.mjs build/webapp-export-pages",
     "sw:validate": "node scripts/validate-sw-precache.mjs build/webapp-export-pages",
     "shape-builder:validate": "bun scripts/validate-shape-builder-topology.ts",
-    "gradient-mesh:validate": "bun scripts/validate-gradient-mesh.ts"
+    "gradient-mesh:validate": "bun scripts/validate-gradient-mesh.ts",
+    "test:corpus": "node --import ./scripts/runner.mjs scripts/run-render-corpus.mjs"
   },
   "dependencies": {
     "@dnd-kit/core": "^6.3.1",

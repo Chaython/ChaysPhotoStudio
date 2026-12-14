@@ -1,0 +1,1 @@
+{"width":256,"height":256,"layers":[{"kind":"raster","name":"bg","visible":true,"opacity":100,"blendMode":"normal","draw":[{"op":"fillRect","x":0,"y":0,"w":256,"h":256,"r":40,"g":90,"b":160,"a":255}]}]}
