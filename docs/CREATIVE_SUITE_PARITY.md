@@ -6,6 +6,35 @@ This companion to the [Photoshop/GIMP/Fireworks/Illustrator/PhotoCraft matrix](C
 
 **Legend:** ✓ = documented, native workflow for this category; ◐ = only part of that workflow / a different workflow solving some needs; — = no comparable native workflow verified / outside the product's primary purpose; ? = not verified. **An icon does not imply identical fidelity, available subscriptions, runtime speed, complete import/export, or availability offline.** An AI service used through an optional bridge is **not** scored as bundled/offline AI. Competitor statuses are vendor-documentation checks; Studio statuses are based on the linked repository implementation.
 
+## Status update — 2026-12-14
+
+**Re-audit against the current `main` tree after the 2026-12-13/14 wave. Source-verified claims only; still not a product-equivalence certification.**
+
+### Now verified in source
+
+- **Blend modes:** all 25 Photoshop modes exposed via the typed `BlendMode` union (`src/editor/types.ts`) and GPU-computed (`BLEND_ID` table, `src/editor/engine/gl/gl-composite.ts`), with a Fireworks-style label list, a PDF export map that nulls the 7 non-expressible modes (`src/editor/formats/pdf-vector-export.ts`) and PSD blend keys. `dissolve` is deliberately **withheld** (stochastic); Paint.NET variants were not added. The `dissolve` string in `src/editor/plugins/gimp-xcf.ts` is XCF format decoding only, not an exposed mode.
+- **Adjustment layers:** 21 types (`AdjustmentLayerType`, `src/editor/plugins/gimp-adjustment-layers.ts`), live, maskable (mask + clipping) and reorderable (`moveLayer`).
+- **Layer styles:** 10 fx effects applied by the render pipeline (`applyLayerEffects` render order in `src/editor/plugins/gimp-layer-effects.ts`); the type union declares 12 but `stroke-gradient`/`stroke-pattern` fall through unapplied. Dialog, copy/paste (`copyLayerStyle`/`pasteLayerStyle`) and serialization (`fx` carried in `src/editor/engine/io.ts`) verified.
+- **Tools:** 7 new ids live — `note`, `add-point`, `delete-point`, `convert-point`, `star`, `custom-shape`, `adjustment-brush` (ToolId union, tool registry, `TOOL_DEFS`). The point tools edit Bézier anchors on saved paths and compound vector masks. The Shape tool has a 23-shape registry (`SHAPE_PRESETS`, `src/editor/constants/tools.ts`) with a visual `ShapePicker` (canvas previews).
+- **Brush engine:** color dynamics, transfer, wet edges, build-up, pulled-string smoothing, brush pose, bounded stroke replay (`replayLastStroke`) and Define Brush from Selection — session-scoped tips capped at 8 (`MAX_SESSION_TIPS`, `src/editor/tools/brush-tips.ts`).
+- **Command registry:** 46 seeded commands (`src/editor/commands/commands.ts`) plus the Ctrl+Alt+Shift+P palette.
+- **Render corpus:** `npm run test:corpus` — CPU oracle against 34 sha256-pinned fixtures; 34/34 pass recorded 2026-12-14 in `TOOL_PARITY.md`. GPU-vs-CPU cross-test is a **phase-2 scaffold only** (`scripts/render-corpus/gpu-cdp.mjs`, not wired).
+- **History:** 256 MiB soft budget (`MAX_HISTORY_BYTES`) + 50-state cap (`MAX_HISTORY`) + per-state view restore (`doc.view` captured and restored with each history state).
+- **Transform Again:** basic form only — `engine.repeatLastTransform()` wired via the Edit menu; **full parity deferred**.
+
+### Still open / deferred
+
+1. Transform Again full parity.
+2. `dissolve` blend mode (withheld as stochastic).
+3. GPU corpus cross-test (scaffold only).
+
+### Doc claims corrected by this audit
+
+- Section 2 “True professional vector/nodes and curve construction” and section 3 “Bézier node/object-focused vector editing”: caveats updated — point-level node tools and the 23-shape registry now exist; ratings stay ◐ because this is still not a full object/node editor.
+- Section 3 “Extensible artist brush engines/material packs” and the expanded “Brush engine/resources” row: caveats updated for the new dynamics, smoothing modes and Define Brush from Selection; ratings stay ◐ because Krita/CSP brush ecosystems still exceed Studio.
+- Gap table “Pro vector construction” and roadmap P1 “Vector/typography”: node point tools recorded as landed; remaining gaps unchanged.
+- No rating upgrades were made in this pass; per this doc's rules a ✓ requires a fixture or repeatable test per row, and none were added for these rows.
+
 ## 1. Canva, Adobe Express and Figma — design and publishing workflows
 
 | Capability / workflow | Studio | Canva | Adobe Express | Figma ecosystem | Studio gap / caveat |
@@ -41,7 +70,7 @@ This companion to the [Photoshop/GIMP/Fireworks/Illustrator/PhotoCraft matrix](C
 | Advanced retouch, cloning and masking | ✓ | ✓ | ✓ | ✓ | Performance, quality and specialized algorithms still differ |
 | Photoshop PSD/PSB *editable round-trip fidelity* | ◐ | ◐ | ◐ | ◐ | Third-party PSD handling must be judged by fixtures, not extension recognition |
 | Non-destructive smart-source and live-filter workflow | ◐ | ✓ | ✓ | ◐ | Studio has Smart Objects/Filters, but complex foreign smart sources are not fully round-tripped |
-| True professional vector/nodes and curve construction | ◐ | ✓ | ✓ | ◐ | Studio paths/shapes exist; lacks a comprehensive vector appearance, boolean and typography editor |
+| True professional vector/nodes and curve construction | ◐ | ✓ | ✓ | ◐ | Studio now has point-level node tools (add/delete/convert-point on saved paths and vector masks) and a 23-shape registry with a visual picker; still lacks a comprehensive vector appearance, boolean-on-node and typography editor |
 | Print page layout, facing spreads and master pages | — | ✓ | — | — | Studio's artboard-export rectangles are not publication pages or linked masters |
 | CMYK/ICC-managed pro-print editing | ◐ | ✓ | ◐ | — | RGB-centric processing; CMYK/Lab previews are not native separations |
 | Broad camera RAW develop and lens pipelines | ◐ | ✓ | ◐ | ? | Studio proprietary RAW/lens matrix remains incomplete; check sample cameras/codecs |
@@ -59,9 +88,9 @@ Clip Studio Paint's professional multi-page comic and full animation features ar
 | Capability / workflow | Studio | Krita | Inkscape | Clip Studio Paint | Studio gap / caveat |
 |---|:---:|:---:|:---:|:---:|---|
 | Precision raster brushes/pressure/symmetry | ✓ | ✓ | ◐ | ✓ | Studio supports pressure/tilt/dynamics; real-pen performance still needs benchmarks |
-| Extensible artist brush engines/material packs | ◐ | ✓ | ◐ | ✓ | Importable tips/presets exist; Krita/CSP brush behavior and material ecosystems exceed it |
+| Extensible artist brush engines/material packs | ◐ | ✓ | ◐ | ✓ | Brush engine now adds color dynamics, transfer, wet edges, build-up, pulled-string smoothing, brush pose, bounded stroke replay and Define Brush from Selection (session-only tips, cap 8); Krita/CSP brush behavior and material ecosystems still exceed it |
 | Layers, masks, blending for illustration | ✓ | ✓ | ◐ | ✓ | Different underlying document color and vector models |
-| Bézier node/object-focused vector editing | ◐ | ◐ | ✓ | ✓ | Studio saved paths and vector masks are not a full object/node editor |
+| Bézier node/object-focused vector editing | ◐ | ◐ | ✓ | ✓ | Add/delete/convert-point tools now edit anchors on saved paths and compound vector masks; still not a full object/node editor with per-node appearance |
 | SVG structure and detailed vector round trip | ◐ | ◐ | ✓ | ◐ | Missing SVG paint semantics, text-path fidelity and complete object preservation |
 | Stroke/line art and coloring assistants | ◐ | ✓ | ◐ | ✓ | Studio has guides/symmetry and color tools, not all artist-specific perspective/gap-fill behavior |
 | Onion-skin **frame** animation | ◐ | ✓ | — | ✓ | Studio has frame timeline/onion skin/GIF-APNG export but no full audio/video animation workflow |
@@ -88,7 +117,7 @@ These **are development targets, not implemented features**. Rank by usefulness 
 | **High** | **Editable page models** | Canva, Affinity, Clip Studio EX | Page-local layer trees and independent page size/background, duplication/reorder, export selected/all while preserving the current canvas legacy path |
 | **Medium** | **Advanced CSV Bulk Create** — partial | Canva Bulk Create, Adobe Express | Basic CSV text placeholders and detached PNG/JPEG/WebP exports now exist. Extend to image slots, smart-object replacements, conditional text, scalable job queues and new-layered-document output with fixture tests. |
 | **Medium** | **Comics and line-art productivity** | Clip Studio, Krita | Editable panels/balloons/screentones, gaps-aware fill and assistants integrated into existing layer/undo model |
-| **Medium** | **Pro vector construction** | Affinity, Inkscape, Figma | Studio has path-level and independent Shape-layer Pathfinder (Union/Subtract/Intersect/Exclude), Direct Selection editing of compound Bézier components and basic monochrome raster-to-editable-path tracing. Still missing: nested compound operands, per-component appearance, face extraction, advanced SVG appearance, linked symbols and full-colour trace controls |
+| **Medium** | **Pro vector construction** | Affinity, Inkscape, Figma | Studio has path-level and independent Shape-layer Pathfinder (Union/Subtract/Intersect/Exclude), Direct Selection editing of compound Bézier components, basic monochrome raster-to-editable-path tracing, add/delete/convert-point node tools and a 23-shape registry with visual picker (2026-12-13/14 wave). Still missing: nested compound operands, per-component appearance, face extraction, advanced SVG appearance, linked symbols and full-colour trace controls |
 | **Medium** | **Professional print layouts** | Affinity Layout | Editable page masters, margins/bleed and color-managed PDF/X proof/export with ICC regression corpus |
 | **Exploratory** | **Real-time collaboration/comments** | Canva, Adobe Express, Figma | Optional opt-in sync service with CRDT/conflict resolution, authorization, private-by-default storage and no leakage of locally opened images |
 | **Exploratory** | **Video/presentation/web/social publishing** | Canva, Adobe Express, Figma Sites/Slides | Separate product modules/services; do **not** treat importing video frames, GIF output or HTML image maps as implementation |
@@ -171,9 +200,9 @@ These **are development targets, not implemented features**. Rank by usefulness 
 
 | Workflow | Studio | Krita | Inkscape | Clip Studio | Gap and acceptance criteria |
 |---|:---:|:---:|:---:|:---:|---|
-| Brush engine/resources | ◐ | ✓ | ◐ | ✓ | Dynamics, texture, rotation, scatter, wet media, stabilization and resource packs; benchmark pressure/tilt latency. |
+| Brush engine/resources | ◐ | ✓ | ◐ | ✓ | Dynamics, texture, rotation, scatter, wet media, stabilization and resource packs; color dynamics, transfer, wet edges, build-up, pulled-string smoothing, pose and Define Brush from Selection (session tips, cap 8) landed 2026-12-13/14; benchmark pressure/tilt latency. |
 | Painting assistants/perspective | ◐ | ✓ | ◐ | ✓ | Perspective rulers, vanishing points, ellipse assistants, symmetry and constrained strokes. |
-| Vector objects/nodes | ◐ | ◐ | ✓ | ✓ | Object/node selection, handles, path effects, booleans, clipping, markers and SVG semantics. |
+| Vector objects/nodes | ◐ | ◐ | ✓ | ✓ | Point-level add/delete/convert-point tools landed 2026-12-13/14; object-level appearance, markers and SVG semantics still missing. |
 | SVG filters/paint servers | ◐ | ◐ | ✓ | ◐ | Filter primitives, masks, patterns, gradients, markers, text paths and CSS styling without silent rasterization. |
 | Comic panels/gutters | — | — | — | ✓ | Semantic panel objects, gutters, splitting, clipping and page export. |
 | Speech balloons/lettering | — | — | — | ✓ | Editable balloons/tails, attached text, styles, font fallback and multilingual lettering. |
@@ -218,7 +247,7 @@ These may be optional Studio modules, but exporting a PNG or connecting an exter
 | **P0** | Components/linked instances | Reusable definitions with nested instances and safe overrides | Master update, override retention, detach/relink and cycle tests. |
 | **P0** | Responsive auto-layout | Constraints, padding/gap, wrap and intrinsic text reflow | Nested resize and multilingual text fixtures. |
 | **P1** | Advanced Bulk Create | Image placeholders, conditional mapping, layered output and resumable jobs | 100+ rows, row errors, cancellation and source immutability. |
-| **P1** | Vector/typography | Node editing, object booleans, live appearance and text styles | SVG/AI/PDF corpus and multilingual shaping tests. |
+| **P1** | Vector/typography | Node point tools (add/delete/convert-point) landed; remaining: object booleans, live appearance and text styles | SVG/AI/PDF corpus and multilingual shaping tests. |
 | **P1** | Painting/comics | Brush engine, perspective assistants, panels/balloons/tones | Tablet replay, comic export and print proof. |
 | **P1** | Print/color | CMYK/spot, bleed, master pages and PDF/X preflight | ICC/spot-color and print corpus. |
 | **P2** | Prototyping | Trigger/transition graph and state-aware components | Browser playback and interactive export. |
