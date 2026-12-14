@@ -1,12 +1,13 @@
 'use client'
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { ChevronDown, ChevronUp, Plus, Trash2 } from 'lucide-react'
 import { Slider } from '@/components/ui/slider'
 import { Switch } from '@/components/ui/switch'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Input } from '@/components/ui/input'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
-import { TOOL_MAP } from '../../constants/tools'
+import { TOOL_MAP, SHAPE_PRESETS, CUSTOM_SHAPE_PRESETS } from '../../constants/tools'
+import { ShapePicker } from './shape-picker'
 import { useEditorStore } from '../../store'
 import type { ControlDef, ToolId } from '../../types'
 import { BrushTipPicker } from './brush-tip-picker'
@@ -341,6 +342,57 @@ function ToolNumberInput({ control, value, onChange, className }: {
   />
 }
 
+/**
+ * Slider that can never stay "dragged" after a mouse release: while a drag is
+ * active, pointerup/mouseup are also listened for on window, so a release that
+ * lands outside the slider element (pointer left the thumb, popup closed, etc.)
+ * still commits the value and ends the drag. Same pattern as photocraft PR #23850.
+ */
+function ReleasableSlider({
+  value,
+  onChange,
+  onPointerDown: onPointerDownProp,
+  ...rest
+}: {
+  value: number
+  onChange: (v: number) => void
+  onPointerDown?: (e: React.PointerEvent) => void
+} & Omit<React.ComponentProps<typeof Slider>, 'value' | 'onValueChange' | 'onPointerDown'>) {
+  const dragging = useRef(false)
+  const commit = useCallback(() => {
+    if (dragging.current) {
+      dragging.current = false
+      onChange(value)
+    }
+  }, [onChange, value])
+
+  useEffect(() => {
+    if (!dragging.current) return undefined
+    const onUp = () => commit()
+    window.addEventListener('pointerup', onUp, { passive: true })
+    window.addEventListener('mouseup', onUp, { passive: true })
+    return () => {
+      window.removeEventListener('pointerup', onUp)
+      window.removeEventListener('mouseup', onUp)
+    }
+  }, [dragging.current, commit])
+
+  return (
+    <Slider
+      {...rest}
+      value={[value]}
+      onValueChange={v => {
+        dragging.current = true
+        onChange(v[0])
+      }}
+      onPointerDown={e => {
+        dragging.current = true
+        onPointerDownProp?.(e)
+      }}
+    />
+  )
+}
+
 export function ControlRenderer({ control, value, onChange, compact = true }: {
   control: ControlDef
   value: any
@@ -356,15 +408,16 @@ export function ControlRenderer({ control, value, onChange, compact = true }: {
     case 'slider':
     case 'angle': {
       const isAngle = control.type === 'angle'
+      const rawValue = typeof value === 'number' ? value : (control.min ?? 0)
       return (
         <div className="flex items-center gap-2 shrink-0 h-7">
           {label}
-          <Slider
-            value={[typeof value === 'number' ? value : (control.min ?? 0)]}
+          <ReleasableSlider
+            value={rawValue}
+            onChange={v => onChange(v)}
             min={control.min ?? 0}
             max={control.max ?? 100}
             step={control.step ?? 1}
-            onValueChange={v => onChange(v[0])}
             className={cn('w-20', isAngle && 'w-24')}
           />
           <ToolNumberInput key={control.key} control={control} value={value} onChange={onChange} className="h-6 w-14 text-[11px] font-mono px-1" />
@@ -389,6 +442,32 @@ export function ControlRenderer({ control, value, onChange, compact = true }: {
         </div>
       )
     case 'select':
+      if (control.key === 'shape') {
+        return (
+          <div className="flex items-center gap-2 shrink-0 h-7">
+            {label}
+            <ShapePicker
+              items={SHAPE_PRESETS}
+              value={String(value)}
+              onChange={v => onChange(v)}
+              title="Shape"
+            />
+          </div>
+        )
+      }
+      if (control.key === 'preset') {
+        return (
+          <div className="flex items-center gap-2 shrink-0 h-7">
+            {label}
+            <ShapePicker
+              items={CUSTOM_SHAPE_PRESETS}
+              value={String(value)}
+              onChange={v => onChange(v)}
+              title="Custom shape"
+            />
+          </div>
+        )
+      }
       return (
         <div className="flex items-center gap-2 shrink-0 h-7">
           {label}

@@ -1,4 +1,4 @@
-import type { BlendMode, ToolDef, ToolId, ControlDef } from '../types'
+import type { BlendMode, ToolDef, ToolId, ControlDef, ShapeSpec } from '../types'
 import { TIP_DEFS, ERASER_TIP_IDS } from '../tools/brush-tips'
 
 /** select options for the brush tip dropdown (kept in sync with the picker) */
@@ -77,22 +77,50 @@ const paintBlendOptions = [
 ]
 
 
-// Curated preset library for the Custom Shape tool. Each entry reuses the
-// standard ShapeSpec rendering pipeline (traceShapePath / addShapeLayer).
-export const CUSTOM_SHAPE_PRESETS: { id: string; label: string; shape: string; sides?: number; starInset?: number; radius?: number }[] = [
+// Shared gallery of every shape the standard renderer (traceShapePath in
+// engine/shape-path) can draw. This is the single source of truth for the
+// shape tool's default gallery and the Custom Shape tool's preset library,
+// so the pickers and the renderer can never drift out of sync.
+// 'path' is deliberately excluded: without path anchors it renders nothing.
+export const SHAPE_PRESETS: { id: string; label: string; shape: ShapeSpec['shape']; sides?: number; starInset?: number; radius?: number }[] = [
+  { id: 'line', label: 'Line', shape: 'line' },
+  { id: 'curve', label: 'Curve', shape: 'curve' },
+  { id: 'ellipse', label: 'Oval', shape: 'ellipse' },
   { id: 'rect', label: 'Rectangle', shape: 'rect' },
-  { id: 'ellipse', label: 'Ellipse', shape: 'ellipse' },
   { id: 'rounded-rect', label: 'Rounded Rectangle', shape: 'rounded-rect', radius: 12 },
   { id: 'triangle', label: 'Triangle', shape: 'triangle' },
-  { id: 'pentagon', label: 'Pentagon', shape: 'pentagon', sides: 5 },
-  { id: 'hexagon', label: 'Hexagon', shape: 'hexagon' },
+  { id: 'right-triangle', label: 'Right Triangle', shape: 'right-triangle' },
   { id: 'diamond', label: 'Diamond', shape: 'diamond' },
-  { id: 'star', label: 'Star', shape: 'star', sides: 5, starInset: 45 },
+  { id: 'pentagon', label: 'Pentagon', shape: 'pentagon' },
+  { id: 'hexagon', label: 'Hexagon', shape: 'hexagon' },
+  { id: 'polygon', label: 'Polygon', shape: 'polygon', sides: 6 },
+  { id: 'right-arrow', label: 'Right Arrow', shape: 'right-arrow' },
+  { id: 'left-arrow', label: 'Left Arrow', shape: 'left-arrow' },
+  { id: 'up-arrow', label: 'Up Arrow', shape: 'up-arrow' },
+  { id: 'down-arrow', label: 'Down Arrow', shape: 'down-arrow' },
   { id: 'star-4', label: '4-Point Star', shape: 'star-4' },
-  { id: 'star-5', label: '5-Point Star', shape: 'star-5' },
+  { id: 'star-5', label: '5-Point Star', shape: 'star-5', starInset: 45 },
   { id: 'star-6', label: '6-Point Star', shape: 'star-6' },
-  { id: 'line', label: 'Line', shape: 'line' },
+  { id: 'star', label: 'Star', shape: 'star', sides: 5, starInset: 45 },
+  { id: 'rounded-rect-callout', label: 'Rounded Callout', shape: 'rounded-rect-callout' },
+  { id: 'oval-callout', label: 'Oval Callout', shape: 'oval-callout' },
+  { id: 'cloud-callout', label: 'Cloud Callout', shape: 'cloud-callout' },
+  { id: 'lightning-bolt', label: 'Lightning Bolt', shape: 'lightning-bolt' },
 ]
+
+// Custom Shape presets reuse the shared gallery above (same ids, same
+// geometry the renderer draws), keeping the preset library in sync with the
+// shape tool.
+const CUSTOM_SHAPE_PRESET_IDS = [
+  'rect', 'ellipse', 'rounded-rect', 'triangle', 'pentagon', 'hexagon',
+  'diamond', 'star', 'star-4', 'star-5', 'star-6', 'line',
+] as const
+
+export const CUSTOM_SHAPE_PRESETS: { id: string; label: string; shape: ShapeSpec['shape']; sides?: number; starInset?: number; radius?: number }[] = CUSTOM_SHAPE_PRESET_IDS.map(id => {
+  const base = SHAPE_PRESETS.find(p => p.id === id)
+  if (!base) throw new Error('Missing shape preset: ' + id)
+  return { id, label: base.label, shape: base.shape, sides: base.sides, starInset: base.starInset, radius: base.radius }
+})
 
 export const TOOL_DEFS: ToolDef[] = [
   // group 0 — navigation / arrangement
@@ -523,7 +551,7 @@ export const TOOL_DEFS: ToolDef[] = [
     ],
   },
 { id: 'pen', label: 'Pen', group: 7, shortcut: 'P', icon: 'PenTool', cursor: 'crosshair', defaults: { mode: 'new', feather: 0, antiAlias: true, action: 'selection', strokeSize: 8, strokeOpacity: 100 }, options: [selMode, featherCtl, antialiasCtl, { key: 'action', label: 'On Commit', type: 'select', options: [{ label: 'Save Work Path', value: 'path' }, { label: 'Make Selection', value: 'selection' }, { label: 'Stroke Path', value: 'stroke' }, { label: 'Fill Path', value: 'fill' }], hint: 'Enter commits the path · Escape cancels' }, { key: 'strokeSize', label: 'Stroke Size', type: 'slider', min: 1, max: 200, step: 1, unit: 'px' }, { key: 'strokeOpacity', label: 'Stroke Opacity', type: 'slider', min: 1, max: 100, step: 1, unit: '%' }] },
-  { id: 'shape', label: 'Shape', group: 7, shortcut: 'U', icon: 'Shapes', cursor: 'crosshair', defaults: { shape: 'rect', radius: 12, fill: '#e8a33d', fillOpacity: 100, stroke: '#ffffff', strokeEnabled: false, strokeWidth: 4, strokeOpacity: 100, strokeAlign: 'center', lineCap: 'round', dash: 'solid', dashLength: 12, gapLength: 8, arrowStart: false, arrowEnd: false, sides: 5, starInset: 45 }, options: [{ key: 'shape', label: 'Shape', type: 'select', options: [{ label: 'Line', value: 'line' }, { label: 'Curve', value: 'curve' }, { label: 'Oval', value: 'ellipse' }, { label: 'Rectangle', value: 'rect' }, { label: 'Rounded Rectangle', value: 'rounded-rect' }, { label: 'Triangle', value: 'triangle' }, { label: 'Right Triangle', value: 'right-triangle' }, { label: 'Diamond', value: 'diamond' }, { label: 'Pentagon', value: 'pentagon' }, { label: 'Hexagon', value: 'hexagon' }, { label: 'Right Arrow', value: 'right-arrow' }, { label: 'Left Arrow', value: 'left-arrow' }, { label: 'Up Arrow', value: 'up-arrow' }, { label: 'Down Arrow', value: 'down-arrow' }, { label: '4-Point Star', value: 'star-4' }, { label: '5-Point Star', value: 'star-5' }, { label: '6-Point Star', value: 'star-6' }, { label: 'Rounded Callout', value: 'rounded-rect-callout' }, { label: 'Oval Callout', value: 'oval-callout' }, { label: 'Cloud Callout', value: 'cloud-callout' }, { label: 'Lightning Bolt', value: 'lightning-bolt' }] }, { key: 'fill', label: 'Fill', type: 'color' }, { key: 'fillOpacity', label: 'Fill Opacity', type: 'slider', min: 0, max: 100, step: 1, unit: '%' }, { key: 'strokeEnabled', label: 'Stroke', type: 'toggle' }, { key: 'stroke', label: 'Stroke Color', type: 'color' }, { key: 'strokeWidth', label: 'Stroke Width', type: 'slider', min: 1, max: 100, step: 1, unit: 'px' }, { key: 'strokeOpacity', label: 'Stroke Opacity', type: 'slider', min: 0, max: 100, step: 1, unit: '%' }, { key: 'strokeAlign', label: 'Stroke Align', type: 'select', options: [{ label: 'Inside', value: 'inside' }, { label: 'Center', value: 'center' }, { label: 'Outside', value: 'outside' }] }, { key: 'lineCap', label: 'Line Cap', type: 'select', options: [{ label: 'Round', value: 'round' }, { label: 'Butt', value: 'butt' }, { label: 'Square', value: 'square' }] }, { key: 'dash', label: 'Stroke Style', type: 'select', options: [{ label: 'Solid', value: 'solid' }, { label: 'Dashed', value: 'dashed' }, { label: 'Dotted', value: 'dotted' }, { label: 'Custom', value: 'custom' }] }, { key: 'dashLength', label: 'Dash', type: 'number', min: 1, max: 1000, step: 1, unit: 'px' }, { key: 'gapLength', label: 'Gap', type: 'number', min: 1, max: 1000, step: 1, unit: 'px' }, { key: 'arrowStart', label: 'Start Arrow', type: 'toggle' }, { key: 'arrowEnd', label: 'End Arrow', type: 'toggle' }, { key: 'radius', label: 'Corner Radius', type: 'slider', min: 0, max: 200, step: 1, unit: 'px' }, { key: 'sides', label: 'Sides / Points', type: 'slider', min: 3, max: 16, step: 1 }, { key: 'starInset', label: 'Star Inset', type: 'slider', min: 10, max: 90, step: 1, unit: '%' }] },
+  { id: 'shape', label: 'Shape', group: 7, shortcut: 'U', icon: 'Shapes', cursor: 'crosshair', defaults: { shape: 'rect', radius: 12, fill: '#e8a33d', fillOpacity: 100, stroke: '#ffffff', strokeEnabled: false, strokeWidth: 4, strokeOpacity: 100, strokeAlign: 'center', lineCap: 'round', dash: 'solid', dashLength: 12, gapLength: 8, arrowStart: false, arrowEnd: false, sides: 5, starInset: 45 }, options: [{ key: 'shape', label: 'Shape', type: 'select', options: SHAPE_PRESETS.map(s => ({ label: s.label, value: s.id })) }, { key: 'fill', label: 'Fill', type: 'color' }, { key: 'fillOpacity', label: 'Fill Opacity', type: 'slider', min: 0, max: 100, step: 1, unit: '%' }, { key: 'strokeEnabled', label: 'Stroke', type: 'toggle' }, { key: 'stroke', label: 'Stroke Color', type: 'color' }, { key: 'strokeWidth', label: 'Stroke Width', type: 'slider', min: 1, max: 100, step: 1, unit: 'px' }, { key: 'strokeOpacity', label: 'Stroke Opacity', type: 'slider', min: 0, max: 100, step: 1, unit: '%' }, { key: 'strokeAlign', label: 'Stroke Align', type: 'select', options: [{ label: 'Inside', value: 'inside' }, { label: 'Center', value: 'center' }, { label: 'Outside', value: 'outside' }] }, { key: 'lineCap', label: 'Line Cap', type: 'select', options: [{ label: 'Round', value: 'round' }, { label: 'Butt', value: 'butt' }, { label: 'Square', value: 'square' }] }, { key: 'dash', label: 'Stroke Style', type: 'select', options: [{ label: 'Solid', value: 'solid' }, { label: 'Dashed', value: 'dashed' }, { label: 'Dotted', value: 'dotted' }, { label: 'Custom', value: 'custom' }] }, { key: 'dashLength', label: 'Dash', type: 'number', min: 1, max: 1000, step: 1, unit: 'px' }, { key: 'gapLength', label: 'Gap', type: 'number', min: 1, max: 1000, step: 1, unit: 'px' }, { key: 'arrowStart', label: 'Start Arrow', type: 'toggle' }, { key: 'arrowEnd', label: 'End Arrow', type: 'toggle' }, { key: 'radius', label: 'Corner Radius', type: 'slider', min: 0, max: 200, step: 1, unit: 'px' }, { key: 'sides', label: 'Sides / Points', type: 'slider', min: 3, max: 16, step: 1 }, { key: 'starInset', label: 'Star Inset', type: 'slider', min: 10, max: 90, step: 1, unit: '%' }] },
 
   { id: 'note', label: 'Note', group: 7, shortcut: '', icon: 'StickyNote', cursor: 'default', defaults: { text: 'Note', color: '#fff3b0', textColor: '#373737', w: 160, h: 100 }, options: [
     { key: 'text', label: 'Text', type: 'text', hint: 'Entered when the note is created; double-click a note to edit its text' },
