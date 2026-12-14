@@ -201,3 +201,24 @@ Read-only suggestions only; implementation is out of this task's write scope (`d
 | 12 | Local baseline read: `src/editor/tools/registry.ts` (78 tool ids) | repo-local (read only) |
 
 **done_when:** report file written with feature map + adoptable fixes; verified that `docs/PHOTOCRAFT-INSPIRATION.md` exists and cites specific files/PRs. No local source files were modified and no git commands were run, per the teammate contract.
+
+---
+
+### 7. Implementation status (added 2026-12-14, post-parity goal)
+
+Every §5 recommendation has since been acted on. Corrections to §3.2/§4 claims are noted where audits disproved them.
+
+| Item | Status | Evidence |
+|---|---|---|
+| P0-1 slider drag end | DONE | ReleasableSlider in tool-options-bar.tsx (window pointerup/mouseup; commits + clears on release) |
+| P0-2 symmetry-source validity | DONE (no guard needed) | docs/SYMMETRY-AUDIT.md — symmetry is document-axis-based only; no deletable source exists |
+| P0-3 context-menu row identity | DONE (already compliant) | task-11 audit: menus snapshot identity at open |
+| P1 tool coverage | DONE | note, add/delete/convert-point, star, custom-shape, adjustment-brush (7 ids) |
+| P2-5 adjustment layers + layer styles | DONE (already complete locally) | audits: 21 adjustment types live/maskable/reorderable; 10 fx styles live with copy/paste |
+| P2-6 blend modes | DONE (25 of 27; dissolve withheld as stochastic) | typed union, GPU-computed, UI/PDF/PSD consistent |
+| P2-7 brush engine | DONE | color dynamics, transfer, wet edges, build-up, pulled-string, brush pose, bounded stroke replay, Define Brush from Selection (session tips) |
+| P3-8 command registry | DONE (foundation) | typed registry + dispatcher + 44+ commands + Ctrl+Alt+Shift+P palette (runtime-verified); CLI/MCP not in scope for a browser app |
+| P3-9 render corpus + oracle | DONE (phase 1) | scripts/render-corpus: CPU oracle (25 modes, W3C math), 34 sha256-pinned fixtures, npm run test:corpus; GPU/CDP phase-2 scaffold documented (README, gpu-cdp.mjs) |
+| P3-10 history rework | DONE (audit + one gap fixed) | docs/HISTORY-AUDIT.md; byte budget + cap landed earlier; per-state canvas view restore implemented |
+
+Deferred (documented): Transform Again (new feature, needs transform-spec recording); dissolve blend mode; GPU-vs-CPU corpus cross-test (phase 2, requires a `window.__corpusRenderGpu` hook in src).
