@@ -18,7 +18,7 @@ import { useMemo, useRef, useState } from 'react'
 import * as Icons from 'lucide-react'
 import { TOOL_MAP } from '../../constants/tools'
 import { useEditorStore, defaultToolbarLayoutForPreset } from '../../store'
-import { formatCombo } from '../../shortcuts'
+import { formatCombo, comboKeyPart } from '../../shortcuts'
 import type { ToolDef, ToolId, ToolbarSection, ToolbarLayout } from '../../types'
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator,
@@ -40,6 +40,30 @@ const GRID_CELL_W = 40
 const GRID_GAP = 2
 const GRID_FRAME = 4
 
+
+/** Friendly rail group names, keyed by ToolDef.group (matches TOOL_DEFS grouping). */
+const RAIL_GROUP_LABELS: Record<number, string> = {
+  0: 'Navigation',
+  1: 'Selection',
+  2: 'Crop & Measure',
+  3: 'Transform',
+  4: 'Color',
+  5: 'Painting',
+  6: 'Retouch',
+  7: 'Fill & Type',
+  8: 'View',
+}
+
+/** Registry group of the section's first tool (-1 when unknown). */
+const sectionGroup = (sec: ToolbarSection): number => {
+  if (sec.kind === 'single') return TOOL_MAP[sec.tool]?.group ?? -1
+  const first = sec.tools.find(t => TOOL_MAP[t])
+  return first ? TOOL_MAP[first].group : -1
+}
+
+/** Group name shown in rail section hover tooltips. */
+const sectionGroupLabel = (sec: ToolbarSection): string =>
+  RAIL_GROUP_LABELS[sectionGroup(sec)] ?? 'Tools'
 
 /** effective toolbar layout: the user's custom layout, else the factory default */
 function useToolbarLayout(): ToolbarLayout {
@@ -468,16 +492,25 @@ export function Toolbar({ compact = false, embedded = false, clusterWindows = fa
       {sections.map((sec, i) => {
         const secDnd = sectionDnd(sec)
         const key = sectionKey(sec)
+        const secGroup = sectionGroup(sec)
+        const prevGroup = i > 0 ? sectionGroup(sections[i - 1]) : null
+        const isNewGroup = i > 0 && prevGroup !== secGroup
         const hovered = !!hoverKey && hoverKey === key && dragSrc && dragSrc !== key
         if (sec.kind === 'single') {
           const def = TOOL_MAP[sec.tool]
           if (!def) return null
           return (
-            <div key={`${sec.tool}-${i}`} {...secDnd} className={cn('flex flex-shrink-0 rounded-sm', compact
-                ? 'flex-row px-1.5 gap-1 items-center'
+            <div key={`${sec.tool}-${i}`} {...secDnd} title={sectionGroupLabel(sec)} className={cn('flex flex-shrink-0 rounded-sm', compact
+                ? isNewGroup && i > 0
+                  ? 'flex-row px-1.5 gap-1 items-center border-l border-border/50'
+                  : 'flex-row px-1.5 gap-1 items-center'
                 : embedded
-                  ? 'flex-col p-1 gap-0.5'
-                  : 'flex-col p-1 gap-0.5 border-b border-border/40 mb-1', hovered && 'ring-1 ring-primary/70')}>
+                  ? isNewGroup && i > 0
+                    ? 'flex-col p-1 gap-0.5 border-l border-border/40'
+                    : 'flex-col p-1 gap-0.5'
+                  : isNewGroup
+                    ? 'flex-col p-1 gap-0.5 border-b border-border/60 mb-1'
+                    : 'flex-col p-1 gap-0.5 border-b border-border/40 mb-1', hovered && 'ring-1 ring-primary/70')}>
               <ToolButton
                 def={def} shortcut={keys[sec.tool]} active={activeTool === sec.tool}
                 onSelect={selectTool} compact={compact}
@@ -490,11 +523,17 @@ export function Toolbar({ compact = false, embedded = false, clusterWindows = fa
         const tools = sec.tools.map(t => TOOL_MAP[t]).filter(Boolean)
         if (tools.length === 1) {
           return (
-            <div key={`${sec.tools[0]}-${i}`} {...secDnd} className={cn('flex flex-shrink-0 rounded-sm', compact
-                ? 'flex-row px-1.5 gap-1 items-center'
+            <div key={`${sec.tools[0]}-${i}`} {...secDnd} title={sectionGroupLabel(sec)} className={cn('flex flex-shrink-0 rounded-sm', compact
+                ? isNewGroup && i > 0
+                  ? 'flex-row px-1.5 gap-1 items-center border-l border-border/50'
+                  : 'flex-row px-1.5 gap-1 items-center'
                 : embedded
-                  ? 'flex-col p-1 gap-0.5'
-                  : 'flex-col p-1 gap-0.5 border-b border-border/40 mb-1', hovered && 'ring-1 ring-primary/70')}>
+                  ? isNewGroup && i > 0
+                    ? 'flex-col p-1 gap-0.5 border-l border-border/40'
+                    : 'flex-col p-1 gap-0.5'
+                  : isNewGroup
+                    ? 'flex-col p-1 gap-0.5 border-b border-border/60 mb-1'
+                    : 'flex-col p-1 gap-0.5 border-b border-border/40 mb-1', hovered && 'ring-1 ring-primary/70')}>
               <ToolButton
                 def={tools[0]} shortcut={keys[tools[0].id]} active={activeTool === tools[0].id}
                 onSelect={selectTool} compact={compact}
@@ -507,11 +546,17 @@ export function Toolbar({ compact = false, embedded = false, clusterWindows = fa
         const activeInGroup = tools.find(t => t.id === activeTool)
         const main = activeInGroup ?? tools[0]
         return (
-          <div key={`grp-${i}`} {...secDnd} className={cn('flex flex-shrink-0 rounded-sm', compact
-                ? 'flex-row px-1.5 gap-1 items-center'
+          <div key={`grp-${i}`} {...secDnd} title={sectionGroupLabel(sec)} className={cn('flex flex-shrink-0 rounded-sm', compact
+                ? isNewGroup && i > 0
+                  ? 'flex-row px-1.5 gap-1 items-center border-l border-border/50'
+                  : 'flex-row px-1.5 gap-1 items-center'
                 : embedded
-                  ? 'flex-col p-1 gap-0.5'
-                  : 'flex-col p-1 gap-0.5 border-b border-border/40 mb-1', hovered && 'ring-1 ring-primary/70')}>
+                  ? isNewGroup && i > 0
+                    ? 'flex-col p-1 gap-0.5 border-l border-border/40'
+                    : 'flex-col p-1 gap-0.5'
+                  : isNewGroup
+                    ? 'flex-col p-1 gap-0.5 border-b border-border/60 mb-1'
+                    : 'flex-col p-1 gap-0.5 border-b border-border/40 mb-1', hovered && 'ring-1 ring-primary/70')}>
             <ToolGroupButton
               tools={tools}
               main={main}
@@ -954,7 +999,7 @@ function ToolButton({
       draggable={!!dragHandle}
       onDragStart={dragHandle?.onDragStart}
       onDragEnd={dragHandle?.onDragEnd}
-      title={`${def.label} (${shortcut ? shortcut.toUpperCase() : '—'})${dragHandle ? ' · drag to rearrange the toolbar' : ''}${hasGroup ? ' · dropdown, long-press, or right-click for related tools' : ''}`}
+      title={`${def.label} (${formatCombo(shortcut)})${dragHandle ? ' · drag to rearrange the toolbar' : ''}${hasGroup ? ' · dropdown, long-press, or right-click for related tools' : ''}`}
       aria-label={def.label}
       aria-pressed={active}
       className={cn(
@@ -968,6 +1013,19 @@ function ToolButton({
     >
       <ToolIcon icon={def.icon} toolId={def.id} size={ribbon ? 14 : compact ? 15 : 17} />
       {active && <span className={cn('absolute bg-primary', compact ? 'left-0.5 w-0.5 h-6' : 'left-0 w-0.5 h-6')} />}
+      {shortcut && shortcut !== '?' && !ribbon && (
+        <span
+          className={cn(
+            'absolute top-0.5 right-0.5 z-10 flex h-4 min-w-[14px] items-center justify-center rounded border px-0.5 text-[9px] font-semibold leading-none',
+            active
+              ? 'bg-primary/20 text-primary border-primary/40'
+              : 'bg-muted/40 text-muted-foreground/70 border border-border/30',
+          )}
+          aria-hidden="true"
+        >
+          {comboKeyPart(shortcut).toUpperCase()}
+        </span>
+      )}
     </button>
   )
 }
