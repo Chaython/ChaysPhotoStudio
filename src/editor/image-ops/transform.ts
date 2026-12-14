@@ -29,6 +29,8 @@ export interface QuadWarpOptions {
   interpolation?: InterpQuality
   /** When true, clamp the transformed result to the source layer rectangle (GIMP 'clip'). */
   clip?: boolean
+  /** When true, additionally crop the result to preserve the source aspect ratio (GIMP 'crop-aspect'). */
+  cropAspect?: boolean
   /** Source layer bounds in document space (same space as `quad`); required when clip is true. */
   sourceRect?: Rect
 }
@@ -38,6 +40,8 @@ export interface MeshWarpOptions {
   interpolation?: InterpQuality
   /** When true, clamp the transformed result to the source layer rectangle (GIMP 'clip'). */
   clip?: boolean
+  /** When true, additionally crop the result to preserve the source aspect ratio (GIMP 'crop-aspect'). */
+  cropAspect?: boolean
   /** Source layer bounds in document space (same space as destinationPoints); required when clip is true. */
   sourceRect?: Rect
 }
@@ -114,6 +118,26 @@ export function warpCanvasToQuad(
     minY = Math.max(minY, Math.floor(srcRect.y))
     maxX = Math.min(maxX, Math.ceil(srcRect.x + srcRect.w))
     maxY = Math.min(maxY, Math.ceil(srcRect.y + srcRect.h))
+  }
+
+  // GIMP 'crop-aspect' semantics: preserve the source aspect ratio within the
+  // (possibly clipped) bounds by center-cropping to match srcRect.w / srcRect.h.
+  if (opts?.cropAspect === true && srcRect) {
+    const curW = maxX - minX
+    const curH = maxY - minY
+    const srcAspect = srcRect.w / srcRect.h
+    const curAspect = curW / curH
+    if (curAspect > srcAspect) {
+      // Too wide: reduce width, center horizontally.
+      const newW = curH * srcAspect
+      minX += (curW - newW) / 2
+      maxX = minX + newW
+    } else if (curAspect < srcAspect) {
+      // Too tall: reduce height, center vertically.
+      const newH = curW / srcAspect
+      minY += (curH - newH) / 2
+      maxY = minY + newH
+    }
   }
 
   const width = Math.max(1, maxX - minX + 1)
@@ -502,6 +526,24 @@ export function warpCanvasToMesh(
     minY = Math.max(minY, Math.floor(srcRect.y))
     maxX = Math.min(maxX, Math.ceil(srcRect.x + srcRect.w))
     maxY = Math.min(maxY, Math.ceil(srcRect.y + srcRect.h))
+  }
+
+  // GIMP 'crop-aspect' semantics: preserve the source aspect ratio within the
+  // (possibly clipped) bounds by center-cropping to match srcRect.w / srcRect.h.
+  if (opts?.cropAspect === true && srcRect) {
+    const curW = maxX - minX
+    const curH = maxY - minY
+    const srcAspect = srcRect.w / srcRect.h
+    const curAspect = curW / curH
+    if (curAspect > srcAspect) {
+      const newW = curH * srcAspect
+      minX += (curW - newW) / 2
+      maxX = minX + newW
+    } else if (curAspect < srcAspect) {
+      const newH = curW / srcAspect
+      minY += (curH - newH) / 2
+      maxY = minY + newH
+    }
   }
   const out = createCanvas(Math.max(1, maxX - minX + 1), Math.max(1, maxY - minY + 1))
   const dc = ctx2d(out)

@@ -19,7 +19,7 @@
 // ============================================================
 import type { Tool, PointerInfo, Rect } from '../types'
 import { engine } from '../engine/engine'
-import { getOptions, getFgColor, getBgColor, brushSettingsFrom, walkDabsEach, drawCross, toolMaskCanvas } from './shared'
+import { getOptions, getFgColor, getBgColor, brushSettingsFrom, walkDabsEach, drawCross, toolMaskCanvas, combineMode } from './shared'
 import { buildSourceDab, sourcePointFor, frequencyHeal, pressureFlow } from './dab-utils'
 import { createCanvas, ctx2d, getImageData, putImageData, cloneCanvas, clamp } from '../utils/canvas'
 import { dilateMask, gaussianBlurChannel } from '../image-ops/core'
@@ -830,6 +830,9 @@ let lassoPath: Path2D | null = null
 let lassoBBox: Rect | null = null
 let moveStart: { x: number; y: number } | null = null
 let moveDelta: { x: number; y: number } = { x: 0, y: 0 }
+/** Modifier keys captured at patch gesture start, used for combine-mode overrides. */
+let patchShift = false
+let patchAlt = false
 
 function resetPatch() {
   patchPhase = 'idle'
@@ -840,6 +843,8 @@ function resetPatch() {
   lassoBBox = null
   moveStart = null
   moveDelta = { x: 0, y: 0 }
+  patchShift = false
+  patchAlt = false
   engine.pokeOverlay()
 }
 
@@ -939,6 +944,8 @@ export const patchTool: Tool = {
     const layer = engine.activeLayer
     const doc = engine.activeDoc
     if (!layer || !doc || p.button !== 0) return
+    patchShift = p.shift
+    patchAlt = p.alt
     if (patchPhase === 'idle' || patchPhase === 'defining') {
       // (re)start freehand lasso
       patchPhase = 'defining'
@@ -1186,19 +1193,49 @@ function commitPatch() {
     }
   }
 
-  // Respect any active selection in addition to the patch lasso.
-  if (doc.selection) {
-    const diff = createCanvas(doc.width, doc.height)
-    const dc = ctx2d(diff)
-    dc.drawImage(result, 0, 0)
-    dc.globalCompositeOperation = 'destination-in'
-    dc.drawImage(doc.selection.mask, 0, 0)
-    dc.globalCompositeOperation = 'source-over'
-    const final = cloneCanvas(targetBefore)
-    ctx2d(final).drawImage(diff, 0, 0)
-    // Only overwrite the document-space area; preserve raster pixels hanging
-    // outside the canvas so moving the layer back can still reveal them.
-    ctx2d(l.canvas).drawImage(final, -(l.offsetX ?? 0), -(l.offsetY ?? 0))
+  // Respect any active selection in addition to the patch lasso, honoring
+  // the declared selMode (new/add/subtract/intersect) with shift/alt overrides.
+  const combine = combineMode({ shift: patchShift, alt: patchAlt }, opts.mode ?? 'new')
+  if (doc.selection && combine !== 'new') {
+    const selMask = doc.selection.mask
+    if (combine === 'intersect') {
+      // Patch only where lasso and selection overlap (previous behavior).
+      const diff = createCanvas(doc.width, doc.height)
+      const dc = ctx2d(diff)
+      dc.drawImage(result, 0, 0)
+      dc.globalCompositeOperation = 'destination-in'
+      dc.drawImage(selMask, 0, 0)
+      dc.globalCompositeOperation = 'source-over'
+      const final = cloneCanvas(targetBefore)
+      ctx2d(final).drawImage(diff, 0, 0)
+      // Only overwrite the document-space area; preserve raster pixels hanging
+      // outside the canvas so moving the layer back can still reveal them.
+      ctx2d(l.canvas).drawImage(final, -(l.offsetX ?? 0), -(l.offsetY ?? 0))
+    } else {
+      // 'add' or 'subtract': patch on the selection-only area
+      // (selection active but lasso mask not).
+      const selectionOnly = createCanvas(doc.width, doc.height)
+      const sc = ctx2d(selectionOnly)
+      sc.drawImage(selMask, 0, 0)
+      sc.globalCompositeOperation = 'destination-out'
+      sc.drawImage(targetMask, 0, 0)
+      sc.globalCompositeOperation = 'source-over'
+
+      const tmpSel = createCanvas(doc.width, doc.height)
+      const tc2 = ctx2d(tmpSel)
+      if (direction === 'source') tc2.drawImage(sourceBefore, -dx, -dy)
+      else tc2.drawImage(sourceBefore, dx, dy)
+      tc2.globalCompositeOperation = 'destination-in'
+      tc2.drawImage(selectionOnly, 0, 0)
+      tc2.globalCompositeOperation = 'source-over'
+
+      const base = combine === 'add' ? result : cloneCanvas(targetBefore)
+      ctx2d(base).drawImage(tmpSel, 0, 0)
+
+      const final = cloneCanvas(targetBefore)
+      ctx2d(final).drawImage(base, 0, 0)
+      ctx2d(l.canvas).drawImage(final, -(l.offsetX ?? 0), -(l.offsetY ?? 0))
+    }
   } else {
     ctx2d(l.canvas).drawImage(result, -(l.offsetX ?? 0), -(l.offsetY ?? 0))
   }

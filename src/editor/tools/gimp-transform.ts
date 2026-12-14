@@ -157,10 +157,13 @@ function clearLive() {
 // ------------------------------------------------------------------
 
 function normalizeInterp(value: string | undefined): InterpQuality {
-  // GIMP offers none / linear / cubic / LoHalo / NoHalo. This repo's
-  // resamplers provide nearest / bilinear / bicubic, so LoHalo/NoHalo fall
-  // back to bicubic (the best available helper); anything unrecognized
-  // defaults to bilinear.
+  // Decision (Wave 3A, item 6): LoHalo and NoHalo are GIMP's halo-aware
+  // Lanczos-based resamplers. This repo's resamplers provide nearest /
+  // bilinear / bicubic only, so LoHalo/NoHalo map to bicubic (the best
+  // available helper). Implementing true LoHalo/NoHalo would require a
+  // windowed-sinc Lanczos kernel with halo minimization — out of scope for
+  // this slice. The mapping is intentional and documented; anything
+  // unrecognized defaults to bilinear.
   switch (value) {
     case 'none': return 'none'
     case 'cubic': return 'cubic'
@@ -171,10 +174,18 @@ function normalizeInterp(value: string | undefined): InterpQuality {
   }
 }
 
-function readTransformOptions(toolId: string | undefined): { interpolation: InterpQuality; clip: boolean } {
+function readTransformOptions(toolId: string | undefined): { interpolation: InterpQuality; clip: boolean; cropAspect: boolean } {
   const id = toolId as ToolId
   const interpolation: InterpQuality = id ? normalizeInterp(getOptions(id).interpolation) : 'linear'
-  return { interpolation, clip: id ? getOptions(id).clipping === 'clip' : false }
+  const clipping = id ? getOptions(id).clipping : 'adjust'
+  // 'clip' and 'crop' both trim the result to the source layer rectangle;
+  // 'crop-aspect' additionally center-crops to preserve the source aspect ratio.
+  // 'adjust' keeps the previous grow-to-fit behavior.
+  return {
+    interpolation,
+    clip: clipping === 'clip' || clipping === 'crop' || clipping === 'crop-aspect',
+    cropAspect: clipping === 'crop-aspect',
+  }
 }
 
 function isSimpleRaster(layer: Layer): boolean {
@@ -190,7 +201,7 @@ function isSimpleRaster(layer: Layer): boolean {
  * honoring interpolation quality and optional clipping to the layer bounds.
  * Returns false when the layer cannot be resampled here (caller falls back
  * to the engine path). */
-function applyRasterTransformQuad(layer: Layer, destQuad: Point2[], opts: { interpolation: InterpQuality; clip: boolean; sourceRect?: Rect }): boolean {
+function applyRasterTransformQuad(layer: Layer, destQuad: Point2[], opts: { interpolation: InterpQuality; clip: boolean; cropAspect: boolean; sourceRect?: Rect }): boolean {
   const source = layer.canvas
   if (!source || source.width < 1 || source.height < 1) return false
   const warped = warpCanvasToQuad(source, destQuad, opts)
@@ -209,7 +220,7 @@ function commitAffine(ids: string[], id: string, spec: LiveTransform, toolId?: s
     return
   }
   const unique = [...new Set(ids)]
-  const opts = toolId ? readTransformOptions(toolId) : { interpolation: 'linear' as InterpQuality, clip: false }
+  const opts = toolId ? readTransformOptions(toolId) : { interpolation: 'linear' as InterpQuality, clip: false, cropAspect: false }
   const layer = engine.layerById(id)
   // Single simple raster layer: resample through the quality-aware helper,
   // honoring interpolation and GIMP-style clipping ('clip' does not grow
