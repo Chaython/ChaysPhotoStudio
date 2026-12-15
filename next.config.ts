@@ -45,6 +45,13 @@ const nextConfig: NextConfig = {
     }
     return config;
   },
+  // Same stub for Turbopack (Next 16+ default). The node:module branch only
+  // appears in the browser chunk, so the server bundle is untouched.
+  turbopack: {
+    resolveAlias: {
+      'node:module': 'module',
+    },
+  },
 };
 
 export default nextConfig;
