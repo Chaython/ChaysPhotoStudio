@@ -18,6 +18,18 @@ const assoc = electron.slice(electron.indexOf('fileAssociations:'), electron.ind
 for (const ext of registered)
   assert.ok(new RegExp('(?:\\[|,\\s)' + ext + '(?:,|\\s|\\])').test(assoc),
     'Electron missing association: .' + ext)
+// The Electron main process filters argv / second-instance launches through
+// IMAGE_EXT before the renderer ever sees the file. An association the
+// installer registers but this filter drops opens the app and silently
+// discards the file (this is how .pdf launches were lost).
+const main = read('electron/main.cjs')
+const extLiteral = main.match(/const IMAGE_EXT = (\/.+?\/i)\r?\n/)
+assert.ok(extLiteral, 'Electron IMAGE_EXT launch filter missing')
+const imageExt = new Function('return ' + extLiteral[1])()
+for (const ext of registered)
+  assert.ok(imageExt.test('file.' + ext),
+    'Electron launch filter drops registered association: .' + ext)
+assert.ok(main.includes("'.pdf': 'application/pdf'"), 'Electron MIME map missing .pdf')
 assert.ok(tauri.app.withGlobalTauri === true, 'Tauri invoke not exposed')
 const shell = read('webview/src-tauri/src/lib.rs')
 assert.ok(shell.includes('take_associated_files'), 'Tauri file-open handler missing')
