@@ -775,12 +775,20 @@ export function defaultToolbarLayout(preset: WorkspacePreset = 'classic'): Toolb
     if (!map.has(def.group)) map.set(def.group, [])
     map.get(def.group)!.push(def.id)
   }
+  // The classic (default) workspace lists every tool as an individual button
+  // by default — groups are expanded into single sections instead of collapsed
+  // into one flyout button per group. Group order and separators are preserved
+  // (toolbar.tsx derives group boundaries/labels from each section's tool).
+  // Other presets without a flyout template keep the grouped sections.
+  const expandGroups = preset === 'classic'
   return [...map.entries()]
     .sort((a, b) => a[0] - b[0])
     .flatMap(([, ids]): ToolbarSection[] =>
-      ids.length === 1
-        ? [{ kind: 'single', tool: ids[0] }]
-        : [{ kind: 'group', tools: ids }]
+      expandGroups
+        ? ids.map(tool => ({ kind: 'single' as const, tool }))
+        : ids.length === 1
+          ? [{ kind: 'single', tool: ids[0] }]
+          : [{ kind: 'group', tools: ids }]
     )
 }
 
