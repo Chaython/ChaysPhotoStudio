@@ -27,6 +27,7 @@ import { isGlEnabled, setGlEnabled, glInfo, glAvailable } from './gl/gl-core'
 import { resampleCanvas } from '../utils/canvas'
 import {
   combineSelection, selectionFromMask, maskCanvasFromAlpha, modifySelection,
+  modifySelectionColorAware,
   channelMaskFromComposite, computeBounds, invertMaskAlpha,
 } from './selection'
 import { getScriptApi } from './scripting-api'
@@ -5671,6 +5672,19 @@ export class Engine {
     this.emitOverlay()
   }
 
+  /** Photoshop-style color-aware Selection Grow (Select > Grow with Color Tolerance).
+   *  Expands the selection to include adjacent pixels of similar color. */
+  selectionGrowColorAware(tolerance: number, px: number) {
+    const doc = this.activeDoc
+    if (!doc?.selection) { this.ui?.toast('No active selection', 'error'); return }
+    if (!Number.isFinite(px) || px <= 0) return
+    const next = modifySelectionColorAware(doc.selection, tolerance, px)
+    if (!next) return
+    doc.selection = next
+    this.pushHistory('Grow Selection (Color Aware)')
+    this.emitOverlay()
+  }
+
   selectShape(rect: Rect, kind: 'rect' | 'ellipse', feather: number, mode: SelectionCombine, antiAlias = true) {
     const doc = this.activeDoc
     if (!doc) return
@@ -8541,12 +8555,83 @@ export class Engine {
     return true
   }
 
-  canRepeatTransform() { return !!this.lastTransformCommand }
+  /** Dedicated targets for Transform Again: explicit layer(s), or the live
+   *  transform selection (primary layer first). Locked/adjustment layers are
+   *  filtered by selectedLayers(), explicit ids are validated in canRepeat. */
+  private repeatTransformTargetIds(targets?: string | string[]): string[] {
+    if (targets === undefined) return this.selectedLayers('view').map(layer => layer.id)
+    return [...new Set(typeof targets === 'string' ? [targets] : targets)]
+  }
 
-  repeatLastTransform() {
-    const layer = this.activeLayer
-    if (!layer || !this.lastTransformCommand) return
-    this.transformLayer(layer.id, structuredClone(this.lastTransformCommand), false)
+  /** True when Edit > Transform > Again can replay the last recorded
+   *  transform onto the active selection or an explicitly named target.
+   *  Mirrors transformLayer/transformSelectedLayers guards so a driven
+   *  command (menu, palette, automation) never half-applies. */
+  canRepeatTransform(targets?: string | string[]): boolean {
+    const cmd = this.lastTransformCommand
+    const doc = this.activeDoc
+    if (!cmd || !doc) return false
+    const ids = this.repeatTransformTargetIds(targets)
+    if (!ids.length) return false
+    const eligible = new Set(layersForActiveArtboard(
+      doc.layers, doc.artboards ?? [], doc.activeArtboardId,
+    ).map(layer => layer.id))
+    const layers = ids.map(id => this.layerById(id)).filter((l): l is Layer => !!l)
+    if (layers.length !== ids.length) return false
+    if (ids.some(id => !eligible.has(id))) return false
+    if (layers.some(l => l.locked || l.kind === 'adjustment')) return false
+    if (layers.length > 1) {
+      if (!['free', 'scale', 'rotate', 'skew'].includes(cmd.mode)) return false
+      if (layers.some(l => l.kind === 'raster' && l.hdrPixels)) return false
+      return layers.every(l => !!this.layerContentRect(l.id))
+    }
+    const layer = layers[0]
+    if (!this.layerTransformQuad(layer.id)) return false
+    if (layer.kind === 'raster' && layer.hdrPixels) {
+      const uniform = Math.abs((cmd.scaleX ?? 1) - (cmd.scaleY ?? 1)) < 1e-6
+      return (cmd.mode === 'free' || cmd.mode === 'scale' || cmd.mode === 'rotate') && uniform
+    }
+    return true
+  }
+
+  /** Photoshop Edit > Transform > Again. Replays the remembered command on
+   *  the active/multi selection or `targets`, relative to each target's
+   *  current quad. Group transforms recompute their union reference bounds;
+   *  a stale referenceBounds from the original group must never leak into a
+   *  new target set. The replay is intentionally not remembered again. */
+  repeatLastTransform(targets?: string | string[]): boolean {
+    const cmd = this.lastTransformCommand
+    if (!cmd) return false
+    const ids = this.repeatTransformTargetIds(targets)
+    if (!this.canRepeatTransform(ids)) return false
+    const replay = structuredClone(cmd)
+    delete replay.referenceBounds
+    if (ids.length === 1) return this.transformLayer(ids[0], replay, false)
+    return this.transformSelectedLayers(ids, replay)
+  }
+
+  /** Photoshop Edit > Transform > Again with Duplicate (Ctrl+Alt+Shift+T).
+   *  Duplicates the target layer(s), then replays the last transform on the
+   *  duplicate(s). This enables step-and-repeat workflows. */
+  repeatLastTransformWithDuplicate(targets?: string | string[]): boolean {
+    const cmd = this.lastTransformCommand
+    if (!cmd) return false
+    const ids = this.repeatTransformTargetIds(targets)
+    if (!ids.length) return false
+    // Duplicate each target layer
+    const newIds: string[] = []
+    for (const id of ids) {
+      const layer = this.layerById(id)
+      if (!layer) return false
+      const dup = this.duplicateLayer(id)
+      if (!dup) return false
+      newIds.push(dup.id)
+    }
+    // Replay the transform on the duplicates
+    const replay = structuredClone(cmd)
+    delete replay.referenceBounds
+    if (newIds.length === 1) return this.transformLayer(newIds[0], replay, false)
+    return this.transformSelectedLayers(newIds, replay)
   }
 
   // ================================================== view

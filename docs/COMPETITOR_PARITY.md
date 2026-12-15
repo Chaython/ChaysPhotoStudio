@@ -23,14 +23,15 @@
 - **Layer styles — 10 FX effects** (`LayerFX`: drop shadow, inner shadow, outer glow, inner glow, bevel & emboss, satin, color overlay, gradient overlay, pattern overlay, stroke) live with a dialog, Copy/Paste/Clear Layer Style menu items and project serialization.
 - **Tools — 7 new ids** (`note`, `add-point`, `delete-point`, `convert-point`, `star`, `custom-shape`, `adjustment-brush`) in the `ToolId` union and `TOOL_DEFS`; the shape tool now has a 23-shape registry (`SHAPE_PRESETS`) and a visual `ShapePicker` with canvas previews.
 - **Brush engine** — color dynamics, transfer, wet edges, build-up, pulled-string smoothing, brush pose, bounded stroke replay, and Define Brush from Selection (session-only tips, cap 8).
-- **Command registry foundation** — 46 typed commands with a dispatcher and a Ctrl+Alt+Shift+P palette; menus route through the registry.
-- **Render corpus** — `npm run test:corpus`: CPU oracle with sha256-pinned fixtures covering the 25 blend modes, opacity, masks, clipped stacks and compositing. Re-run 2026-12-14: **34 passed / 0 failed** (exit 0). GPU-vs-CPU cross-test is a **phase-2 scaffold only** (noted in `scripts/run-render-corpus.mjs`).
+- **Command registry foundation** — 47 typed commands with a dispatcher and a Ctrl+Alt+Shift+P palette; menus route through the registry.
+- **Render corpus** — `npm run test:corpus`: CPU oracle with sha256-pinned fixtures covering the 25 blend modes, opacity, masks, clipped stacks and compositing. Re-run 2026-12-14: **34 passed / 0 failed** (exit 0). GPU-vs-CPU cross-test wired 2026-12-15 (`npm run test:corpus:gpu`): **34/34 pass** with a per-channel tolerance; it caught and fixed a source-alpha bug in the oracle and wrong Color/Luminosity shader branches.
 - **History** — 256 MiB byte budget + 50-state cap (`MAX_HISTORY_BYTES`, `MAX_HISTORY`) and per-state canvas-view restore (zoom/pan/rotation), `fdc0910`.
 - **P0 audits** — symmetry is axis-based (no delete-guard needed, `SYMMETRY-AUDIT.md`); canvas/layer context menus compliant; sliders release on mouse-up; all 13 formerly-broken tools verified working (`BROKEN-TOOLS-VERIFICATION.md`); transform interpolation and crop/clipping semantics honored.
 - **Classic rail** — workflow-grouped tool rail with tooltips, separators and live shortcut badges.
-- **Transform Again — basic form only** — Edit → Again via `engine.repeatLastTransform()` / `canRepeatTransform()`; **full parity deferred**.
+- **Transform Again — full parity** — Edit → Transform → Again with Ctrl+Shift+T, command-registry entry, explicit/multi-layer targets, fresh group pivots and single-step History.
+- **GPU corpus cross-test** — `window.__corpusRenderGpu` + `npm run test:corpus:gpu`; 34/34 pass on 2026-12-15.
 
-**Remains open / deferred:** Transform Again full parity; the `dissolve` blend mode (stochastic, deliberately withheld); GPU corpus cross-test (phase 2).
+**Remains open / deferred:** the `dissolve` blend mode (stochastic, deliberately withheld).
 
 **Doc claims disproved by audit:** none found. The conservative ✓/◐/— ratings survived the 2026-12-13/14 work — no row claimed something the code does not support, and no row was found that the change record invalidated. Rows updated in place below are refinements (new evidence for existing ratings), not corrections of false claims. The one stale factual reference found was the "76-tool" audit link count, corrected to 85 per `TOOL_PARITY.md`.
 
@@ -285,7 +286,7 @@ Record competitor version, Studio build, platform/runtime, date, test corpus, ev
 | Automation | Actions, scripts, plugin permissions, missing dependencies, cancellation and failure | Deterministic output, safe failure and no partial corruption. |
 | Web assets | Polygon slices, maps, responsive layouts, retina variants and mixed formats | Bounds, links, accessibility labels and clean package. |
 
-**First corpus landed (2026-12-14):** `npm run test:corpus` runs a CPU-oracle render corpus (`scripts/run-render-corpus.mjs`, fixtures under `scripts/render-corpus/fixtures/`) — 34 sha256-pinned fixtures covering the 25 blend modes, opacity, masks, clipped stacks and compositing; re-run 2026-12-14: 34 passed / 0 failed. GPU-vs-CPU cross-test is scaffolded for phase 2 only. The rows above remain the full requirement set.
+**First corpus landed (2026-12-14):** `npm run test:corpus` runs a CPU-oracle render corpus (`scripts/run-render-corpus.mjs`, fixtures under `scripts/render-corpus/fixtures/`) — 34 sha256-pinned fixtures covering the 25 blend modes, opacity, masks, clipped stacks and compositing; re-run 2026-12-14: 34 passed / 0 failed. The GPU-vs-CPU cross-test was wired on 2026-12-15 (`npm run test:corpus:gpu`) and passes 34/34. The rows above remain the full requirement set.
 
 ### Revised implementation order
 

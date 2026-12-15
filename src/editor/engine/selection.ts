@@ -2,6 +2,7 @@
 import type { Rect, SelectionCombine, SelectionState, PsDocument } from '../types'
 import { createCanvas, ctx2d, cloneCanvas, getImageData, putImageData, setMaskAlpha, uid, clampRectToSize, unionRect } from '../utils/canvas'
 import { gaussianBlurChannel } from '../image-ops/core'
+import { engine } from '../engine/engine'
 
 /** Photoshop Paste Outside: complement the selection's feathered alpha.
  * Keep this a pure byte transformation so no original selection or History
@@ -243,6 +244,140 @@ export function modifySelection(sel: SelectionState, op: 'grow' | 'contract' | '
   }
 
   return selectionFromLocalAlpha(result, region, w, h, sel._v + 1)
+}
+
+/** Color-aware Selection Grow (Photoshop-style).
+ *  Expands the selection to include adjacent pixels whose color is similar
+ *  to the boundary pixels of the current selection. Uses a flood-fill-like
+ *  approach with color tolerance. */
+export function modifySelectionColorAware(
+  sel: SelectionState,
+  tolerance: number,
+  px: number,
+): SelectionState | null {
+  const w = sel.mask.width, h = sel.mask.height
+  if (sel.bounds.w <= 0 || sel.bounds.h <= 0) return null
+  const radius = Math.max(1, Math.round(Math.max(0, Number(px) || 0)))
+  const tol = Math.max(0, Math.min(255, Number(tolerance) || 32))
+
+  // Get the active document
+  const doc = engine.activeDoc
+  if (!doc) return null
+
+  // Get a composite of the visible layers for color sampling
+  const composite = createCanvas(doc.width, doc.height)
+  const compositeCtx = ctx2d(composite)
+  const layers = doc.layers.filter(l => l.visible && l.kind !== 'adjustment')
+  for (const layer of layers) {
+    const c = engine.layerCanvas(layer.id)
+    if (c) {
+      const ox = layer.offsetX ?? 0, oy = layer.offsetY ?? 0
+      compositeCtx.drawImage(c, ox, oy)
+    }
+  }
+  const compData = compositeCtx.getImageData(0, 0, w, h).data
+
+  // Get selection alpha
+  const selData = ctx2d(sel.mask).getImageData(0, 0, w, h).data
+
+  // Find boundary pixels of the current selection
+  const boundaryColors: { r: number; g: number; b: number; a: number }[] = []
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const idx = (y * w + x) * 4
+      const a = selData[idx + 3]
+      if (a >= 128) {
+        // Check if this is a boundary pixel (has neighbor with alpha < 128)
+        let isBoundary = false
+        for (let dy = -1; dy <= 1; dy++) {
+          for (let dx = -1; dx <= 1; dx++) {
+            if (dx === 0 && dy === 0) continue
+            const nx = x + dx, ny = y + dy
+            if (nx >= 0 && ny >= 0 && nx < w && ny < h) {
+              const nIdx = (ny * w + nx) * 4
+              if (selData[nIdx + 3] < 128) { isBoundary = true; break }
+            }
+          }
+          if (isBoundary) break
+        }
+        if (isBoundary) {
+          boundaryColors.push({
+            r: compData[idx],
+            g: compData[idx + 1],
+            b: compData[idx + 2],
+            a: compData[idx + 3],
+          })
+        }
+      }
+    }
+  }
+
+  if (boundaryColors.length === 0) return null
+
+  // Compute average boundary color
+  let avgR = 0, avgG = 0, avgB = 0
+  for (const c of boundaryColors) {
+    avgR += c.r; avgG += c.g; avgB += c.b
+  }
+  avgR /= boundaryColors.length
+  avgG /= boundaryColors.length
+  avgB /= boundaryColors.length
+
+  // Flood fill from the current selection, expanding to similar colors
+  const newAlpha = new Uint8ClampedArray(selData)
+  const queue: [number, number][] = []
+  const inQueue = new Uint8Array(w * h)
+
+  // Initialize queue with all selected pixels
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const idx = (y * w + x) * 4
+      if (selData[idx + 3] >= 128) {
+        queue.push([x, y])
+        inQueue[y * w + x] = 1
+      }
+    }
+  }
+
+  const maxIterations = radius * w * h // Safety limit
+  let iterations = 0
+
+  while (queue.length > 0 && iterations < maxIterations) {
+    const [x, y] = queue.shift()!
+    inQueue[y * w + x] = 0
+    const idx = (y * w + x) * 4
+
+    // Check 4-connected neighbors
+    for (const [dx, dy] of [[-1, 0], [1, 0], [0, -1], [0, 1]]) {
+      const nx = x + dx, ny = y + dy
+      if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue
+      const nIdx = (ny * w + nx) * 4
+      if (newAlpha[nIdx + 3] >= 128) continue // Already selected
+
+      // Check color similarity to average boundary color
+      const dr = compData[nIdx] - avgR
+      const dg = compData[nIdx + 1] - avgG
+      const db = compData[nIdx + 2] - avgB
+      const dist = Math.sqrt(dr * dr + dg * dg + db * db)
+
+      if (dist <= tol) {
+        newAlpha[nIdx + 3] = 255
+        if (!inQueue[ny * w + nx]) {
+          queue.push([nx, ny])
+          inQueue[ny * w + nx] = 1
+        }
+      }
+    }
+    iterations++
+  }
+
+  if (iterations >= maxIterations) {
+    console.warn('[selection] color-aware grow hit iteration limit')
+  }
+
+  const outMask = createCanvas(w, h)
+  putImageData(outMask, new ImageData(newAlpha, w, h))
+  return selectionFromMask(outMask, sel._v + 1)
 }
 
 function clampLocal(v: number, lo: number, hi: number) { return v < lo ? lo : v > hi ? hi : v }

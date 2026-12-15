@@ -11,13 +11,14 @@ corpus of generated test documents, cross-tested against a reference compositor
 | `cpu-render.mjs` | Phase-1 pure-Node CPU oracle compositor (no Canvas2D/WebGL). Semantic reference: `renderLayerRange()` in `src/editor/engine/document.ts`; blend math mirrors the GPU shader in `src/editor/engine/gl/gl-composite.ts` (`BLEND_FS` / `BLEND_ID`). |
 | `gen-refs.mjs` | Generates the fixture set: doc JSONs + expected-output PNGs + `manifest.json` (sha256 pins). Deterministic — re-running must reproduce byte-identical references. |
 | `fixtures/` | Generated corpus: `*.doc.json`, `*.ref.png`, `manifest.json`. Budget: < 5 MB total reference bytes (enforced by gen-refs). |
-| `gpu-cdp.mjs` | Phase-2 scaffold for the GPU/CDP cross-test (not yet wired; exits with instructions). |
+| `gpu-cdp.mjs` | Phase-2 GPU/CDP cross-test runner: renders every fixture through the production WebGL2 compositor via `window.__corpusRenderGpu` (`src/editor/engine/gl/corpus-hook.ts`) and compares against the CPU oracle with a per-channel tolerance. |
 | `../../scripts/run-render-corpus.mjs` | Runner (`npm run test:corpus`): renders every fixture doc, compares against pins, prints per-fixture PASS/FAIL + pixel-diff stats, exits non-zero on mismatch. |
 
 ## Commands
 
 ```sh
 npm run test:corpus        # run the corpus (node --import ./scripts/runner.mjs scripts/run-render-corpus.mjs)
+npm run test:corpus:gpu    # GPU-vs-CPU cross-test (needs the app served + Chrome on CDP :9222; see below)
 node scripts/render-corpus/gen-refs.mjs   # regenerate fixtures + pins (intentional changes only)
 node scripts/run-render-corpus.mjs --filter blend-multiply   # run a subset
 node scripts/run-render-corpus.mjs --tolerance 2 --dump /tmp/corpus-out   # lenient compare + dump actual renders
@@ -57,26 +58,43 @@ node scripts/render-corpus/cpu-render.mjs --in scripts/render-corpus/fixtures/sh
 - The runner pins `rgbaSha256` (raw RGBA) for exact comparison and also
   verifies the reference PNG file hash for corpus integrity.
 
-## GPU/CDP phase 2 (how to add the GPU comparison)
+## GPU/CDP phase 2 (GPU-vs-CPU cross-test)
 
-Goal: render the same `fixtures/*.doc.json` through the app's real GPU
-compositor and cross-check against the CPU oracle (Photocraft's CPU-vs-GPU
-cross-test). Steps:
+`gpu-cdp.mjs` renders the same `fixtures/*.doc.json` through the app's real
+GPU compositor and cross-checks against the CPU oracle (same fixtures, same
+straight-alpha RGBA layout).
 
-1. `npm run build` → `.next/standalone`; serve with `node .next/standalone/server.js`.
-2. Launch Chromium with `--remote-debugging-port=9222`.
-3. Drive CDP from Node (pattern in `.palette-shot.mjs`, repo root; scaffold in
-   `gpu-cdp.mjs`): `fetch(CDP + '/json/new?url=about:blank', { method: 'PUT' })`,
-   open `webSocketDebuggerUrl`, `Runtime.evaluate` with `returnByValue`.
-4. App-side hook needed (a `src` edit — outside this harness's write scope):
-   `window.__corpusRenderGpu(doc)` that runs the `gl-composite.ts` pipeline
-   over the doc's raster layers offscreen and returns straight-alpha RGBA via
-   `gl.readPixels`.
-5. Compare with a small per-channel tolerance (not exact sha256): GPU float
-   math and possible premultiplied textures differ from the CPU oracle by ≤1–2 LSB.
-   Known asymmetries to tolerate: the GPU `'linear-dodge'` (add, BLEND_ID 8)
-   special path assumes premultiplied summation; the Canvas2D path degrades the
-   8 GCO-less modes to source-over (cross-test those against this oracle only).
+1. Serve the app: `npm run dev` (or `npm run build` → `node .next/standalone/server.js`).
+2. Launch Chrome/Chromium with `--remote-debugging-port=9222`.
+   For headless/software GL include
+   `--use-angle=swiftshader --enable-unsafe-swiftshader`; the harness sets
+   `localStorage['zphoto-gpu'] = '1'` and reloads because the app auto-disables
+   GPU compositing on software rasterizers.
+3. `npm run test:corpus:gpu` (defaults: app `http://127.0.0.1:3000`, CDP
+   `http://127.0.0.1:9222`; override with `CORPUS_APP_URL` / `CORPUS_CDP_URL`).
+   Also supports `--filter <substring>` and `--tolerance <0-255>` (default 2).
+
+The app-side hook (`src/editor/engine/gl/corpus-hook.ts`, exposed by
+`editor-app.tsx`) converts fixture draw ops into layer canvases using the
+CPU oracle's hard-edged rasterizer (so source pixels match bit-for-bit and the
+test isolates compositor math), runs `glCompositeDocument` offscreen, and
+returns `{ width, height, rgba: number[] }` from the readback.
+
+Comparison is per-channel pixel delta, not exact sha256: GPU float/half-float
+math and Canvas2D premultiplication round-trips differ from the CPU oracle by
+up to a couple of LSBs (default tolerance 2). `linear-dodge` is expected to
+match exactly because the oracle mirrors Canvas2D GCO `lighter` (premultiplied
+add), which is the GPU shader's BLEND_ID 8 special path. `hard-mix` is a
+discontinuous step, so its threshold can resolve to opposite ends of 0/255 when
+half-float intermediates land on the other side of 0.5; the runner accepts only
+full-swing 0↔255 flips for that fixture, bounded to 0.5% of channels.
+
+The first phase-2 runs caught two real defects that phase 1 could not see:
+the CPU oracle ignored source pixel alpha in `blendInto` (transparent draw-op
+regions were painted as opaque black, and the pinned references encoded that),
+and the GPU shader's Color/Luminosity branches were wrong (Color duplicated
+Hue; Luminosity fell through to the backdrop). Both are fixed and the
+references regenerated.
 
 ## Regenerating fixtures
 

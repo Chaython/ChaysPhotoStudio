@@ -35,9 +35,9 @@
       "reference": "shapes.ref.png",
       "width": 256,
       "height": 256,
-      "sha256": "632cb6545c80c4e1786b48d8638d4772250eedee6af4fb8640b7891e1b6cf792",
-      "rgbaSha256": "6330628ad262350c51299b4605d7a46b26f8874eb80b0edd94cea02880508121",
-      "bytes": 2254
+      "sha256": "81beb29c986c4654a97d3306301c7c834949b930ef469b3aeedaa515c84b93ce",
+      "rgbaSha256": "25fc2191e4eed64a09a6257e0abb01e20958bebe2505e78aab4dfa58a395b911",
+      "bytes": 5056
     },
     {
       "name": "blend-normal",
@@ -46,9 +46,9 @@
       "reference": "blend-normal.ref.png",
       "width": 256,
       "height": 256,
-      "sha256": "1ac3194013b169f524e6225aac33b8b475f6f2ed2e94c19b4fd1dae5951c1195",
-      "rgbaSha256": "a7a8d5ec31279163a37bcfaffef1146eb7b618618369f8f8563878ba59c94e5f",
-      "bytes": 2332
+      "sha256": "cb9c40f3af7741d301be7c98fe77a7e2b90b293a32269a548169bfd33366c52a",
+      "rgbaSha256": "afe9fcff3548f8d8bfbe0a2258c6b40e0632acb733b19f44ab2fcc8e077e2826",
+      "bytes": 4972
     },
     {
       "name": "blend-multiply",
@@ -57,9 +57,9 @@
       "reference": "blend-multiply.ref.png",
       "width": 256,
       "height": 256,
-      "sha256": "fa619c68d7ca33b93cf57ace89be716e8240e12e4b01c8cc1e6497cf21ecf03a",
-      "rgbaSha256": "99b3eda43ba5807d068b54e8f8656bc944e8dda90aeee0fa0428e98c7fd6e3cd",
-      "bytes": 2951
+      "sha256": "b65da7b31b27d6b2051467c714c9bad3edc9bc564f5901f2d6e364e4d5a0d804",
+      "rgbaSha256": "1ac33667b604b5c8ad1223b61f3e9b81e635ca9e4df3ff098253d2e109c573aa",
+      "bytes": 5495
     },
     {
       "name": "blend-screen",
@@ -79,9 +79,9 @@
       "reference": "blend-overlay.ref.png",
       "width": 256,
       "height": 256,
-      "sha256": "15e475067cc757ae96d4a063e4d05d7ffb76a1329dbdd473cee6ebe8e316868a",
-      "rgbaSha256": "2f10fe0a56c3dd2086ce08626300dc7cdafcbca9228b66d4c7c87da6c4e6f37b",
-      "bytes": 4999
+      "sha256": "499575c3ebd794f097d20c975b35fe898c390ecd5540f999b5be59531c0be106",
+      "rgbaSha256": "be1543bd86f3f52075d4c9e652fb662d9dbde0aa1b30af46c26f7b97dfc768ea",
+      "bytes": 5517
     },
     {
       "name": "blend-darken",
@@ -90,9 +90,9 @@
       "reference": "blend-darken.ref.png",
       "width": 256,
       "height": 256,
-      "sha256": "4f13191e4c6ebf02cc45c26dc743013171eefce05c073bfc417b0eb5ac8164b6",
-      "rgbaSha256": "3554aea52050915cfe4e6efd3fe2703ede269cfbf4bbcfb27c4f2370d91e62a0",
-      "bytes": 2920
+      "sha256": "c55c6a863907241de8cce293041b4760e7da863b13e8d58b951ce58a0179c5df",
+      "rgbaSha256": "d028d8ecbfc44fc0c4e7afc7abec67095d282a601199f076e776eced57fcec6c",
+      "bytes": 5208
     },
     {
       "name": "blend-lighten",
@@ -123,9 +123,9 @@
       "reference": "blend-color-burn.ref.png",
       "width": 256,
       "height": 256,
-      "sha256": "2c702f0c5e0bae1df8790714d5f1634c01d8707ddced48e2a6640cc41c92cbf9",
-      "rgbaSha256": "34aba6847e14d37fdd0e9c3842968d695869b30c972bc347ead2cde4e1228e7a",
-      "bytes": 2927
+      "sha256": "92bb7bf07e1596c6e452eeddfd820b2090cb5453ec46b8b35b7e886252354a8f",
+      "rgbaSha256": "4d3fa8701a65c992725b32fc06abad29d4a8c3f9ea6fe0e708d21f56564329ec",
+      "bytes": 5447
     },
     {
       "name": "blend-linear-dodge",
@@ -145,9 +145,9 @@
       "reference": "blend-hard-light.ref.png",
       "width": 256,
       "height": 256,
-      "sha256": "77d45c37af984146616d60eb6ff2132dd70dd5da1a511c79d495815eae7f1114",
-      "rgbaSha256": "d02853e45f03b0235636065dae27c214dc9af3a5f5efd3b79edc85e29815d782",
-      "bytes": 2823
+      "sha256": "fdce19a699318ee6e2326fe4383331596ac61f199ae254cc84ae5ee595e4cc7b",
+      "rgbaSha256": "a7e1644d69eddabd34a59301928c7174b158527e792d53c911ece37226818733",
+      "bytes": 5382
     },
     {
       "name": "blend-soft-light",
@@ -156,9 +156,9 @@
       "reference": "blend-soft-light.ref.png",
       "width": 256,
       "height": 256,
-      "sha256": "04d8a4ff74172149756e307b779912430ec637e250e93f5807567517d056958c",
-      "rgbaSha256": "660ebce868c460972741693bc85c809119950f26a7ed20584b1777cd4ab3a51d",
-      "bytes": 5464
+      "sha256": "84fbe44aaa67e6bc5fe61f294587a97c1e630133b2305e223625b0e62d1702f8",
+      "rgbaSha256": "68cc5344c0283021ae1afa4b55a148895374dce82befaf31533ea740cf00cbec",
+      "bytes": 5533
     },
     {
       "name": "blend-difference",
@@ -189,9 +189,9 @@
       "reference": "blend-hue.ref.png",
       "width": 256,
       "height": 256,
-      "sha256": "105d941ea6fcdb13081d1bed8357c4972a89a658c67819a19e49a1aa174a5631",
-      "rgbaSha256": "66e56b151fd695b69c93a664dd6e66c6c3cb1b124a53c5fb5443355cf7fbaf18",
-      "bytes": 4601
+      "sha256": "054acd98611f4612547c87dca81299c4d7d7a6e921e32e2ada838b8bc40ef55f",
+      "rgbaSha256": "4422dfe5144e9b9cc3ff67207d264bbe77d1ae19cc1d620f6ec12851ce4eab7d",
+      "bytes": 5537
     },
     {
       "name": "blend-saturation",
@@ -200,9 +200,9 @@
       "reference": "blend-saturation.ref.png",
       "width": 256,
       "height": 256,
-      "sha256": "41c6e197a91c0f73211b5c0409f0c8a86f043ca6bb73455a67c11fa59ff8fe50",
-      "rgbaSha256": "d684aa54136e27a742b360b4b0ab5175a0b3b0bac3fdf816b1bb7086d72b8a2c",
-      "bytes": 4749
+      "sha256": "9fcc7af9d67012e8565dcb88be649df79ddca55bd88029916a2f158ce3a21fb4",
+      "rgbaSha256": "cc242de47d533a44a18999e5d0dbe2fbcc90fdbc2d5e37920eeda24ccf0f4c5e",
+      "bytes": 5656
     },
     {
       "name": "blend-color",
@@ -211,9 +211,9 @@
       "reference": "blend-color.ref.png",
       "width": 256,
       "height": 256,
-      "sha256": "105d941ea6fcdb13081d1bed8357c4972a89a658c67819a19e49a1aa174a5631",
-      "rgbaSha256": "66e56b151fd695b69c93a664dd6e66c6c3cb1b124a53c5fb5443355cf7fbaf18",
-      "bytes": 4601
+      "sha256": "446f8bb9e922c6c5e2c76270167cf8b1512a0467e0a1259ff925a0ed31b983b6",
+      "rgbaSha256": "f6e770a3f80f5486794980d85671f254b0c9c165207683539505e37c6efdcc6f",
+      "bytes": 5425
     },
     {
       "name": "blend-luminosity",
@@ -222,9 +222,9 @@
       "reference": "blend-luminosity.ref.png",
       "width": 256,
       "height": 256,
-      "sha256": "41c6e197a91c0f73211b5c0409f0c8a86f043ca6bb73455a67c11fa59ff8fe50",
-      "rgbaSha256": "d684aa54136e27a742b360b4b0ab5175a0b3b0bac3fdf816b1bb7086d72b8a2c",
-      "bytes": 4749
+      "sha256": "9ed22115f81a2bd0579a0b4d9df98e19b012b048776c9ab6364cdb33553db2a1",
+      "rgbaSha256": "ef7c4f4f6183021c66871fe5f79e7084d81ce1b969eac41d277d5f3abadb2f80",
+      "bytes": 5604
     },
     {
       "name": "blend-linear-burn",
@@ -233,9 +233,9 @@
       "reference": "blend-linear-burn.ref.png",
       "width": 256,
       "height": 256,
-      "sha256": "09caeef98063923690fbcbf41f5b60c51e8aae00579cacdef07e84a4e2502c90",
-      "rgbaSha256": "1dda11bd34ca15b0b58eea9989ddfc966e26d125da38a49a02bef412bba340d6",
-      "bytes": 2919
+      "sha256": "a30d6e06978280a7ad91a5b4c036e7dc31999284ad760d384f4dc8066b001435",
+      "rgbaSha256": "c7c74d58eff5cb7c311df35b5e8c5ef979a391277e3c011f7feb42e1dd6cb02f",
+      "bytes": 5438
     },
     {
       "name": "blend-lighter-color",
@@ -255,9 +255,9 @@
       "reference": "blend-linear-light.ref.png",
       "width": 256,
       "height": 256,
-      "sha256": "7812bbcaeaf9c38d16311149c49fadc399fdf38cadaa5b89fce0511d45d3c023",
-      "rgbaSha256": "9017a3e6d40b83ba646ffbabdb43731a4ef2a0dbf57169d7e2592b1e19a84e0c",
-      "bytes": 2938
+      "sha256": "96c5a35026a3cee677bef00d4b7d22210f6c0509b92f34df214df98da9faf4e9",
+      "rgbaSha256": "629bb2eb82dfb31d7ad7408af2149479d6ac101b717fb181dd86b321d49b5700",
+      "bytes": 5462
     },
     {
       "name": "blend-pin-light",
@@ -266,9 +266,9 @@
       "reference": "blend-pin-light.ref.png",
       "width": 256,
       "height": 256,
-      "sha256": "11c0d0e42d9ea0ba6101b7d3cffae07f2affdbe8db9892d441680a85208fa761",
-      "rgbaSha256": "36a0493a73986d8de16149607b7e48cac20a6df8f77ed8389f75888d9fe85381",
-      "bytes": 2602
+      "sha256": "0d5d7a6ce9c8a73fe2ec2e5a95090a150265b768eaa68f391f139598a59fc089",
+      "rgbaSha256": "fd6acb1ade430c48c2fdea35d452d81361a76f3cb11e7f191b00ab57e9db93d5",
+      "bytes": 5250
     },
     {
       "name": "blend-hard-mix",
@@ -277,9 +277,9 @@
       "reference": "blend-hard-mix.ref.png",
       "width": 256,
       "height": 256,
-      "sha256": "608dd17f14c3d4946d17d3237dd644c9bafc6b6c6a1e01dfe342433944d3225e",
-      "rgbaSha256": "ff95a17e33d20077248ad504f29c6ab0c91b57b1137f10193faac6800789764c",
-      "bytes": 2489
+      "sha256": "d293d304f6e21e46e56f7dc6dcca7a4d87ee1be496c9c28e3c64bbe9a4ad61a4",
+      "rgbaSha256": "596b1ddaf5f0f75f34ab431b01722cc6438e39d9e3dafd215d31939913714e3a",
+      "bytes": 5189
     },
     {
       "name": "blend-subtract",
@@ -299,9 +299,9 @@
       "reference": "blend-divide.ref.png",
       "width": 256,
       "height": 256,
-      "sha256": "e5036e64d57dacc799fc7f7e3fdea54945ab47b1636f3e470d8afadac8705521",
-      "rgbaSha256": "1dfc8249b5479c84ba9213740333ddd4bf257d01e3932f513ce6c1c5184f55eb",
-      "bytes": 2295
+      "sha256": "7143f37da8fb967355bf0ce52781f46625ec46101ee4fce15984d6e52b882871",
+      "rgbaSha256": "c584d5f46444957a8ffb3eecd891cbe0062b9bb0c8caf8bcaaabc1c18250e9ba",
+      "bytes": 5450
     },
     {
       "name": "blend-vivid-light",
@@ -310,9 +310,9 @@
       "reference": "blend-vivid-light.ref.png",
       "width": 256,
       "height": 256,
-      "sha256": "831eca18ae3c368490e1c2fb232061649d7df3b0a8772e5246ce550fce849cbf",
-      "rgbaSha256": "7871ad7220eec9b35672ec475e1db84367bf08200fae57bb0e945f82c86bc937",
-      "bytes": 2947
+      "sha256": "78d90dfbed149374d6557f98eaa69216e467b9e3d52274fbcbdf84196bfdf84e",
+      "rgbaSha256": "0bc6682c2bbeb66a53ad2a4ab5f0321e455156b2becca98f3d47433d490fede1",
+      "bytes": 5421
     },
     {
       "name": "blend-opacity-half",
@@ -321,9 +321,9 @@
       "reference": "blend-opacity-half.ref.png",
       "width": 256,
       "height": 256,
-      "sha256": "3ae038d1c76a00c89fbf60aebf8a64a8900ae624af37ab1c19dcb5b485c5538b",
-      "rgbaSha256": "3c26565e8d5f7e3f01135ab8213069b722182b670186c69f951166a077bc5048",
-      "bytes": 4772
+      "sha256": "5f99e8bce8fb88925e8f5528bf24a782e8af265d81a271fdab235bde37ecdf80",
+      "rgbaSha256": "e862fee1dced5d3de9188ce6ed17cc3f0367f319631450e9b92d9b61471ac1b0",
+      "bytes": 5534
     },
     {
       "name": "mask-circle",
@@ -332,9 +332,9 @@
       "reference": "mask-circle.ref.png",
       "width": 256,
       "height": 256,
-      "sha256": "e3d8dd6283f8240f035a702c3f7a3be947fe87da14837c5f12da8bfce4818aa8",
-      "rgbaSha256": "60206bc948b13eb064b1f40363ebb29c1dd938603aa0e186f05d01b6e7065245",
-      "bytes": 1988
+      "sha256": "04194ff6ab9d7e307c8523ded81b8ee53d762db11f1067e770e8f2cbddca2211",
+      "rgbaSha256": "c32d692ca87f5cfdadecedfa489384c30bfd26a80cd8218374f62217656f2993",
+      "bytes": 5034
     },
     {
       "name": "clipped-stack",
@@ -343,9 +343,9 @@
       "reference": "clipped-stack.ref.png",
       "width": 256,
       "height": 256,
-      "sha256": "ea9f668edc51715429457187fb51944c322f4b666f7b0df21be44cef140931dd",
-      "rgbaSha256": "96ab994e90d1453babc38b7412fc1f57f513bb367119b2acae8e2267e384e22d",
-      "bytes": 2608
+      "sha256": "203d9386ef3564762c216bfe0e862f2cf3d07e7e1cdae9f2c5cb051a43541f2a",
+      "rgbaSha256": "9921fc008d807b8bf8358d769dbc05474c73048687537fbe77759a95153e0439",
+      "bytes": 1579
     },
     {
       "name": "opacity-half",
@@ -354,9 +354,9 @@
       "reference": "opacity-half.ref.png",
       "width": 256,
       "height": 256,
-      "sha256": "0c939968ff3926225d372fd4bff7cbb76b84e80f43289a0170cd5cc81b076fed",
-      "rgbaSha256": "d7ba147ce3639e42e2e7f820a72c50d60180d770f4862ab6e02739c3f34a704d",
-      "bytes": 4782
+      "sha256": "5764e410cb20106b73b14bd58412b80bd86efaebd0c462b2601c615839584a8c",
+      "rgbaSha256": "11ae0debc8239ffcc8183ae0f366dd182906aa36a183b903bb30ea3a42113281",
+      "bytes": 5411
     },
     {
       "name": "stacked",
@@ -365,9 +365,9 @@
       "reference": "stacked.ref.png",
       "width": 256,
       "height": 256,
-      "sha256": "bae91a673a3c2656a21b79af3a4680f4bc6dcaabe28ca887f5610077c4e841ff",
-      "rgbaSha256": "69cc6adc7ce51aaf14153f48ef24d2e03fdf4003b6310e14db34a17acf39bfdf",
-      "bytes": 3376
+      "sha256": "8cb1c251f5a09c42dcd29024ea70fa6a3d2b71824870af33d074c011ea43dddd",
+      "rgbaSha256": "4fe933646c1042e4aa1de7c81cd147906aef9898c58de81327f93f7112be4a5e",
+      "bytes": 6818
     },
     {
       "name": "hidden-base-skips-stack",

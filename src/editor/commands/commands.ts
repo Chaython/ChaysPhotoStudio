@@ -36,6 +36,14 @@ function comboFor(id: string, fallback: string): string {
   return formatCombo((ov && ov[id]) || fallback)
 }
 
+/** Effective shortcut for a legacy shortcuts.ts command id — the key space
+ *  shared by the keyboard dispatcher and the shortcut editor. Registry ids
+ *  and legacy ids differ, so palette labels must read the legacy override. */
+function legacyCombo(id: string, fallback: string): string {
+  const ov = store().shortcutOverrides
+  return formatCombo((ov && ov[id]) || fallback)
+}
+
 const C: Command[] = [
   // ---------- File ----------
   { id: 'file-new', title: 'New…', category: 'File', shortcut: () => comboFor('file-new','ctrl+n'), run: () => openDlg('new-doc') },
@@ -54,6 +62,12 @@ const C: Command[] = [
   { id: 'edit-clear', title: 'Clear Selection', category: 'Edit', shortcut: () => comboFor('edit-clear','backspace'), available: () => !!engine.activeDoc, run: () => engine.deleteSelectionPixels() },
   { id: 'edit-fill-fg', title: 'Fill with Foreground', category: 'Edit', shortcut: () => comboFor('edit-fill-fg','alt+backspace'), run: () => engine.fillSelection(store().fgColor) },
   { id: 'edit-fill-bg', title: 'Fill with Background', category: 'Edit', shortcut: () => comboFor('edit-fill-bg','ctrl+backspace'), run: () => engine.fillSelection(store().bgColor) },
+  // Photoshop Edit > Transform > Again. Replays the last committed transform
+  // on the active layer/multi-selection, or a target supplied by automation.
+  { id: 'transform-again', title: 'Transform Again', category: 'Edit', shortcut: () => legacyCombo('transformAgain','ctrl+shift+t'), available: () => engine.canRepeatTransform(), run: () => { engine.repeatLastTransform() } },
+  // Photoshop Edit > Transform > Again with Duplicate. Duplicates the target
+  // layer(s) then replays the last transform on the duplicate(s) — step-and-repeat.
+  { id: 'transform-again-duplicate', title: 'Transform Again with Duplicate', category: 'Edit', shortcut: () => legacyCombo('transformAgainDuplicate','ctrl+alt+shift+t'), available: () => engine.canRepeatTransform(), run: () => { engine.repeatLastTransformWithDuplicate() } },
 
   // ---------- Layer ----------
   { id: 'layer-new', title: 'New Layer', category: 'Layer', shortcut: () => comboFor('layer-new','ctrl+shift+n'), run: () => engine.addRasterLayer() },
@@ -70,6 +84,7 @@ const C: Command[] = [
   { id: 'sel-deselect', title: 'Deselect', category: 'Select', shortcut: () => comboFor('sel-deselect','ctrl+d'), run: () => engine.deselect() },
   { id: 'sel-inverse', title: 'Inverse', category: 'Select', shortcut: () => comboFor('sel-inverse','ctrl+shift+i'), run: () => engine.invertSelection() },
   { id: 'sel-reselect', title: 'Reselect', category: 'Select', shortcut: () => comboFor('sel-reselect','ctrl+shift+d'), available: () => engine.canReselectSelection(), run: () => engine.reselectSelection() },
+  { id: 'sel-grow-color', title: 'Grow Selection (Color Aware)', category: 'Select', available: () => !!engine.activeDoc?.selection, run: () => { engine.selectionGrowColorAware(32, 2) } },
 
   // ---------- Image ----------
   { id: 'img-size', title: 'Image Size…', category: 'Image', shortcut: () => comboFor('img-size','ctrl+alt+i'), run: () => openDlg('image-size') },

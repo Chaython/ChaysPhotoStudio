@@ -143,7 +143,8 @@ vec3 blendB(int mode, vec3 Cb, vec3 Cs) {
   if (mode == 12) return Cb + Cs - 2.0 * Cb * Cs;              // exclusion
   if (mode == 13) return SetLum(SetSat(Cs, Sat(Cb)), Lum(Cb)); // hue
   if (mode == 14) return SetLum(SetSat(Cb, Sat(Cs)), Lum(Cb)); // saturation
-  if (mode == 15) return SetLum(SetSat(Cs, Sat(Cb)), Lum(Cb)); // color
+  if (mode == 15) return SetLum(Cs, Lum(Cb));                  // color
+  if (mode == 16) return SetLum(Cb, Lum(Cs));                  // luminosity
   if (mode == 17) return vec3(linearBurnChan(Cb.r, Cs.r), linearBurnChan(Cb.g, Cs.g), linearBurnChan(Cb.b, Cs.b)); // linear-burn
   if (mode == 18) {                                            // lighter color (whole pixel)
     float sb = dot(Cb, vec3(1.0)), ss = dot(Cs, vec3(1.0));

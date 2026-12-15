@@ -54,6 +54,7 @@
     "gimp:validate": "bun scripts/validate-gimp-compatibility.ts",
     "retouch-safety:validate": "bun scripts/validate-retouch-safety.ts",
     "warp:validate": "bun scripts/validate-transform.ts",
+    "transform-again:validate": "bun scripts/validate-transform-again.ts",
     "smart-spacing:validate": "bun scripts/validate-smart-spacing.ts",
     "move-distance:validate": "bun scripts/validate-move-distance-units.ts",
     "measure-scale-presets:validate": "bun scripts/validate-measure-scale-presets.ts",
@@ -108,7 +109,8 @@
     "sw:validate": "node scripts/validate-sw-precache.mjs build/webapp-export-pages",
     "shape-builder:validate": "bun scripts/validate-shape-builder-topology.ts",
     "gradient-mesh:validate": "bun scripts/validate-gradient-mesh.ts",
-    "test:corpus": "node --import ./scripts/runner.mjs scripts/run-render-corpus.mjs"
+    "test:corpus": "node --import ./scripts/runner.mjs scripts/run-render-corpus.mjs",
+    "test:corpus:gpu": "node --import ./scripts/runner.mjs scripts/render-corpus/gpu-cdp.mjs"
   },
   "dependencies": {
     "@dnd-kit/core": "^6.3.1",

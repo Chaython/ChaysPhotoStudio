@@ -218,7 +218,7 @@ Every §5 recommendation has since been acted on. Corrections to §3.2/§4 claim
 | P2-6 blend modes | DONE (25 of 27; dissolve withheld as stochastic) | typed union, GPU-computed, UI/PDF/PSD consistent |
 | P2-7 brush engine | DONE | color dynamics, transfer, wet edges, build-up, pulled-string, brush pose, bounded stroke replay, Define Brush from Selection (session tips) |
 | P3-8 command registry | DONE (foundation) | typed registry + dispatcher + 44+ commands + Ctrl+Alt+Shift+P palette (runtime-verified); CLI/MCP not in scope for a browser app |
-| P3-9 render corpus + oracle | DONE (phase 1) | scripts/render-corpus: CPU oracle (25 modes, W3C math), 34 sha256-pinned fixtures, npm run test:corpus; GPU/CDP phase-2 scaffold documented (README, gpu-cdp.mjs) |
+| P3-9 render corpus + oracle | DONE (phase 1 + GPU phase 2) | scripts/render-corpus: CPU oracle (25 modes, W3C math), 34 sha256-pinned fixtures, npm run test:corpus; GPU cross-test `window.__corpusRenderGpu` + `npm run test:corpus:gpu`, 34/34 pass 2026-12-15 |
 | P3-10 history rework | DONE (audit + one gap fixed) | docs/HISTORY-AUDIT.md; byte budget + cap landed earlier; per-state canvas view restore implemented |
 
-Deferred (documented): Transform Again (new feature, needs transform-spec recording); dissolve blend mode; GPU-vs-CPU corpus cross-test (phase 2, requires a `window.__corpusRenderGpu` hook in src).
+Deferred (documented): dissolve blend mode.

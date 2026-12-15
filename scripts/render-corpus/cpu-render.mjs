@@ -170,8 +170,8 @@ function blendMode(mode, Cb, Cs) {
     case 'exclusion': return { r: Cb.r + Cs.r - 2 * Cb.r * Cs.r, g: Cb.g + Cs.g - 2 * Cb.g * Cs.g, b: Cb.b + Cs.b - 2 * Cb.b * Cs.b };
     case 'hue': return setLum(setSat(Cs, Sat(Cb)), Lum(Cb));
     case 'saturation': return setLum(setSat(Cb, Sat(Cs)), Lum(Cb));
-    case 'color': return setLum(setSat(Cs, Sat(Cb)), Lum(Cb));
-    case 'luminosity': return setLum(setSat(Cb, Sat(Cs)), Lum(Cb));
+    case 'color': return setLum(Cs, Lum(Cb));
+    case 'luminosity': return setLum(Cb, Lum(Cs));
     case 'linear-burn': return { r: Math.max(Cb.r + Cs.r - 1, 0), g: Math.max(Cb.g + Cs.g - 1, 0), b: Math.max(Cb.b + Cs.b - 1, 0) };
     case 'lighter-color':
       return (Cs.r + Cs.g + Cs.b) > (Cb.r + Cb.g + Cb.b) ? Cs : Cb;
@@ -197,9 +197,11 @@ function blendMode(mode, Cb, Cs) {
 
 // Blend src into dst (straight-alpha buffers) at full doc size with opacity +
 // blend mode. Mirrors the GPU BLEND_FS main path: W3C straight-alpha
-// compositing, co = aS*aB*B + aS*(1-aB)*Cs + aB*(1-aS)*Cb, aO = aS + aB*(1-aS).
+// compositing, co = aS*aB*B + aS*(1-aB)*Cs + aB*(1-aS)*Cb, aO = aS + aB*(1-aS),
+// where aS = layer opacity * source alpha. 'linear-dodge' uses Canvas2D GCO
+// 'lighter' (premultiplied add), which the GPU shader special-cases as BLEND_ID 8.
 function blendInto(dst, w, h, src, opacity, mode) {
-  const aS = opacity / 100;
+  const layerOpacity = opacity / 100;
   for (let yy = 0; yy < h; yy++) {
     const base = yy * w * 4;
     for (let xx = 0; xx < w; xx++) {
@@ -207,6 +209,16 @@ function blendInto(dst, w, h, src, opacity, mode) {
       const Cb = { r: dst[i] / 255, g: dst[i + 1] / 255, b: dst[i + 2] / 255 };
       const aB = dst[i + 3] / 255;
       const Cs = { r: src[i] / 255, g: src[i + 1] / 255, b: src[i + 2] / 255 };
+      const aS = layerOpacity * (src[i + 3] / 255);
+      if (mode === 'linear-dodge') {
+        const aO = Math.min(1, aS + aB);
+        if (aO <= 0) { dst[i] = 0; dst[i + 1] = 0; dst[i + 2] = 0; dst[i + 3] = 0; continue; }
+        dst[i] = clamp((aS * Cs.r + aB * Cb.r) / aO, 0, 1) * 255;
+        dst[i + 1] = clamp((aS * Cs.g + aB * Cb.g) / aO, 0, 1) * 255;
+        dst[i + 2] = clamp((aS * Cs.b + aB * Cb.b) / aO, 0, 1) * 255;
+        dst[i + 3] = aO * 255;
+        continue;
+      }
       const B = blendMode(mode, Cb, Cs);
       const coR = aS * aB * B.r + aS * (1 - aB) * Cs.r + aB * (1 - aS) * Cb.r;
       const coG = aS * aB * B.g + aS * (1 - aB) * Cs.g + aB * (1 - aS) * Cb.g;

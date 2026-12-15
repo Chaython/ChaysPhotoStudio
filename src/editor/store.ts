@@ -541,13 +541,13 @@ export function defaultWorkspaceShortcutProfile(preset: WorkspacePreset): Record
       // Select menu
       all: 'ctrl+a', none: 'ctrl+shift+a', invert: 'ctrl+i', float: 'ctrl+shift+l', byColor: 'shift+o', sharpen: 'shift+s', shrink: 'ctrl+shift+s', grow: 'ctrl+g', border: 'ctrl+b', feather: 'shift+f', toPath: 'shift+p',
       // Layer menu
-      newLayer: 'ctrl+shift+n', duplicateLayer: 'ctrl+shift+d', deleteLayer: 'delete', mergeDown: 'ctrl+m', mergeVisible: 'ctrl+shift+m', flatten: 'ctrl+shift+f', layerToImageSize: 'ctrl+shift+i', scaleLayer: 'ctrl+shift+t', layerBoundarySize: 'ctrl+shift+b', transparency: 'ctrl+shift+o', addAlpha: 'ctrl+shift+a', mask: 'ctrl+shift+m', transform: 'ctrl+t',
+      newLayer: 'ctrl+shift+n', duplicateLayer: 'ctrl+shift+d', deleteLayer: 'delete', mergeDown: 'ctrl+m', mergeVisible: 'ctrl+shift+m', flatten: 'ctrl+shift+f', layerToImageSize: 'ctrl+shift+i', scaleLayer: 'ctrl+alt+t', layerBoundarySize: 'ctrl+shift+b', transparency: 'ctrl+shift+o', addAlpha: 'ctrl+shift+a', mask: 'ctrl+shift+m', transform: 'ctrl+t', transformAgain: 'ctrl+shift+t', transformAgainDuplicate: 'ctrl+alt+shift+t',
       // View menu
       zoomIn: 'ctrl++', zoomOut: 'ctrl+-', zoomFit: 'ctrl+0', zoom100: 'ctrl+1', showGrid: 'ctrl+shift+g', snapToGrid: 'ctrl+shift+;', showGuides: 'ctrl+;', snapToGuides: 'ctrl+shift+;', fullscreen: 'f11',
       // Image menu
       cropToSelection: 'ctrl+shift+x', canvasSize: 'ctrl+alt+c', printSize: 'ctrl+alt+p',
       // Colors menu
-      levels: 'ctrl+l', curves: 'ctrl+shift+m', hueSaturation: 'ctrl+u', colorBalance: 'ctrl+b', brightnessContrast: 'ctrl+shift+b', desaturate: 'ctrl+shift+d', posterize: 'ctrl+shift+p', threshold: 'ctrl+shift+t',
+      levels: 'ctrl+l', curves: 'ctrl+shift+m', hueSaturation: 'ctrl+u', colorBalance: 'ctrl+b', brightnessContrast: 'ctrl+shift+b', desaturate: 'ctrl+shift+d', posterize: 'ctrl+shift+p', threshold: 'ctrl+alt+shift+t',
       // Filters menu
       blur: 'shift+u', enhance: 'shift+e', noise: 'shift+n', edgeDetect: 'ctrl+shift+e', generic: 'ctrl+f', repeatLast: 'ctrl+f',
       // Tools - selection

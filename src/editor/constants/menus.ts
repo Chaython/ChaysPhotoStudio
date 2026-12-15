@@ -72,7 +72,7 @@ function openTransformDialog(mode: 'free' | 'scale' | 'rotate' | 'skew' | 'disto
 }
 
 const transformItems: MenuItem[] = [
-  { id: 'transform-again', label: 'Again', enabled: () => engine.canRepeatTransform(), run: () => engine.repeatLastTransform() },
+  { id: 'transform-again', label: 'Again', shortcut: sc('transformAgain'), enabled: () => engine.canRepeatTransform(), run: () => { void commands.execute('transform-again') } },
   S(),
   { id: 'transform-scale', label: 'Scale…', run: () => openTransformDialog('scale') },
   { id: 'transform-rotate', label: 'Rotate…', run: () => openTransformDialog('rotate') },

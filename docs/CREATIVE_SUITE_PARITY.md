@@ -17,16 +17,14 @@ This companion to the [Photoshop/GIMP/Fireworks/Illustrator/PhotoCraft matrix](C
 - **Layer styles:** all 12 declared fx effects applied by the render pipeline (`applyLayerEffects` render order in `src/editor/plugins/gimp-layer-effects.ts`) — `stroke-gradient`/`stroke-pattern` were fall-through gaps, wired 2026-12-14 (shared stroke geometry + forced fillType via `createGradient`/`createPattern`; tsc + validators + corpus green). Dialog, copy/paste (`copyLayerStyle`/`pasteLayerStyle`) and serialization (`fx` carried in `src/editor/engine/io.ts`) verified.
 - **Tools:** 7 new ids live — `note`, `add-point`, `delete-point`, `convert-point`, `star`, `custom-shape`, `adjustment-brush` (ToolId union, tool registry, `TOOL_DEFS`). The point tools edit Bézier anchors on saved paths and compound vector masks. The Shape tool has a 23-shape registry (`SHAPE_PRESETS`, `src/editor/constants/tools.ts`) with a visual `ShapePicker` (canvas previews).
 - **Brush engine:** color dynamics, transfer, wet edges, build-up, pulled-string smoothing, brush pose, bounded stroke replay (`replayLastStroke`) and Define Brush from Selection — session-scoped tips capped at 8 (`MAX_SESSION_TIPS`, `src/editor/tools/brush-tips.ts`).
-- **Command registry:** 46 seeded commands (`src/editor/commands/commands.ts`) plus the Ctrl+Alt+Shift+P palette.
-- **Render corpus:** `npm run test:corpus` — CPU oracle against 34 sha256-pinned fixtures; 34/34 pass recorded 2026-12-14 in `TOOL_PARITY.md`. GPU-vs-CPU cross-test is a **phase-2 scaffold only** (`scripts/render-corpus/gpu-cdp.mjs`, not wired).
+- **Command registry:** 47 seeded commands (`src/editor/commands/commands.ts`) plus the Ctrl+Alt+Shift+P palette.
+- **Render corpus:** `npm run test:corpus` — CPU oracle against 34 sha256-pinned fixtures; 34/34 pass recorded 2026-12-14 in `TOOL_PARITY.md`. GPU-vs-CPU cross-test wired 2026-12-15 (`npm run test:corpus:gpu`): 34/34 pass.
 - **History:** 256 MiB soft budget (`MAX_HISTORY_BYTES`) + 50-state cap (`MAX_HISTORY`) + per-state view restore (`doc.view` captured and restored with each history state).
-- **Transform Again:** basic form only — `engine.repeatLastTransform()` wired via the Edit menu; **full parity deferred**.
+- **Transform Again:** full parity — Edit → Transform → Again with Ctrl+Shift+T, command-registry entry and explicit/multi-layer targets.
 
 ### Still open / deferred
 
-1. Transform Again full parity.
-2. `dissolve` blend mode (withheld as stochastic).
-3. GPU corpus cross-test (scaffold only).
+1. `dissolve` blend mode (withheld as stochastic).
 
 ### Doc claims corrected by this audit
 

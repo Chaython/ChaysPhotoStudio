@@ -36,7 +36,7 @@ export type CommandId =
   // Edit
   | 'undo' | 'redo' | 'redoAlt' | 'copy' | 'copyMerged' | 'cut' | 'paste' | 'pasteInto' | 'pasteInPlace'
   | 'fillFg' | 'fillBg' | 'fillWithFg' | 'fillWithBg' | 'clearSelection' | 'deleteLayer' | 'invert'
-  | 'duplicateLayer' | 'layerViaCut' | 'newLayer' | 'transform' | 'mergeDown' | 'mergeVisible' | 'flatten'
+  | 'duplicateLayer' | 'layerViaCut' | 'newLayer' | 'transform' | 'transformAgain' | 'transformAgainDuplicate' | 'mergeDown' | 'mergeVisible' | 'flatten'
   | 'layerToImageSize' | 'scaleLayer' | 'layerBoundarySize' | 'transparency' | 'addAlpha' | 'mask'
   // Image
   | 'imageSize' | 'canvasSize' | 'aiUpscale' | 'liquify' | 'repeatFilter'
@@ -111,11 +111,16 @@ export const COMMANDS: CommandDef[] = [
     run: () => engine.layerViaSelection('cut') },
   { id: 'newLayer', label: 'New Layer', section: 'Edit', defaultCombo: 'ctrl+shift+n', run: () => engine.addRasterLayer() },
   { id: 'transform', label: 'Free Transform…', section: 'Edit', defaultCombo: 'ctrl+t', run: () => { const ids = engine.selectedLayers('view').map(layer => layer.id); if (!ids.length) return; openDlg('transform', { layerId: ids[0], layerIds: ids, scope: 'view' }) } },
+  // Photoshop Ctrl+Shift+T. Owns the combo; Scale Layer and Threshold were
+  // moved to non-conflicting bindings (they previously shared it, with Scale
+  // Layer shadowing Threshold because it appears first in this list).
+  { id: 'transformAgain', label: 'Transform Again', section: 'Edit', defaultCombo: 'ctrl+shift+t', run: () => { engine.repeatLastTransform() } },
+  { id: 'transformAgainDuplicate', label: 'Transform Again with Duplicate', section: 'Edit', defaultCombo: 'ctrl+alt+shift+t', run: () => { engine.repeatLastTransformWithDuplicate() } },
   { id: 'mergeDown', label: 'Merge Down', section: 'Edit', defaultCombo: 'ctrl+e', run: () => engine.mergeDown(undefined, { scope: 'view' }) },
   { id: 'mergeVisible', label: 'Merge Visible', section: 'Edit', defaultCombo: 'ctrl+shift+e', run: () => engine.mergeVisible({ scope: 'view' }) },
   { id: 'flatten', label: 'Flatten Image', section: 'Edit', defaultCombo: 'ctrl+shift+f', run: () => engine.flatten({ scope: 'view' }) },
   { id: 'layerToImageSize', label: 'Layer to Image Size', section: 'Edit', defaultCombo: 'ctrl+shift+i', run: () => {} },
-  { id: 'scaleLayer', label: 'Scale Layer', section: 'Edit', defaultCombo: 'ctrl+shift+t', run: () => { const ids = engine.selectedLayers('view').map(layer => layer.id); if (!ids.length) return; openDlg('transform', { layerId: ids[0], layerIds: ids, mode: 'scale', scope: 'view' }) } },
+  { id: 'scaleLayer', label: 'Scale Layer', section: 'Edit', defaultCombo: 'ctrl+alt+t', run: () => { const ids = engine.selectedLayers('view').map(layer => layer.id); if (!ids.length) return; openDlg('transform', { layerId: ids[0], layerIds: ids, mode: 'scale', scope: 'view' }) } },
   { id: 'layerBoundarySize', label: 'Layer Boundary Size', section: 'Edit', defaultCombo: 'ctrl+shift+b', run: () => {} },
   { id: 'transparency', label: 'Transparency', section: 'Edit', defaultCombo: 'ctrl+shift+o', run: () => {} },
   { id: 'addAlpha', label: 'Add Alpha Channel', section: 'Edit', defaultCombo: 'ctrl+shift+a', run: () => {} },
@@ -138,7 +143,7 @@ export const COMMANDS: CommandDef[] = [
   { id: 'brightnessContrast', label: 'Brightness/Contrast…', section: 'Image', defaultCombo: 'ctrl+shift+b', run: () => openDlg('brightness-contrast') },
   { id: 'desaturate', label: 'Desaturate', section: 'Image', defaultCombo: 'ctrl+shift+d', run: () => {} },
   { id: 'posterize', label: 'Posterize…', section: 'Image', defaultCombo: 'ctrl+shift+p', run: () => {} },
-  { id: 'threshold', label: 'Threshold…', section: 'Image', defaultCombo: 'ctrl+shift+t', run: () => {} },
+  { id: 'threshold', label: 'Threshold…', section: 'Image', defaultCombo: 'ctrl+alt+shift+t', run: () => {} },
   // ---- Layer ----
   { id: 'deselectLayer', label: 'Deselect Layer', section: 'Layer', defaultCombo: 'ctrl+alt+d', run: () => engine.deselectActiveLayer() },
   { id: 'toggleClipping', label: 'Create / Release Clipping Mask', section: 'Layer', defaultCombo: 'ctrl+alt+g', run: () => { const l = engine.activeLayer; if (l) engine.toggleClipping(l.id, { scope: 'view' }) } },

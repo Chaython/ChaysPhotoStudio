@@ -25,6 +25,7 @@ import { startAutoSave } from '../../engine/autosave'
 import { dataUrlToCanvas } from '../../image-ops'
 import { fileToCanvas } from '../../utils/canvas'
 import { dispatchEditorKey, getViewport, setCursorCallbacks, setVirtualInputState } from '../../engine/render'
+import { corpusRenderGpu } from '../../engine/gl/corpus-hook'
 import { clearChunkReloadGuard } from '../../utils/chunk-recovery'
 import { TOOL_DEFS } from '../../constants/tools'
 import { setActiveTool } from '../../tools/registry'
@@ -190,6 +191,8 @@ export function EditorApp() {
   useEffect(() => {
     ;(window as any).__zphotoEngine = engine
     ;(window as any).__zphotoStore = useEditorStore
+    // Render-corpus GPU/CDP cross-test hook (scripts/render-corpus/gpu-cdp.mjs).
+    ;(window as any).__corpusRenderGpu = corpusRenderGpu
     const sync = () => useEditorStore.getState().syncFromEngine()
     sync()
     engine.ui = {

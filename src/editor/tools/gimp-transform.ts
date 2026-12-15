@@ -74,6 +74,17 @@ function targetBounds(ids: string[]): Rect | null {
 }
 
 function pivotFor(rect: Rect, opts: Record<string, any>): Point2 {
+  // Use the stored ref point state if available for this tool
+  const toolId = (opts as any)._toolId
+  if (toolId) {
+    const state = refPointStates.get(toolId)
+    if (state) {
+      return {
+        x: rect.x + rect.w * clamp(state.x, 0, 100) / 100,
+        y: rect.y + rect.h * clamp(state.y, 0, 100) / 100,
+      }
+    }
+  }
   return {
     x: rect.x + rect.w * clamp(Number(opts.centerX ?? 50), 0, 100) / 100,
     y: rect.y + rect.h * clamp(Number(opts.centerY ?? 50), 0, 100) / 100,
@@ -94,6 +105,13 @@ function screen(view: ViewportState, p: Point2): Point2 {
   return { x: view.panX + p.x * view.zoom, y: view.panY + p.y * view.zoom }
 }
 
+function screenX(view: ViewportState, p: Point2): number {
+  return view.panX + p.x * view.zoom
+}
+function screenY(view: ViewportState, p: Point2): number {
+  return view.panY + p.y * view.zoom
+}
+
 function toast(message: string, type: 'info' | 'success' | 'error' = 'info') {
   useEditorStore.getState().pushToast(message, type)
 }
@@ -103,6 +121,68 @@ function activeEligibleLayers() {
   return doc
     ? layersForActiveArtboard(doc.layers, doc.artboards ?? [], doc.activeArtboardId)
     : []
+}
+
+/** Per-tool reference-point state (persists across tool invocations). */
+interface RefPointState {
+  x: number
+  y: number
+  /** null = free position; 0-8 = 3x3 grid index (row*3+col) */
+  gridIndex: number | null
+}
+
+const refPointStates = new Map<string, RefPointState>()
+
+function getRefPointState(toolId: string): RefPointState {
+  const existing = refPointStates.get(toolId)
+  if (existing) return existing
+  const initial: RefPointState = { x: 50, y: 50, gridIndex: 4 }
+  refPointStates.set(toolId, initial)
+  return initial
+}
+
+function clearRefPointState(toolId: string) {
+  refPointStates.delete(toolId)
+}
+
+/** Update the tool options bar centerX/centerY from a ref point state. */
+function setOptionsFromRefPoint(toolId: string, state: RefPointState) {
+  const opts = useEditorStore.getState().toolOptions
+  const key = `${toolId}-centerX`
+  if (key in opts) (opts as any)[key] = state.x
+  const key2 = `${toolId}-centerY`
+  if (key2 in opts) (opts as any)[key2] = state.y
+}
+
+/** Hit-test the reference-point locator (3x3 grid + free dot). Returns { hit: true, free: true, gridIndex?, dragStart? } or { hit: false }. */
+function hitRefPointLocator(
+  rect: Rect,
+  view: ViewportState,
+  docPos: Point2,
+  gridIndex: number | null,
+): { hit: boolean; free: boolean; gridIndex?: number; dragStart?: Point2 } {
+  const W = 72, H = 72 // locator size in screen px
+  const center = screen(view, { x: rect.x + rect.w / 2, y: rect.y + rect.h / 2 })
+  // Draw the locator centered on the reference point
+  const ref = screen(view, { x: rect.x + rect.w * (gridIndex === null ? 0.5 : gridIndex % 3 / 2), y: rect.y + rect.h * (gridIndex === null ? 0.5 : Math.floor(gridIndex / 3) / 2) })
+  // Actually, the locator is drawn at the current reference point position
+  // Let's use the actual reference point for hit testing
+  const refScreen = screen(view, { x: rect.x + rect.w * (gridIndex === null ? 0.5 : gridIndex % 3 / 2), y: rect.y + rect.h * (gridIndex === null ? 0.5 : Math.floor(gridIndex / 3) / 2) })
+  // Free dot hit
+  const freeDist = Math.hypot(docPos.x - refScreen.x / view.zoom - view.panX / view.zoom, docPos.y - refScreen.y / view.zoom - view.panY / view.zoom)
+  const freeRadius = 10 / view.zoom
+  if (freeDist <= freeRadius) return { hit: true, free: true, dragStart: docPos }
+  // 3x3 grid cell hits
+  if (gridIndex !== null) {
+    const cellW = rect.w / 3, cellH = rect.h / 3
+    const col = gridIndex % 3, row = Math.floor(gridIndex / 3)
+    const cellX = rect.x + col * cellW, cellY = rect.y + row * cellH
+    const cellScreen = screen(view, { x: cellX + cellW / 2, y: cellY + cellH / 2 })
+    const cellDist = Math.hypot(docPos.x - cellScreen.x / view.zoom - view.panX / view.zoom, docPos.y - cellScreen.y / view.zoom - view.panY / view.zoom)
+    const cellRadius = Math.max(cellW, cellH) / 4 / view.zoom
+    if (cellDist <= cellRadius) return { hit: true, free: false, gridIndex: gridIndex }
+  }
+  return { hit: false, free: false }
 }
 
 // ------------------------------------------------------------
@@ -419,6 +499,79 @@ function drawBadge(ctx: CanvasRenderingContext2D, text: string, x: number, y: nu
   ctx.restore()
 }
 
+/** Draw the on-canvas reference point locator (3x3 grid + free dot). */
+function drawRefPointLocator(
+  ctx: CanvasRenderingContext2D,
+  view: ViewportState,
+  rect: Rect,
+  state: RefPointState,
+) {
+  const gridW = rect.w / 3, gridH = rect.h / 3
+  const freeDot = state.gridIndex === null
+
+  ctx.save()
+  ctx.strokeStyle = 'rgba(0,0,0,0.7)'
+  ctx.lineWidth = 1.5 / view.zoom
+  ctx.setLineDash([4 / view.zoom, 4 / view.zoom])
+
+  // Draw 3x3 grid
+  for (let i = 0; i < 3; i++) {
+    const x = rect.x + i * gridW
+    const y = rect.y + i * gridH
+    const x2 = rect.x + (i + 1) * gridW
+    const y2 = rect.y + (i + 1) * gridH
+    // Vertical lines
+    ctx.beginPath()
+    ctx.moveTo(screenX(view, { x, y: rect.y }), screenY(view, { x, y: rect.y }))
+    ctx.lineTo(screenX(view, { x, y: rect.y + rect.h }), screenY(view, { x, y: rect.y + rect.h }))
+    ctx.stroke()
+    // Horizontal lines
+    ctx.beginPath()
+    ctx.moveTo(screenX(view, { x: rect.x, y }), screenY(view, { x: rect.x, y }))
+    ctx.lineTo(screenX(view, { x: rect.x + rect.w, y }), screenY(view, { x: rect.x + rect.w, y }))
+    ctx.stroke()
+  }
+
+  // Draw active cell highlight
+  if (!freeDot && state.gridIndex !== null) {
+    const col = state.gridIndex % 3
+    const row = Math.floor(state.gridIndex / 3)
+    const cellX = rect.x + col * gridW
+    const cellY = rect.y + row * gridH
+    const cellScreenX = screenX(view, { x: cellX, y: cellY })
+    const cellScreenY = screenY(view, { x: cellX, y: cellY })
+    ctx.fillStyle = 'rgba(232,163,61,0.15)'
+    ctx.fillRect(cellScreenX, cellScreenY, gridW * view.zoom, gridH * view.zoom)
+  }
+
+  // Draw the free dot or center of active cell
+  const dotX = freeDot ? rect.x + rect.w * state.x / 100 : (state.gridIndex !== null ? rect.x + (state.gridIndex % 3) * gridW + gridW / 2 : rect.x + rect.w / 2)
+  const dotY = freeDot ? rect.y + rect.h * state.y / 100 : (state.gridIndex !== null ? rect.y + Math.floor(state.gridIndex / 3) * gridH + gridH / 2 : rect.y + rect.h / 2)
+  const dotScreen = screen(view, { x: dotX, y: dotY })
+  const dotR = 6 / view.zoom
+
+  ctx.strokeStyle = 'rgba(0,0,0,0.9)'
+  ctx.lineWidth = 2 / view.zoom
+  ctx.beginPath(); ctx.arc(dotScreen.x, dotScreen.y, dotR, 0, Math.PI * 2); ctx.stroke()
+  ctx.strokeStyle = '#e8a33d'
+  ctx.lineWidth = 1 / view.zoom
+  ctx.beginPath(); ctx.arc(dotScreen.x, dotScreen.y, dotR, 0, Math.PI * 2); ctx.stroke()
+
+  // Crosshair on free dot
+  if (freeDot) {
+    ctx.strokeStyle = 'rgba(0,0,0,0.9)'
+    ctx.lineWidth = 1.5 / view.zoom
+    ctx.beginPath()
+    ctx.moveTo(dotScreen.x - 8 / view.zoom, dotScreen.y)
+    ctx.lineTo(dotScreen.x + 8 / view.zoom, dotScreen.y)
+    ctx.moveTo(dotScreen.x, dotScreen.y - 8 / view.zoom)
+    ctx.lineTo(dotScreen.x, dotScreen.y + 8 / view.zoom)
+    ctx.stroke()
+  }
+
+  ctx.restore()
+}
+
 function mapCorners(rect: Rect, lt: LiveTransform): Point2[] {
   const cos = Math.cos(lt.rotation)
   const sin = Math.sin(lt.rotation)
@@ -455,7 +608,15 @@ interface RotateDrag {
   moved: boolean
 }
 
+interface RefPointDrag {
+  state: RefPointState
+  startX: number
+  startY: number
+  gridIndex: number | null
+}
+
 let rotateDrag: RotateDrag | null = null
+let rotateRefPointDrag: RefPointDrag | null = null
 
 function applyRotateOption() {
   const target = targets()
@@ -480,7 +641,18 @@ export const rotateTool: Tool = {
     if (!target.id) return
     const rect = targetBounds(target.ids)
     if (!rect) return
-    const pivot = pivotFor(rect, getOptions('rotate'))
+
+    // Check if clicking on the reference point locator
+    const opts = getOptions('rotate')
+    const state = getRefPointState('rotate')
+    const hit = hitRefPointLocator(rect, engine.activeDoc!.view, { x: p.docX, y: p.docY }, state.gridIndex)
+    if (hit.hit) {
+      rotateRefPointDrag = { state, startX: p.docX, startY: p.docY, gridIndex: state.gridIndex }
+      engine.requestRender()
+      return
+    }
+
+    const pivot = pivotFor(rect, { ...opts, _toolId: 'rotate' })
     const live = target.ids.length === 1 ? beginLive(target.id, pivot) : null
     rotateDrag = {
       ids: target.ids,
@@ -497,6 +669,41 @@ export const rotateTool: Tool = {
 
   onPointerMove(p) {
     const d = rotateDrag
+    const rd = rotateRefPointDrag
+    if (rd) {
+      // Dragging the reference point
+      const dx = p.docX - rd.startX
+      const dy = p.docY - rd.startY
+      // Convert screen delta to percentage of layer bounds
+      const doc = engine.activeDoc
+      if (!doc) return
+      const rect = targetBounds(targets().ids)
+      if (!rect) return
+      const gridW = rect.w / 3, gridH = rect.h / 3
+      const col = Math.round((dx / doc.view.zoom) / gridW)
+      const row = Math.round((dy / doc.view.zoom) / gridH)
+      if (rd.gridIndex === null) {
+        // Free drag - clamp to bounds
+        rd.state.x = clamp(rd.state.x + (dx / rect.w) * 100, 0, 100)
+        rd.state.y = clamp(rd.state.y + (dy / rect.h) * 100, 0, 100)
+      } else {
+        // Snap to 3x3 grid
+        const newCol = clamp(col, 0, 2)
+        const newRow = clamp(row, 0, 2)
+        rd.state.gridIndex = newRow * 3 + newCol
+        rd.state.x = (newCol / 2) * 100
+        rd.state.y = (newRow / 2) * 100
+      }
+      setOptionsFromRefPoint('rotate', rd.state)
+      // Update live preview pivot
+      if (d) {
+        const newPivot = { x: rect.x + rect.w * rd.state.x / 100, y: rect.y + rect.h * rd.state.y / 100 }
+        d.pivot = newPivot
+        if (d.live) setLive(d.live, { ax: newPivot.x, ay: newPivot.y })
+      }
+      engine.requestRender()
+      return
+    }
     if (!d) return
     const angle = Math.atan2(p.docY - d.pivot.y, p.docX - d.pivot.x)
     let delta = normalizeAngle(angle - d.startAngle)
@@ -506,7 +713,13 @@ export const rotateTool: Tool = {
     setLive(d.live, { rotation: delta })
   },
 
-  onPointerUp() {
+  onPointerUp(p) {
+    const rd = rotateRefPointDrag
+    if (rd) {
+      rotateRefPointDrag = null
+      engine.requestRender()
+      return
+    }
     const d = rotateDrag
     if (!d) return
     rotateDrag = null
@@ -534,7 +747,11 @@ export const rotateTool: Tool = {
   },
 
   onDeactivate() {
+    if (rotateDrag?.moved) {
+      commitAffine(rotateDrag.ids, rotateDrag.id, { sx: 1, sy: 1, rotation: rotateDrag.rotation, ax: rotateDrag.pivot.x, ay: rotateDrag.pivot.y }, 'rotate')
+    }
     rotateDrag = null
+    rotateRefPointDrag = null
     clearLive()
   },
 
@@ -544,7 +761,7 @@ export const rotateTool: Tool = {
     const rect = targetBounds(target.ids)
     if (!rect) return
     const opts = getOptions('rotate')
-    const pivot = rotateDrag?.pivot ?? pivotFor(rect, opts)
+    const pivot = rotateDrag?.pivot ?? pivotFor(rect, { ...opts, _toolId: 'rotate' })
     const rotation = rotateDrag?.rotation ?? 0
     const corners = mapCorners(rect, { sx: 1, sy: 1, rotation, ax: pivot.x, ay: pivot.y })
     drawDualPolygon(ctx, corners, view, true, 'rgba(232,163,61,0.06)')
@@ -562,7 +779,12 @@ export const rotateTool: Tool = {
     ctx.moveTo(ps.x, ps.y - 10); ctx.lineTo(ps.x, ps.y + 10)
     ctx.stroke()
     ctx.restore()
-    drawBadge(ctx, `${Math.round(rotation / RAD)}°  ·  drag to rotate`, ps.x + 16, ps.y - 28, w, h)
+
+    // Draw reference point locator (3x3 grid + free dot)
+    const state = getRefPointState('rotate')
+    drawRefPointLocator(ctx, view, rect, state)
+
+    drawBadge(ctx, `${Math.round(rotation / RAD)}°  ·  drag to rotate  ·  Alt-drag pivot to move`, ps.x + 16, ps.y - 28, w, h)
   },
 }
 
@@ -583,7 +805,15 @@ interface ScaleDrag {
   moved: boolean
 }
 
+interface ScaleRefPointDrag {
+  state: RefPointState
+  startX: number
+  startY: number
+  gridIndex: number | null
+}
+
 let scaleDrag: ScaleDrag | null = null
+let scaleRefPointDrag: ScaleRefPointDrag | null = null
 
 function applyScaleOption() {
   const target = targets()
@@ -609,7 +839,18 @@ export const scaleTool: Tool = {
     if (!target.id) return
     const rect = targetBounds(target.ids)
     if (!rect) return
-    const pivot = pivotFor(rect, getOptions('scale'))
+
+    // Check if clicking on the reference point locator
+    const opts = getOptions('scale')
+    const state = getRefPointState('scale')
+    const hit = hitRefPointLocator(rect, engine.activeDoc!.view, { x: p.docX, y: p.docY }, state.gridIndex)
+    if (hit.hit) {
+      scaleRefPointDrag = { state, startX: p.docX, startY: p.docY, gridIndex: state.gridIndex }
+      engine.requestRender()
+      return
+    }
+
+    const pivot = pivotFor(rect, { ...opts, _toolId: 'scale' })
     const start = { x: p.docX, y: p.docY }
     const startDist = Math.max(4, Math.hypot(start.x - pivot.x, start.y - pivot.y))
     scaleDrag = {
@@ -629,6 +870,36 @@ export const scaleTool: Tool = {
 
   onPointerMove(p) {
     const d = scaleDrag
+    const rd = scaleRefPointDrag
+    if (rd) {
+      const dx = p.docX - rd.startX
+      const dy = p.docY - rd.startY
+      const doc = engine.activeDoc
+      if (!doc) return
+      const rect = targetBounds(targets().ids)
+      if (!rect) return
+      const gridW = rect.w / 3, gridH = rect.h / 3
+      const col = Math.round((dx / doc.view.zoom) / gridW)
+      const row = Math.round((dy / doc.view.zoom) / gridH)
+      if (rd.gridIndex === null) {
+        rd.state.x = clamp(rd.state.x + (dx / rect.w) * 100, 0, 100)
+        rd.state.y = clamp(rd.state.y + (dy / rect.h) * 100, 0, 100)
+      } else {
+        const newCol = clamp(col, 0, 2)
+        const newRow = clamp(row, 0, 2)
+        rd.state.gridIndex = newRow * 3 + newCol
+        rd.state.x = (newCol / 2) * 100
+        rd.state.y = (newRow / 2) * 100
+      }
+      setOptionsFromRefPoint('scale', rd.state)
+      if (d) {
+        const newPivot = { x: rect.x + rect.w * rd.state.x / 100, y: rect.y + rect.h * rd.state.y / 100 }
+        d.pivot = newPivot
+        if (d.live) setLive(d.live, { ax: newPivot.x, ay: newPivot.y })
+      }
+      engine.requestRender()
+      return
+    }
     if (!d) return
     const opts = getOptions('scale')
     const dx = p.docX - d.pivot.x
@@ -660,6 +931,12 @@ export const scaleTool: Tool = {
   },
 
   onPointerUp() {
+    const rd = scaleRefPointDrag
+    if (rd) {
+      scaleRefPointDrag = null
+      engine.requestRender()
+      return
+    }
     const d = scaleDrag
     if (!d) return
     scaleDrag = null
@@ -685,7 +962,11 @@ export const scaleTool: Tool = {
   },
 
   onDeactivate() {
+    if (scaleDrag?.moved) {
+      commitAffine(scaleDrag.ids, scaleDrag.id, { sx: scaleDrag.sx, sy: scaleDrag.sy, rotation: 0, ax: scaleDrag.pivot.x, ay: scaleDrag.pivot.y }, 'scale')
+    }
     scaleDrag = null
+    scaleRefPointDrag = null
     clearLive()
   },
 
@@ -695,7 +976,7 @@ export const scaleTool: Tool = {
     const rect = targetBounds(target.ids)
     if (!rect) return
     const opts = getOptions('scale')
-    const pivot = scaleDrag?.pivot ?? pivotFor(rect, opts)
+    const pivot = scaleDrag?.pivot ?? pivotFor(rect, { ...opts, _toolId: 'scale' })
     const sx = scaleDrag?.sx ?? 1
     const sy = scaleDrag?.sy ?? 1
     const corners = mapCorners(rect, { sx, sy, rotation: 0, ax: pivot.x, ay: pivot.y })
@@ -708,7 +989,12 @@ export const scaleTool: Tool = {
     ctx.lineWidth = 1
     ctx.beginPath(); ctx.arc(ps.x, ps.y, 4, 0, Math.PI * 2); ctx.fill(); ctx.stroke()
     ctx.restore()
-    drawBadge(ctx, `${Math.round(sx * 100)}% × ${Math.round(sy * 100)}%  ·  drag to scale`, ps.x + 16, ps.y - 28, w, h)
+
+    // Draw reference point locator (3x3 grid + free dot)
+    const state = getRefPointState('scale')
+    drawRefPointLocator(ctx, view, rect, state)
+
+    drawBadge(ctx, `${Math.round(sx * 100)}% × ${Math.round(sy * 100)}%  ·  drag to scale  ·  Alt-drag pivot to move`, ps.x + 16, ps.y - 28, w, h)
   },
 }
 
@@ -728,7 +1014,15 @@ interface ShearDrag {
   moved: boolean
 }
 
+interface ShearRefPointDrag {
+  state: RefPointState
+  startX: number
+  startY: number
+  gridIndex: number | null
+}
+
 let shearDrag: ShearDrag | null = null
+let shearRefPointDrag: ShearRefPointDrag | null = null
 
 function applyShearOption() {
   const target = targets()
@@ -753,7 +1047,18 @@ export const shearTool: Tool = {
     if (!target.id) return
     const rect = targetBounds(target.ids)
     if (!rect) return
-    const pivot = pivotFor(rect, getOptions('shear'))
+
+    // Check if clicking on the reference point locator
+    const opts = getOptions('shear')
+    const state = getRefPointState('shear')
+    const hit = hitRefPointLocator(rect, engine.activeDoc!.view, { x: p.docX, y: p.docY }, state.gridIndex)
+    if (hit.hit) {
+      shearRefPointDrag = { state, startX: p.docX, startY: p.docY, gridIndex: state.gridIndex }
+      engine.requestRender()
+      return
+    }
+
+    const pivot = pivotFor(rect, { ...opts, _toolId: 'shear' })
     shearDrag = {
       ids: target.ids,
       id: target.id,
@@ -770,6 +1075,36 @@ export const shearTool: Tool = {
 
   onPointerMove(p) {
     const d = shearDrag
+    const rd = shearRefPointDrag
+    if (rd) {
+      const dx = p.docX - rd.startX
+      const dy = p.docY - rd.startY
+      const doc = engine.activeDoc
+      if (!doc) return
+      const rect = targetBounds(targets().ids)
+      if (!rect) return
+      const gridW = rect.w / 3, gridH = rect.h / 3
+      const col = Math.round((dx / doc.view.zoom) / gridW)
+      const row = Math.round((dy / doc.view.zoom) / gridH)
+      if (rd.gridIndex === null) {
+        rd.state.x = clamp(rd.state.x + (dx / rect.w) * 100, 0, 100)
+        rd.state.y = clamp(rd.state.y + (dy / rect.h) * 100, 0, 100)
+      } else {
+        const newCol = clamp(col, 0, 2)
+        const newRow = clamp(row, 0, 2)
+        rd.state.gridIndex = newRow * 3 + newCol
+        rd.state.x = (newCol / 2) * 100
+        rd.state.y = (newRow / 2) * 100
+      }
+      setOptionsFromRefPoint('shear', rd.state)
+      if (d) {
+        const newPivot = { x: rect.x + rect.w * rd.state.x / 100, y: rect.y + rect.h * rd.state.y / 100 }
+        d.pivot = newPivot
+        if (d.live) setLive(d.live, { ax: newPivot.x, ay: newPivot.y })
+      }
+      engine.requestRender()
+      return
+    }
     if (!d) return
     const dx = p.docX - d.start.x
     const dy = p.docY - d.start.y
@@ -786,6 +1121,12 @@ export const shearTool: Tool = {
   },
 
   onPointerUp() {
+    const rd = shearRefPointDrag
+    if (rd) {
+      shearRefPointDrag = null
+      engine.requestRender()
+      return
+    }
     const d = shearDrag
     if (!d) return
     shearDrag = null
@@ -811,7 +1152,11 @@ export const shearTool: Tool = {
   },
 
   onDeactivate() {
+    if (shearDrag?.moved) {
+      commitSkew(shearDrag.ids, shearDrag.id, shearDrag.pivot, shearDrag.shearX, shearDrag.shearY, 'shear')
+    }
     shearDrag = null
+    shearRefPointDrag = null
     clearLive()
   },
 
@@ -820,7 +1165,7 @@ export const shearTool: Tool = {
     if (!target.id) return
     const rect = targetBounds(target.ids)
     if (!rect) return
-    const pivot = shearDrag?.pivot ?? pivotFor(rect, getOptions('shear'))
+    const pivot = shearDrag?.pivot ?? pivotFor(rect, { ...getOptions('shear'), _toolId: 'shear' })
     const shearX = shearDrag?.shearX ?? 0
     const shearY = shearDrag?.shearY ?? 0
     const corners = mapCorners(rect, { sx: 1, sy: 1, rotation: 0, ax: pivot.x, ay: pivot.y, shearX, shearY })
@@ -828,7 +1173,12 @@ export const shearTool: Tool = {
     drawDashedRect(ctx, rect, view, 'rgba(255,255,255,0.35)')
     const degX = Math.atan(shearX) / RAD
     const degY = Math.atan(shearY) / RAD
-    drawBadge(ctx, `shear ${Math.round(degX)}° / ${Math.round(degY)}°  ·  drag to shear`, view.panX + rect.x * view.zoom, view.panY + rect.y * view.zoom - 24, w, h)
+
+    // Draw reference point locator (3x3 grid + free dot)
+    const state = getRefPointState('shear')
+    drawRefPointLocator(ctx, view, rect, state)
+
+    drawBadge(ctx, `shear ${Math.round(degX)}° / ${Math.round(degY)}°  ·  drag to shear  ·  Alt-drag pivot to move`, view.panX + rect.x * view.zoom, view.panY + rect.y * view.zoom - 24, w, h)
   },
 }
 
@@ -1241,6 +1591,16 @@ export const unifiedTransformTool: Tool = {
   },
 
   onDeactivate() {
+    if (unifiedDrag?.moved) {
+      const d = unifiedDrag
+      if (d.mode === 'move') {
+        engine.translateLayers(d.ids, d.dx, d.dy, 'Unified Transform')
+      } else if (d.mode === 'rotate') {
+        commitAffine(d.ids, d.id, { sx: 1, sy: 1, rotation: d.rotation, ax: d.pivot.x, ay: d.pivot.y }, 'unified-transform')
+      } else {
+        commitAffine(d.ids, d.id, { sx: d.sx, sy: d.sy, rotation: 0, ax: d.anchor.x, ay: d.anchor.y }, 'unified-transform')
+      }
+    }
     unifiedDrag = null
     clearLive()
   },
@@ -1287,7 +1647,12 @@ export const unifiedTransformTool: Tool = {
     ctx.restore()
     const pct = Math.round(Math.abs((lt.sx + lt.sy) / 2) * 100)
     const deg = Math.round(lt.rotation / RAD)
-    drawBadge(ctx, `${pct}%${deg ? ` · ${deg}°` : ''}  ·  drag corners / rotate handle`, scr[0].x, scr[0].y - 24, w, h)
+
+    // Draw reference point locator (3x3 grid + free dot)
+    const state = getRefPointState('unified-transform')
+    drawRefPointLocator(ctx, view, rect, state)
+
+    drawBadge(ctx, `${pct}%${deg ? ` · ${deg}°` : ''}  ·  drag corners / rotate handle  ·  Alt-drag pivot to move`, scr[0].x, scr[0].y - 24, w, h)
   },
 }
 

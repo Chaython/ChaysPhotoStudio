@@ -101,8 +101,8 @@ interface RecordedStroke {
   strokeBlend: string
   /** Pencil Auto-Erase resolved color (null for brush strokes) */
   strokeColor: string | null
-  /** raw pointer input: doc-space position + pen pressure (pen only) */
-  points: { x: number; y: number; pressure: number; pen: boolean }[]
+  /** raw pointer input: doc-space position + pen pressure + stylus tilt/twist (pen only) */
+  points: { x: number; y: number; pressure: number; pen: boolean; tiltX?: number; tiltY?: number; twist?: number }[]
 }
 
 /** bounded history: the last N committed strokes survive */
@@ -135,7 +135,7 @@ function recordStrokePoint(p: PointerInfo): void {
   const pressure = clamp(p.pressure, 0, 1)
   const last = rec.points[rec.points.length - 1]
   if (last && Math.hypot(p.docX - last.x, p.docY - last.y) < 0.5 && Math.abs(pressure - last.pressure) < 0.01) return
-  rec.points.push({ x: p.docX, y: p.docY, pressure, pen: p.pointerType === 'pen' })
+  rec.points.push({ x: p.docX, y: p.docY, pressure, pen: p.pointerType === 'pen', tiltX: p.tiltX, tiltY: p.tiltY, twist: p.twist })
 }
 
 /** commit the in-progress recording (call after endStroke) */
@@ -143,6 +143,9 @@ function recordStrokeEnd(): void {
   const rec = activeRecording
   activeRecording = null
   if (!rec || rec.points.length === 0) return
+  if (rec.points.length >= MAX_RECORDED_POINTS) {
+    useEditorStore.getState().pushToast('Stroke recording truncated at maximum points', 'info')
+  }
   recordedStrokes.push(rec)
   if (recordedStrokes.length > MAX_RECORDED_STROKES) {
     recordedStrokes.splice(0, recordedStrokes.length - MAX_RECORDED_STROKES)
@@ -865,13 +868,16 @@ function makeBrush(kind: 'brush' | 'pencil'): Tool {
 
   // ---------- stroke replay driver (Task 22-2) ----------
 
-  /** synthetic PointerInfo for a recorded input point. Tilt/twist are not
-   *  recorded, so options that read them fall back to the base pose. */
+  /** synthetic PointerInfo for a recorded input point. Uses recorded
+   *  tilt/twist when available (pen only). */
   function replayPointer(pt: RecordedStroke['points'][number]): PointerInfo {
     return {
       docX: pt.x, docY: pt.y, rawX: pt.x, rawY: pt.y,
       shift: false, alt: false, ctrl: false, meta: false,
-      pressure: pt.pressure, tiltX: 0, tiltY: 0, twist: 0,
+      pressure: pt.pressure,
+      tiltX: pt.tiltX ?? 0,
+      tiltY: pt.tiltY ?? 0,
+      twist: pt.twist ?? 0,
       button: 0, pointerType: pt.pen ? 'pen' : 'mouse',
       isStart: false, isEnd: false,
     }
