@@ -1,0 +1,170 @@
+# Parity edge cases — GIMP / Krita / Photopea / Photoshop
+
+**Date:** 2026-12-14. **Author:** edge-case-research (TASK 30). **Scope:** edge-case behaviors of Photoshop, GIMP, Krita and Photopea that go *beyond* the headline features already rated in [COMPETITOR_PARITY.md](COMPETITOR_PARITY.md) and [CREATIVE_SUITE_PARITY.md](CREATIVE_SUITE_PARITY.md). Rows those matrices already claim at parity (blend modes, adjustment layers, layer FX, brush dynamics basics, color-management basics, selection Modify commands, Canvas Size anchoring, per-document history) are **not** re-listed as gaps; where an edge case refines an existing row it says so.
+
+**Source policy.** `[web]` = fetched from the cited official documentation on 2026-12-14 (URL given). `[kb]` = model knowledge of the competitor's documented behavior, high confidence, not re-fetched. `[kb?]` = knowledge with lower confidence — treat as a hypothesis to verify before building. **Our state** statements were verified by reading/grepping the tree on 2026-12-14 unless marked *unverified*; file pointers are `src/editor/...:line` relative to the repo root.
+
+**Constraint note:** this document is the only file changed. No code was modified and no git commands were run.
+
+---
+
+## 1. Transform reference point (anchored scale / rotate / shear)
+
+**Other apps.**
+- Photoshop `[kb]`: Free Transform's options bar carries a 3x3 reference-point locator (toggleable). Alt/Opt-click places the reference point anywhere; it can be dragged; every transform pivots around it.
+- GIMP `[web]`: Unified Transform shows a pivot circle that is click-dragged to any position, including outside the image window. Since 2.10.10 the Readjust button resets the handles to the original shape while keeping the current transform, enabling chained multi-step transforms. Source: https://docs.gimp.org/2.10/en/gimp-tool-unified-transform.html
+- Photopea `[web]`: rotation center is fixed at the middle; Alt scales around the center; no reference-point grid. Source: https://www.photopea.com/learn/free-transform
+
+**Our state (verified).** Pivot exists but is numeric-only: `pivotFor()` reads `centerX/centerY` percentages from tool options (`src/editor/tools/gimp-transform.ts:76-78`), consumed by rotate (`:465-469`), scale (`:593-598`) and shear (`:282-287`); the selection-transform path has the same pivot math (`src/editor/tools/selection-transform-utils.ts:3-17`). Unified transform supports an anchor only via Alt = *opposite handle* (`src/editor/tools/gimp-transform.ts:1123`) — not arbitrary placement. There is **no on-canvas reference-point locator** for any transform tool, and no Readjust-style re-adjust. Multi-layer transforms apply one shared gesture map with a single history state (`commitAffine`, `src/editor/tools/gimp-transform.ts:217`) but **skip the live preview** when more than one layer is targeted (`:484`).
+
+**Impact:** high — anchored transforms are a core pro workflow and the differentiator vs Photopea; ours is options-bar-only.
+**Effort:** M.
+**Fix sketch:** draw a draggable reference-point locator (3x3 grid + free dot) in the transform overlays of rotate/scale/shear/perspective/unified, wired into the existing `pivotFor`/`selectionTransformPivot` plumbing; Alt-click on canvas sets the pivot; extend `beginLive` to multi-layer targets so the preview matches `commitAffine`'s shared-map semantics.
+
+## 2. Tool-switch mid-gesture: commit-vs-discard contract is inconsistent
+
+**Other apps.**
+- Photoshop `[kb?]`: switching tools during Free Transform commits the transform; paint strokes are applied. *(medium confidence — verify against a real Photoshop session before matching)*
+- GIMP `[kb]`: paint tools draw into the layer directly, so a partial stroke can never be lost on tool switch; Unified Transform offers explicit Transform/Cancel/Readjust buttons rather than silent discard.
+
+**Our state (verified).** `setActiveTool` calls `prev.onDeactivate()` (`src/editor/tools/registry.ts:152`). Paint-side tools commit cleanly on deactivate: brush (`src/editor/tools/brush.ts:1125` — "tool switched mid-stroke: stop the airbrush and commit cleanly"), eraser (`src/editor/tools/eraser.ts:170` — "commit cleanly so the stroke isn't dropped"), healing (`src/editor/tools/healing.ts:231`), history brush and color replacement (`src/editor/tools/history-brush.ts:130`, `src/editor/tools/color-replacement.ts:198`). But every transform tool **silently discards** an in-progress drag (`src/editor/tools/gimp-transform.ts:536, 687, 813, 941, 1243` — `drag = null; clearLive()`, and `clearLive` only nulls the preview, `:1250-1255`), and lasso cancels (`src/editor/tools/lasso.ts:140`).
+
+**Impact:** medium — silent loss of an in-progress transform is a real data-loss edge; paint tools are already safe.
+**Effort:** S.
+**Fix sketch:** make transform `onDeactivate` run the same commit path as `onPointerUp` (commit the live drag) instead of dropping it; keep lasso cancel but document the contract. One small helper per tool covers all five.
+
+## 3. Native layer groups and clipped-stack edge semantics
+
+**Other apps.**
+- Photoshop `[kb]`: groups nest arbitrarily; a group carries its own blend mode, opacity, mask and Blend-If applied to the composited children; hiding a clipping base hides the whole clipped stack; deleting a base unclips its children (`[kb?]` — verify).
+- Photopea `[web]`: nested folders of layers; selecting/moving/rotating/deleting a folder moves all of its content. Source: https://www.photopea.com/learn/layers
+
+**Our state (verified).** There is **no group layer at all**: `LayerKind = 'raster' | 'smart' | 'adjustment' | 'text' | 'shape'` (`src/editor/types.ts:110`); PSD folders surface only as read-only context (`psdGroupPath`, `src/editor/components/panels/layers-panel.tsx:719-723`). Clipped-stack behavior in `renderLayerRange` (`src/editor/engine/document.ts:836-900`):
+- hidden base → the whole clipped stack is skipped (`if (!base.visible) { i = j; continue }`) — **matches Photoshop's documented hide-base-hides-stack behavior** (parity, keep);
+- empty/transparent base → clipped children clip to nothing via `destination-in` — correct, matches PS;
+- a clipped layer whose base was deleted renders as an ordinary unclipped layer (the loop treats it as a base) — *a deliberate-looking choice; PS behavior unverified*.
+
+**Impact:** high — groups are table-stakes for professional layer workflows and block non-read-only PSD folder structure; the COMPETITOR_PARITY "Nested groups and group compositing" row stays partial until this lands.
+**Effort:** L.
+**Fix sketch:** add a `group` LayerKind (index-range or children-list semantics), a compositor group pass in `document.ts` (group opacity/blend/mask applied to the composited children, nested groups recurse), Layers-panel drag-in/out and group context menu, serialization in `engine/io.ts`, and map PSD-import folders to native groups. Decide and document the orphan-clipped-child policy (current: renders unclipped) while touching the compositor.
+
+## 4. Blend-If corners: float/HDR quantization, corpus gap, underlying-layer visibility
+
+**Other apps.**
+- Photoshop `[kb]`: Blend-If offers This/Underlying layers, Gray plus per-channel ranges and soft sliders, and works in 8/16/32-bit documents (32-bit maps the 0-255 slider scale onto the document's display range — `[kb?]`, verify).
+
+**Our state (verified).** Blend-If is implemented and editable (`BlendIfSettings` `src/editor/types.ts:254-258`; properties-panel UI `src/editor/components/panels/channels-actions-properties.tsx:1383-1431`; compositor `src/editor/engine/document.ts:494-550`): per-channel support (`b.channel` r/g/b/gray), Rec.601 luma for gray, factor multiplies the layer's alpha before blending — the right contract. Edges found:
+- `drawWithBlendIf` does `Math.round(sd[i + 3] * f)` (`document.ts:544`) — on Float32 buffers (32-bit documents) this **quantizes alpha to integers**, destroying fractional alpha on blended layers;
+- scene-linear HDR pixels can exceed 255 (`src/editor/image-ops/pixel-data.ts:10-15`) while the slider gate is `s.hi < 255` (`document.ts:502`) — a user range like hi=200 cuts *everything* above 200 including HDR values; no tonemap/reject policy exists;
+- the Underlying value is sampled from the current accumulation, i.e. **visible layers only** (`document.ts:514-541`) — PS behavior for hidden underlayers unverified;
+- the GPU compositor bails to CPU whenever any layer has Blend-If (`src/editor/engine/gl/gl-composite.ts:698`) — no GPU/CPU divergence risk (good);
+- **the render corpus explicitly excludes Blend-If** (`scripts/render-corpus/README.md:55`) — none of the 34 sha256-pinned fixtures cover it, so none of the above is regression-guarded.
+
+**Impact:** medium — HDR users hit the quantization/cut edges; the corpus gap means future refactors can silently break Blend-If.
+**Effort:** S-M.
+**Fix sketch:** alpha-preserving multiply on float buffers (no `Math.round` when `isFloatPixelImage`); define and document a scene-linear policy (clamp to 255 for the range test, or reject Blend-If on scene-linear with a toast); add Blend-If fixtures (this/underlying x gray/per-channel x 8/16/32-bit) to `scripts/run-render-corpus.mjs` including the GPU-bail assertion.
+
+## 5. Selection Grow / Feather contracts differ per app
+
+**Other apps.**
+- Photoshop `[kb]`: Grow/Contract are **color-adjacency** based — Grow adds adjacent pixels of similar color to the selection, not a blind morphological dilation; the Feather dialog warns about very large radii.
+- GIMP `[web]`: Grow is morphological and produces **rounded corners** on rectangular selections (explicitly documented); Feather has a "Selected area continue outside image" option controlling behavior when the selection touches the canvas border. Sources: https://docs.gimp.org/2.10/en/gimp-selection-grow.html and https://docs.gimp.org/2.10/en/gimp-selection-feather.html
+
+**Our state (verified).** `modifySelection` (`src/editor/engine/selection.ts:175-250`): grow/contract are separable min/max morphology with a **square** structuring element (`morphLocal`, `:143`) — square corners, no color similarity; border = `alpha - erode(alpha)` (ring semantics, matches PS); feather = Gaussian blur with `sigma = amount` and **no maximum-radius guard**; the working region is clamped to the canvas and the blur edge-replicates (`clampRectToSize` + clamped indexing), so there is no GIMP-style "continue outside" behavior; empty selection returns `null` (menu commands no-op silently).
+
+**Impact:** medium — Grow on multi-colored adjacency regions diverges from Photoshop users' expectations; the feather-radius and border-edge contracts are undocumented.
+**Effort:** M.
+**Fix sketch:** add an optional color-aware Grow (sample selection-boundary colors, tolerance like the wand) as a tool option or second menu command, keeping morphology as default; document the feather radius-to-sigma relation and consider a max-radius warning; optionally implement GIMP's border-continuation via an off-canvas extension buffer.
+
+## 6. Brush stroke replay fidelity at stroke boundaries
+
+**Other apps.** Photoshop and Krita have no stroke-replay feature `[kb]`, so the parity risk here is internal: our replay must not diverge from the live stroke it claims to re-execute. Krita's engine evaluates dynamics from the live input stream per dab without truncation `[kb?]` (verify before matching).
+
+**Our state (verified).** Recorded strokes store **only** `{x, y, pressure, pen}` per point (`src/editor/tools/brush.ts:104-105`). Documented limitations (same file, `:173-190` doc comment and `:110-115`):
+- **tilt/twist are not recorded** — options reading them fall back to the base pose on replay (brush-pose dynamics diverge live-vs-replay);
+- **speed-driven dynamics replay at rest speed**;
+- **`MAX_RECORDED_POINTS = 2048` silently truncates** long strokes — the replayed stroke is a shorter stroke;
+- `MAX_RECORDED_STROKES = 10` bounded history; lazy-brush/pulled-string smoothing is not re-simulated; airbrush dwell stamping does not repeat;
+- replay is document-guarded (toast if the active doc differs, `:184-188`) — good;
+- endpoint effects (transfer ramp-out, wet edges) are a post-pass over the stroke bbox at `endStroke` (`finalizeStroke`, `:549-610`), so replay re-derives them consistently — but they apply per stroke, so overlapping strokes each ramp independently.
+
+**Impact:** medium — replay is a differentiator feature; tilt loss and silent truncation undercut it.
+**Effort:** M.
+**Fix sketch:** record tilt/twist (and derived speed) per point within a raised or delta-encoded point budget; re-simulate the smoothing filter during replay; toast when a stroke was truncated at record time; document the per-stroke ramp-out contract.
+
+## 7. ICC edges: convert/assign, export embedding, gamut-warning configurability
+
+**Other apps.**
+- Photoshop `[kb]`: Edit > Convert to Profile / Assign Profile (rendering intent + black-point compensation); save/format dialogs offer ICC profile embedding; the gamut-warning color is **user-configurable** in Proof Setup (default gray); View > Proof Colors simulates with real ICC data.
+- GIMP `[web]`: color management is working-space-centric — profiles are applied per policy when opening and all editing happens in the working space. Source: https://docs.gimp.org/2.10/en/gimp-imaging-color-management.html
+- Krita `[kb?]`: a Gamut Mask filter highlights out-of-gamut colors *(medium confidence — verify)*.
+
+**Our state (verified).** Soft proofing and a gamut warning exist but are strictly view-only (`src/editor/types.ts:1033`; `src/editor/engine/color-proof.ts:187-215`): the warning color is **hard-coded 50% gray** `[128/255,128/255,128/255]` (`color-proof.ts:203-209`), proofing uses analytic SWOP/gray-gamma approximations rather than real ICC simulation, and the menu toggle is `src/editor/constants/menus.ts:651` with `src/editor/components/dialogs/proof-setup-dialog.tsx`. Export: ICC is embedded **only for TIFF** and explicitly "without pixel conversion" (`src/editor/formats/encoders.ts:84-85, 135-195`), used only by the RAW batch exporter with sRGB (`src/editor/components/dialogs/raw-batch-export-dialog.tsx:103-106`); the Export As dialog offers **no profile option** (`src/editor/components/dialogs/doc-dialogs.tsx:660-700`). A `convertToProfile` library function exists but is **not wired to any menu or dialog** (`src/editor/plugins/gimp-color-management.ts:321`). The help text already documents that ICC tagging is not conversion (`src/editor/help/topics.ts:493`) — honest, but the capability gap remains.
+
+**Impact:** high for print/professional users (the COMPETITOR_PARITY "native ICC-managed" row stays partial until this lands); medium overall.
+**Effort:** M-L.
+**Fix sketch:** wire Convert/Assign Profile commands using the existing ICC machinery in `image-ops`; add "embed profile" and optional convert-to-target to Export As for TIFF/PNG (iCCP)/PSD; make the gamut-warning color a Proof Setup setting; keep proofing view-only (PS parity).
+
+## 8. Text on path
+
+**Other apps.**
+- Photopea `[web]`: three type-layer kinds including **text on a curve** — select a path (Paths panel, shape layer or vector mask), click its contour; X/O markers position the text span on the curve and the Path Select tool can flip it to the opposite side; clicking inside a path constrains area text to the path's curve. Source: https://www.photopea.com/learn/text
+- Photoshop `[kb]`: **no native text-on-path** (point text, paragraph text and Warp Text only — path text is an Illustrator/Inkscape/Clip Studio Paint capability).
+
+**Our state (verified).** `TextSpec` (`src/editor/types.ts:143-190`) covers point vs paragraph text (`boxWidth/boxHeight`), vertical direction, Warp Text styles, kerning/ligatures/small-caps/tracking/baseline-shift — but has **no path attachment**; greps for `textOnPath|onPath|type-on-path` across `src/editor` find nothing. Text cannot follow a saved path or shape contour.
+
+**Impact:** medium — not a Photoshop gap, but a visible Photopea/Clip Studio/Illustrator differentiator; our warp machinery shows the render path is feasible.
+**Effort:** M-L.
+**Fix sketch:** add optional `pathId` + side/flip + start/end trim fields to `TextSpec`; render glyphs along the referenced saved path (path geometry and the text surface/warp pipeline in `src/editor/tools/type-mask.ts` / `text-shapes.ts` are the natural home); expose Photopea-style on-curve markers for editing; serialize in `engine/io.ts` and PSD export as plain text (no PSD equivalent — document the loss).
+
+## 9. Canvas-resize anchoring corners
+
+**Other apps.**
+- Photoshop `[kb]`: Canvas Size has the 3x3 anchor grid; Reveal All expands the frame to include off-canvas content.
+- Photopea `[web]`: Canvas Size exists; anchor behavior not documented. Source: https://www.photopea.com/learn/image-size
+
+**Our state (verified).** The headline feature is at parity: 9-anchor grid in the dialog (`src/editor/components/dialogs/doc-dialogs.tsx:236-267`) and engine (`resizeCanvas`, `src/editor/engine/engine.ts:7628-7695`) that shifts raster registration (`offsetX/offsetY`), rebuilds non-raster canvases, and translates selection masks, saved channels, paths, guides, measurements, animation frames, color samplers and artboards; Reveal All exists (`engine.ts:7579-7581`); one history state is pushed. Residual edges:
+- **fractional anchors**: for odd size deltas with a center/left/top anchor, `dx = dw / 2` is fractional (`engine.ts:7637-7643`) and raster `offsetX` becomes half-pixel — sub-pixel registration can smear subsequent resampling of that layer;
+- guides and color samplers that fall outside the new bounds are **dropped** (`engine.ts:7698-7703, 7727-7730`) — PS keeps-or-drops behavior unverified; at minimum document it;
+- no warning when shrinking below existing content (content simply overflows — PS-like, but undocumented).
+
+**Impact:** low-medium.
+**Effort:** S.
+**Fix sketch:** split odd deltas into integer per-side amounts so `offsetX/offsetY` stay integral; decide and document the guide/sampler drop policy (or clamp-and-keep); optional shrink warning toast.
+
+## 10. History across document switches — verified parity, two residual edges
+
+**Other apps.**
+- GIMP `[web]`: "Undo is performed on an image-specific basis: the Undo History is one of the components of an image"; history is **not** copied when duplicating an image and **not** saved into XCF (reopened images have empty history). Source: https://docs.gimp.org/2.10/en/gimp-concepts-undo.html
+- Photoshop `[kb]`: history is per-document and never saved to disk.
+
+**Our state (verified).** Per-document history matches: `doc.history` per document (`src/editor/engine/engine.ts:1060, 1138, 1318`), `captureState`/`restoreState` round-trips layers, selection, **canvas view (zoom/pan/rotation)**, dimensions, channels, paths, guides, samplers, frames, artboards and active-artboard context (`engine.ts:1455-1580`); duplicate-document resets history (`engine.ts:1318`) and project-open resets it (`src/editor/engine/io.ts:397`) — both GIMP/PS-consistent; 256 MiB byte budget + 50-state cap (`engine.ts:80-87`); stroke replay is document-guarded (`brush.ts:184-188`). Residual edges:
+- named history **snapshots** persist in the project file (`io.ts:744`) while undo states do not — intentional, but worth a doc note;
+- mid-gesture tool switches are the only place undo/redo can interleave with live strokes — see edge case 2 (the transform discard path bypasses the stroke-commit path).
+
+**Impact:** low (parity verified — regression-watch item, not a gap).
+**Effort:** — (no fix proposed).
+
+---
+
+## Recommended wave split
+
+Three slices with **file-disjoint write scopes** (all three can run in parallel; C is the largest). Every file below is touched by exactly one slice.
+
+### Wave A — Transform, stroke & selection contracts *(edge cases 1, 2, 5, 6)*
+- **Write scope:** `src/editor/tools/gimp-transform.ts`, `src/editor/tools/selection-transform-utils.ts`, `src/editor/tools/lasso.ts`, `src/editor/tools/brush.ts`, `src/editor/engine/selection.ts`, `src/editor/constants/tools.ts`, `src/editor/components/toolbar/tool-options-bar.tsx`
+- On-canvas reference point for transform tools + multi-layer live preview; transform `onDeactivate` commits instead of discards; optional color-aware Grow + feather contract docs; replay records tilt/speed and toasts on truncation.
+- **Verify:** `npm run test:corpus` (must stay 34/34), plus a transform-replay fixture if the corpus harness can express strokes; manual pen-tablet smoke for replay.
+
+### Wave B — Color pipeline correctness *(edge case 7)*
+- **Write scope:** `src/editor/engine/color-proof.ts`, `src/editor/components/dialogs/proof-setup-dialog.tsx`, `src/editor/components/dialogs/doc-dialogs.tsx`, `src/editor/formats/encoders.ts`, `src/editor/plugins/gimp-color-management.ts`, `src/editor/constants/menus.ts`, `src/editor/help/topics.ts`, `src/editor/components/dialogs/raw-batch-export-dialog.tsx`
+- Configurable gamut-warning color; wire Convert/Assign Profile; Export As profile embed/convert for TIFF/PNG/PSD; keep proofing view-only.
+- **Verify:** color-corpus fixtures with deltaE tolerances per the COMPETITOR_PARITY "Color/HDR" corpus row; `npm run test:corpus` unaffected.
+
+### Wave C — Layer structure, Blend-If & text *(edge cases 3, 4, 8; watches 9, 10)*
+- **Write scope:** `src/editor/types.ts`, `src/editor/engine/document.ts`, `src/editor/engine/engine.ts`, `src/editor/engine/io.ts`, `src/editor/components/panels/layers-panel.tsx`, `src/editor/components/panels/channels-actions-properties.tsx`, `src/editor/tools/type-mask.ts`, `src/editor/tools/text-shapes.ts`, `scripts/run-render-corpus.mjs`, `scripts/render-corpus/**`
+- Native layer groups (+ compositor group pass, orphan-clip policy, PSD folder mapping); float-safe Blend-If + Blend-If corpus fixtures; text-on-path with path markers.
+- **Verify:** `npm run test:corpus` with the new Blend-If fixtures passing; group round-trip through `.zproj.json` save/open; text-on-path renders identically on CPU and GPU paths or is explicitly CPU-only with a fallback note.
+
+**Cross-wave note:** edge case 9's integer-anchor fix needs `src/editor/engine/engine.ts` (Wave C's file). It is listed under Wave C to keep scopes disjoint; if Wave C slips, the fix is a small change that can be pulled forward as its own micro-task with `engine.ts` as its only write target.
+
