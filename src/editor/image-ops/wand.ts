@@ -454,16 +454,18 @@ export function perceptualWandMask(
       seen[qi] = 1
       if (edgeK > 0) {
         const pairEdge = neighborEdgePenalty(data, p, q)
-        const gradientEdge = edgeMap
-          ? (() => {
-            const pi2 = localIndex(x, y) * 2
-            const qi2 = qi * 2
-            const gx = (edgeMap[pi2] + edgeMap[qi2]) * 0.5
-            const gy = (edgeMap[pi2 + 1] + edgeMap[qi2 + 1]) * 0.5
-            const length = Math.hypot(qx - x, qy - y) || 1
-            return Math.hypot(gx * (qx - x) / length, gy * (qy - y) / length)
-          })()
-          : 0
+        let gradientEdge = 0
+        if (edgeMap) {
+          // The candidate-side gradient identifies the boundary being entered.
+          // Looking only at q avoids mistaking a feature's trailing edge (at p)
+          // for a barrier while walking along a one-pixel wire or stem.
+          const qi2 = qi * 2
+          const length = Math.hypot(qx - x, qy - y) || 1
+          gradientEdge = Math.hypot(
+            edgeMap[qi2] * (qx - x) / length,
+            edgeMap[qi2 + 1] * (qy - y) / length,
+          )
+        }
         // Pair contrast catches abrupt jumps; directional Sobel gradients
         // strengthen boundaries only when the path crosses their orientation.
         const edge = Math.max(pairEdge, gradientEdge)
