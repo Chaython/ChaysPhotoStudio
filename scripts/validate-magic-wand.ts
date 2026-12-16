@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import {
-  perceptualWandMask, suggestPerceptualWandTolerances,
+  perceptualWandMask, suggestPerceptualWandTolerances, deltaE2000,
   getWandLabCacheStats, resetWandLabCache,
 } from '../src/editor/image-ops/wand'
 import { refineMask } from '../src/editor/image-ops/selection'
@@ -18,6 +18,26 @@ function makeImage(width: number, height: number, color: (x: number, y: number) 
 
 const red = [200, 30, 30]
 const blue = [20, 30, 220]
+
+// Published CIEDE2000 reference pairs catch hue-wrap, achromatic and
+// rotation-term regressions that ordinary image fixtures can miss.
+const ciede2000Cases: Array<[number[], number[], number]> = [
+  [[50, 2.6772, -79.7751], [50, 0, -82.7485], 2.0425],
+  [[50, 3.1571, -77.2803], [50, 0, -82.7485], 2.8615],
+  [[50, 2.8361, -74.02], [50, 0, -82.7485], 3.4412],
+  [[50, -1.3802, -84.2814], [50, 0, -82.7485], 1.0],
+  [[50, 0, 0], [50, -1, 2], 2.3669],
+  [[50, 2.49, -0.001], [50, -2.49, 0.0009], 7.1792],
+]
+for (const [left, right, expected] of ciede2000Cases) {
+  const actual = deltaE2000(left[0], left[1], left[2], right[0], right[1], right[2])
+  assert.ok(Math.abs(actual - expected) < 0.0001,
+    `CIEDE2000 reference pair expected ${expected}, received ${actual}`)
+  const reverse = deltaE2000(right[0], right[1], right[2], left[0], left[1], left[2])
+  assert.ok(Math.abs(actual - reverse) < 1e-10, 'CIEDE2000 distance is symmetric')
+}
+assert.equal(deltaE2000(42, -3, 7, 42, -3, 7), 0,
+  'identical Lab colours have zero perceptual distance')
 
 // Median sampling must ignore a lone noisy pixel in the sample area.
 const noisy = makeImage(5, 3, () => red)
