@@ -446,8 +446,8 @@ function solveGraphCut(
       const logForeground = logLikelihood(foregroundModel, lab, i)
       const logBackground = logLikelihood(backgroundModel, lab, i)
       const evidence = clamp(logForeground - logBackground, -30, 30)
-      costForeground = Math.max(0, evidence)
-      costBackground = Math.max(0, -evidence)
+      costForeground = Math.max(0, -evidence)
+      costBackground = Math.max(0, evidence)
     }
     if (foregroundSeeds[i]) {
       costForeground = 0
