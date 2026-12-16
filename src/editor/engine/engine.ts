@@ -5739,6 +5739,9 @@ export class Engine {
     antiAlias?: boolean
     diagonal?: boolean
     sampleRadius?: number
+    sampleMethod?: 'mean' | 'median' | 'weighted'
+    edgeSnap?: boolean
+    preserveThinFeatures?: boolean
     edgeAware?: number
     edgeDetection?: 'none' | 'lasso' | 'detach'
     adaptive?: boolean
@@ -5779,6 +5782,9 @@ export class Engine {
           antiAlias: opts.antiAlias,
           diagonal: opts.diagonal,
           sampleRadius: opts.sampleRadius,
+          sampleMethod: opts.sampleMethod,
+          edgeSnap: opts.edgeSnap,
+          preserveThinFeatures: opts.preserveThinFeatures,
           edgeAware: opts.edgeAware,
           edgeDetection: opts.edgeDetection,
           adaptive: opts.adaptive,
@@ -5827,6 +5833,9 @@ export class Engine {
     antiAlias?: boolean
     diagonal?: boolean
     sampleRadius?: number
+    sampleMethod?: 'mean' | 'median' | 'weighted'
+    edgeSnap?: boolean
+    preserveThinFeatures?: boolean
     edgeAware?: number
     edgeDetection?: 'none' | 'lasso' | 'detach'
     adaptive?: boolean
@@ -5857,6 +5866,9 @@ export class Engine {
           antiAlias: opts.antiAlias,
           diagonal: opts.diagonal,
           sampleRadius: opts.sampleRadius,
+          sampleMethod: opts.sampleMethod,
+          edgeSnap: opts.edgeSnap,
+          preserveThinFeatures: opts.preserveThinFeatures,
           edgeAware: opts.edgeAware,
           edgeDetection: opts.edgeDetection,
           adaptive: opts.adaptive,
