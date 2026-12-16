@@ -457,7 +457,7 @@ function solveGraphCut(
   regionMask: Uint8Array,
   foregroundSeeds: Uint8Array,
   backgroundSeeds: Uint8Array,
-  refinementIterations = 4,
+  refinementIterations = 1,
 ): Uint8ClampedArray | null {
   const width = image.width
   const height = image.height
@@ -674,7 +674,7 @@ export function segmentForegroundGraphCut(
   regionMask: Uint8ClampedArray,
   foregroundSeeds: Uint8Array,
   backgroundSeeds: Uint8Array,
-  refinementIterations = 4,
+  refinementIterations = 1,
 ): Uint8ClampedArray | null {
   const width = image.width
   const height = image.height
