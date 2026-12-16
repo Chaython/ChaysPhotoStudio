@@ -762,6 +762,47 @@ export function refineMask(mask: Uint8ClampedArray, w: number, h: number, params
   if (feather > 0) {
     out = blurTo(out, feather)
   }
+
+  // Fine-detail preservation is an image-guided edge heuristic for hair,
+  // fur and foliage. It restores some of the original mask only where the
+  // source image has several strong local transitions AND the mask itself
+  // contains a boundary. It does not invent strands or claim AI segmentation.
+  const detailPreserve = clamp(Number(params.detailPreserve) || 0, 0, 100) / 100
+  const guide = params.guide as ImageData | undefined
+  if (detailPreserve > 0 && guide && guide.width === w && guide.height === h &&
+      guide.data.length === w * h * 4) {
+    const original = mask
+    const pixels = guide.data
+    const luminance = (i: number) =>
+      pixels[i] * 0.2126 + pixels[i + 1] * 0.7152 + pixels[i + 2] * 0.0722
+    for (let y = 1; y < h - 1; y++) {
+      for (let x = 1; x < w - 1; x++) {
+        const p = y * w + x
+        const i = p * 4
+        const centre = luminance(i)
+        let maxEdge = 0
+        let strongEdges = 0
+        let maskBoundary = false
+        for (let dy = -1; dy <= 1; dy++) {
+          for (let dx = -1; dx <= 1; dx++) {
+            if (!dx && !dy) continue
+            const q = p + dy * w + dx
+            const qi = q * 4
+            const edge = Math.abs(centre - luminance(qi))
+            if (edge > maxEdge) maxEdge = edge
+            if (edge >= 22) strongEdges++
+            if (Math.abs(original[p] - original[q]) >= 40) maskBoundary = true
+          }
+        }
+        if (!maskBoundary || strongEdges < 2) continue
+        const sourceDetail = clamp((maxEdge - 12) / 68, 0, 1)
+          * clamp((strongEdges - 1) / 3, 0, 1)
+        const preserve = detailPreserve * sourceDetail * 0.85
+        if (preserve <= 0) continue
+        out[p] = Math.round(out[p] * (1 - preserve) + original[p] * preserve)
+      }
+    }
+  }
   return out
 }
 
