@@ -326,8 +326,8 @@ export function perceptualWandMask(
   // "detach" cuts hard (no soft band across the wall).
   const edgeBand = edgeMode === 'lasso' ? 1.6 : 1
   const hardEdge = edgeMode === 'detach'
-  const preserveThinFeatures = options.preserveThinFeatures !== false
-  const edgeSnap = edgeK > 0 && options.edgeSnap !== false
+  const preserveThinFeatures = options.preserveThinFeatures === true
+  const edgeSnap = edgeK > 0 && options.edgeSnap === true
   // Reused for candidate-side Sobel calculations; no full-canvas edge buffer.
   const sobel = [0, 0]
   const lab = [0, 0, 0]
