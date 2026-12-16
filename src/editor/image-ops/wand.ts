@@ -217,7 +217,9 @@ function buildSobelEdgeMap(
   bx: number, by: number, ex: number, ey: number,
 ): Uint8Array {
   const bw = ex - bx
-  const map = new Uint8Array(Math.max(1, bw * (ey - by)))
+  // Two directional channels keep edges parallel to a thin feature from
+  // blocking travel along that feature.
+  const map = new Uint8Array(Math.max(1, bw * (ey - by) * 2))
   for (let y = by; y < ey; y++) {
     for (let x = bx; x < ex; x++) {
       let gxY = 0, gyY = 0
@@ -238,10 +240,13 @@ function buildSobelEdgeMap(
           gxCr += cr * wx; gyCr += cr * wy
         }
       }
-      const lumaGradient = Math.hypot(gxY, gyY) / 4
-      const chromaGradient = Math.hypot(gxCb, gyCb, gxCr, gyCr) / 4
-      const strength = lumaGradient * 0.42 + chromaGradient * 0.75
-      map[(y - by) * bw + (x - bx)] = clamp(Math.round(strength), 0, 255)
+      const lumaX = Math.abs(gxY) / 4
+      const lumaY = Math.abs(gyY) / 4
+      const chromaX = Math.hypot(gxCb, gxCr) / 4
+      const chromaY = Math.hypot(gyCb, gyCr) / 4
+      const i = ((y - by) * bw + (x - bx)) * 2
+      map[i] = clamp(Math.round(lumaX * 0.42 + chromaX * 0.75), 0, 255)
+      map[i + 1] = clamp(Math.round(lumaY * 0.42 + chromaY * 0.75), 0, 255)
     }
   }
   return map
@@ -450,10 +455,17 @@ export function perceptualWandMask(
       if (edgeK > 0) {
         const pairEdge = neighborEdgePenalty(data, p, q)
         const gradientEdge = edgeMap
-          ? (edgeMap[localIndex(x, y)] + edgeMap[qi]) * 0.5
+          ? (() => {
+            const pi2 = localIndex(x, y) * 2
+            const qi2 = qi * 2
+            const gx = (edgeMap[pi2] + edgeMap[qi2]) * 0.5
+            const gy = (edgeMap[pi2 + 1] + edgeMap[qi2 + 1]) * 0.5
+            const length = Math.hypot(qx - x, qy - y) || 1
+            return Math.hypot(gx * (qx - x) / length, gy * (qy - y) / length)
+          })()
           : 0
-        // Pair contrast catches abrupt jumps; Sobel adds surrounding gradient
-        // context so diagonal and softer boundaries are less likely to leak.
+        // Pair contrast catches abrupt jumps; directional Sobel gradients
+        // strengthen boundaries only when the path crosses their orientation.
         const edge = Math.max(pairEdge, gradientEdge)
         const qScore = scoreAt(q, adaptive && accepted > 8 ? region : seed)
         if (qScore + edge * edgeK * 0.38 > threshold + Math.max(2.5, threshold * 0.30)) {
