@@ -512,6 +512,7 @@ export function perceptualWandMask(
 
   const seedIndex = (y0 * w + x0) * 4
   const labCache = exactPixels ? null : getWandLabCache(img, options.analysisKey)
+  const computedLab = [0, 0, 0]
   const readLabAt = (p: number, target: number[]) => {
     if (!labCache) {
       const i = p * 4
@@ -521,11 +522,10 @@ export function perceptualWandMask(
     const at = p * 3
     if (!labCache.valid[p]) {
       const i = p * 4
-      const computed = [0, 0, 0]
-      rgbToLab(data[i], data[i + 1], data[i + 2], computed)
-      labCache.values[at] = computed[0]
-      labCache.values[at + 1] = computed[1]
-      labCache.values[at + 2] = computed[2]
+      rgbToLab(data[i], data[i + 1], data[i + 2], computedLab)
+      labCache.values[at] = computedLab[0]
+      labCache.values[at + 1] = computedLab[1]
+      labCache.values[at + 2] = computedLab[2]
       labCache.valid[p] = 1
     }
     target[0] = labCache.values[at]
