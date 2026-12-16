@@ -6141,7 +6141,10 @@ export class Engine {
       alpha = new Uint8ClampedArray(doc.width * doc.height)
       for (let i = 0, j = 3; i < alpha.length; i++, j += 4) alpha[i] = d.data[j]
     }
-    const refined = imageOps.refineMask(alpha, doc.width, doc.height, params)
+    const refinementParams = Number(params.detailPreserve) > 0
+      ? { ...params, guide: getImageData(getFlatComposite(doc)) }
+      : params
+    const refined = imageOps.refineMask(alpha, doc.width, doc.height, refinementParams)
     const mask = maskCanvasFromAlpha(refined, doc.width, doc.height)
     if (output === 'selection') {
       doc.selection = selectionFromMask(mask)
