@@ -44,7 +44,7 @@ function optionsKey(): string {
     o.tolerance, o.colorTolerance, o.luminanceTolerance, o.noiseAware, o.autoTolerance, o.maxRegionPixels,
     o.contiguous, o.diagonal, o.sample, o.sampleRadius, o.sampleMethod,
     o.edgeAware, o.edgeDetection, o.edgeSnap, o.preserveThinFeatures,
-    o.adaptive, o.matchAlpha, o.exactPixels, o.antiAlias, o.smooth, o.feather,
+    o.adaptive, o.lockReference, o.matchAlpha, o.exactPixels, o.antiAlias, o.smooth, o.feather,
     JSON.stringify(samplePoints), JSON.stringify(excludeSamples),
   ].join('|')
 }
@@ -98,6 +98,7 @@ async function refreshPreview() {
     edgeAware: opts.edgeAware ?? 35,
     edgeDetection: (opts.edgeDetection ?? 'lasso') as 'none' | 'lasso' | 'detach',
     adaptive: opts.adaptive !== false,
+    lockReference: opts.lockReference === true,
     matchAlpha: opts.matchAlpha === true,
     exactPixels: opts.exactPixels === true,
     smooth: opts.smooth ?? 0,
@@ -209,6 +210,7 @@ export const magicWandTool: Tool = {
       edgeAware: opts.edgeAware ?? 35,
       edgeDetection: (opts.edgeDetection ?? 'lasso') as 'none' | 'lasso' | 'detach',
       adaptive: opts.adaptive !== false,
+    lockReference: opts.lockReference === true,
       matchAlpha: opts.matchAlpha === true,
       exactPixels: opts.exactPixels === true,
       feather: opts.feather ?? 0,
