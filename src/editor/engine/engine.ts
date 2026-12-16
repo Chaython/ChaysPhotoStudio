@@ -5962,6 +5962,7 @@ export class Engine {
           edgeAware: opts.edgeAware,
           edgeDetection: opts.edgeDetection,
           adaptive: opts.adaptive,
+          lockReference: opts.lockReference,
           matchAlpha: opts.matchAlpha,
           exactPixels: opts.exactPixels,
           seeds: opts.seeds,
