@@ -495,6 +495,7 @@ export function SelectMaskDialog({ onClose }: DialogProps) {
   const [feather, setFeather] = useState(2)
   const [shiftEdge, setShiftEdge] = useState(0)
   const [smooth, setSmooth] = useState(0)
+  const [detailPreserve, setDetailPreserve] = useState(35)
   const [decontaminate, setDecontaminate] = useState(0)
   const [output, setOutput] = useState<'selection' | 'mask' | 'new-layer'>('selection')
   const [view, setView] = useState<SmView>('onion')
@@ -572,6 +573,8 @@ export function SelectMaskDialog({ onClose }: DialogProps) {
         feather: feather * scale,
         shiftEdge,
         smooth: smooth * scale,
+        detailPreserve,
+        guide: flat,
       })
       const ctx = canvas.getContext('2d')!
       const out = ctx.createImageData(pw, ph)
@@ -606,7 +609,7 @@ export function SelectMaskDialog({ onClose }: DialogProps) {
       ctx.putImageData(out, 0, 0)
     }, realTime ? 24 : 90)
     return () => clearTimeout(t)
-  }, [paintVersion, radius, contrast, feather, shiftEdge, smooth, view, onionOpacity, realTime])
+  }, [paintVersion, radius, contrast, feather, shiftEdge, smooth, detailPreserve, view, onionOpacity, realTime])
 
   const pointerDoc = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const d = engine.activeDoc
@@ -649,6 +652,8 @@ export function SelectMaskDialog({ onClose }: DialogProps) {
           feather,
           shiftEdge,
           smooth: Math.max(1, smooth),
+          detailPreserve,
+          guide: getImageData(getFlatComposite(d)),
         })
       : null
     paintRef.current = { pointerId: e.pointerId, lastX: p.x, lastY: p.y, mode, refineTarget }
@@ -782,6 +787,8 @@ export function SelectMaskDialog({ onClose }: DialogProps) {
           <SliderRow label="Feather" value={feather} min={0} max={100} step={0.5} onChange={setFeather} />
           <SliderRow label="Smooth" value={smooth} min={0} max={20} onChange={setSmooth} />
           <SliderRow label="Shift Edge" value={shiftEdge} min={-100} max={100} onChange={setShiftEdge} />
+          <SliderRow label="Fine Detail (Hair / Fur)" value={detailPreserve} min={0} max={100} onChange={setDetailPreserve} />
+          <p className="text-[10px] text-muted-foreground leading-snug">Preserves existing narrow mask details where the image has strong local strand/texture edges. This is an image-guided heuristic, not AI hair extraction.</p>
           <div className="pt-1.5 border-t border-border/60 space-y-2.5">
             <div className="text-[10px] font-semibold uppercase tracking-wider text-primary">Output Settings</div>
             <div className="space-y-1">
@@ -809,7 +816,7 @@ export function SelectMaskDialog({ onClose }: DialogProps) {
           const source = manualAlphaRef.current
           if (!source) return
           engine.refineSelectionToMask(
-            { radius, contrast, feather, shiftEdge, smooth, decontaminate },
+            { radius, contrast, feather, shiftEdge, smooth, detailPreserve, decontaminate },
             output,
             source,
           )
