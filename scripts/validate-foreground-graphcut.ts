@@ -167,6 +167,14 @@ function measureMask(mask: Uint8ClampedArray, expectedMask: Uint8Array) {
 const singlePassIou = measureMask(onePass, hardExpected)
 const twoPassIou = measureMask(twoPass, hardExpected)
 const iterativeIou = measureMask(iterative, hardExpected)
+console.log(JSON.stringify({
+  benchmark: 'gradient object plus similar-colour background clutter',
+  onePassIoU: Number(singlePassIou.toFixed(4)),
+  twoPassIoU: Number(twoPassIou.toFixed(4)),
+  iterativeIoU: Number(iterativeIou.toFixed(4)),
+  twoPassDelta: Number((twoPassIou - singlePassIou).toFixed(4)),
+  fourPassDelta: Number((iterativeIou - singlePassIou).toFixed(4)),
+}))
 assert.ok(iterativeIou > 0.88,
   'iterative model refinement should recover the gradient object despite similar-colour background clutter')
 assert.ok(twoPassIou >= singlePassIou - 0.005,
@@ -179,10 +187,3 @@ for (let i = 0; i < hardForeground.length; i++) {
   if (hardBackground[i]) assert.equal(iterative[i], 0, 'iterative passes must preserve background constraints')
 }
 
-console.log(JSON.stringify({
-  benchmark: 'gradient object plus similar-colour background clutter',
-  onePassIoU: Number(singlePassIou.toFixed(4)),
-  twoPassIoU: Number(twoPassIou.toFixed(4)),
-  iterativeIoU: Number(iterativeIou.toFixed(4)),
-  improvement: Number((iterativeIou - singlePassIou).toFixed(4)),
-}))
