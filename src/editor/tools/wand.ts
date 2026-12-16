@@ -33,8 +33,9 @@ let lastOptionsKey = ''
 function optionsKey(): string {
   const o = getOptions('magic-wand')
   return [
-    o.tolerance, o.contiguous, o.diagonal, o.sample, o.sampleRadius,
-    o.edgeAware, o.edgeDetection, o.adaptive, o.matchAlpha, o.exactPixels,
+    o.tolerance, o.contiguous, o.diagonal, o.sample, o.sampleRadius, o.sampleMethod,
+    o.edgeAware, o.edgeDetection, o.edgeSnap, o.preserveThinFeatures,
+    o.adaptive, o.matchAlpha, o.exactPixels,
     o.antiAlias, o.smooth, o.feather,
   ].join('|')
 }
@@ -62,6 +63,9 @@ async function refreshPreview() {
     sample: opts.sample ?? 'composite',
     antiAlias: opts.antiAlias !== false,
     sampleRadius: opts.sampleRadius ?? 1,
+    sampleMethod: opts.sampleMethod ?? 'mean',
+    edgeSnap: opts.edgeSnap !== false,
+    preserveThinFeatures: opts.preserveThinFeatures !== false,
     edgeAware: opts.edgeAware ?? 35,
     edgeDetection: (opts.edgeDetection ?? 'lasso') as 'none' | 'lasso' | 'detach',
     adaptive: opts.adaptive !== false,
@@ -113,6 +117,9 @@ export const magicWandTool: Tool = {
       sample: opts.sample ?? 'composite',
       antiAlias: opts.antiAlias !== false,
       sampleRadius: opts.sampleRadius ?? 1,
+      sampleMethod: opts.sampleMethod ?? 'mean',
+      edgeSnap: opts.edgeSnap !== false,
+      preserveThinFeatures: opts.preserveThinFeatures !== false,
       edgeAware: opts.edgeAware ?? 35,
       edgeDetection: (opts.edgeDetection ?? 'lasso') as 'none' | 'lasso' | 'detach',
       adaptive: opts.adaptive !== false,
@@ -171,10 +178,11 @@ export const magicWandTool: Tool = {
     if (!mouse) return
     const opts = getOptions('magic-wand')
     const sample = opts.exactPixels ? 'Exact' : `Tol ${Math.round(opts.tolerance ?? 32)}`
+    const sampler = opts.exactPixels ? 'Pixel' : (opts.sampleMethod ?? 'mean')
     const source = opts.sample === 'layer' ? 'Layer' : 'Merged'
     const edge = opts.edgeDetection === 'none' ? 'NoEdge'
       : opts.edgeDetection === 'detach' ? 'Detach' : 'Lasso'
-    const text = `${sample} · ${opts.contiguous === false ? 'Global' : 'Contig'} · ${source} · ${edge}`
+    const text = `${sample} · ${sampler} · ${opts.contiguous === false ? 'Global' : 'Contig'} · ${source} · ${edge}`
     ctx.save()
     ctx.font = '10px ui-monospace, monospace'
     const tw = ctx.measureText(text).width + 10
