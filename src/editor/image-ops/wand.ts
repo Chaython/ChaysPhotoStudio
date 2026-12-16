@@ -381,8 +381,9 @@ export function perceptualWandMask(
       })
       for (let i = 0; i < merged.length; i++) {
         if (part[i] > merged[i]) {
+          const wasSelected = merged[i] >= 128
           merged[i] = part[i]
-          if (merged[i] >= 128 && ++mergedCount >= regionLimit) {
+          if (!wasSelected && merged[i] >= 128 && ++mergedCount >= regionLimit) {
             regionLimitReached = true
             break
           }
