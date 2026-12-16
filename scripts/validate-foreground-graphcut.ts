@@ -1,0 +1,103 @@
+import assert from 'node:assert/strict'
+import { segmentForegroundGraphCut } from '../src/editor/image-ops/foreground-graphcut'
+
+const width = 64
+const height = 48
+const imageData = new Uint8ClampedArray(width * height * 4)
+const region = new Uint8ClampedArray(width * height).fill(255)
+const foregroundSeeds = new Uint8Array(width * height)
+const backgroundSeeds = new Uint8Array(width * height)
+const expected = new Uint8Array(width * height)
+
+const foregroundColor = (x: number, y: number): [number, number, number] => [
+  175 + Math.round((x - 15) * 1.2),
+  42 + Math.round((y - 10) * 0.35),
+  28 + ((x + y) % 5),
+]
+const backgroundColor: [number, number, number] = [20, 76, 188]
+
+for (let y = 0; y < height; y++) {
+  for (let x = 0; x < width; x++) {
+    const i = y * width + x
+    const p = i * 4
+    const inside = x >= 15 && x <= 49 && y >= 10 && y <= 37
+    expected[i] = inside ? 1 : 0
+    let color: [number, number, number] = inside
+      ? foregroundColor(x, y)
+      : backgroundColor
+
+    // A half-covered edge pixel simulates a partially transparent boundary.
+    if (x === 14 && y >= 17 && y <= 30) {
+      const fg = foregroundColor(15, y)
+      color = [
+        Math.round((fg[0] + backgroundColor[0]) / 2),
+        Math.round((fg[1] + backgroundColor[1]) / 2),
+        Math.round((fg[2] + backgroundColor[2]) / 2),
+      ]
+    }
+
+    imageData[p] = color[0]
+    imageData[p + 1] = color[1]
+    imageData[p + 2] = color[2]
+    imageData[p + 3] = 255
+
+    if (x >= 25 && x <= 37 && y >= 18 && y <= 29) foregroundSeeds[i] = 1
+    if (x <= 8 || x >= 56 || y <= 4 || y >= 43) backgroundSeeds[i] = 1
+  }
+}
+
+const image = { width, height, data: imageData } as ImageData
+const mask = segmentForegroundGraphCut(image, region, foregroundSeeds, backgroundSeeds)
+assert.ok(mask, 'graph cut should return a mask for valid foreground/background scribbles')
+
+let intersection = 0
+let union = 0
+let truePositive = 0
+let falsePositive = 0
+let falseNegative = 0
+for (let i = 0; i < mask.length; i++) {
+  const predicted = mask[i] >= 128
+  const actual = expected[i] === 1
+  if (predicted && actual) { intersection++; truePositive++ }
+  if (predicted || actual) union++
+  if (predicted && !actual) falsePositive++
+  if (!predicted && actual) falseNegative++
+}
+const iou = intersection / Math.max(1, union)
+const precision = truePositive / Math.max(1, truePositive + falsePositive)
+const recall = truePositive / Math.max(1, truePositive + falseNegative)
+assert.ok(iou > 0.96, 'graph cut should closely recover the marked foreground rectangle')
+assert.ok(precision > 0.97, 'background leakage should remain low')
+assert.ok(recall > 0.97, 'the foreground model should retain the marked object')
+
+for (let y = 18; y <= 29; y++) {
+  for (let x = 25; x <= 37; x++) {
+    assert.equal(mask[y * width + x], 255, 'foreground scribbles must remain fully selected')
+  }
+}
+for (let y = 0; y < height; y++) {
+  for (let x = 0; x <= 8; x++) {
+    assert.equal(mask[y * width + x], 0, 'background scribbles must remain unselected')
+  }
+}
+
+const edgeAlphas = Array.from({ length: 14 }, (_, offset) => mask[(18 + offset) * width + 14])
+  .filter(alpha => alpha > 12 && alpha < 243)
+assert.ok(edgeAlphas.length > 0, 'local colour-line reconstruction should produce partially transparent edge pixels')
+
+const noForeground = segmentForegroundGraphCut(
+  image,
+  region,
+  new Uint8Array(width * height),
+  backgroundSeeds,
+)
+assert.equal(noForeground, null, 'missing foreground marks must not produce a fabricated subject mask')
+
+console.log(JSON.stringify({
+  iou: Number(iou.toFixed(4)),
+  precision: Number(precision.toFixed(4)),
+  recall: Number(recall.toFixed(4)),
+  softEdgePixels: edgeAlphas.length,
+  foregroundSeedPixels: foregroundSeeds.reduce((sum, value) => sum + value, 0),
+  backgroundSeedPixels: backgroundSeeds.reduce((sum, value) => sum + value, 0),
+}))
