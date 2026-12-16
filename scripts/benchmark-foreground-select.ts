@@ -49,6 +49,7 @@ function measure(predicted: Uint8ClampedArray, expected: Uint8Array) {
     iou: intersection / Math.max(1, union),
     precision: truePositive / Math.max(1, truePositive + falsePositive),
     recall: truePositive / Math.max(1, truePositive + falseNegative),
+    gradientError: 0,
   }
 }
 
