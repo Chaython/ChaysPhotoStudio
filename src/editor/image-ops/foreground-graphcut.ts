@@ -549,8 +549,8 @@ function solveGraphCut(
       }
       const evidence = logLikelihood(foregroundModel, lab, i) -
         logLikelihood(backgroundModel, lab, i)
-      if (labels[i] && evidence > 2.0) nextForeground.push(i)
-      else if (!labels[i] && evidence < -2.0) nextBackground.push(i)
+      if (labels[i] && evidence > 0.65) nextForeground.push(i)
+      else if (!labels[i] && evidence < -0.65) nextBackground.push(i)
     }
 
     // Fall back to the full current class if conservative confidence filtering
