@@ -381,60 +381,18 @@ function alphaFromLocalColorLine(
   return mask
 }
 
-function solveGraphCut(
-  image: ImageLike,
+function solveGraphCutPass(
+  lab: Float32Array,
   regionMask: Uint8Array,
   foregroundSeeds: Uint8Array,
   backgroundSeeds: Uint8Array,
-): Uint8ClampedArray | null {
-  const width = image.width
-  const height = image.height
+  foregroundModel: GaussianMixture,
+  backgroundModel: GaussianMixture,
+  beta: number,
+  width: number,
+  height: number,
+): Uint8Array {
   const n = width * height
-  const lab = new Float32Array(n * 3)
-  const scratch = [0, 0, 0]
-  const foregroundIndices: number[] = []
-  const backgroundIndices: number[] = []
-
-  for (let i = 0; i < n; i++) {
-    if (!regionMask[i]) continue
-    const p = i * 4
-    rgbToLab(image.data[p], image.data[p + 1], image.data[p + 2], scratch)
-    lab[i * 3] = scratch[0]
-    lab[i * 3 + 1] = scratch[1]
-    lab[i * 3 + 2] = scratch[2]
-    if (foregroundSeeds[i]) foregroundIndices.push(i)
-    if (backgroundSeeds[i] && !foregroundSeeds[i]) backgroundIndices.push(i)
-  }
-  if (!foregroundIndices.length || !backgroundIndices.length) return null
-
-  const foregroundModel = fitColorModel(lab, foregroundIndices)
-  const backgroundModel = fitColorModel(lab, backgroundIndices)
-  if (!foregroundModel || !backgroundModel) return null
-
-  // Contrast-sensitive Potts term: cut costs fall across strong image edges.
-  let edgeSum = 0
-  let edgeCount = 0
-  for (let y = 0; y < height; y++) {
-    for (let x = 0; x < width; x++) {
-      const i = y * width + x
-      if (!regionMask[i]) continue
-      if (x + 1 < width && regionMask[i + 1]) {
-        const dl = lab[i * 3] - lab[(i + 1) * 3]
-        const da = lab[i * 3 + 1] - lab[(i + 1) * 3 + 1]
-        const db = lab[i * 3 + 2] - lab[(i + 1) * 3 + 2]
-        edgeSum += dl * dl + da * da + db * db
-        edgeCount++
-      }
-      if (y + 1 < height && regionMask[i + width]) {
-        const dl = lab[i * 3] - lab[(i + width) * 3]
-        const da = lab[i * 3 + 1] - lab[(i + width) * 3 + 1]
-        const db = lab[i * 3 + 2] - lab[(i + width) * 3 + 2]
-        edgeSum += dl * dl + da * da + db * db
-        edgeCount++
-      }
-    }
-  }
-  const beta = edgeCount ? 1 / Math.max(1, 2 * edgeSum / edgeCount) : 0
   const source = n
   const sink = n + 1
   const graph = new PushRelabelGraph(n + 2, n * 8 + 32)
@@ -446,6 +404,8 @@ function solveGraphCut(
       const logForeground = logLikelihood(foregroundModel, lab, i)
       const logBackground = logLikelihood(backgroundModel, lab, i)
       const evidence = clamp(logForeground - logBackground, -30, 30)
+      // Source-side nodes are foreground; node-to-sink is the foreground
+      // data cost, source-to-node is the background data cost.
       costForeground = Math.max(0, -evidence)
       costBackground = Math.max(0, evidence)
     }
@@ -484,8 +444,137 @@ function solveGraphCut(
 
   const reachable = graph.maxFlow(source, sink)
   const labels = new Uint8Array(n)
-  for (let i = 0; i < n; i++) labels[i] = regionMask[i] && reachable[i] ? 1 : 0
-  return alphaFromLocalColorLine(image, labels, regionMask, foregroundSeeds, backgroundSeeds)
+  for (let i = 0; i < n; i++) {
+    labels[i] = regionMask[i] && reachable[i] ? 1 : 0
+    if (foregroundSeeds[i]) labels[i] = 1
+    else if (backgroundSeeds[i] || !regionMask[i]) labels[i] = 0
+  }
+  return labels
+}
+
+function solveGraphCut(
+  image: ImageLike,
+  regionMask: Uint8Array,
+  foregroundSeeds: Uint8Array,
+  backgroundSeeds: Uint8Array,
+  refinementIterations = 4,
+): Uint8ClampedArray | null {
+  const width = image.width
+  const height = image.height
+  const n = width * height
+  const lab = new Float32Array(n * 3)
+  const scratch = [0, 0, 0]
+  let foregroundIndices: number[] = []
+  let backgroundIndices: number[] = []
+
+  for (let i = 0; i < n; i++) {
+    if (!regionMask[i]) continue
+    const p = i * 4
+    rgbToLab(image.data[p], image.data[p + 1], image.data[p + 2], scratch)
+    lab[i * 3] = scratch[0]
+    lab[i * 3 + 1] = scratch[1]
+    lab[i * 3 + 2] = scratch[2]
+    if (foregroundSeeds[i]) foregroundIndices.push(i)
+    if (backgroundSeeds[i] && !foregroundSeeds[i]) backgroundIndices.push(i)
+  }
+  if (!foregroundIndices.length || !backgroundIndices.length) return null
+
+  // Estimate the contrast scale once; pairwise costs do not change between
+  // GrabCut-style model-refinement iterations.
+  let edgeSum = 0
+  let edgeCount = 0
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const i = y * width + x
+      if (!regionMask[i]) continue
+      if (x + 1 < width && regionMask[i + 1]) {
+        const dl = lab[i * 3] - lab[(i + 1) * 3]
+        const da = lab[i * 3 + 1] - lab[(i + 1) * 3 + 1]
+        const db = lab[i * 3 + 2] - lab[(i + 1) * 3 + 2]
+        edgeSum += dl * dl + da * da + db * db
+        edgeCount++
+      }
+      if (y + 1 < height && regionMask[i + width]) {
+        const dl = lab[i * 3] - lab[(i + width) * 3]
+        const da = lab[i * 3 + 1] - lab[(i + width) * 3 + 1]
+        const db = lab[i * 3 + 2] - lab[(i + width) * 3 + 2]
+        edgeSum += dl * dl + da * da + db * db
+        edgeCount++
+      }
+    }
+  }
+  const beta = edgeCount ? 1 / Math.max(1, 2 * edgeSum / edgeCount) : 0
+  const passes = clamp(Math.round(refinementIterations), 1, 5)
+  let finalLabels: Uint8Array | null = null
+  let previousLabels: Uint8Array | null = null
+
+  for (let pass = 0; pass < passes; pass++) {
+    const foregroundModel = fitColorModel(lab, foregroundIndices)
+    const backgroundModel = fitColorModel(lab, backgroundIndices)
+    if (!foregroundModel || !backgroundModel) break
+
+    const labels = solveGraphCutPass(
+      lab, regionMask, foregroundSeeds, backgroundSeeds,
+      foregroundModel, backgroundModel, beta, width, height,
+    )
+    finalLabels = labels
+
+    if (previousLabels) {
+      let changed = false
+      for (let i = 0; i < n; i++) {
+        if (labels[i] !== previousLabels[i]) {
+          changed = true
+          break
+        }
+      }
+      if (!changed) break
+    }
+
+    if (pass + 1 >= passes) break
+    const nextForeground: number[] = []
+    const nextBackground: number[] = []
+
+    // Re-fit the foreground/background mixtures from confident pixels in the
+    // current cut. A small likelihood margin excludes uncertain boundary
+    // pixels so colour contamination does not reinforce itself each round.
+    for (let i = 0; i < n; i++) {
+      if (!regionMask[i]) continue
+      if (foregroundSeeds[i]) {
+        nextForeground.push(i)
+        continue
+      }
+      if (backgroundSeeds[i]) {
+        nextBackground.push(i)
+        continue
+      }
+      const evidence = logLikelihood(foregroundModel, lab, i) -
+        logLikelihood(backgroundModel, lab, i)
+      if (labels[i] && evidence > 0.65) nextForeground.push(i)
+      else if (!labels[i] && evidence < -0.65) nextBackground.push(i)
+    }
+
+    // Fall back to the full current class if conservative confidence filtering
+    // starves one model. Painted seeds remain included in either case.
+    if (nextForeground.length < 8 || nextBackground.length < 8) {
+      nextForeground.length = 0
+      nextBackground.length = 0
+      for (let i = 0; i < n; i++) {
+        if (!regionMask[i]) continue
+        if (labels[i] || foregroundSeeds[i]) nextForeground.push(i)
+        else if (!foregroundSeeds[i]) nextBackground.push(i)
+      }
+    }
+    if (nextForeground.length < 2 || nextBackground.length < 2) break
+
+    previousLabels = labels
+    foregroundIndices = nextForeground
+    backgroundIndices = nextBackground
+  }
+
+  if (!finalLabels) return null
+  return alphaFromLocalColorLine(
+    image, finalLabels, regionMask, foregroundSeeds, backgroundSeeds,
+  )
 }
 
 function resampleForGraph(
