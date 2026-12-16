@@ -197,6 +197,9 @@ jobs:
       - name: Validate color-matched selection expansion
         run: bun run selection-color:validate
 
+      - name: Validate Magic Wand sampling, gradients and thin features
+        run: bun run wand:validate
+
       - name: Validate stroke selection placement
         run: bun run selection-stroke:validate
 
