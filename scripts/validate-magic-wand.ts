@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { perceptualWandMask } from '../src/editor/image-ops/wand'
+import { perceptualWandMask, suggestPerceptualWandTolerances } from '../src/editor/image-ops/wand'
 
 function makeImage(width: number, height: number, color: (x: number, y: number) => number[]): ImageData {
   const data = new Uint8ClampedArray(width * height * 4)
@@ -96,6 +96,14 @@ const luminanceOnly = perceptualWandMask(toleranceFixture, 0, 0, {
 })
 assert.equal(luminanceOnly[1], 255, 'loose luminance tolerance accepts a darker shade')
 assert.equal(luminanceOnly[2], 0, 'strict colour tolerance rejects an orange hue shift')
+
+// Automatic tolerance suggestions are bounded and confidence-tagged; a flat
+// neighborhood should recommend conservative starting values rather than a
+// broad selection threshold.
+const flatSuggestion = suggestPerceptualWandTolerances(makeImage(5, 5, () => [120, 120, 120]), 2, 2, 2)
+assert.ok(flatSuggestion.colorTolerance >= 2 && flatSuggestion.colorTolerance <= 100)
+assert.ok(flatSuggestion.luminanceTolerance >= 2 && flatSuggestion.luminanceTolerance <= 100)
+assert.equal(flatSuggestion.confidence, 'high', 'a fully sampled neighbourhood reports high confidence')
 
 // The maximum-region guard must apply even when adaptive region matching is
 // disabled; exactly the configured number of pixels can be accepted.
