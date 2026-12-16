@@ -188,6 +188,9 @@ jobs:
       - name: Validate worker timeout isolation
         run: bun run worker-timeout:validate
 
+      - name: Validate superseded worker cancellation
+        run: bun run worker-cancel:validate
+
       - name: Validate HDR raster geometry
         run: bun run hdr:validate
 
