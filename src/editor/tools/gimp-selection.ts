@@ -840,7 +840,10 @@ function computeForegroundPreview() {
   } else {
     const cropped = cropForegroundImage(img, bounds)
     const seeds = rasterizeForegroundScribbles(bounds, sx, sy, region)
-    const graphCut = segmentForegroundGraphCut(cropped, region, seeds.foreground, seeds.background)
+    const graphCut = segmentForegroundGraphCut(
+      cropped, region, seeds.foreground, seeds.background,
+      Number(getOptions('foreground-select').refinementIterations ?? 1),
+    )
     if (graphCut) {
       // Copy into this module's ArrayBuffer-backed mask type (TS typed-array generics).
       out = new Uint8ClampedArray(graphCut)
