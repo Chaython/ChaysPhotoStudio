@@ -528,7 +528,7 @@ export function perceptualWandMask(
   const dirs4 = [-1, 1, -w, w]
   const dirs8 = diagonal ? [-1, 1, -w, w, -w - 1, -w + 1, w - 1, w + 1] : dirs4
 
-  while (qh < qt) {
+  while (qh < qt && selectedCount < maxRegionPixels) {
     const p = queue[qh++]
     const x = p % w, y = (p / w) | 0
     const useRegion = adaptive && accepted > 8
@@ -602,7 +602,9 @@ export function perceptualWandMask(
           // Keep a confidently matching edge pixel, but never let it become a
           // bridge through a one-pixel feature into the background.
           if (preserveThinFeatures && qScore <= selectionThreshold * 0.75) {
+            const wasSelected = out[q] >= 128
             out[q] = Math.max(out[q], 255)
+            if (!wasSelected && ++selectedCount >= maxRegionPixels) break
             continue
           }
           // "detach" refuses the neighbour outright and leaves a hard edge.
