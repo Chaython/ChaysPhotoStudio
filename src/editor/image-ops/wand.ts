@@ -208,48 +208,38 @@ function neighborEdgePenalty(data: Uint8ClampedArray, p: number, q: number): num
 
 
 /**
- * Precompute a compact Sobel edge-strength map for the active search bounds.
- * The map is one byte per pixel and combines luminance and chroma gradients;
- * it is only allocated when edge protection is enabled.
+ * Read Sobel luminance/chroma gradients at a candidate pixel. Components are
+ * direction-separated so an edge parallel to a thin feature does not block
+ * travel along it. The caller supplies a reusable two-value output buffer.
  */
-function buildSobelEdgeMap(
+function sobelEdgeComponentsAt(
   data: Uint8ClampedArray, width: number, height: number,
-  bx: number, by: number, ex: number, ey: number,
-): Uint8Array {
-  const bw = ex - bx
-  // Two directional channels keep edges parallel to a thin feature from
-  // blocking travel along that feature.
-  const map = new Uint8Array(Math.max(1, bw * (ey - by) * 2))
-  for (let y = by; y < ey; y++) {
-    for (let x = bx; x < ex; x++) {
-      let gxY = 0, gyY = 0
-      let gxCb = 0, gyCb = 0, gxCr = 0, gyCr = 0
-      for (let ky = -1; ky <= 1; ky++) {
-        const py = clamp(y + ky, 0, height - 1)
-        for (let kx = -1; kx <= 1; kx++) {
-          const px = clamp(x + kx, 0, width - 1)
-          const i = (py * width + px) * 4
-          const r = data[i], g = data[i + 1], b = data[i + 2]
-          const yy = 0.299 * r + 0.587 * g + 0.114 * b
-          const cb = -0.168736 * r - 0.331264 * g + 0.5 * b
-          const cr = 0.5 * r - 0.418688 * g - 0.081312 * b
-          const wx = kx * (ky === 0 ? 2 : 1)
-          const wy = ky * (kx === 0 ? 2 : 1)
-          gxY += yy * wx; gyY += yy * wy
-          gxCb += cb * wx; gyCb += cb * wy
-          gxCr += cr * wx; gyCr += cr * wy
-        }
-      }
-      const lumaX = Math.abs(gxY) / 4
-      const lumaY = Math.abs(gyY) / 4
-      const chromaX = Math.hypot(gxCb, gxCr) / 4
-      const chromaY = Math.hypot(gyCb, gyCr) / 4
-      const i = ((y - by) * bw + (x - bx)) * 2
-      map[i] = clamp(Math.round(lumaX * 0.42 + chromaX * 0.75), 0, 255)
-      map[i + 1] = clamp(Math.round(lumaY * 0.42 + chromaY * 0.75), 0, 255)
+  x: number, y: number, out: number[],
+): void {
+  let gxY = 0, gyY = 0
+  let gxCb = 0, gyCb = 0, gxCr = 0, gyCr = 0
+  for (let ky = -1; ky <= 1; ky++) {
+    const py = clamp(y + ky, 0, height - 1)
+    for (let kx = -1; kx <= 1; kx++) {
+      const px = clamp(x + kx, 0, width - 1)
+      const i = (py * width + px) * 4
+      const r = data[i], g = data[i + 1], b = data[i + 2]
+      const yy = 0.299 * r + 0.587 * g + 0.114 * b
+      const cb = -0.168736 * r - 0.331264 * g + 0.5 * b
+      const cr = 0.5 * r - 0.418688 * g - 0.081312 * b
+      const wx = kx * (ky === 0 ? 2 : 1)
+      const wy = ky * (kx === 0 ? 2 : 1)
+      gxY += yy * wx; gyY += yy * wy
+      gxCb += cb * wx; gyCb += cb * wy
+      gxCr += cr * wx; gyCr += cr * wy
     }
   }
-  return map
+  const lumaX = Math.abs(gxY) / 4
+  const lumaY = Math.abs(gyY) / 4
+  const chromaX = Math.hypot(gxCb, gxCr) / 4
+  const chromaY = Math.hypot(gyCb, gyCr) / 4
+  out[0] = lumaX * 0.42 + chromaX * 0.75
+  out[1] = lumaY * 0.42 + chromaY * 0.75
 }
 
 /** Anti-aliased transition between "inside" and "outside".
@@ -337,9 +327,9 @@ export function perceptualWandMask(
   const edgeBand = edgeMode === 'lasso' ? 1.6 : 1
   const hardEdge = edgeMode === 'detach'
   const preserveThinFeatures = options.preserveThinFeatures !== false
-  const edgeMap = edgeK > 0 && options.edgeSnap !== false
-    ? buildSobelEdgeMap(data, w, h, bx, by, ex, ey)
-    : null
+  const edgeSnap = edgeK > 0 && options.edgeSnap !== false
+  // Reused for candidate-side Sobel calculations; no full-canvas edge buffer.
+  const sobel = [0, 0]
   const lab = [0, 0, 0]
 
   const seedIndex = (y0 * w + x0) * 4
@@ -454,23 +444,24 @@ export function perceptualWandMask(
       seen[qi] = 1
       if (edgeK > 0) {
         const pairEdge = neighborEdgePenalty(data, p, q)
-        let gradientEdge = 0
-        if (edgeMap) {
-          // The candidate-side gradient identifies the boundary being entered.
-          // Looking only at q avoids mistaking a feature's trailing edge (at p)
-          // for a barrier while walking along a one-pixel wire or stem.
-          const qi2 = qi * 2
+        const qScore = scoreAt(q, adaptive && accepted > 8 ? region : seed)
+        const edgeLimit = threshold + Math.max(2.5, threshold * 0.30)
+        let edge = pairEdge
+        // Only compute the more expensive 3x3 gradient when pair contrast did
+        // not already cross the barrier. Candidate pixels are visited once,
+        // so this avoids a full-image prepass and an extra canvas-sized buffer.
+        if (edgeSnap && qScore + edge * edgeK * 0.38 <= edgeLimit) {
+          sobelEdgeComponentsAt(data, w, h, qx, qy, sobel)
           const length = Math.hypot(qx - x, qy - y) || 1
-          gradientEdge = Math.hypot(
-            edgeMap[qi2] * (qx - x) / length,
-            edgeMap[qi2 + 1] * (qy - y) / length,
+          const gradientEdge = Math.hypot(
+            sobel[0] * (qx - x) / length,
+            sobel[1] * (qy - y) / length,
           )
+          edge = Math.max(edge, gradientEdge)
         }
         // Pair contrast catches abrupt jumps; directional Sobel gradients
         // strengthen boundaries only when the path crosses their orientation.
-        const edge = Math.max(pairEdge, gradientEdge)
-        const qScore = scoreAt(q, adaptive && accepted > 8 ? region : seed)
-        if (qScore + edge * edgeK * 0.38 > threshold + Math.max(2.5, threshold * 0.30)) {
+        if (qScore + edge * edgeK * 0.38 > edgeLimit) {
           // Keep a confidently matching edge pixel, but never let it become a
           // bridge through a one-pixel feature into the background.
           if (preserveThinFeatures && qScore <= threshold * 0.75) {
