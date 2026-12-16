@@ -373,17 +373,19 @@ export function perceptualWandMask(
     const points = (samplePoints?.length ? samplePoints : [{ x: x0, y: y0 }]).slice(0, 8)
     const regionLimit = Math.max(1, Math.min(w * h, Math.floor(options.maxRegionPixels ?? (w * h))))
     let mergedCount = 0
+    let regionLimitReached = false
     for (const point of points) {
+      if (regionLimitReached) break
       const part = perceptualWandMask(img, point.x, point.y, {
         ...options, samplePoints: undefined, excludeSamples: undefined, seeds: undefined,
       })
       for (let i = 0; i < merged.length; i++) {
         if (part[i] > merged[i]) {
-          if (merged[i] < 128 && part[i] >= 128 && ++mergedCount >= regionLimit) {
-            merged[i] = part[i]
-            return merged
-          }
           merged[i] = part[i]
+          if (merged[i] >= 128 && ++mergedCount >= regionLimit) {
+            regionLimitReached = true
+            break
+          }
         }
       }
     }
@@ -427,6 +429,10 @@ export function perceptualWandMask(
     : 0.8 + clamp(options.colorTolerance ?? options.tolerance, 0, 100) * 0.38
   const luminanceThreshold = exactPixels ? threshold
     : 0.8 + clamp(options.luminanceTolerance ?? options.tolerance, 0, 100) * 0.38
+  const splitThresholds = !exactPixels && (
+    (options.colorTolerance !== undefined && options.colorTolerance !== options.tolerance) ||
+    (options.luminanceTolerance !== undefined && options.luminanceTolerance !== options.tolerance)
+  )
   const noiseAllowance = options.noiseAware && !exactPixels
     ? sampleNoiseAllowance(img, x0, y0, sampleRadius)
     : 0
@@ -461,7 +467,7 @@ export function perceptualWandMask(
     }
     rgbToLab(data[i], data[i + 1], data[i + 2], lab)
     let d = deltaE2000(lab[0], lab[1], lab[2], model.L, model.a, model.b)
-    if (options.colorTolerance !== undefined || options.luminanceTolerance !== undefined) {
+    if (splitThresholds) {
       const dL = Math.abs(lab[0] - model.L) * threshold / Math.max(0.8, luminanceThreshold)
       const dC = deltaE2000(lab[0], lab[1], lab[2], lab[0], model.a, model.b)
         * threshold / Math.max(0.8, colorThreshold)
