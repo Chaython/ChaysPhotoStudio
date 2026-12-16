@@ -463,6 +463,7 @@ export function perceptualWandMask(
   // into a completely unrelated part of the image.
   const driftLimit = Math.max(2, selectionThreshold * 0.45)
   let accepted = 0
+  let selectedCount = 0
   const currentLab = [0, 0, 0]
   const dirs4 = [-1, 1, -w, w]
   const dirs8 = diagonal ? [-1, 1, -w, w, -w - 1, -w + 1, w - 1, w + 1] : dirs4
@@ -479,6 +480,7 @@ export function perceptualWandMask(
     const alpha = maskSoftness(colorScore, selectionThreshold, antiAlias, edgeBand)
     if (alpha === 0) continue
     out[p] = alpha
+    if (alpha >= 128) selectedCount++
 
     if (alpha >= 128 && adaptive) {
       const i = p * 4
@@ -500,8 +502,8 @@ export function perceptualWandMask(
       region.b = nb
       region.alpha += (data[i + 3] - region.alpha) * rate
       accepted++
-      if (accepted >= maxRegionPixels) break
     }
+    if (selectedCount >= maxRegionPixels) break
 
     // Soft edge-band pixels should not propagate the flood: they render the
     // anti-aliased transition but don't become bridges into another region.
