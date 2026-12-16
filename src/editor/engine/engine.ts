@@ -5840,12 +5840,18 @@ export class Engine {
    *  adjusted). Returns null when the source cannot be read. */
   async computeWandMask(x: number, y: number, opts: {
     tolerance: number
+    colorTolerance?: number
+    luminanceTolerance?: number
+    noiseAware?: boolean
+    maxRegionPixels?: number
     contiguous: boolean
     sample: 'composite' | 'layer'
     antiAlias?: boolean
     diagonal?: boolean
     sampleRadius?: number
     sampleMethod?: 'mean' | 'median' | 'weighted'
+    samplePoints?: { x: number; y: number }[]
+    excludeSamples?: { x: number; y: number }[]
     edgeSnap?: boolean
     preserveThinFeatures?: boolean
     edgeAware?: number
@@ -5876,11 +5882,17 @@ export class Engine {
           x: cx,
           y: cy,
           tolerance: opts.tolerance,
+          colorTolerance: opts.colorTolerance,
+          luminanceTolerance: opts.luminanceTolerance,
+          noiseAware: opts.noiseAware,
+          maxRegionPixels: opts.maxRegionPixels,
           contiguous: opts.contiguous,
           antiAlias: opts.antiAlias,
           diagonal: opts.diagonal,
           sampleRadius: opts.sampleRadius,
           sampleMethod: opts.sampleMethod,
+          samplePoints: opts.samplePoints,
+          excludeSamples: opts.excludeSamples,
           edgeSnap: opts.edgeSnap,
           preserveThinFeatures: opts.preserveThinFeatures,
           edgeAware: opts.edgeAware,
