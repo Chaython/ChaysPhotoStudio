@@ -87,6 +87,8 @@ export interface PerceptualWandOptions {
   edgeAware?: number
   /** Blend seed color with running accepted-region mean. */
   adaptive?: boolean
+  /** Disable adaptive drift and keep every match anchored to the original sample. */
+  lockReference?: boolean
   /** Include alpha in similarity scoring. */
   matchAlpha?: boolean
   /** Pixel-art mode: compare raw channel values and produce hard edges. */
@@ -489,7 +491,7 @@ export function perceptualWandMask(
     : 0
   const selectionThreshold = threshold + noiseAllowance
   const maxRegionPixels = Math.max(1, Math.min(w * h, Math.floor(options.maxRegionPixels ?? (w * h))))
-  const adaptive = options.adaptive !== false
+  const adaptive = options.adaptive !== false && options.lockReference !== true
   const matchAlpha = options.matchAlpha === true
   const antiAlias = !exactPixels && options.antiAlias !== false
   const diagonal = options.diagonal === true
