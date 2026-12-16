@@ -5917,6 +5917,7 @@ export class Engine {
     edgeAware?: number
     edgeDetection?: 'none' | 'lasso' | 'detach'
     adaptive?: boolean
+    lockReference?: boolean
     matchAlpha?: boolean
     exactPixels?: boolean
     smooth?: number
