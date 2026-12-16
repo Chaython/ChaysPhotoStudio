@@ -23,6 +23,7 @@ import {
 } from '../utils/canvas'
 import { gaussianBlurChannel } from '../image-ops/core'
 import * as imageOps from '../image-ops'
+import { segmentForegroundGraphCut } from '../image-ops/foreground-graphcut'
 
 const MAX_GRADIENT_PIXELS = 1_000_000
 const MAX_POINTS = 12_000
@@ -725,6 +726,75 @@ function makePreviewCanvas(mask: Uint8ClampedArray, w: number, h: number, color:
   return cv
 }
 
+function cropForegroundImage(
+  image: ImageData,
+  bounds: Rect,
+): ImageData {
+  const data = new Uint8ClampedArray(bounds.w * bounds.h * 4)
+  for (let y = 0; y < bounds.h; y++) {
+    const sourceStart = ((bounds.y + y) * image.width + bounds.x) * 4
+    data.set(image.data.subarray(sourceStart, sourceStart + bounds.w * 4), y * bounds.w * 4)
+  }
+  return { width: bounds.w, height: bounds.h, data } as ImageData
+}
+
+function rasterizeForegroundScribbles(
+  bounds: Rect,
+  sx: number,
+  sy: number,
+  region: Uint8ClampedArray,
+): { foreground: Uint8Array; background: Uint8Array } {
+  const width = bounds.w
+  const height = bounds.h
+  const foreground = new Uint8Array(width * height)
+  const background = new Uint8Array(width * height)
+  const scale = Math.max(sx, sy)
+  const radius = clamp(Math.round(Number(getOptions('foreground-select').strokeWidth ?? 5) / (2 * scale)), 1, 18)
+  const spacing = Math.max(1, radius * 0.5)
+
+  const stamp = (mask: Uint8Array, x: number, y: number) => {
+    const x0 = Math.max(0, Math.floor(x - radius))
+    const x1 = Math.min(width - 1, Math.ceil(x + radius))
+    const y0 = Math.max(0, Math.floor(y - radius))
+    const y1 = Math.min(height - 1, Math.ceil(y + radius))
+    const radius2 = radius * radius
+    for (let yy = y0; yy <= y1; yy++) {
+      for (let xx = x0; xx <= x1; xx++) {
+        const dx = xx - x, dy = yy - y
+        const index = yy * width + xx
+        if (dx * dx + dy * dy <= radius2 && region[index]) mask[index] = 1
+      }
+    }
+  }
+
+  for (const scribble of fgScribbles) {
+    const mask = scribble.background ? background : foreground
+    let previous: Vec | null = null
+    for (const point of scribble.pts) {
+      const current = {
+        x: point.x / sx - bounds.x,
+        y: point.y / sy - bounds.y,
+      }
+      if (previous) {
+        const distance = Math.hypot(current.x - previous.x, current.y - previous.y)
+        const steps = Math.max(1, Math.ceil(distance / spacing))
+        for (let step = 1; step < steps; step++) {
+          const t = step / steps
+          stamp(mask, previous.x + (current.x - previous.x) * t, previous.y + (current.y - previous.y) * t)
+        }
+      }
+      stamp(mask, current.x, current.y)
+      previous = current
+    }
+  }
+
+  // Foreground has priority if the two marks overlap after rasterization.
+  for (let i = 0; i < foreground.length; i++) {
+    if (foreground[i]) background[i] = 0
+  }
+  return { foreground, background }
+}
+
 function computeForegroundPreview() {
   const doc = engine.activeDoc
   if (!doc || !fgLassoBounds || fgLasso.length < 3) return
@@ -768,32 +838,40 @@ function computeForegroundPreview() {
       out.set(region)
     }
   } else {
-    const tolerance = fgTolerance(fgSamples)
-    const score = new Float32Array(bw * bh)
-    const data = img.data
-    const hasBackground = bgSamples.length > 0
-    for (let y = 0; y < bh; y++) {
-      const row = (bounds.y + y) * W
-      for (let x = 0; x < bw; x++) {
-        const li = y * bw + x
-        if (!region[li]) continue
-        const i = (row + bounds.x + x) * 4
-        const r = data[i], g = data[i + 1], b = data[i + 2]
-        const dF = nearestDistance(fgSamples, r, g, b)
-        if (dF >= tolerance) continue
-        if (!hasBackground) {
-          score[li] = 1
-          continue
+    const cropped = cropForegroundImage(img, bounds)
+    const seeds = rasterizeForegroundScribbles(bounds, sx, sy, region)
+    const graphCut = segmentForegroundGraphCut(cropped, region, seeds.foreground, seeds.background)
+    if (graphCut) {
+      out = graphCut
+    } else {
+      // Defensive fallback for incomplete/overlapping seed configurations.
+      const tolerance = fgTolerance(fgSamples)
+      const score = new Float32Array(bw * bh)
+      const data = img.data
+      const hasBackground = bgSamples.length > 0
+      for (let y = 0; y < bh; y++) {
+        const row = (bounds.y + y) * W
+        for (let x = 0; x < bw; x++) {
+          const li = y * bw + x
+          if (!region[li]) continue
+          const i = (row + bounds.x + x) * 4
+          const r = data[i], g = data[i + 1], b = data[i + 2]
+          const dF = nearestDistance(fgSamples, r, g, b)
+          if (dF >= tolerance) continue
+          if (!hasBackground) {
+            score[li] = 1
+            continue
+          }
+          const dB = nearestDistance(bgSamples, r, g, b)
+          score[li] = dB / (dF + dB + 1e-6)
         }
-        const dB = nearestDistance(bgSamples, r, g, b)
-        score[li] = dB / (dF + dB + 1e-6)
       }
+      const blurred = gaussianBlurChannel(score, bw, bh, 1.15)
+      for (let i = 0; i < out.length; i++) out[i] = blurred[i] > 0.5 ? 255 : 0
+      out.set(imageOps.refineMask(out, bw, bh, {
+        radius: 1, smooth: 1, contrast: 6, feather: 0.35, shiftEdge: 0,
+      }))
     }
-    const blurred = gaussianBlurChannel(score, bw, bh, 1.15)
-    for (let i = 0; i < out.length; i++) out[i] = blurred[i] > 0.5 ? 255 : 0
-    out.set(imageOps.refineMask(out, bw, bh, {
-      radius: 1, smooth: 1, contrast: 6, feather: 0.35, shiftEdge: 0,
-    }))
   }
 
   // Hard-clip to the user's lasso and apply the requested feather.
