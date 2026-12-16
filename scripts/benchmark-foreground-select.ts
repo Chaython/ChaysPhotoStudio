@@ -124,7 +124,8 @@ if (!root) {
 const entries = await fs.readdir(root, { withFileTypes: true })
 const directories = entries.filter(entry => entry.isDirectory()).map(entry => path.join(root, entry.name)).sort()
 if (!directories.length) throw new Error(`No sample subdirectories found in ${root}`)
-const results = []
+type SampleResult = Awaited<ReturnType<typeof runSample>>
+const results: SampleResult[] = []
 for (const directory of directories) results.push(await runSample(directory))
 const aggregate = results.reduce((sum, item) => {
   for (const key of ['sadPerPixel', 'mse', 'iou', 'precision', 'recall', 'gradientError', 'elapsedMs'] as const) {
