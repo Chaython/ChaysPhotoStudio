@@ -289,12 +289,13 @@ export const TOOL_DEFS: ToolDef[] = [
       selectMaskCtl,
     ] },
   { id: 'foreground-select', label: 'Foreground Select', group: 1, shortcut: 'G', icon: 'User', cursor: 'crosshair', requiresLayer: true,
-    defaults: { mode: 'new', feather: 0, drawForeground: true, drawBackground: true, strokeWidth: 5, previewColor: '#ff0000' }, options: [
+    defaults: { mode: 'new', feather: 0, drawForeground: true, drawBackground: true, strokeWidth: 5, refinementIterations: 1, previewColor: '#ff0000' }, options: [
       { key: 'mode', label: 'Mode', type: 'select', options: [{ label: 'New', value: 'new' }, { label: 'Add', value: 'add' }, { label: 'Subtract', value: 'subtract' }, { label: 'Intersect', value: 'intersect' }] },
       { key: 'feather', label: 'Feather', type: 'slider', min: 0, max: 250, step: 1, unit: 'px', hint: 'Softens the final selection mask after graph-cut classification and edge reconstruction' },
       { key: 'drawForeground', label: 'Draw Foreground', type: 'toggle', hint: 'Show red foreground scribbles. Paint inside the object to force those pixels into the selection' },
       { key: 'drawBackground', label: 'Draw Background', type: 'toggle', hint: 'Show cyan background scribbles. Hold Alt or Ctrl while painting to force those pixels out of the selection' },
       { key: 'strokeWidth', label: 'Stroke Width', type: 'slider', min: 1, max: 50, step: 1, unit: 'px', hint: 'Controls the visible scribble width and the hard seed area used by segmentation' },
+      { key: 'refinementIterations', label: 'Model Refinement Passes', type: 'slider', min: 1, max: 5, step: 1, unit: 'passes', hint: 'Repeat foreground/background colour-model fitting after the first graph cut. More passes may help some images but can drift on others; 1 is the quality-first default.' },
       { key: 'previewColor', label: 'Preview Color', type: 'color', hint: 'Colour of the foreground seed marks and selection preview' },
       selectMaskCtl,
     ] },
