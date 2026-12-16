@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict'
-import { perceptualWandMask, suggestPerceptualWandTolerances } from '../src/editor/image-ops/wand'
+import {
+  perceptualWandMask, suggestPerceptualWandTolerances,
+  getWandLabCacheStats, resetWandLabCache,
+} from '../src/editor/image-ops/wand'
 import { refineMask } from '../src/editor/image-ops/selection'
 
 function makeImage(width: number, height: number, color: (x: number, y: number) => number[]): ImageData {
@@ -133,4 +136,23 @@ const capped = perceptualWandMask(flat, 3, 0, {
 assert.equal(capped.filter(value => value >= 128).length, 3,
   'maximum region cap stops a contiguous flood at the configured pixel count')
 
-console.log('Magic Wand: sampling, separate tolerances, edge protection and region limits passed')
+// Repeated clicks against an unchanged source reuse a bounded, lazily
+// populated Lab analysis. A changed revision key replaces the cached source.
+const cacheFixture = makeImage(600, 600, (x, y) =>
+  x >= 298 && x <= 302 && y >= 298 && y <= 302 ? [220, 40, 40] : [8, 8, 8])
+resetWandLabCache()
+const cacheOptions = {
+  tolerance: 0, contiguous: true, sampleRadius: 0, adaptive: false,
+  edgeDetection: 'none' as const, analysisKey: 'wand-cache-source-a',
+}
+perceptualWandMask(cacheFixture, 300, 300, cacheOptions)
+const firstCache = getWandLabCacheStats()
+perceptualWandMask(cacheFixture, 301, 301, cacheOptions)
+const reusedCache = getWandLabCacheStats()
+assert.equal(firstCache.misses, 1, 'first unchanged source creates one Lab cache entry')
+assert.equal(reusedCache.hits, 1, 'second click reuses the source Lab analysis')
+perceptualWandMask(cacheFixture, 301, 301, { ...cacheOptions, analysisKey: 'wand-cache-source-b' })
+assert.equal(getWandLabCacheStats().misses, 2, 'source revision change replaces the cached Lab analysis')
+resetWandLabCache()
+
+console.log('Magic Wand: sampling, split tolerance, guided detail and cached Lab analysis passed')
