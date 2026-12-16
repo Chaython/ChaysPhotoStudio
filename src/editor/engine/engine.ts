@@ -20,6 +20,7 @@ import {
   renderShapeCanvas, renderTextCanvas, prepareLayer,
 } from './document'
 import { gaussianBlurChannel } from '../image-ops/core'
+import { suggestPerceptualWandTolerances } from '../image-ops/wand'
 import { defringe, removeMatte } from '../image-ops/matting'
 import { autoTone, autoContrast, autoColor } from '../image-ops/auto'
 import { runPixelOpAsync, runPixelOpFromCanvas, type PixelOpSpec } from './pixel-worker'
@@ -5729,6 +5730,29 @@ export class Engine {
       )
     }
     this.setSelectionMask(mask, mode, 'Lasso Selection')
+  }
+
+  /** Suggest independent colour/luminance thresholds from a small local
+   *  sample patch. Reads only the neighbourhood, not a full-document copy. */
+  suggestWandTolerances(
+    x: number, y: number, sample: 'composite' | 'layer' = 'composite', radius = 2,
+  ): ReturnType<typeof suggestPerceptualWandTolerances> | null {
+    const doc = this.activeDoc
+    if (!doc) return null
+    const src = sample === 'layer' && this.activeLayer
+      ? this.layerCanvasDocSpace(this.activeLayer.id)
+      : getFlatComposite(doc)
+    if (!src) return null
+    const r = clamp(Math.round(radius), 1, 4)
+    const cx = clamp(Math.round(x), 0, doc.width - 1)
+    const cy = clamp(Math.round(y), 0, doc.height - 1)
+    const left = Math.max(0, cx - r), top = Math.max(0, cy - r)
+    const width = Math.min(src.width - left, r * 2 + 1)
+    const height = Math.min(src.height - top, r * 2 + 1)
+    const context = src.getContext('2d', { willReadFrequently: true })
+    if (!context || width <= 0 || height <= 0) return null
+    const patch = context.getImageData(left, top, width, height)
+    return suggestPerceptualWandTolerances(patch, cx - left, cy - top, r)
   }
 
   async magicWand(x: number, y: number, opts: {
