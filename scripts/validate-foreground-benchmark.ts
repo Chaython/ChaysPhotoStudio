@@ -11,6 +11,7 @@ const rgba = Buffer.alloc(width * height * 4)
 const alpha = Buffer.alloc(width * height)
 const foreground = Buffer.alloc(width * height)
 const background = Buffer.alloc(width * height)
+const region = Buffer.alloc(width * height, 255)
 
 for (let y = 0; y < height; y++) {
   for (let x = 0; x < width; x++) {
@@ -36,6 +37,7 @@ try {
     sharp(alpha, { raw: { width, height, channels: 1 } }).png().toFile(path.join(sample, 'alpha.png')),
     sharp(foreground, { raw: { width, height, channels: 1 } }).png().toFile(path.join(sample, 'foreground.png')),
     sharp(background, { raw: { width, height, channels: 1 } }).png().toFile(path.join(sample, 'background.png')),
+    sharp(region, { raw: { width, height, channels: 1 } }).png().toFile(path.join(sample, 'region.png')),
   ])
 
   const result = spawnSync(process.execPath, [
