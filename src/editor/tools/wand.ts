@@ -174,6 +174,7 @@ export const magicWandTool: Tool = {
       smooth: opts.smooth ?? 0,
       mode: subtractClick ? 'subtract' : (p.ctrl || p.meta ? (opts.mode ?? 'new') : combineMode(p, opts.mode ?? 'new')),
     })
+    schedulePreview()
   },
 
   onDeactivate() {
