@@ -101,3 +101,81 @@ console.log(JSON.stringify({
   foregroundSeedPixels: foregroundSeeds.reduce((sum, value) => sum + value, 0),
   backgroundSeedPixels: backgroundSeeds.reduce((sum, value) => sum + value, 0),
 }))
+
+
+// More difficult benchmark: a large object with a multi-colour gradient and
+// a detached background patch that deliberately resembles one part of it.
+const hardWidth = 84
+const hardHeight = 64
+const hardData = new Uint8ClampedArray(hardWidth * hardHeight * 4)
+const hardRegion = new Uint8ClampedArray(hardWidth * hardHeight).fill(255)
+const hardForeground = new Uint8Array(hardWidth * hardHeight)
+const hardBackground = new Uint8Array(hardWidth * hardHeight)
+const hardExpected = new Uint8Array(hardWidth * hardHeight)
+const ellipse = (x: number, y: number) =>
+  ((x - 42) * (x - 42)) / (29 * 29) + ((y - 32) * (y - 32)) / (22 * 22) <= 1
+
+for (let y = 0; y < hardHeight; y++) {
+  for (let x = 0; x < hardWidth; x++) {
+    const i = y * hardWidth + x
+    const p = i * 4
+    const inside = ellipse(x, y)
+    hardExpected[i] = inside ? 1 : 0
+    let color: [number, number, number] = inside
+      ? [170 + Math.round(x * 0.9), 35 + Math.round(x * 1.45), 28 + Math.round(y * 0.08)]
+      : [24, 78, 178]
+
+    // Background clutter patch resembles the warm left edge of the object.
+    if (x >= 9 && x <= 17 && y >= 24 && y <= 39) color = [184, 56, 31]
+
+    hardData[p] = color[0]
+    hardData[p + 1] = color[1]
+    hardData[p + 2] = color[2]
+    hardData[p + 3] = 255
+
+    if (inside && ((x >= 35 && x <= 48 && y >= 28 && y <= 36) ||
+        (x >= 26 && x <= 30 && y >= 29 && y <= 34))) hardForeground[i] = 1
+    if (x <= 3 || x >= hardWidth - 4 || y <= 3 || y >= hardHeight - 4) hardBackground[i] = 1
+    if (x >= 11 && x <= 15 && y >= 28 && y <= 35) hardBackground[i] = 1
+  }
+}
+
+const hardImage = { width: hardWidth, height: hardHeight, data: hardData } as ImageData
+const onePass = segmentForegroundGraphCut(
+  hardImage, hardRegion, hardForeground, hardBackground, 1,
+)
+const iterative = segmentForegroundGraphCut(
+  hardImage, hardRegion, hardForeground, hardBackground, 4,
+)
+assert.ok(onePass && iterative, 'both single-pass and iterative graph cuts should return masks')
+
+function measureMask(mask: Uint8ClampedArray, expectedMask: Uint8Array) {
+  let intersection = 0
+  let union = 0
+  for (let i = 0; i < mask.length; i++) {
+    const predicted = mask[i] >= 128
+    const actual = expectedMask[i] === 1
+    if (predicted && actual) intersection++
+    if (predicted || actual) union++
+  }
+  return intersection / Math.max(1, union)
+}
+
+const singlePassIou = measureMask(onePass, hardExpected)
+const iterativeIou = measureMask(iterative, hardExpected)
+assert.ok(iterativeIou > 0.88,
+  'iterative model refinement should recover the gradient object despite similar-colour background clutter')
+assert.ok(iterativeIou >= singlePassIou - 0.03,
+  'model refinement must not materially regress the single-pass result')
+
+for (let i = 0; i < hardForeground.length; i++) {
+  if (hardForeground[i]) assert.equal(iterative[i], 255, 'iterative passes must preserve foreground constraints')
+  if (hardBackground[i]) assert.equal(iterative[i], 0, 'iterative passes must preserve background constraints')
+}
+
+console.log(JSON.stringify({
+  benchmark: 'gradient object plus similar-colour background clutter',
+  onePassIoU: Number(singlePassIou.toFixed(4)),
+  iterativeIoU: Number(iterativeIou.toFixed(4)),
+  improvement: Number((iterativeIou - singlePassIou).toFixed(4)),
+}))
