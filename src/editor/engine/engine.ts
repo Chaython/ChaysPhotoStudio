@@ -5807,6 +5807,7 @@ export class Engine {
     edgeAware?: number
     edgeDetection?: 'none' | 'lasso' | 'detach'
     adaptive?: boolean
+    lockReference?: boolean
     matchAlpha?: boolean
     exactPixels?: boolean
     feather?: number
@@ -5858,6 +5859,7 @@ export class Engine {
           edgeAware: opts.edgeAware,
           edgeDetection: opts.edgeDetection,
           adaptive: opts.adaptive,
+          lockReference: opts.lockReference,
           matchAlpha: opts.matchAlpha,
           exactPixels: opts.exactPixels,
           seeds: opts.seeds,
