@@ -21,6 +21,7 @@ let seed: { x: number; y: number } | null = null
 /** Positive and negative click samples are kept as separate colour regions. */
 let samplePoints: { x: number; y: number }[] = []
 let excludeSamples: { x: number; y: number }[] = []
+let lastSampleWasSubtract = false
 /** Cached diagnostics are computed once per completed mask, not per frame. */
 let previewStats: { selected: number; percent: number; limited: boolean } | null = null
 /** Preview mask (document space, 0..255 alpha). */
@@ -38,7 +39,7 @@ let lastOptionsKey = ''
 function optionsKey(): string {
   const o = getOptions('magic-wand')
   return [
-    o.tolerance, o.colorTolerance, o.luminanceTolerance, o.noiseAware, o.maxRegionPixels,
+    o.tolerance, o.colorTolerance, o.luminanceTolerance, o.noiseAware, o.autoTolerance, o.maxRegionPixels,
     o.contiguous, o.diagonal, o.sample, o.sampleRadius, o.sampleMethod,
     o.edgeAware, o.edgeDetection, o.edgeSnap, o.preserveThinFeatures,
     o.adaptive, o.matchAlpha, o.exactPixels, o.antiAlias, o.smooth, o.feather,
@@ -50,6 +51,7 @@ function clearPreview() {
   seed = null
   samplePoints = []
   excludeSamples = []
+  lastSampleWasSubtract = false
   previewStats = null
   previewMask = null
   previewKey = ''
@@ -148,13 +150,16 @@ export const magicWandTool: Tool = {
     if (subtractClick) {
       samplePoints = [point]
       excludeSamples = []
+      lastSampleWasSubtract = true
     } else if (excludeClick) {
       excludeSamples = [...excludeSamples, point].slice(-8)
-    } else if (p.shift && samplePoints.length > 0) {
+      lastSampleWasSubtract = false
+    } else if (p.shift && samplePoints.length > 0 && !lastSampleWasSubtract) {
       samplePoints = [...samplePoints, point].slice(-8)
     } else {
       samplePoints = [point]
       excludeSamples = []
+      lastSampleWasSubtract = false
     }
     seed = point
     previewStats = null
