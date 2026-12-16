@@ -842,7 +842,8 @@ function computeForegroundPreview() {
     const seeds = rasterizeForegroundScribbles(bounds, sx, sy, region)
     const graphCut = segmentForegroundGraphCut(cropped, region, seeds.foreground, seeds.background)
     if (graphCut) {
-      out = graphCut
+      // Copy into this module's ArrayBuffer-backed mask type (TS typed-array generics).
+      out = new Uint8ClampedArray(graphCut)
     } else {
       // Defensive fallback for incomplete/overlapping seed configurations.
       const tolerance = fgTolerance(fgSamples)
