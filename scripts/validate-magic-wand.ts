@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { perceptualWandMask, suggestPerceptualWandTolerances } from '../src/editor/image-ops/wand'
+import { refineMask } from '../src/editor/image-ops/selection'
 
 function makeImage(width: number, height: number, color: (x: number, y: number) => number[]): ImageData {
   const data = new Uint8ClampedArray(width * height * 4)
@@ -98,6 +99,20 @@ const luminanceOnly = perceptualWandMask(luminanceFixture, 0, 0, {
 })
 assert.equal(luminanceOnly[1], 255, 'loose luminance tolerance accepts a neutral brightness shift')
 assert.equal(luminanceOnly[2], 0, 'strict colour tolerance rejects a chroma shift')
+
+// Fine-detail preservation should restore a narrow mask strand that normal
+// smoothing would soften, but only when the source image supplies strong local
+// edge evidence for that detail.
+const strandMask = new Uint8ClampedArray(9 * 9)
+for (let y = 2; y <= 6; y++) strandMask[y * 9 + 4] = 255
+const strandGuide = makeImage(9, 9, x =>
+  x === 4 ? [240, 240, 240] : [12, 12, 12])
+const softenedStrand = refineMask(strandMask, 9, 9, { radius: 1.2, smooth: 1 })
+const protectedStrand = refineMask(strandMask, 9, 9, {
+  radius: 1.2, smooth: 1, detailPreserve: 100, guide: strandGuide,
+})
+assert.ok(protectedStrand[4 * 9 + 4] > softenedStrand[4 * 9 + 4],
+  'guided fine-detail refinement retains narrow high-contrast strand detail')
 
 // Automatic tolerance suggestions are bounded and confidence-tagged; a flat
 // neighborhood should recommend conservative starting values rather than a
