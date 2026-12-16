@@ -5797,6 +5797,7 @@ export class Engine {
     const sourceEpoch = doc._epoch
     const strokeVersion = doc._strokeV
     const sourceLayerId = opts.sample === 'layer' ? doc.activeLayerId : null
+    const analysisKey = wandAnalysisRevision(doc, opts.sample, opts.sample === 'layer' ? this.activeLayer : null)
     const cx = clamp(Math.round(x), 0, doc.width - 1)
     const cy = clamp(Math.round(y), 0, doc.height - 1)
 
@@ -5817,6 +5818,7 @@ export class Engine {
           diagonal: opts.diagonal,
           sampleRadius: opts.sampleRadius,
           sampleMethod: opts.sampleMethod,
+          analysisKey,
           samplePoints: opts.samplePoints,
           excludeSamples: opts.excludeSamples,
           edgeSnap: opts.edgeSnap,
@@ -5885,6 +5887,7 @@ export class Engine {
     exactPixels?: boolean
     smooth?: number
     feather?: number
+    signal?: AbortSignal
     /** Extra sample points for multi-seed tools (Foreground Select). */
     seeds?: { x: number; y: number }[]
     /** Restrict the flood search to a document-space rectangle. */
@@ -5897,6 +5900,7 @@ export class Engine {
       : getFlatComposite(doc)
     if (!src) return null
     const img = getImageData(src)
+    const analysisKey = wandAnalysisRevision(doc, opts.sample, opts.sample === 'layer' ? this.activeLayer : null)
     const cx = clamp(Math.round(x), 0, doc.width - 1)
     const cy = clamp(Math.round(y), 0, doc.height - 1)
     try {
@@ -5915,6 +5919,7 @@ export class Engine {
           diagonal: opts.diagonal,
           sampleRadius: opts.sampleRadius,
           sampleMethod: opts.sampleMethod,
+          analysisKey,
           samplePoints: opts.samplePoints,
           excludeSamples: opts.excludeSamples,
           edgeSnap: opts.edgeSnap,
@@ -5927,7 +5932,7 @@ export class Engine {
           seeds: opts.seeds,
           bounds: opts.bounds,
         },
-      })
+      }, { signal: opts.signal })
       const mask = new Uint8ClampedArray(doc.width * doc.height)
       for (let i = 0, j = 3; i < mask.length; i++, j += 4) mask[i] = masked.data[j]
       if ((opts.smooth ?? 0) > 0 || (opts.feather ?? 0) > 0) {
