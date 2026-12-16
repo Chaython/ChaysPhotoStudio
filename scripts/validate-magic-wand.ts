@@ -67,4 +67,45 @@ for (let x = 1; x <= 6; x++) {
 }
 assert.equal(thin[0 * 8 + 3], 0, 'gradient protection keeps the adjacent background out')
 
-console.log('Magic Wand: median/weighted sampling, soft edges and thin-feature protection passed')
+// Multi-click sampling unions independent colour regions instead of averaging
+// them into an intermediate hue; Ctrl-click exclusion removes only that colour.
+const colourBands = makeImage(9, 1, x =>
+  x < 3 ? [210, 35, 35] : x < 6 ? [35, 190, 45] : [35, 55, 215])
+const sampledUnion = perceptualWandMask(colourBands, 1, 0, {
+  tolerance: 0, contiguous: false, sampleRadius: 0, edgeDetection: 'none',
+  samplePoints: [{ x: 1, y: 0 }, { x: 7, y: 0 }],
+  excludeSamples: [{ x: 7, y: 0 }],
+})
+assert.equal(sampledUnion[1], 255, 'multi-sample union keeps the first sampled colour')
+assert.equal(sampledUnion[7], 0, 'excluded sample colour is removed from the union')
+assert.equal(sampledUnion[4], 0, 'un-sampled intermediate colour remains excluded')
+
+// Colour and luminance tolerances are independent axes: one can accept a
+// chroma shift while rejecting a brightness shift, and vice versa.
+const toleranceFixture = makeImage(3, 1, x =>
+  x === 0 ? [200, 40, 40] : x === 1 ? [160, 32, 32] : [200, 75, 40])
+const chromaOnly = perceptualWandMask(toleranceFixture, 0, 0, {
+  tolerance: 32, colorTolerance: 100, luminanceTolerance: 0,
+  contiguous: false, sampleRadius: 0, edgeDetection: 'none',
+})
+assert.equal(chromaOnly[1], 0, 'strict luminance tolerance rejects a darker shade')
+assert.equal(chromaOnly[2], 255, 'loose colour tolerance accepts a chroma shift')
+const luminanceOnly = perceptualWandMask(toleranceFixture, 0, 0, {
+  tolerance: 32, colorTolerance: 0, luminanceTolerance: 100,
+  contiguous: false, sampleRadius: 0, edgeDetection: 'none',
+})
+assert.equal(luminanceOnly[1], 255, 'loose luminance tolerance accepts a darker shade')
+assert.equal(luminanceOnly[2], 0, 'strict colour tolerance rejects an orange hue shift')
+
+// The maximum-region guard must apply even when adaptive region matching is
+// disabled; exactly the configured number of pixels can be accepted.
+const flat = makeImage(8, 1, () => [120, 120, 120])
+const capped = perceptualWandMask(flat, 3, 0, {
+  tolerance: 100, contiguous: true, sampleRadius: 0,
+  adaptive: false, antiAlias: false, edgeDetection: 'none',
+  maxRegionPixels: 3,
+})
+assert.equal(capped.filter(value => value >= 128).length, 3,
+  'maximum region cap stops a contiguous flood at the configured pixel count')
+
+console.log('Magic Wand: sampling, separate tolerances, edge protection and region limits passed')
