@@ -16,8 +16,13 @@ import { engine } from '../engine/engine'
 import { getOptions, combineMode, drawCross } from './shared'
 import { useEditorStore } from '../store'
 
-/** Last sampled seed — the preview re-runs the wand from this point. */
+/** Most recent click; used as the preview anchor. */
 let seed: { x: number; y: number } | null = null
+/** Positive and negative click samples are kept as separate colour regions. */
+let samplePoints: { x: number; y: number }[] = []
+let excludeSamples: { x: number; y: number }[] = []
+/** Cached diagnostics are computed once per completed mask, not per frame. */
+let previewStats: { selected: number; percent: number; limited: boolean } | null = null
 /** Preview mask (document space, 0..255 alpha). */
 let previewMask: Uint8ClampedArray | null = null
 /** Reusable overlay canvas for the preview tint. */
@@ -33,15 +38,19 @@ let lastOptionsKey = ''
 function optionsKey(): string {
   const o = getOptions('magic-wand')
   return [
-    o.tolerance, o.contiguous, o.diagonal, o.sample, o.sampleRadius, o.sampleMethod,
+    o.tolerance, o.colorTolerance, o.luminanceTolerance, o.noiseAware, o.maxRegionPixels,
+    o.contiguous, o.diagonal, o.sample, o.sampleRadius, o.sampleMethod,
     o.edgeAware, o.edgeDetection, o.edgeSnap, o.preserveThinFeatures,
-    o.adaptive, o.matchAlpha, o.exactPixels,
-    o.antiAlias, o.smooth, o.feather,
+    o.adaptive, o.matchAlpha, o.exactPixels, o.antiAlias, o.smooth, o.feather,
+    JSON.stringify(samplePoints), JSON.stringify(excludeSamples),
   ].join('|')
 }
 
 function clearPreview() {
   seed = null
+  samplePoints = []
+  excludeSamples = []
+  previewStats = null
   previewMask = null
   previewKey = ''
   previewToken++
@@ -58,6 +67,12 @@ async function refreshPreview() {
   const opts = getOptions('magic-wand')
   const mask = await engine.computeWandMask(point.x, point.y, {
     tolerance: opts.tolerance ?? 32,
+    colorTolerance: opts.colorTolerance ?? opts.tolerance ?? 32,
+    luminanceTolerance: opts.luminanceTolerance ?? opts.tolerance ?? 32,
+    noiseAware: opts.noiseAware === true,
+    maxRegionPixels: opts.maxRegionPixels ?? 5000000,
+    samplePoints: samplePoints.length ? samplePoints : [point],
+    excludeSamples,
     contiguous: opts.contiguous !== false,
     diagonal: opts.diagonal === true,
     sample: opts.sample ?? 'composite',
@@ -71,13 +86,22 @@ async function refreshPreview() {
     adaptive: opts.adaptive !== false,
     matchAlpha: opts.matchAlpha === true,
     exactPixels: opts.exactPixels === true,
+    smooth: opts.smooth ?? 0,
+    feather: opts.feather ?? 0,
   })
   // A newer request (or a new click) superseded this one.
   if (token !== previewToken) return
   if (!mask) { previewMask = null; previewKey = ''; engine.pokeOverlay(); return }
-  // Feather / smooth are applied by the engine on commit; the preview shows
-  // the raw threshold result so the user sees what the threshold selects.
   previewMask = mask
+  let selected = 0
+  for (let i = 0; i < mask.length; i++) if (mask[i] >= 128) selected++
+  const total = Math.max(1, mask.length)
+  const limit = Math.max(1, Number(opts.maxRegionPixels) || 5000000)
+  previewStats = {
+    selected,
+    percent: selected / total * 100,
+    limited: selected >= limit,
+  }
   previewKey = ''
   engine.pokeOverlay()
 }
@@ -105,13 +129,34 @@ export const magicWandTool: Tool = {
   onPointerDown(p: PointerInfo) {
     if (p.button !== 0) return
     const opts = getOptions('magic-wand')
-    seed = { x: p.docX, y: p.docY }
+    const point = { x: p.docX, y: p.docY }
+    const excludeClick = (p.ctrl || p.meta) && samplePoints.length > 0
+    const subtractClick = p.alt
+    if (subtractClick) {
+      samplePoints = [point]
+      excludeSamples = []
+    } else if (excludeClick) {
+      excludeSamples = [...excludeSamples, point].slice(-8)
+    } else if (p.shift && samplePoints.length > 0) {
+      samplePoints = [...samplePoints, point].slice(-8)
+    } else {
+      samplePoints = [point]
+      excludeSamples = []
+    }
+    seed = point
+    previewStats = null
     lastOptionsKey = optionsKey()
     // The pending preview is superseded by the new click.
     previewToken++
     previewMask = null
     void engine.magicWand(p.docX, p.docY, {
       tolerance: opts.tolerance ?? 32,
+      colorTolerance: opts.colorTolerance ?? opts.tolerance ?? 32,
+      luminanceTolerance: opts.luminanceTolerance ?? opts.tolerance ?? 32,
+      noiseAware: opts.noiseAware === true,
+      maxRegionPixels: opts.maxRegionPixels ?? 5000000,
+      samplePoints: samplePoints.length ? samplePoints : [point],
+      excludeSamples,
       contiguous: opts.contiguous !== false,
       diagonal: opts.diagonal === true,
       sample: opts.sample ?? 'composite',
@@ -127,7 +172,7 @@ export const magicWandTool: Tool = {
       exactPixels: opts.exactPixels === true,
       feather: opts.feather ?? 0,
       smooth: opts.smooth ?? 0,
-      mode: combineMode(p, opts.mode ?? 'new'),
+      mode: subtractClick ? 'subtract' : (p.ctrl || p.meta ? (opts.mode ?? 'new') : combineMode(p, opts.mode ?? 'new')),
     })
   },
 
@@ -177,12 +222,19 @@ export const magicWandTool: Tool = {
     drawCross(ctx, mouse)
     if (!mouse) return
     const opts = getOptions('magic-wand')
-    const sample = opts.exactPixels ? 'Exact' : `Tol ${Math.round(opts.tolerance ?? 32)}`
+    const sample = opts.exactPixels ? 'Exact'
+      : `C${Math.round(opts.colorTolerance ?? opts.tolerance ?? 32)}/L${Math.round(opts.luminanceTolerance ?? opts.tolerance ?? 32)}`
     const sampler = opts.exactPixels ? 'Pixel' : (opts.sampleMethod ?? 'mean')
     const source = opts.sample === 'layer' ? 'Layer' : 'Merged'
     const edge = opts.edgeDetection === 'none' ? 'NoEdge'
       : opts.edgeDetection === 'detach' ? 'Detach' : 'Lasso'
-    const text = `${sample} · ${sampler} · ${opts.contiguous === false ? 'Global' : 'Contig'} · ${source} · ${edge}`
+    const stats = previewStats
+      ? `${previewStats.selected.toLocaleString()}px ${previewStats.percent.toFixed(1)}%${previewStats.limited ? ' LIMIT' : previewStats.percent >= 80 && opts.contiguous !== false ? ' CHECK LEAK' : ''}`
+      : ''
+    const clicks = samplePoints.length > 1 || excludeSamples.length
+      ? `${samplePoints.length} samples${excludeSamples.length ? ` -${excludeSamples.length}` : ''}`
+      : '1 sample'
+    const text = [sample, sampler, clicks, opts.contiguous === false ? 'Global' : 'Contig', source, edge, stats].filter(Boolean).join(' · ')
     ctx.save()
     ctx.font = '10px ui-monospace, monospace'
     const tw = ctx.measureText(text).width + 10
