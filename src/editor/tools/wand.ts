@@ -9,7 +9,8 @@
 //  · changing any threshold option afterwards shows a *live preview* of
 //    the pending selection (GIMP 3.0 behaviour) — the committed selection
 //    is untouched until the next click
-//  · Shift/Alt pick the combine mode, matching every other selection tool
+//  · Shift adds independent colour samples; Ctrl/Meta excludes a sampled colour
+//  · Alt subtracts the clicked colour from the active selection
 // ============================================================
 import type { Tool, PointerInfo } from '../types'
 import { engine } from '../engine/engine'
@@ -93,7 +94,13 @@ async function refreshPreview() {
   })
   // A newer request (or a new click) superseded this one.
   if (token !== previewToken) return
-  if (!mask) { previewMask = null; previewKey = ''; engine.pokeOverlay(); return }
+  if (!mask) {
+    previewMask = null
+    previewStats = null
+    previewKey = ''
+    engine.pokeOverlay()
+    return
+  }
   previewMask = mask
   let selected = 0
   for (let i = 0; i < mask.length; i++) if (mask[i] >= 128) selected++
