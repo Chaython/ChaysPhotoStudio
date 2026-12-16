@@ -144,10 +144,13 @@ const hardImage = { width: hardWidth, height: hardHeight, data: hardData } as Im
 const onePass = segmentForegroundGraphCut(
   hardImage, hardRegion, hardForeground, hardBackground, 1,
 )
+const twoPass = segmentForegroundGraphCut(
+  hardImage, hardRegion, hardForeground, hardBackground, 2,
+)
 const iterative = segmentForegroundGraphCut(
   hardImage, hardRegion, hardForeground, hardBackground, 4,
 )
-assert.ok(onePass && iterative, 'both single-pass and iterative graph cuts should return masks')
+assert.ok(onePass && twoPass && iterative, 'single-pass and iterative graph cuts should return masks')
 
 function measureMask(mask: Uint8ClampedArray, expectedMask: Uint8Array) {
   let intersection = 0
@@ -162,11 +165,14 @@ function measureMask(mask: Uint8ClampedArray, expectedMask: Uint8Array) {
 }
 
 const singlePassIou = measureMask(onePass, hardExpected)
+const twoPassIou = measureMask(twoPass, hardExpected)
 const iterativeIou = measureMask(iterative, hardExpected)
 assert.ok(iterativeIou > 0.88,
   'iterative model refinement should recover the gradient object despite similar-colour background clutter')
-assert.ok(iterativeIou >= singlePassIou - 0.03,
-  'model refinement must not materially regress the single-pass result')
+assert.ok(twoPassIou >= singlePassIou - 0.005,
+  'two-pass model refinement must remain within 0.5 IoU points of the single-pass result')
+assert.ok(iterativeIou >= singlePassIou - 0.005,
+  'four-pass model refinement must remain within 0.5 IoU points of the single-pass result')
 
 for (let i = 0; i < hardForeground.length; i++) {
   if (hardForeground[i]) assert.equal(iterative[i], 255, 'iterative passes must preserve foreground constraints')
@@ -176,6 +182,7 @@ for (let i = 0; i < hardForeground.length; i++) {
 console.log(JSON.stringify({
   benchmark: 'gradient object plus similar-colour background clutter',
   onePassIoU: Number(singlePassIou.toFixed(4)),
+  twoPassIoU: Number(twoPassIou.toFixed(4)),
   iterativeIoU: Number(iterativeIou.toFixed(4)),
   improvement: Number((iterativeIou - singlePassIou).toFixed(4)),
 }))
