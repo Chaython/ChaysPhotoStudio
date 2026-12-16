@@ -144,4 +144,4 @@ export { floodFillMask, computeHistogram } from './core'
 export { createPixelImage, createPixelImageLike, clonePixelImage, isFloatPixelImage, sampleLut256, type PixelImage, type FloatPixelImage } from './pixel-data'
 
 // ---- perceptual Magic Wand / Select Similar ----
-export { perceptualWandMask, type PerceptualWandOptions } from './wand'
+export { perceptualWandMask, suggestPerceptualWandTolerances, type PerceptualWandOptions } from './wand'
