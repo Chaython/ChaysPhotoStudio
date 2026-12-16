@@ -194,6 +194,9 @@ jobs:
       - name: Validate seeded graph-cut Foreground Select and alpha reconstruction
         run: bun run foreground-graphcut:validate
 
+      - name: Validate real-image Foreground Select benchmark harness
+        run: bun run foreground-benchmark:validate
+
       - name: Validate HDR raster geometry
         run: bun run hdr:validate
 
