@@ -488,6 +488,7 @@ function dispatch(entry: WorkerEntry, job: InternalJob): void {
     // worker slot immediately rather than leaving it busy until a timeout.
     if (job.timer) clearTimeout(job.timer)
     job.timer = null
+    releaseJobAbort(job)
     entry.job = null
     job.entry = null
     job.reject(new PixelOpOperationError(
