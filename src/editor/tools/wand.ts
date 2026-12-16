@@ -33,6 +33,7 @@ let previewCanvas: HTMLCanvasElement | null = null
 let previewKey = ''
 /** Guard against overlapping worker runs while the user drags a slider. */
 let previewToken = 0
+let previewAbortController: AbortController | null = null
 let previewTimer: ReturnType<typeof setTimeout> | null = null
 /** Options that force a preview refresh when they change. */
 let lastOptionsKey = ''
@@ -48,7 +49,14 @@ function optionsKey(): string {
   ].join('|')
 }
 
+function abortPreviewRequest() {
+  const controller = previewAbortController
+  previewAbortController = null
+  controller?.abort()
+}
+
 function clearPreview() {
+  abortPreviewRequest()
   seed = null
   samplePoints = []
   excludeSamples = []
@@ -64,9 +72,12 @@ function clearPreview() {
 
 /** Recompute the pending selection for the current options. */
 async function refreshPreview() {
+  abortPreviewRequest()
+  const controller = new AbortController()
+  previewAbortController = controller
   const token = ++previewToken
   const point = seed
-  if (!point) return
+  if (!point) { previewAbortController = null; return }
   const opts = getOptions('magic-wand')
   const mask = await engine.computeWandMask(point.x, point.y, {
     tolerance: opts.tolerance ?? 32,
@@ -91,9 +102,11 @@ async function refreshPreview() {
     exactPixels: opts.exactPixels === true,
     smooth: opts.smooth ?? 0,
     feather: opts.feather ?? 0,
+    signal: controller.signal,
   })
+  if (previewAbortController === controller) previewAbortController = null
   // A newer request (or a new click) superseded this one.
-  if (token !== previewToken) return
+  if (controller.signal.aborted || token !== previewToken) return
   if (!mask) {
     previewMask = null
     previewStats = null
@@ -116,6 +129,8 @@ async function refreshPreview() {
 }
 
 function schedulePreview() {
+  previewToken++
+  abortPreviewRequest()
   if (previewTimer !== null) clearTimeout(previewTimer)
   // Coalesce rapid slider changes into one worker run.
   previewTimer = setTimeout(() => { previewTimer = null; void refreshPreview() }, 90)
@@ -173,6 +188,7 @@ export const magicWandTool: Tool = {
     lastOptionsKey = optionsKey()
     // The pending preview is superseded by the new click.
     previewToken++
+    abortPreviewRequest()
     previewMask = null
     void engine.magicWand(p.docX, p.docY, {
       tolerance: opts.tolerance ?? 32,
