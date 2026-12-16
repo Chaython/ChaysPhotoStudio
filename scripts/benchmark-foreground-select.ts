@@ -43,18 +43,12 @@ function measure(predicted: Uint8ClampedArray, expected: Uint8Array) {
     if (p && !g) falsePositive++
     if (!p && g) falseNegative++
   }
-  let gradientError = 0
-  let gradientSamples = 0
-  const width = Math.sqrt(expected.length)
-  void width
   return {
     sadPerPixel: absolute / expected.length,
     mse: squared / expected.length,
     iou: intersection / Math.max(1, union),
     precision: truePositive / Math.max(1, truePositive + falsePositive),
     recall: truePositive / Math.max(1, truePositive + falseNegative),
-    gradientError,
-    gradientSamples,
   }
 }
 
