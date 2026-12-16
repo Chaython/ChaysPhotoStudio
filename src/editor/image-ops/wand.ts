@@ -29,6 +29,12 @@ export interface PerceptualWandOptions {
   antiAlias?: boolean
   /** 0=point, 1=3x3, 2=5x5, 3=7x7 */
   sampleRadius?: number
+  /** How the sampled neighbourhood becomes its representative colour. */
+  sampleMethod?: 'mean' | 'median' | 'weighted'
+  /** Add a 3x3 Sobel gradient barrier to the local edge-crossing test. */
+  edgeSnap?: boolean
+  /** Keep confidently matching boundary pixels instead of cutting them off. */
+  preserveThinFeatures?: boolean
   /** Edge crossing resistance, 0..100. */
   edgeAware?: number
   /** Blend seed color with running accepted-region mean. */
@@ -115,12 +121,17 @@ export function deltaE2000(
   return Math.sqrt(dl * dl + dc * dc + dhh * dhh + Rt * dc * dhh)
 }
 
-/** Average the seed disc into a single Lab + alpha model. */
-function sampledSeed(img: ImageData, sx: number, sy: number, radius: number): SeedModel {
+/** Reduce the seed neighbourhood to a representative Lab + alpha model. */
+function sampledSeed(
+  img: ImageData, sx: number, sy: number, radius: number,
+  method: 'mean' | 'median' | 'weighted' = 'mean',
+): SeedModel {
   const { width: w, height: h, data } = img
   const lab = [0, 0, 0]
-  let L = 0, a = 0, b = 0, alpha = 0, count = 0
+  const samples: SeedModel[] = []
+  let L = 0, a = 0, b = 0, alpha = 0, labWeight = 0, alphaWeight = 0
   const r = clamp(Math.round(radius), 0, 3)
+  const sigma = Math.max(0.5, r * 0.5)
   for (let yy = Math.max(0, sy - r); yy <= Math.min(h - 1, sy + r); yy++) {
     for (let xx = Math.max(0, sx - r); xx <= Math.min(w - 1, sx + r); xx++) {
       const i = (yy * w + xx) * 4
@@ -128,15 +139,43 @@ function sampledSeed(img: ImageData, sx: number, sy: number, radius: number): Se
       // chroma contribution down while still preserving alpha as a signal.
       const aw = Math.max(0.05, data[i + 3] / 255)
       rgbToLab(data[i], data[i + 1], data[i + 2], lab)
-      L += lab[0] * aw
-      a += lab[1] * aw
-      b += lab[2] * aw
-      alpha += data[i + 3]
-      count += aw
+      const sample = { L: lab[0], a: lab[1], b: lab[2], alpha: data[i + 3] }
+      if (method === 'median') {
+        // A median ignores isolated compression noise and hot pixels.
+        if (data[i + 3] >= 8) samples.push(sample)
+        continue
+      }
+      const dx = xx - sx, dy = yy - sy
+      const radialWeight = method === 'weighted'
+        ? Math.exp(-(dx * dx + dy * dy) / (2 * sigma * sigma))
+        : 1
+      const weight = aw * radialWeight
+      L += lab[0] * weight
+      a += lab[1] * weight
+      b += lab[2] * weight
+      labWeight += weight
+      alpha += data[i + 3] * radialWeight
+      alphaWeight += radialWeight
     }
   }
-  const pxCount = Math.max(1, (Math.min(h - 1, sy + r) - Math.max(0, sy - r) + 1) * (Math.min(w - 1, sx + r) - Math.max(0, sx - r) + 1))
-  return { L: L / Math.max(0.05, count), a: a / Math.max(0.05, count), b: b / Math.max(0.05, count), alpha: alpha / pxCount }
+  if (method === 'median' && samples.length) {
+    const middle = (values: number[]) => {
+      values.sort((a, b) => a - b)
+      return values[Math.floor(values.length / 2)]
+    }
+    return {
+      L: middle(samples.map(s => s.L)),
+      a: middle(samples.map(s => s.a)),
+      b: middle(samples.map(s => s.b)),
+      alpha: middle(samples.map(s => s.alpha)),
+    }
+  }
+  return {
+    L: L / Math.max(0.05, labWeight),
+    a: a / Math.max(0.05, labWeight),
+    b: b / Math.max(0.05, labWeight),
+    alpha: alpha / Math.max(1, alphaWeight),
+  }
 }
 
 /** Local luminance/chroma jump used as an edge barrier.
@@ -159,6 +198,47 @@ function neighborEdgePenalty(data: Uint8ClampedArray, p: number, q: number): num
   const da = Math.abs(data[pi + 3] - data[qi + 3]) / 2.55
   // ~0..170 — chroma dominates, luma carries the luminance edges.
   return dChroma * 0.75 + dLuma * 0.42 + da
+}
+
+
+/**
+ * Precompute a compact Sobel edge-strength map for the active search bounds.
+ * The map is one byte per pixel and combines luminance and chroma gradients;
+ * it is only allocated when edge protection is enabled.
+ */
+function buildSobelEdgeMap(
+  data: Uint8ClampedArray, width: number, height: number,
+  bx: number, by: number, ex: number, ey: number,
+): Uint8Array {
+  const bw = ex - bx
+  const map = new Uint8Array(Math.max(1, bw * (ey - by)))
+  for (let y = by; y < ey; y++) {
+    for (let x = bx; x < ex; x++) {
+      let gxY = 0, gyY = 0
+      let gxCb = 0, gyCb = 0, gxCr = 0, gyCr = 0
+      for (let ky = -1; ky <= 1; ky++) {
+        const py = clamp(y + ky, 0, height - 1)
+        for (let kx = -1; kx <= 1; kx++) {
+          const px = clamp(x + kx, 0, width - 1)
+          const i = (py * width + px) * 4
+          const r = data[i], g = data[i + 1], b = data[i + 2]
+          const yy = 0.299 * r + 0.587 * g + 0.114 * b
+          const cb = -0.168736 * r - 0.331264 * g + 0.5 * b
+          const cr = 0.5 * r - 0.418688 * g - 0.081312 * b
+          const wx = kx * (ky === 0 ? 2 : 1)
+          const wy = ky * (kx === 0 ? 2 : 1)
+          gxY += yy * wx; gyY += yy * wy
+          gxCb += cb * wx; gyCb += cb * wy
+          gxCr += cr * wx; gyCr += cr * wy
+        }
+      }
+      const lumaGradient = Math.hypot(gxY, gyY) / 4
+      const chromaGradient = Math.hypot(gxCb, gyCb, gxCr, gyCr) / 4
+      const strength = lumaGradient * 0.42 + chromaGradient * 0.75
+      map[(y - by) * bw + (x - bx)] = clamp(Math.round(strength), 0, 255)
+    }
+  }
+  return map
 }
 
 /** Anti-aliased transition between "inside" and "outside".
@@ -208,6 +288,7 @@ export function perceptualWandMask(
   const exactPixels = options.exactPixels === true
   const edgeMode: WandEdgeDetection = options.edgeDetection ?? 'lasso'
   const sampleRadius = options.sampleRadius ?? 1
+  const sampleMethod = options.sampleMethod ?? 'mean'
 
   // ---- seed model (one or many seeds, averaged) ----
   const seedList = options.seeds?.length
@@ -217,7 +298,7 @@ export function perceptualWandMask(
   {
     let L = 0, a = 0, b = 0, alpha = 0
     for (const s of seedList) {
-      const m = sampledSeed(img, s.x, s.y, sampleRadius)
+      const m = sampledSeed(img, s.x, s.y, sampleRadius, exactPixels ? 'mean' : sampleMethod)
       L += m.L; a += m.a; b += m.b; alpha += m.alpha
     }
     seed = {
@@ -244,6 +325,10 @@ export function perceptualWandMask(
   // "detach" cuts hard (no soft band across the wall).
   const edgeBand = edgeMode === 'lasso' ? 1.6 : 1
   const hardEdge = edgeMode === 'detach'
+  const preserveThinFeatures = options.preserveThinFeatures !== false
+  const edgeMap = edgeK > 0 && options.edgeSnap !== false
+    ? buildSobelEdgeMap(data, w, h, bx, by, ex, ey)
+    : null
   const lab = [0, 0, 0]
 
   const seedIndex = (y0 * w + x0) * 4
@@ -357,19 +442,30 @@ export function perceptualWandMask(
       if (seen[qi]) continue
       seen[qi] = 1
       if (edgeK > 0) {
-        const edge = neighborEdgePenalty(data, p, q)
-        // Rather than fully blocking all edges, turn the barrier into a small
-        // extra similarity test. Strong edge-aware settings stop crossing a
-        // high-contrast border even when both sides happen to share a hue.
+        const pairEdge = neighborEdgePenalty(data, p, q)
+        const gradientEdge = edgeMap
+          ? (edgeMap[localIndex(x, y)] + edgeMap[qi]) * 0.5
+          : 0
+        // Pair contrast catches abrupt jumps; Sobel adds surrounding gradient
+        // context so diagonal and softer boundaries are less likely to leak.
+        const edge = Math.max(pairEdge, gradientEdge)
         const qScore = scoreAt(q, adaptive && accepted > 8 ? region : seed)
         if (qScore + edge * edgeK * 0.38 > threshold + Math.max(2.5, threshold * 0.30)) {
+          // Keep a confidently matching edge pixel, but never let it become a
+          // bridge through a one-pixel feature into the background.
+          if (preserveThinFeatures && qScore <= threshold * 0.75) {
+            out[q] = Math.max(out[q], 255)
+            continue
+          }
           // "detach" refuses the neighbour outright and leaves a hard edge.
-          if (hardEdge) { out[q] = 0; continue }
-          // "lasso" lets the boundary run along the edge, but the transition
-          // is feathered rather than cut, so the selection edge blends into
-          // the neighbouring colour instead of leaving a staircase.
+          if (hardEdge) continue
+          // "lasso" keeps a soft transition at the cut line. A not-yet-visited
+          // boundary pixel starts at zero, so assigning must not use min(0, a).
           const soft = maskSoftness(qScore, threshold, antiAlias, edgeBand)
-          if (soft > 0) out[q] = Math.min(out[q], Math.round(soft * 0.75))
+          const boundaryAlpha = Math.round(soft * 0.75)
+          if (boundaryAlpha > 0) {
+            out[q] = out[q] === 0 ? boundaryAlpha : Math.min(out[q], boundaryAlpha)
+          }
           continue
         }
       }
