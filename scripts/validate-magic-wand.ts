@@ -117,6 +117,23 @@ const protectedStrand = refineMask(strandMask, 9, 9, {
 assert.ok(protectedStrand[4 * 9 + 4] > softenedStrand[4 * 9 + 4],
   'guided fine-detail refinement retains narrow high-contrast strand detail')
 
+// Lock Reference Colour must hold the seed model fixed even when adaptive
+// region matching is otherwise enabled.
+const gradualGradient = makeImage(32, 1, x => {
+  const value = 70 + x * 2
+  return [value, value, value]
+})
+const referenceLocked = perceptualWandMask(gradualGradient, 0, 0, {
+  tolerance: 10, contiguous: true, sampleRadius: 0,
+  adaptive: true, lockReference: true, edgeDetection: 'none',
+})
+const fixedSeed = perceptualWandMask(gradualGradient, 0, 0, {
+  tolerance: 10, contiguous: true, sampleRadius: 0,
+  adaptive: false, edgeDetection: 'none',
+})
+assert.deepEqual([...referenceLocked], [...fixedSeed],
+  'Lock Reference Colour disables adaptive region drift')
+
 // Automatic tolerance suggestions are bounded and confidence-tagged; a flat
 // neighborhood should recommend conservative starting values rather than a
 // broad selection threshold.
