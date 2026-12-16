@@ -113,7 +113,8 @@
     "test:corpus": "node --import ./scripts/runner.mjs scripts/run-render-corpus.mjs",
     "test:corpus:gpu": "node --import ./scripts/runner.mjs scripts/render-corpus/gpu-cdp.mjs",
     "worker-cancel:validate": "bun scripts/validate-worker-cancel.ts",
-    "foreground-graphcut:validate": "bun scripts/validate-foreground-graphcut.ts"
+    "foreground-graphcut:validate": "bun scripts/validate-foreground-graphcut.ts",
+    "foreground-benchmark": "node --import ./scripts/runner.mjs --experimental-strip-types scripts/benchmark-foreground-select.ts"
   },
   "dependencies": {
     "@dnd-kit/core": "^6.3.1",
