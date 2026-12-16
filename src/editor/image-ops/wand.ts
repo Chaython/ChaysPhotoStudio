@@ -21,6 +21,54 @@ import { rgbToLab } from './color'
 
 export type WandEdgeDetection = 'none' | 'lasso' | 'detach'
 
+interface WandLabCache {
+  key: string
+  width: number
+  height: number
+  /** Interleaved CIE Lab triples; populated lazily as pixels are visited. */
+  values: Float32Array
+  valid: Uint8Array
+}
+
+const MAX_WAND_LAB_CACHE_PIXELS = 4_000_000
+let wandLabCache: WandLabCache | null = null
+let wandLabCacheHits = 0
+let wandLabCacheMisses = 0
+
+/** Test/diagnostic hook. The cache itself is bounded to one source per worker. */
+export function getWandLabCacheStats(): { hits: number; misses: number; cachedPixels: number } {
+  return {
+    hits: wandLabCacheHits,
+    misses: wandLabCacheMisses,
+    cachedPixels: wandLabCache?.valid.length ?? 0,
+  }
+}
+
+/** Test hook; normal document edits rotate the analysisKey and replace this entry. */
+export function resetWandLabCache(): void {
+  wandLabCache = null
+  wandLabCacheHits = 0
+  wandLabCacheMisses = 0
+}
+
+function getWandLabCache(img: ImageData, key: string | undefined): WandLabCache | null {
+  const pixels = img.width * img.height
+  if (!key || pixels < 300_000 || pixels > MAX_WAND_LAB_CACHE_PIXELS) return null
+  if (wandLabCache?.key === key && wandLabCache.width === img.width && wandLabCache.height === img.height) {
+    wandLabCacheHits++
+    return wandLabCache
+  }
+  wandLabCacheMisses++
+  wandLabCache = {
+    key,
+    width: img.width,
+    height: img.height,
+    values: new Float32Array(pixels * 3),
+    valid: new Uint8Array(pixels),
+  }
+  return wandLabCache
+}
+
 export interface PerceptualWandOptions {
   /** User-facing 0..100 perceptual tolerance. 0 = exact-ish, 100 = broad. */
   tolerance: number
@@ -61,6 +109,8 @@ export interface PerceptualWandOptions {
   noiseAware?: boolean
   /** Stop after this many accepted pixels to limit accidental floods. */
   maxRegionPixels?: number
+  /** Stable caller revision key; allows workers to reuse lazily cached Lab pixels. */
+  analysisKey?: string
 }
 
 interface SeedModel { L: number; a: number; b: number; alpha: number }
@@ -459,6 +509,27 @@ export function perceptualWandMask(
   const lab = [0, 0, 0]
 
   const seedIndex = (y0 * w + x0) * 4
+  const labCache = exactPixels ? null : getWandLabCache(img, options.analysisKey)
+  const readLabAt = (p: number, target: number[]) => {
+    if (!labCache) {
+      const i = p * 4
+      rgbToLab(data[i], data[i + 1], data[i + 2], target)
+      return
+    }
+    const at = p * 3
+    if (!labCache.valid[p]) {
+      const i = p * 4
+      const computed = [0, 0, 0]
+      rgbToLab(data[i], data[i + 1], data[i + 2], computed)
+      labCache.values[at] = computed[0]
+      labCache.values[at + 1] = computed[1]
+      labCache.values[at + 2] = computed[2]
+      labCache.valid[p] = 1
+    }
+    target[0] = labCache.values[at]
+    target[1] = labCache.values[at + 1]
+    target[2] = labCache.values[at + 2]
+  }
   const scoreAt = (p: number, model: SeedModel) => {
     const i = p * 4
     if (exactPixels) {
@@ -466,7 +537,7 @@ export function perceptualWandMask(
       if (matchAlpha) d = Math.max(d, Math.abs(data[i + 3] - data[seedIndex + 3]))
       return d
     }
-    rgbToLab(data[i], data[i + 1], data[i + 2], lab)
+    readLabAt(p, lab)
     let d = deltaE2000(lab[0], lab[1], lab[2], model.L, model.a, model.b)
     if (splitThresholds) {
       const dL = Math.abs(lab[0] - model.L) * threshold / Math.max(0.8, luminanceThreshold)
@@ -544,7 +615,7 @@ export function perceptualWandMask(
 
     if (alpha >= 128 && adaptive) {
       const i = p * 4
-      rgbToLab(data[i], data[i + 1], data[i + 2], currentLab)
+      readLabAt(p, currentLab)
       const rate = Math.min(0.025, 1 / Math.max(12, accepted + 1))
       // Clamp the drift so the region model stays anchored to the seed.
       let nL = region.L + (currentLab[0] - region.L) * rate
