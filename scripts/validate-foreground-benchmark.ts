@@ -39,10 +39,7 @@ try {
   ])
 
   const result = spawnSync(process.execPath, [
-    '--import', './scripts/runner.mjs',
-    '--experimental-strip-types',
-    'scripts/benchmark-foreground-select.ts',
-    root,
+    'run', 'scripts/benchmark-foreground-select.ts', root,
   ], { encoding: 'utf8' })
   assert.equal(result.status, 0, result.stderr || 'benchmark command should exit successfully')
   const report = JSON.parse(result.stdout)
