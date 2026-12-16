@@ -83,19 +83,21 @@ assert.equal(sampledUnion[4], 0, 'un-sampled intermediate colour remains exclude
 // Colour and luminance tolerances are independent axes: one can accept a
 // chroma shift while rejecting a brightness shift, and vice versa.
 const toleranceFixture = makeImage(3, 1, x =>
-  x === 0 ? [200, 40, 40] : x === 1 ? [160, 32, 32] : [200, 75, 40])
+  x === 0 ? [200, 40, 40] : x === 1 ? [160, 32, 32] : [200, 40, 70])
 const chromaOnly = perceptualWandMask(toleranceFixture, 0, 0, {
   tolerance: 32, colorTolerance: 100, luminanceTolerance: 0,
   contiguous: false, sampleRadius: 0, edgeDetection: 'none',
 })
 assert.equal(chromaOnly[1], 0, 'strict luminance tolerance rejects a darker shade')
-assert.equal(chromaOnly[2], 255, 'loose colour tolerance accepts a chroma shift')
-const luminanceOnly = perceptualWandMask(toleranceFixture, 0, 0, {
+assert.equal(chromaOnly[2], 255, 'loose colour tolerance accepts a near-equal-luminance hue shift')
+const luminanceFixture = makeImage(3, 1, x =>
+  x === 0 ? [100, 100, 100] : x === 1 ? [130, 130, 130] : [130, 90, 90])
+const luminanceOnly = perceptualWandMask(luminanceFixture, 0, 0, {
   tolerance: 32, colorTolerance: 0, luminanceTolerance: 100,
   contiguous: false, sampleRadius: 0, edgeDetection: 'none',
 })
-assert.equal(luminanceOnly[1], 255, 'loose luminance tolerance accepts a darker shade')
-assert.equal(luminanceOnly[2], 0, 'strict colour tolerance rejects an orange hue shift')
+assert.equal(luminanceOnly[1], 255, 'loose luminance tolerance accepts a neutral brightness shift')
+assert.equal(luminanceOnly[2], 0, 'strict colour tolerance rejects a chroma shift')
 
 // Automatic tolerance suggestions are bounded and confidence-tagged; a flat
 // neighborhood should recommend conservative starting values rather than a
