@@ -195,6 +195,49 @@ function sampledSeed(
   }
 }
 
+/**
+ * Estimate useful starting thresholds from the clicked neighbourhood.
+ * The 60th percentile ignores isolated JPEG blocks while still responding
+ * to a real local tonal or chroma transition. The result is a suggestion,
+ * never silently applied by the matching engine.
+ */
+export function suggestPerceptualWandTolerances(
+  img: ImageData, sx: number, sy: number, radius = 2,
+): { colorTolerance: number; luminanceTolerance: number; confidence: 'low' | 'medium' | 'high' } {
+  const { width, height, data } = img
+  if (!width || !height) return { colorTolerance: 24, luminanceTolerance: 24, confidence: 'low' }
+  const x = clamp(Math.round(sx), 0, width - 1)
+  const y = clamp(Math.round(sy), 0, height - 1)
+  const i = (y * width + x) * 4
+  const centre = [0, 0, 0]
+  rgbToLab(data[i], data[i + 1], data[i + 2], centre)
+  const chroma: number[] = []
+  const luma: number[] = []
+  const r = clamp(Math.round(radius), 1, 4)
+  for (let yy = Math.max(0, y - r); yy <= Math.min(height - 1, y + r); yy++) {
+    for (let xx = Math.max(0, x - r); xx <= Math.min(width - 1, x + r); xx++) {
+      if (xx === x && yy === y) continue
+      const pi = (yy * width + xx) * 4
+      if (data[pi + 3] < 8) continue
+      const lab = [0, 0, 0]
+      rgbToLab(data[pi], data[pi + 1], data[pi + 2], lab)
+      luma.push(Math.abs(lab[0] - centre[0]))
+      chroma.push(deltaE2000(centre[0], lab[1], lab[2], centre[0], centre[1], centre[2]))
+    }
+  }
+  const percentile60 = (values: number[]) => {
+    if (!values.length) return 0
+    values.sort((a, b) => a - b)
+    return values[Math.floor((values.length - 1) * 0.60)]
+  }
+  const toTolerance = (delta: number) => clamp(Math.round((delta * 1.35 - 0.8) / 0.38), 2, 100)
+  return {
+    colorTolerance: toTolerance(percentile60(chroma)),
+    luminanceTolerance: toTolerance(percentile60(luma)),
+    confidence: chroma.length >= 12 ? 'high' : chroma.length >= 4 ? 'medium' : 'low',
+  }
+}
+
 /** Robust local noise allowance based on the median ΔE from the clicked pixel.
  *  A median ignores isolated outliers and block edges when most of the sample
  *  neighbourhood belongs to the same surface. */
@@ -328,11 +371,21 @@ export function perceptualWandMask(
   if ((samplePoints?.length ?? 0) > 1 || (excludeSamples?.length ?? 0) > 0) {
     const merged = new Uint8ClampedArray(w * h)
     const points = (samplePoints?.length ? samplePoints : [{ x: x0, y: y0 }]).slice(0, 8)
+    const regionLimit = Math.max(1, Math.min(w * h, Math.floor(options.maxRegionPixels ?? (w * h))))
+    let mergedCount = 0
     for (const point of points) {
       const part = perceptualWandMask(img, point.x, point.y, {
         ...options, samplePoints: undefined, excludeSamples: undefined, seeds: undefined,
       })
-      for (let i = 0; i < merged.length; i++) if (part[i] > merged[i]) merged[i] = part[i]
+      for (let i = 0; i < merged.length; i++) {
+        if (part[i] > merged[i]) {
+          if (merged[i] < 128 && part[i] >= 128 && ++mergedCount >= regionLimit) {
+            merged[i] = part[i]
+            return merged
+          }
+          merged[i] = part[i]
+        }
+      }
     }
     for (const point of (excludeSamples ?? []).slice(0, 8)) {
       const excluded = perceptualWandMask(img, point.x, point.y, {
