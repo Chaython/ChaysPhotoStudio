@@ -50,6 +50,17 @@ export interface PerceptualWandOptions {
   /** Extra seeds (document pixels) — the seed model averages all of them.
    *  Used by the Foreground Select tool, which strokes several marks. */
   seeds?: { x: number; y: number }[]
+  /** Magic Wand multi-click samples; each sample contributes its own region. */
+  samplePoints?: { x: number; y: number }[]
+  /** Sample colours to remove from the combined selection. */
+  excludeSamples?: { x: number; y: number }[]
+  /** Independent perceptual thresholds, 0..100. */
+  colorTolerance?: number
+  luminanceTolerance?: number
+  /** Adapt matching to robust local compression/noise variation. */
+  noiseAware?: boolean
+  /** Stop after this many accepted pixels to limit accidental floods. */
+  maxRegionPixels?: number
 }
 
 interface SeedModel { L: number; a: number; b: number; alpha: number }
@@ -184,6 +195,30 @@ function sampledSeed(
   }
 }
 
+/** Robust local noise allowance based on the median ΔE from the clicked pixel.
+ *  A median ignores isolated outliers and block edges when most of the sample
+ *  neighbourhood belongs to the same surface. */
+function sampleNoiseAllowance(img: ImageData, sx: number, sy: number, radius: number): number {
+  if (radius <= 0) return 0
+  const { width, height, data } = img
+  const index = (sy * width + sx) * 4
+  const centre = [0, 0, 0]
+  rgbToLab(data[index], data[index + 1], data[index + 2], centre)
+  const distances: number[] = []
+  for (let y = Math.max(0, sy - radius); y <= Math.min(height - 1, sy + radius); y++) {
+    for (let x = Math.max(0, sx - radius); x <= Math.min(width - 1, sx + radius); x++) {
+      const i = (y * width + x) * 4
+      if (data[i + 3] < 8) continue
+      const lab = [0, 0, 0]
+      rgbToLab(data[i], data[i + 1], data[i + 2], lab)
+      distances.push(deltaE2000(lab[0], lab[1], lab[2], centre[0], centre[1], centre[2]))
+    }
+  }
+  if (distances.length < 3) return 0
+  distances.sort((a, b) => a - b)
+  return clamp(distances[Math.floor(distances.length / 2)] * 1.25, 0, 3.5)
+}
+
 /** Local luminance/chroma jump used as an edge barrier.
  *
  *  The metric works in YCbCr rather than raw RGB: chroma differences carry
@@ -286,6 +321,28 @@ export function perceptualWandMask(
   const ey = b ? clamp(Math.ceil(b.y + b.h), 0, h) : h
   if (x0 < bx || x0 >= ex || y0 < by || y0 >= ey || ex <= bx || ey <= by) return out
 
+  // Multi-click Magic Wand samples are independent regions, not an averaged
+  // colour. Shift-click can therefore add red and blue without sampling purple.
+  const samplePoints = options.samplePoints
+  const excludeSamples = options.excludeSamples
+  if ((samplePoints?.length ?? 0) > 1 || (excludeSamples?.length ?? 0) > 0) {
+    const merged = new Uint8ClampedArray(w * h)
+    const points = (samplePoints?.length ? samplePoints : [{ x: x0, y: y0 }]).slice(0, 8)
+    for (const point of points) {
+      const part = perceptualWandMask(img, point.x, point.y, {
+        ...options, samplePoints: undefined, excludeSamples: undefined, seeds: undefined,
+      })
+      for (let i = 0; i < merged.length; i++) if (part[i] > merged[i]) merged[i] = part[i]
+    }
+    for (const point of (excludeSamples ?? []).slice(0, 8)) {
+      const excluded = perceptualWandMask(img, point.x, point.y, {
+        ...options, samplePoints: undefined, excludeSamples: undefined, seeds: undefined,
+      })
+      for (let i = 0; i < merged.length; i++) merged[i] = Math.max(0, merged[i] - excluded[i])
+    }
+    return merged
+  }
+
   const exactPixels = options.exactPixels === true
   const edgeMode: WandEdgeDetection = options.edgeDetection ?? 'lasso'
   const sampleRadius = options.sampleRadius ?? 1
@@ -313,6 +370,15 @@ export function perceptualWandMask(
   const threshold = exactPixels
     ? clamp(options.tolerance, 0, 100) * 2.55
     : 0.8 + clamp(options.tolerance, 0, 100) * 0.38
+  const colorThreshold = exactPixels ? threshold
+    : 0.8 + clamp(options.colorTolerance ?? options.tolerance, 0, 100) * 0.38
+  const luminanceThreshold = exactPixels ? threshold
+    : 0.8 + clamp(options.luminanceTolerance ?? options.tolerance, 0, 100) * 0.38
+  const noiseAllowance = options.noiseAware && !exactPixels
+    ? sampleNoiseAllowance(img, x0, y0, sampleRadius)
+    : 0
+  const selectionThreshold = threshold + noiseAllowance
+  const maxRegionPixels = Math.max(1, Math.min(w * h, Math.floor(options.maxRegionPixels ?? (w * h))))
   const adaptive = options.adaptive !== false
   const matchAlpha = options.matchAlpha === true
   const antiAlias = !exactPixels && options.antiAlias !== false
@@ -342,6 +408,12 @@ export function perceptualWandMask(
     }
     rgbToLab(data[i], data[i + 1], data[i + 2], lab)
     let d = deltaE2000(lab[0], lab[1], lab[2], model.L, model.a, model.b)
+    if (options.colorTolerance !== undefined || options.luminanceTolerance !== undefined) {
+      const dL = Math.abs(lab[0] - model.L) * threshold / Math.max(0.8, luminanceThreshold)
+      const dC = deltaE2000(lab[0], lab[1], lab[2], lab[0], model.a, model.b)
+        * threshold / Math.max(0.8, colorThreshold)
+      d = Math.hypot(dL, dC)
+    }
     if (matchAlpha) d += Math.abs(data[i + 3] - model.alpha) / 255 * 12
     // Strongly reject invisible pixels when the sampled seed is opaque; this
     // stops wand leakage through transparent padding around cut-out layers.
@@ -352,10 +424,12 @@ export function perceptualWandMask(
   if (!options.contiguous) {
     // "Select by Color" — every pixel of the image is compared against the
     // seed model; no connectivity, no edge barrier.
+    let matched = 0
     for (let y = by; y < ey; y++) {
       for (let x = bx; x < ex; x++) {
         const p = y * w + x
-        out[p] = maskSoftness(scoreAt(p, seed), threshold, antiAlias)
+        out[p] = maskSoftness(scoreAt(p, seed), selectionThreshold, antiAlias)
+        if (out[p] >= 128 && ++matched >= maxRegionPixels) return out
       }
     }
     return out
@@ -387,7 +461,7 @@ export function perceptualWandMask(
   // The model may never drift further than this from the original seed, so a
   // long chain of ever-slightly-different pixels cannot walk the selection
   // into a completely unrelated part of the image.
-  const driftLimit = Math.max(2, threshold * 0.45)
+  const driftLimit = Math.max(2, selectionThreshold * 0.45)
   let accepted = 0
   const currentLab = [0, 0, 0]
   const dirs4 = [-1, 1, -w, w]
@@ -402,7 +476,7 @@ export function perceptualWandMask(
     // adaptation cannot walk indefinitely into an unrelated area.
     const seedScore = useRegion ? scoreAt(p, seed) : base
     const colorScore = useRegion ? base * 0.42 + seedScore * 0.58 : base
-    const alpha = maskSoftness(colorScore, threshold, antiAlias, edgeBand)
+    const alpha = maskSoftness(colorScore, selectionThreshold, antiAlias, edgeBand)
     if (alpha === 0) continue
     out[p] = alpha
 
@@ -426,6 +500,7 @@ export function perceptualWandMask(
       region.b = nb
       region.alpha += (data[i + 3] - region.alpha) * rate
       accepted++
+      if (accepted >= maxRegionPixels) break
     }
 
     // Soft edge-band pixels should not propagate the flood: they render the
@@ -445,7 +520,7 @@ export function perceptualWandMask(
       if (edgeK > 0) {
         const pairEdge = neighborEdgePenalty(data, p, q)
         const qScore = scoreAt(q, adaptive && accepted > 8 ? region : seed)
-        const edgeLimit = threshold + Math.max(2.5, threshold * 0.30)
+        const edgeLimit = selectionThreshold + Math.max(2.5, selectionThreshold * 0.30)
         let edge = pairEdge
         // Only compute the more expensive 3x3 gradient when pair contrast did
         // not already cross the barrier. Candidate pixels are visited once,
@@ -464,7 +539,7 @@ export function perceptualWandMask(
         if (qScore + edge * edgeK * 0.38 > edgeLimit) {
           // Keep a confidently matching edge pixel, but never let it become a
           // bridge through a one-pixel feature into the background.
-          if (preserveThinFeatures && qScore <= threshold * 0.75) {
+          if (preserveThinFeatures && qScore <= selectionThreshold * 0.75) {
             out[q] = Math.max(out[q], 255)
             continue
           }
@@ -472,7 +547,7 @@ export function perceptualWandMask(
           if (hardEdge) continue
           // "lasso" keeps a soft transition at the cut line. A not-yet-visited
           // boundary pixel starts at zero, so assigning must not use min(0, a).
-          const soft = maskSoftness(qScore, threshold, antiAlias, edgeBand)
+          const soft = maskSoftness(qScore, selectionThreshold, antiAlias, edgeBand)
           const boundaryAlpha = Math.round(soft * 0.75)
           if (boundaryAlpha > 0) {
             out[q] = out[q] === 0 ? boundaryAlpha : Math.min(out[q], boundaryAlpha)
