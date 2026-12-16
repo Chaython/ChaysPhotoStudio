@@ -62,6 +62,8 @@ export interface PixelOpSpec {
 }
 
 export interface PixelOpRunOptions {
+  /** Abort a queued/in-flight operation. In-flight cancellation terminates only its worker. */
+  signal?: AbortSignal
   /** keep the input ImageData usable after the call — the wrapper copies its buffer before transferring
    *  (the match-color source is ALWAYS copied and never consumed) */
   keepInput?: boolean
@@ -84,6 +86,14 @@ export class PixelOpOperationError extends Error {
   constructor(message: string) {
     super(message)
     this.name = 'PixelOpOperationError'
+  }
+}
+
+/** A worker computation was intentionally superseded by a newer preview/request. */
+export class PixelOpCancelledError extends Error {
+  constructor(message = 'pixel operation cancelled') {
+    super(message)
+    this.name = 'PixelOpCancelledError'
   }
 }
 
@@ -136,6 +146,8 @@ interface InternalJob {
   sourceDynamicRange: 'sdr' | 'scene-linear'
   /** keepInput mode: the caller's untouched input to re-run synchronously on failure */
   original: PixelImage | null
+  signal?: AbortSignal
+  abortHandler?: () => void
   onProgress?: (p: number) => void
   resolve: (img: PixelImage) => void
   reject: (err: unknown) => void
@@ -292,11 +304,43 @@ function shutdownPool(): void {
   flushPendingSync()
 }
 
+function releaseJobAbort(job: InternalJob): void {
+  if (job.signal && job.abortHandler) {
+    job.signal.removeEventListener('abort', job.abortHandler)
+  }
+  job.abortHandler = undefined
+}
+
+/** Cancel queued work without dispatch, or retire only the worker running it. */
+function cancelPixelJob(job: InternalJob): void {
+  const queuedAt = pending.indexOf(job)
+  if (queuedAt >= 0) pending.splice(queuedAt, 1)
+  if (job.timer) clearTimeout(job.timer)
+  job.timer = null
+  const entry = job.entry
+  job.entry = null
+  releaseJobAbort(job)
+  if (entry && entry.job === job) {
+    entry.job = null
+    if (entry.idleTimer) clearTimeout(entry.idleTimer)
+    entry.idleTimer = null
+    try { entry.worker.terminate() } catch { /* already stopped */ }
+    pool = pool.filter(item => item !== entry)
+  }
+  job.reject(new PixelOpCancelledError())
+  drainQueue()
+}
+
 /** queued jobs were never transferred — their buffers are still attached; run them sync */
 function flushPendingSync(): void {
   const queued = pending
   pending = []
   for (const job of queued) {
+    releaseJobAbort(job)
+    if (job.signal?.aborted) {
+      job.reject(new PixelOpCancelledError())
+      continue
+    }
     if (avoidMainThreadFallback(job.width, job.height, job.op)) {
       job.reject(workerRequiredError(job.op))
       continue
@@ -314,6 +358,7 @@ function flushPendingSync(): void {
 function recoverJob(job: InternalJob, reason: string): void {
   if (job.timer) clearTimeout(job.timer)
   job.timer = null
+  releaseJobAbort(job)
   if (job.entry) job.entry.job = null
   job.entry = null
   if (job.original) {
@@ -352,6 +397,7 @@ function handleWorkerMessage(entry: WorkerEntry, ev: MessageEvent): void {
   // terminal — clear timer, free the worker
   if (job.timer) clearTimeout(job.timer)
   job.timer = null
+  releaseJobAbort(job)
   entry.job = null
   job.entry = null
   if (msg.kind === 'done' && msg.buffer) {
@@ -485,6 +531,7 @@ function drainQueue(): void {
  * back to the canvas.
  */
 export function runPixelOpAsync(img: PixelImage, op: PixelOpSpec, opts: PixelOpRunOptions = {}): Promise<PixelImage> {
+  if (opts.signal?.aborted) return Promise.reject(new PixelOpCancelledError())
   // small images: the worker round-trip (post + transfer + spawn) costs more than the op
   if (img.width * img.height < SIZE_THRESHOLD_PX) {
     return Promise.resolve(runPixelOpSync(img, op))
@@ -530,11 +577,20 @@ export function runPixelOpAsync(img: PixelImage, op: PixelOpSpec, opts: PixelOpR
       sourcePixelType,
       sourceDynamicRange,
       original: keepInput ? img : null,
+      signal: opts.signal,
       onProgress: opts.onProgress,
       resolve,
       reject,
       entry: null,
       timer: null,
+    }
+    if (job.signal) {
+      job.abortHandler = () => cancelPixelJob(job)
+      job.signal.addEventListener('abort', job.abortHandler, { once: true })
+      if (job.signal.aborted) {
+        cancelPixelJob(job)
+        return
+      }
     }
     // always route through the queue so older jobs are never starved by new ones
     pending.push(job)
