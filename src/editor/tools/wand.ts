@@ -130,6 +130,19 @@ export const magicWandTool: Tool = {
     if (p.button !== 0) return
     const opts = getOptions('magic-wand')
     const point = { x: p.docX, y: p.docY }
+    let colorTolerance = opts.colorTolerance ?? opts.tolerance ?? 32
+    let luminanceTolerance = opts.luminanceTolerance ?? opts.tolerance ?? 32
+    if (opts.autoTolerance === true && opts.exactPixels !== true) {
+      const suggestion = engine.suggestWandTolerances(
+        p.docX, p.docY, opts.sample ?? 'composite', Math.max(2, (opts.sampleRadius ?? 1) + 1),
+      )
+      if (suggestion) {
+        colorTolerance = suggestion.colorTolerance
+        luminanceTolerance = suggestion.luminanceTolerance
+        useEditorStore.getState().setToolOption('magic-wand', 'colorTolerance', colorTolerance)
+        useEditorStore.getState().setToolOption('magic-wand', 'luminanceTolerance', luminanceTolerance)
+      }
+    }
     const excludeClick = (p.ctrl || p.meta) && samplePoints.length > 0
     const subtractClick = p.alt
     if (subtractClick) {
@@ -151,8 +164,8 @@ export const magicWandTool: Tool = {
     previewMask = null
     void engine.magicWand(p.docX, p.docY, {
       tolerance: opts.tolerance ?? 32,
-      colorTolerance: opts.colorTolerance ?? opts.tolerance ?? 32,
-      luminanceTolerance: opts.luminanceTolerance ?? opts.tolerance ?? 32,
+      colorTolerance,
+      luminanceTolerance,
       noiseAware: opts.noiseAware === true,
       maxRegionPixels: opts.maxRegionPixels ?? 5000000,
       samplePoints: samplePoints.length ? samplePoints : [point],
