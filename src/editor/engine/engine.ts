@@ -5733,6 +5733,10 @@ export class Engine {
 
   async magicWand(x: number, y: number, opts: {
     tolerance: number
+    colorTolerance?: number
+    luminanceTolerance?: number
+    noiseAware?: boolean
+    maxRegionPixels?: number
     contiguous: boolean
     sample: 'composite' | 'layer'
     mode: SelectionCombine
@@ -5740,6 +5744,8 @@ export class Engine {
     diagonal?: boolean
     sampleRadius?: number
     sampleMethod?: 'mean' | 'median' | 'weighted'
+    samplePoints?: { x: number; y: number }[]
+    excludeSamples?: { x: number; y: number }[]
     edgeSnap?: boolean
     preserveThinFeatures?: boolean
     edgeAware?: number
@@ -5778,11 +5784,17 @@ export class Engine {
           x: cx,
           y: cy,
           tolerance: opts.tolerance,
+          colorTolerance: opts.colorTolerance,
+          luminanceTolerance: opts.luminanceTolerance,
+          noiseAware: opts.noiseAware,
+          maxRegionPixels: opts.maxRegionPixels,
           contiguous: opts.contiguous,
           antiAlias: opts.antiAlias,
           diagonal: opts.diagonal,
           sampleRadius: opts.sampleRadius,
           sampleMethod: opts.sampleMethod,
+          samplePoints: opts.samplePoints,
+          excludeSamples: opts.excludeSamples,
           edgeSnap: opts.edgeSnap,
           preserveThinFeatures: opts.preserveThinFeatures,
           edgeAware: opts.edgeAware,
@@ -5841,6 +5853,8 @@ export class Engine {
     adaptive?: boolean
     matchAlpha?: boolean
     exactPixels?: boolean
+    smooth?: number
+    feather?: number
     /** Extra sample points for multi-seed tools (Foreground Select). */
     seeds?: { x: number; y: number }[]
     /** Restrict the flood search to a document-space rectangle. */
@@ -5880,6 +5894,16 @@ export class Engine {
       })
       const mask = new Uint8ClampedArray(doc.width * doc.height)
       for (let i = 0, j = 3; i < mask.length; i++, j += 4) mask[i] = masked.data[j]
+      if ((opts.smooth ?? 0) > 0 || (opts.feather ?? 0) > 0) {
+        const initial = selectionFromMask(maskCanvasFromAlpha(mask, doc.width, doc.height))
+        let refined = initial
+        if ((opts.smooth ?? 0) > 0) refined = modifySelection(refined, 'smooth', opts.smooth ?? 0) ?? refined
+        if ((opts.feather ?? 0) > 0) refined = modifySelection(refined, 'feather', opts.feather ?? 0) ?? refined
+        const pixels = getImageData(refined.mask).data
+        const refinedMask = new Uint8ClampedArray(doc.width * doc.height)
+        for (let i = 0, j = 3; i < refinedMask.length; i++, j += 4) refinedMask[i] = pixels[j]
+        return refinedMask
+      }
       return mask
     } catch {
       return null
