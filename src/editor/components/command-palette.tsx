@@ -95,12 +95,13 @@ export function CommandPalette() {
 
   const listedCommands = useMemo(() => listed(query), [query])
 
-  // Clamp activeIndex into the visible button list.
-  useEffect(() => {
-    if (activeIndex < 0 || activeIndex >= listedCommands.length) {
-      setActiveIndex(listedCommands.length > 0 ? 0 : -1)
-    }
-  }, [listedCommands, activeIndex])
+  // Keep navigation valid as the fuzzy result list changes without
+  // scheduling a synchronous state update from an effect.
+  const safeActiveIndex = listedCommands.length === 0
+    ? -1
+    : activeIndex < 0 || activeIndex >= listedCommands.length
+      ? 0
+      : activeIndex
 
   // Focus the search input when the dialog opens. NOTE: must NOT depend on
   // listedCommands or clear the query here — that effect re-runs on every
@@ -112,29 +113,26 @@ export function CommandPalette() {
   }, [open])
 
   const runActive = useCallback(() => {
-    if (activeIndex >= 0 && activeIndex < listedCommands.length) {
-      void commands.execute(listedCommands[activeIndex].cmd.id)
+    if (safeActiveIndex >= 0) {
+      void commands.execute(listedCommands[safeActiveIndex].cmd.id)
       setOpen(false)
       setQuery('')
     }
-  }, [activeIndex, listedCommands])
+  }, [safeActiveIndex, listedCommands])
 
   const handleKeyDown = useCallback((e: React.KeyboardEvent) => {
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault()
+      if (listedCommands.length === 0) return
       const dir = e.key === 'ArrowDown' ? 1 : -1
-      setActiveIndex(i => {
-        let next = (i + dir + listedCommands.length) % listedCommands.length
-        if (next < 0) next += listedCommands.length
-        return next
-      })
+      setActiveIndex((safeActiveIndex + dir + listedCommands.length) % listedCommands.length)
       const activeEl = listRef.current?.querySelector('[data-active="true"]')
       activeEl?.scrollIntoView?.({ block: 'nearest' })
       return
     }
     if (e.key === 'Enter') { e.preventDefault(); runActive() }
     if (e.key === 'Escape') { setOpen(false); setQuery('') }
-  }, [listedCommands, runActive])
+  }, [listedCommands, runActive, safeActiveIndex])
 
   const toggle = useCallback(() => setOpen(o => !o), [])
 
@@ -189,7 +187,7 @@ export function CommandPalette() {
             ref={inputRef}
             type="text"
             value={query}
-            onChange={e => setQuery(e.target.value)}
+            onChange={e => { setQuery(e.target.value); setActiveIndex(0) }}
             onKeyDown={handleKeyDown}
             placeholder="Search commands…"
             className="w-full text-sm outline-none"
@@ -205,19 +203,20 @@ export function CommandPalette() {
                 return (
                   <>
 {categoryHeader(category)}
-                    {entries.map((entry, i) => {
+                    {entries.map(entry => {
                       const cmd = entry.cmd
+                      const index = listedCommands.findIndex(item => item.cmd.id === cmd.id)
                       const hint = shortcutHint(cmd)
                       const disabled = cmd.available ? !cmd.available() : false
                       const base = 'w-full text-left px-4 py-2.5 text-sm border-b border-border/50 focus:outline-none'
-                      const active = (i === activeIndex) ? 'bg-accent text-accent-foreground' : 'hover:bg-accent/50'
+                      const active = (index === safeActiveIndex) ? 'bg-accent text-accent-foreground' : 'hover:bg-accent/50'
                       const off = disabled ? 'text-muted-foreground/50 pointer-events-none' : ''
                       return (
                         <button
                           key={cmd.id}
                           role="menuitem"
                           aria-disabled={disabled}
-                          data-active={i === activeIndex ? 'true' : undefined}
+                          data-active={index === safeActiveIndex ? 'true' : undefined}
                           disabled={disabled}
                           onClick={() => { void commands.execute(cmd.id); setOpen(false); setQuery('') }}
                           onKeyDown={handleKeyDown}
