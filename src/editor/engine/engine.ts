@@ -118,6 +118,38 @@ function selectedLayerIdsForDocument(doc: PsDocument): string[] {
   return doc.selectedLayerIds ?? []
 }
 
+/**
+ * Revision token for persistent worker-side Lab analysis. It mirrors the
+ * inputs that can change the sampled pixels, including in-progress brush
+ * strokes, layer masks, visibility, artboards and channel views.
+ */
+function wandAnalysisRevision(
+  doc: PsDocument,
+  sample: 'composite' | 'layer',
+  layer?: Layer | null,
+): string {
+  const stroke = `${doc._strokeLayerId ?? ''}.${doc._strokeV ?? 0}`
+  const view = `${doc.activeArtboardId ?? ''}|${doc.channelView}|${doc.channelTarget}`
+  if (sample === 'layer' && layer) {
+    return [
+      doc.id, 'layer', layer.id, doc.width, doc.height, doc._epoch, stroke, view,
+      layer._v, layer._mv, layer.kind, layer.visible ? 1 : 0,
+      layer.opacity, layer.blendMode, layer.maskEnabled ? 1 : 0,
+      layer.offsetX ?? 0, layer.offsetY ?? 0,
+      layer.canvas?.width ?? 0, layer.canvas?.height ?? 0,
+    ].join(':')
+  }
+  const activeBoard = doc.activeArtboardId
+    ? doc.artboards?.find(board => board.id === doc.activeArtboardId)
+    : undefined
+  const inclusion = activeBoard?.visibleLayerIds ? activeBoard.visibleLayerIds.join(',') : ''
+  const layers = doc.layers.map(item => [
+    item.id, item._v, item._mv, item.visible ? 1 : 0, item.opacity,
+    item.blendMode, item.maskEnabled ? 1 : 0, item.clipped ? 1 : 0,
+  ].join('.')).join(',')
+  return [doc.id, 'composite', doc.width, doc.height, doc._epoch, stroke, view, inclusion, layers].join(':')
+}
+
 /** True when an artboard's effective allow-list includes a layer. */
 function artboardIncludesLayer(
   layer: Layer,
