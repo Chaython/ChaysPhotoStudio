@@ -131,7 +131,7 @@ function sampledSeed(
   const samples: SeedModel[] = []
   let L = 0, a = 0, b = 0, alpha = 0, labWeight = 0, alphaWeight = 0
   const r = clamp(Math.round(radius), 0, 3)
-  const sigma = Math.max(0.5, r * 0.5)
+  const sigma = Math.max(0.35, r * 0.35)
   for (let yy = Math.max(0, sy - r); yy <= Math.min(h - 1, sy + r); yy++) {
     for (let xx = Math.max(0, sx - r); xx <= Math.min(w - 1, sx + r); xx++) {
       const i = (yy * w + xx) * 4
@@ -158,17 +158,23 @@ function sampledSeed(
       alphaWeight += radialWeight
     }
   }
-  if (method === 'median' && samples.length) {
-    const middle = (values: number[]) => {
-      values.sort((a, b) => a - b)
-      return values[Math.floor(values.length / 2)]
+  if (method === 'median') {
+    if (samples.length) {
+      const middle = (values: number[]) => {
+        values.sort((a, b) => a - b)
+        return values[Math.floor(values.length / 2)]
+      }
+      return {
+        L: middle(samples.map(s => s.L)),
+        a: middle(samples.map(s => s.a)),
+        b: middle(samples.map(s => s.b)),
+        alpha: middle(samples.map(s => s.alpha)),
+      }
     }
-    return {
-      L: middle(samples.map(s => s.L)),
-      a: middle(samples.map(s => s.a)),
-      b: middle(samples.map(s => s.b)),
-      alpha: middle(samples.map(s => s.alpha)),
-    }
+    // An entirely transparent sample disc still needs a deterministic model.
+    const i = (sy * w + sx) * 4
+    rgbToLab(data[i], data[i + 1], data[i + 2], lab)
+    return { L: lab[0], a: lab[1], b: lab[2], alpha: data[i + 3] }
   }
   return {
     L: L / Math.max(0.05, labWeight),
