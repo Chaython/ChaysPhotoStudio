@@ -129,7 +129,7 @@ function wandAnalysisRevision(
   layer?: Layer | null,
 ): string {
   const stroke = `${doc._strokeLayerId ?? ''}.${doc._strokeV ?? 0}`
-  const view = `${doc.activeArtboardId ?? ''}|${doc.channelView}|${doc.channelTarget}`
+  const view = `${doc.activeArtboardId ?? ''}|${doc.channelView}|${doc.channelTarget}|${doc.previewAdjustment ? JSON.stringify(doc.previewAdjustment) : ''}`
   if (sample === 'layer' && layer) {
     return [
       doc.id, 'layer', layer.id, doc.width, doc.height, doc._epoch, stroke, view,
