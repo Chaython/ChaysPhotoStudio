@@ -97,11 +97,7 @@ export function CommandPalette() {
 
   // Keep navigation valid as the fuzzy result list changes without
   // scheduling a synchronous state update from an effect.
-  const safeActiveIndex = listedCommands.length === 0
-    ? -1
-    : activeIndex < 0 || activeIndex >= listedCommands.length
-      ? 0
-      : activeIndex
+  const safeActiveIndex = Math.min(Math.max(0, activeIndex), listedCommands.length - 1)
 
   // Focus the search input when the dialog opens. NOTE: must NOT depend on
   // listedCommands or clear the query here — that effect re-runs on every
