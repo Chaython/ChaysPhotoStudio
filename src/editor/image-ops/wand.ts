@@ -253,10 +253,14 @@ function sampledSeed(
     rgbToLab(data[i], data[i + 1], data[i + 2], lab)
     return { L: lab[0], a: lab[1], b: lab[2], alpha: data[i + 3] }
   }
+  // Any visible sample contributes a strictly positive alpha weight. Do
+  // not clamp that denominator: doing so darkens low-opacity but visible
+  // samples and makes their colour depend on opacity rather than RGB.
+  const colourDenominator = labWeight > 0 ? labWeight : 1
   return {
-    L: L / Math.max(0.05, labWeight),
-    a: a / Math.max(0.05, labWeight),
-    b: b / Math.max(0.05, labWeight),
+    L: L / colourDenominator,
+    a: a / colourDenominator,
+    b: b / colourDenominator,
     alpha: alpha / Math.max(1, alphaWeight),
   }
 }
