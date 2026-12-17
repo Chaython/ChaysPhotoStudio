@@ -55,6 +55,18 @@ assert.equal(transparentSelection[0], 255, 'transparent seed selects its own pix
 assert.equal(transparentSelection[1], 255, 'transparent seed ignores arbitrary hidden RGB')
 assert.equal(transparentSelection[2], 0, 'transparent seed does not select visible pixels')
 assert.equal(transparentSelection[3], 255, 'transparent seed selects other transparent pixels')
+
+// Edge protection must ignore arbitrary RGB stored beneath fully transparent
+// pixels. Otherwise a contiguous transparency selection can stop at an
+// invisible matte-colour transition even though every pixel is equally clear.
+const transparentMatteEdge = makeImage(5, 1, x =>
+  x < 2 ? [255, 0, 255, 0] : x < 4 ? [0, 255, 0, 0] : [0, 0, 255, 0])
+const protectedTransparentSelection = perceptualWandMask(transparentMatteEdge, 0, 0, {
+  tolerance: 0, contiguous: true, sampleRadius: 0,
+  edgeAware: 100, edgeSnap: true, edgeDetection: 'detach',
+})
+assert.ok(protectedTransparentSelection.every(value => value === 255),
+  'contiguous edge-protected transparency selection ignores invisible RGB matte transitions')
 const opaqueSelection = perceptualWandMask(transparentFixture, 2, 0, {
   tolerance: 100, contiguous: false, sampleRadius: 0, edgeDetection: 'none',
 })
