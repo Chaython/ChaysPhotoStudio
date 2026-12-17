@@ -128,6 +128,19 @@ assert.equal(sampledUnion[1], 255, 'multi-sample union keeps the first sampled c
 assert.equal(sampledUnion[7], 0, 'excluded sample colour is removed from the union')
 assert.equal(sampledUnion[4], 0, 'un-sampled intermediate colour remains excluded')
 
+// The region cap is global across independent Shift-click samples, not a
+// fresh allowance for every colour region.
+const cappedBands = makeImage(6, 1, x =>
+  x < 2 ? [220, 35, 35] : x < 4 ? [35, 190, 45] : [35, 55, 220])
+const cappedMultiSample = perceptualWandMask(cappedBands, 0, 0, {
+  tolerance: 0, contiguous: true, sampleRadius: 0, edgeDetection: 'none',
+  samplePoints: [{ x: 0, y: 0 }, { x: 4, y: 0 }],
+  maxRegionPixels: 3,
+})
+assert.equal(cappedMultiSample.filter(value => value >= 128).length, 3,
+  'multi-sample regions share one global maximum-pixel budget')
+assert.equal(cappedMultiSample[2], 0, 'un-sampled colour remains outside the capped union')
+
 // Colour and luminance tolerances are independent axes: one can accept a
 // chroma shift while rejecting a brightness shift, and vice versa.
 const toleranceFixture = makeImage(3, 1, x =>
