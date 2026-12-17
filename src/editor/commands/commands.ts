@@ -10,7 +10,7 @@
 
 import { engine } from '../engine/engine'
 import { useEditorStore } from '../store'
-import { formatCombo } from '../shortcuts'
+import { formatCombo, runDeleteKeyAction } from '../shortcuts'
 import { openFiles, saveProject, newDocumentFromClipboard } from '../engine/io'
 import { IMPORT_ACCEPT } from '../formats'
 import { commands } from './registry'
@@ -71,7 +71,7 @@ const C: Command[] = [
 
   // ---------- Layer ----------
   { id: 'layer-new', title: 'New Layer', category: 'Layer', shortcut: () => comboFor('layer-new','ctrl+shift+n'), run: () => engine.addRasterLayer() },
-  { id: 'layer-delete', title: 'Delete Layer', category: 'Layer', shortcut: () => comboFor('layer-delete','delete'), available: () => !!engine.activeLayer, run: () => engine.deleteSelectedLayers({ scope: 'global' }) },
+  { id: 'layer-delete', title: 'Clear Selected Pixels / Delete Layer', category: 'Layer', shortcut: () => comboFor('layer-delete','delete'), available: () => !!engine.activeLayer, run: () => runDeleteKeyAction(!!engine.activeDoc?.selection, () => engine.deleteSelectionPixels(), () => engine.deleteSelectedLayers({ scope: 'global' })) },
   { id: 'layer-duplicate', title: 'Duplicate Entire Layer', category: 'Layer', run: () => engine.duplicateSelectedLayers({ scope: 'global' }) },
   { id: 'layer-merge-down', title: 'Merge Down', category: 'Layer', shortcut: () => comboFor('layer-merge-down','ctrl+e'), available: () => engine.canMutateLayerStack('view'), run: () => engine.mergeDown(undefined, { scope: 'view' }) },
   { id: 'layer-merge-visible', title: 'Merge Visible', category: 'Layer', shortcut: () => comboFor('layer-merge-visible','ctrl+shift+e'), available: () => engine.canMutateLayerStack('view'), run: () => engine.mergeVisible({ scope: 'view' }) },
