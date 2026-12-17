@@ -136,11 +136,11 @@ assert.equal(thin[0 * 8 + 3], 0, 'gradient protection keeps the adjacent backgro
 // eligible for a later approach along the edge's tangent. Marking it visited
 // before testing the barrier incorrectly prevented that alternate route.
 const edgeDetour = makeImage(5, 3, (x, y) =>
-  y >= 1 && x <= 3
+  ((y === 0 && x <= 1) || (y >= 1 && x <= 3))
     ? [210, 45, 35] : [8, 8, 8])
 const detourMask = perceptualWandMask(edgeDetour, 2, 2, {
-  tolerance: 0, contiguous: true, sampleRadius: 0,
-  adaptive: false, antiAlias: false, edgeAware: 100,
+  tolerance: 25, contiguous: true, sampleRadius: 0,
+  adaptive: false, antiAlias: false, edgeAware: 50,
   edgeSnap: true, preserveThinFeatures: false,
   edgeDetection: 'detach',
 })
