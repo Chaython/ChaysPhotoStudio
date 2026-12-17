@@ -80,6 +80,12 @@ function pickImages() {
   input.click()
 }
 
+/** Route Delete to pixel clearing when a selection exists; otherwise remove the selected layer(s). */
+export function runDeleteKeyAction(hasSelection: boolean, clearSelection: () => void, deleteLayer: () => void): void {
+  if (hasSelection) clearSelection()
+  else deleteLayer()
+}
+
 export const COMMANDS: CommandDef[] = [
   // ---- File ----
   { id: 'newDoc', label: 'New Document…', section: 'File', defaultCombo: 'ctrl+n', run: () => openDlg('new-doc') },
@@ -102,7 +108,7 @@ export const COMMANDS: CommandDef[] = [
   { id: 'fillBg', label: 'Fill with Background', section: 'Edit', defaultCombo: 'ctrl+backspace', run: () => engine.fillSelection(store().bgColor) },
   { id: 'fillWithFg', label: 'Fill with Foreground Color', section: 'Edit', defaultCombo: 'ctrl+,', run: () => engine.fillSelection(store().fgColor) },
   { id: 'fillWithBg', label: 'Fill with Background Color', section: 'Edit', defaultCombo: 'ctrl+.', run: () => engine.fillSelection(store().bgColor) },
-  { id: 'deleteLayer', label: 'Delete Layer', section: 'Edit', defaultCombo: 'delete', run: () => engine.deleteSelectedLayers({ scope: 'global' }) },
+  { id: 'deleteLayer', label: 'Clear Selected Pixels / Delete Layer', section: 'Edit', defaultCombo: 'delete', run: () => runDeleteKeyAction(!!engine.activeDoc?.selection, () => engine.deleteSelectionPixels(), () => engine.deleteSelectedLayers({ scope: 'global' })) },
   { id: 'clearSelection', label: 'Clear Selected Pixels', section: 'Edit', defaultCombo: 'backspace', run: () => { if (engine.activeDoc) engine.deleteSelectionPixels() } },
   { id: 'invert', label: 'Invert (Adjustment)', section: 'Edit', defaultCombo: 'ctrl+i', run: () => { const l = engine.activeLayer; if (l) engine.applyAdjustmentToLayer(l.id, 'invert', {}) } },
   { id: 'duplicateLayer', label: 'Layer via Copy / Duplicate Layer', section: 'Edit', defaultCombo: 'ctrl+j',
@@ -341,7 +347,7 @@ export function findComboConflicts(combo: string, exclude: { command?: CommandId
 /**
  * Plain keys that tool bindings may never take (structural helpers):
  * digits = layer opacity, [ ] = brush size, X / D = colors,
- * arrows = nudge, Backspace = clear selected pixels, Delete = delete layer,
+ * arrows = nudge, Backspace = clear selected pixels, Delete = clear selected pixels when a selection exists (otherwise delete layer),
  * Esc/Enter/Tab/Space = UI.
  */
 export const RESERVED_TOOL_KEYS = new Set([
