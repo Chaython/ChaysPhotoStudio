@@ -321,15 +321,15 @@ for (let y = 0; y < 3; y++) {
 // attached to the retained solid selection, rather than rebuilding a jagged
 // binary edge when the cap is reached.
 const cappedPhotoRamp = makeImage(7, 1, x => {
-  const value = 100 + x * 12
+  const value = 100 + x * 3
   return [value, value, value]
 })
 const uncappedPhotoRampMask = perceptualWandMask(cappedPhotoRamp, 0, 0, {
-  tolerance: 20, contiguous: false, sampleRadius: 0,
+  tolerance: 0, contiguous: false, sampleRadius: 0,
   antiAlias: true, edgeDetection: 'none',
 })
 const cappedPhotoRampMask = perceptualWandMask(cappedPhotoRamp, 0, 0, {
-  tolerance: 20, contiguous: false, sampleRadius: 0,
+  tolerance: 0, contiguous: false, sampleRadius: 0,
   antiAlias: true, edgeDetection: 'none', maxRegionPixels: 3,
 })
 const softRampPixel = uncappedPhotoRampMask.findIndex(value => value > 0 && value < 128)
