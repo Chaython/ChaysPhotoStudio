@@ -565,13 +565,58 @@ export function perceptualWandMask(
 
   if (!options.contiguous) {
     // "Select by Color" — every pixel of the image is compared against the
-    // seed model; no connectivity, no edge barrier.
-    let matched = 0
+    // seed model; no connectivity, no edge barrier. If the safety cap is hit,
+    // keep the closest matches rather than biasing the selection toward the
+    // top-left of the image due to raster traversal order.
+    const bucketCount = 16_384
+    const softWidth = antiAlias && selectionThreshold > 0
+      ? Math.max(2.5, selectionThreshold * 0.30)
+      : 0
+    const maxCandidateScore = selectionThreshold + softWidth * 0.5 + 0.01
+    const bucketFor = (score: number) => clamp(
+      Math.floor(score / Math.max(0.01, maxCandidateScore) * (bucketCount - 1)),
+      0, bucketCount - 1,
+    )
+    const histogram = new Uint32Array(bucketCount)
+    let candidateCount = 0
     for (let y = by; y < ey; y++) {
       for (let x = bx; x < ex; x++) {
+        const score = scoreAt(y * w + x, seed)
+        if (maskSoftness(score, selectionThreshold, antiAlias) >= 128) {
+          histogram[bucketFor(score)]++
+          candidateCount++
+        }
+      }
+    }
+    if (candidateCount <= maxRegionPixels) {
+      for (let y = by; y < ey; y++) {
+        for (let x = bx; x < ex; x++) {
+          const p = y * w + x
+          out[p] = maskSoftness(scoreAt(p, seed), selectionThreshold, antiAlias)
+        }
+      }
+      return out
+    }
+
+    // Find the score bucket containing the final allowed match. The histogram
+    // is fixed-size (64 KiB), avoiding a candidate-sized allocation on large
+    // photos. Only equal/near-equal scores in the boundary bucket use raster
+    // order as a deterministic tie-break.
+    let cumulative = 0
+    let cutoffBucket = 0
+    for (; cutoffBucket < bucketCount; cutoffBucket++) {
+      cumulative += histogram[cutoffBucket]
+      if (cumulative >= maxRegionPixels) break
+    }
+    let selected = 0
+    for (let y = by; y < ey && selected < maxRegionPixels; y++) {
+      for (let x = bx; x < ex && selected < maxRegionPixels; x++) {
         const p = y * w + x
-        out[p] = maskSoftness(scoreAt(p, seed), selectionThreshold, antiAlias)
-        if (out[p] >= 128 && ++matched >= maxRegionPixels) return out
+        const score = scoreAt(p, seed)
+        const alpha = maskSoftness(score, selectionThreshold, antiAlias)
+        if (alpha < 128 || bucketFor(score) > cutoffBucket) continue
+        out[p] = alpha
+        selected++
       }
     }
     return out
