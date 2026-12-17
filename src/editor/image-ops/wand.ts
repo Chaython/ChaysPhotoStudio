@@ -449,7 +449,7 @@ export function perceptualWandMask(
         const by = clamp(Math.floor(bounds.y), 0, h)
         const ex = clamp(Math.ceil(bounds.x + bounds.w), 0, w)
         const ey = clamp(Math.ceil(bounds.y + bounds.h), 0, h)
-        if (sx < bx || sx >= ex || sy < by || sy >= ey) continue
+        if (ex <= bx || ey <= by || sx < bx || sx >= ex || sy < by || sy >= ey) continue
       }
       const seedIndex = sy * w + sx
       if (!reservedSet.has(seedIndex) && reservedSeeds.length < regionLimit) {
