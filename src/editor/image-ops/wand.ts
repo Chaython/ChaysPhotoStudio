@@ -207,25 +207,30 @@ function sampledSeed(
   for (let yy = Math.max(0, sy - r); yy <= Math.min(h - 1, sy + r); yy++) {
     for (let xx = Math.max(0, sx - r); xx <= Math.min(w - 1, sx + r); xx++) {
       const i = (yy * w + xx) * 4
-      // Transparent pixels contain arbitrary RGB in many files. Weight their
-      // chroma contribution down while still preserving alpha as a signal.
-      const aw = Math.max(0.05, data[i + 3] / 255)
-      rgbToLab(data[i], data[i + 1], data[i + 2], lab)
-      const sample = { L: lab[0], a: lab[1], b: lab[2], alpha: data[i + 3] }
+      // Pixels below the visibility threshold have no meaningful colour:
+      // even a tiny floor weight lets arbitrary hidden matte RGB contaminate
+      // the representative colour of an opaque seed. Keep alpha in its own
+      // average, but only visible samples may contribute Lab values.
+      const visible = data[i + 3] >= 8
       if (method === 'median') {
-        // A median ignores isolated compression noise and hot pixels.
-        if (data[i + 3] >= 8) samples.push(sample)
+        if (visible) {
+          rgbToLab(data[i], data[i + 1], data[i + 2], lab)
+          samples.push({ L: lab[0], a: lab[1], b: lab[2], alpha: data[i + 3] })
+        }
         continue
       }
       const dx = xx - sx, dy = yy - sy
       const radialWeight = method === 'weighted'
         ? Math.exp(-(dx * dx + dy * dy) / (2 * sigma * sigma))
         : 1
-      const weight = aw * radialWeight
-      L += lab[0] * weight
-      a += lab[1] * weight
-      b += lab[2] * weight
-      labWeight += weight
+      if (visible) {
+        rgbToLab(data[i], data[i + 1], data[i + 2], lab)
+        const weight = (data[i + 3] / 255) * radialWeight
+        L += lab[0] * weight
+        a += lab[1] * weight
+        b += lab[2] * weight
+        labWeight += weight
+      }
       alpha += data[i + 3] * radialWeight
       alphaWeight += radialWeight
     }
