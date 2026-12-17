@@ -92,6 +92,23 @@ for (const sampleMethod of ['mean', 'median', 'weighted'] as const) {
     `all transparent pixels remain selected with ${sampleMethod} sampling`)
 }
 
+// Hidden RGB under invisible pixels must never influence an opaque seed's
+// mean or weighted colour sample. Only the alpha estimate may include them.
+const makeMatteVariant = (matte: number[]) => makeImage(5, 1, x =>
+  x === 1 || x === 3 ? [...matte, 0] : [200, 40, 40, 255])
+for (const sampleMethod of ['mean', 'weighted'] as const) {
+  const magentaMatte = perceptualWandMask(makeMatteVariant([255, 0, 255]), 2, 0, {
+    tolerance: 0, contiguous: false, sampleRadius: 1,
+    sampleMethod, edgeDetection: 'none',
+  })
+  const greenMatte = perceptualWandMask(makeMatteVariant([0, 255, 0]), 2, 0, {
+    tolerance: 0, contiguous: false, sampleRadius: 1,
+    sampleMethod, edgeDetection: 'none',
+  })
+  assert.deepEqual([...magentaMatte], [...greenMatte],
+    `invisible matte RGB cannot change an opaque ${sampleMethod} seed sample`)
+}
+
 // Median sampling must ignore a lone noisy pixel in the sample area.
 const noisy = makeImage(5, 3, () => red)
 noisy.data.set([...blue, 255], (0 * 5 + 1) * 4)
