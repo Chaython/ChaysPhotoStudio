@@ -149,6 +149,19 @@ assert.equal(detourMask[1 * 5 + 2], 255,
 assert.equal(detourMask[1 * 5 + 3], 0,
   'alternate edge traversal does not leak into the background')
 
+// Lasso mode first leaves a soft edge fringe when the candidate is approached
+// across the barrier. A later safe approach must promote it to a solid pixel.
+const lassoDetourMask = perceptualWandMask(edgeDetour, 2, 2, {
+  tolerance: 25, contiguous: true, sampleRadius: 0,
+  adaptive: false, antiAlias: true, edgeAware: 50,
+  edgeSnap: true, preserveThinFeatures: false,
+  edgeDetection: 'lasso',
+})
+assert.equal(lassoDetourMask[1 * 5 + 2], 255,
+  'lasso alternate path promotes a previously soft edge pixel to a solid selection')
+assert.ok(lassoDetourMask[1 * 5 + 4] < 128,
+  'lasso alternate traversal does not select the far-side background')
+
 // Multi-click sampling unions independent colour regions instead of averaging
 // them into an intermediate hue; Ctrl-click exclusion removes only that colour.
 const colourBands = makeImage(9, 1, x =>
