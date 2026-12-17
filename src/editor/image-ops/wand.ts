@@ -541,7 +541,7 @@ export function perceptualWandMask(
     if (!exactPixels) {
       const candidateAlpha = data[i + 3]
       if (model.alpha < 8) return candidateAlpha < 8 ? 0 : 1_000_000
-      if (model.alpha > 220 && candidateAlpha < 8) return 1_000_000
+      if (model.alpha >= 8 && candidateAlpha < 8) return 1_000_000
     }
     if (exactPixels) {
       let d = Math.max(Math.abs(data[i] - data[seedIndex]), Math.abs(data[i + 1] - data[seedIndex + 1]), Math.abs(data[i + 2] - data[seedIndex + 2]))
