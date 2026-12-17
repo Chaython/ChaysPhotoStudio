@@ -92,6 +92,19 @@ for (const sampleMethod of ['mean', 'median', 'weighted'] as const) {
     `all transparent pixels remain selected with ${sampleMethod} sampling`)
 }
 
+// Low-opacity but visible samples must retain their actual RGB colour.
+// A denominator floor would incorrectly pull their Lab colour toward black.
+const lowAlphaSample = makeImage(3, 1, x => [180, 55, 35, x === 1 ? 8 : 8])
+const opaqueSample = makeImage(3, 1, () => [180, 55, 35, 255])
+const lowAlphaMask = perceptualWandMask(lowAlphaSample, 1, 0, {
+  tolerance: 0, contiguous: false, sampleRadius: 0, edgeDetection: 'none',
+})
+const opaqueSampleMask = perceptualWandMask(opaqueSample, 1, 0, {
+  tolerance: 0, contiguous: false, sampleRadius: 0, edgeDetection: 'none',
+})
+assert.deepEqual([...lowAlphaMask], [...opaqueSampleMask],
+  'visible low-opacity seed keeps the same colour match as its opaque RGB equivalent')
+
 // Hidden RGB under invisible pixels must never influence an opaque seed's
 // mean or weighted colour sample. Only the alpha estimate may include them.
 const makeMatteVariant = (matte: number[]) => makeImage(5, 1, x =>
