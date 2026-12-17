@@ -260,4 +260,49 @@ perceptualWandMask(cacheFixture, 301, 301, { ...cacheOptions, analysisKey: 'wand
 assert.equal(getWandLabCacheStats().misses, 2, 'source revision change replaces the cached Lab analysis')
 resetWandLabCache()
 
+// Photographic tonal transitions should produce a stable, monotonic
+// anti-aliased boundary rather than alternating hard/soft pixels or halos.
+const photoRamp = makeImage(7, 1, x => {
+  const value = 100 + x * 8
+  return [value, value, value]
+})
+const photoRampMask = perceptualWandMask(photoRamp, 0, 0, {
+  tolerance: 20, contiguous: false, sampleRadius: 0,
+  antiAlias: true, edgeDetection: 'none',
+})
+for (let x = 1; x < photoRampMask.length; x++) {
+  assert.ok(photoRampMask[x] <= photoRampMask[x - 1],
+    `photographic ramp boundary remains monotonic at pixel ${x}`)
+}
+assert.ok(photoRampMask.some(value => value > 0 && value < 255),
+  'photographic ramp produces at least one partially covered anti-aliased pixel')
+const hardPhotoRampMask = perceptualWandMask(photoRamp, 0, 0, {
+  tolerance: 20, contiguous: false, sampleRadius: 0,
+  antiAlias: false, edgeDetection: 'none',
+})
+assert.ok(hardPhotoRampMask.every(value => value === 0 || value === 255),
+  'anti-aliasing disabled produces a hard binary photographic boundary')
+
+// A low-contrast subject interior may drift gently, but a distinct background
+// transition must remain excluded when the flood reaches the subject edge.
+const photoBoundary = makeImage(12, 3, (x, y) => {
+  if (x < 7) {
+    const value = 112 + x * 2 + y
+    return [value, value, value]
+  }
+  const value = 164 + y
+  return [value, value, value]
+})
+const photoSubject = perceptualWandMask(photoBoundary, 1, 1, {
+  tolerance: 24, contiguous: true, sampleRadius: 0,
+  adaptive: true, edgeAware: 75, edgeSnap: true,
+  preserveThinFeatures: true, edgeDetection: 'detach', antiAlias: true,
+})
+for (let y = 0; y < 3; y++) {
+  assert.ok(photoSubject[y * 12 + 6] > 0,
+    'low-contrast photographic subject edge remains represented')
+  assert.equal(photoSubject[y * 12 + 7], 0,
+    'distinct photographic background remains outside the subject selection')
+}
+
 console.log('Magic Wand: sampling, split tolerance, guided detail and cached Lab analysis passed')
