@@ -587,7 +587,8 @@ export function perceptualWandMask(
       0, bucketCount - 1,
     )
     const histogram = new Uint32Array(bucketCount)
-    const seedScore = scoreAt(seedIndex, seed)
+    const seedPixelIndex = y0 * w + x0
+    const seedScore = scoreAt(seedPixelIndex, seed)
     const seedAlpha = maskSoftness(seedScore, selectionThreshold, antiAlias)
     const seedIsSolid = seedAlpha >= 128
     let candidateCount = 0
@@ -597,7 +598,7 @@ export function perceptualWandMask(
         const score = scoreAt(p, seed)
         const alpha = maskSoftness(score, selectionThreshold, antiAlias)
         out[p] = alpha
-        if (alpha >= 128 && p !== seedIndex) {
+        if (alpha >= 128 && p !== seedPixelIndex) {
           histogram[bucketFor(score)]++
           candidateCount++
         }
@@ -626,11 +627,11 @@ export function perceptualWandMask(
     // Reserve one slot for the actual click. Without this explicit priority,
     // an equally good pixel earlier in raster order can displace the seed.
     let selected = seedIsSolid ? 1 : 0
-    if (seedAlpha > 0) out[seedIndex] = seedAlpha
+    if (seedAlpha > 0) out[seedPixelIndex] = seedAlpha
     for (let y = by; y < ey; y++) {
       for (let x = bx; x < ex; x++) {
         const p = y * w + x
-        if (p === seedIndex) continue
+        if (p === seedPixelIndex) continue
         const score = scoreAt(p, seed)
         const alpha = maskSoftness(score, selectionThreshold, antiAlias)
         if (alpha === 0) continue
