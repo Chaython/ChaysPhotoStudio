@@ -581,22 +581,21 @@ export function perceptualWandMask(
     let candidateCount = 0
     for (let y = by; y < ey; y++) {
       for (let x = bx; x < ex; x++) {
-        const score = scoreAt(y * w + x, seed)
-        if (maskSoftness(score, selectionThreshold, antiAlias) >= 128) {
+        const p = y * w + x
+        const score = scoreAt(p, seed)
+        const alpha = maskSoftness(score, selectionThreshold, antiAlias)
+        out[p] = alpha
+        if (alpha >= 128) {
           histogram[bucketFor(score)]++
           candidateCount++
         }
       }
     }
-    if (candidateCount <= maxRegionPixels) {
-      for (let y = by; y < ey; y++) {
-        for (let x = bx; x < ex; x++) {
-          const p = y * w + x
-          out[p] = maskSoftness(scoreAt(p, seed), selectionThreshold, antiAlias)
-        }
-      }
-      return out
-    }
+    if (candidateCount <= maxRegionPixels) return out
+
+    // The first pass wrote the uncapped mask. Rebuild it only when ranking is
+    // necessary, so the common uncapped case performs one perceptual scan.
+    out.fill(0)
 
     // Find the score bucket containing the final allowed match. The histogram
     // is fixed-size (64 KiB), avoiding a candidate-sized allocation on large
