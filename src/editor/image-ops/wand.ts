@@ -626,7 +626,7 @@ export function perceptualWandMask(
     // Reserve one slot for the actual click. Without this explicit priority,
     // an equally good pixel earlier in raster order can displace the seed.
     let selected = seedIsSolid ? 1 : 0
-    if (seedIsSolid) out[seedIndex] = seedAlpha
+    if (seedAlpha > 0) out[seedIndex] = seedAlpha
     for (let y = by; y < ey; y++) {
       for (let x = bx; x < ex; x++) {
         const p = y * w + x
