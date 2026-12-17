@@ -534,6 +534,15 @@ export function perceptualWandMask(
   }
   const scoreAt = (p: number, model: SeedModel) => {
     const i = p * 4
+    // Fully transparent pixels have no visible colour. Their stored RGB is
+    // undefined image data (often stale matte colour), so never let it affect
+    // perceptual matching. Conversely, an opaque seed must not leak through
+    // transparent padding even at the maximum tolerance.
+    if (!exactPixels) {
+      const candidateAlpha = data[i + 3]
+      if (model.alpha < 8) return candidateAlpha < 8 ? 0 : 1_000_000
+      if (model.alpha > 220 && candidateAlpha < 8) return 1_000_000
+    }
     if (exactPixels) {
       let d = Math.max(Math.abs(data[i] - data[seedIndex]), Math.abs(data[i + 1] - data[seedIndex + 1]), Math.abs(data[i + 2] - data[seedIndex + 2]))
       if (matchAlpha) d = Math.max(d, Math.abs(data[i + 3] - data[seedIndex + 3]))
