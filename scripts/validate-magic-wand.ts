@@ -39,6 +39,30 @@ for (const [left, right, expected] of ciede2000Cases) {
 assert.equal(deltaE2000(42, -3, 7, 42, -3, 7), 0,
   'identical Lab colours have zero perceptual distance')
 
+// Fully transparent pixels carry no visible RGB colour. A transparent seed
+// selects transparent pixels regardless of their hidden RGB, while an opaque
+// seed cannot cross transparent padding even with maximum tolerance.
+const transparentFixture = makeImage(5, 1, x =>
+  x === 0 ? [250, 0, 250, 0]
+    : x === 1 ? [0, 255, 0, 0]
+      : x === 2 ? [200, 30, 30, 255]
+        : x === 3 ? [255, 0, 255, 0]
+          : [200, 30, 30, 255])
+const transparentSelection = perceptualWandMask(transparentFixture, 0, 0, {
+  tolerance: 0, contiguous: false, sampleRadius: 0, edgeDetection: 'none',
+})
+assert.equal(transparentSelection[0], 255, 'transparent seed selects its own pixel')
+assert.equal(transparentSelection[1], 255, 'transparent seed ignores arbitrary hidden RGB')
+assert.equal(transparentSelection[2], 0, 'transparent seed does not select visible pixels')
+assert.equal(transparentSelection[3], 255, 'transparent seed selects other transparent pixels')
+const opaqueSelection = perceptualWandMask(transparentFixture, 2, 0, {
+  tolerance: 100, contiguous: false, sampleRadius: 0, edgeDetection: 'none',
+})
+assert.equal(opaqueSelection[0], 0, 'opaque seed excludes transparent matte pixels at max tolerance')
+assert.equal(opaqueSelection[1], 0, 'opaque seed excludes transparent pixels with unrelated hidden RGB')
+assert.equal(opaqueSelection[2], 255, 'opaque seed still selects matching visible pixels')
+assert.equal(opaqueSelection[3], 0, 'opaque seed cannot leak through transparent padding')
+
 // Median sampling must ignore a lone noisy pixel in the sample area.
 const noisy = makeImage(5, 3, () => red)
 noisy.data.set([...blue, 255], (0 * 5 + 1) * 4)
