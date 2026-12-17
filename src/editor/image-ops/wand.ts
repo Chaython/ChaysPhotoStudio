@@ -194,6 +194,15 @@ function sampledSeed(
   const samples: SeedModel[] = []
   let L = 0, a = 0, b = 0, alpha = 0, labWeight = 0, alphaWeight = 0
   const r = clamp(Math.round(radius), 0, 3)
+  // A fully transparent click is a semantic transparency sample, not a request
+  // to average the hidden matte RGB or opaque neighbours into the seed. Keep
+  // the clicked pixel's alpha class so the default 3x3 sample cannot turn a
+  // transparent seed into an opaque one at a cut-out boundary.
+  const centreIndex = (sy * w + sx) * 4
+  if (data[centreIndex + 3] < 8) {
+    rgbToLab(data[centreIndex], data[centreIndex + 1], data[centreIndex + 2], lab)
+    return { L: lab[0], a: lab[1], b: lab[2], alpha: data[centreIndex + 3] }
+  }
   const sigma = Math.max(0.35, r * 0.35)
   for (let yy = Math.max(0, sy - r); yy <= Math.min(h - 1, sy + r); yy++) {
     for (let xx = Math.max(0, sx - r); xx <= Math.min(w - 1, sx + r); xx++) {
