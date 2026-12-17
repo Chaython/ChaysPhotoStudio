@@ -275,7 +275,7 @@ resetWandLabCache()
 // Photographic tonal transitions should produce a stable, monotonic
 // anti-aliased boundary rather than alternating hard/soft pixels or halos.
 const photoRamp = makeImage(7, 1, x => {
-  const value = 100 + x * 8
+  const value = 100 + x * 12
   return [value, value, value]
 })
 const photoRampMask = perceptualWandMask(photoRamp, 0, 0, {
@@ -321,7 +321,7 @@ for (let y = 0; y < 3; y++) {
 // attached to the retained solid selection, rather than rebuilding a jagged
 // binary edge when the cap is reached.
 const cappedPhotoRamp = makeImage(7, 1, x => {
-  const value = 100 + x * 8
+  const value = 100 + x * 12
   return [value, value, value]
 })
 const uncappedPhotoRampMask = perceptualWandMask(cappedPhotoRamp, 0, 0, {
