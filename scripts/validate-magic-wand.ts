@@ -172,6 +172,18 @@ assert.equal(rankedSelection[3], 255, 'non-contiguous cap prefers the closest ad
 assert.equal(rankedSelection[0], 0, 'non-contiguous cap excludes an earlier but less similar pixel')
 assert.equal(rankedSelection[2], 0, 'non-contiguous cap excludes the least similar pixel')
 
+// When equally good matches exceed the cap, the clicked seed must win its
+// tie-break rather than losing to an earlier pixel in raster order.
+const tiedColours = makeImage(5, 1, () => [140, 40, 40])
+const tiedSeedSelection = perceptualWandMask(tiedColours, 4, 0, {
+  tolerance: 0, contiguous: false, sampleRadius: 0,
+  antiAlias: false, edgeDetection: 'none', maxRegionPixels: 1,
+})
+assert.equal(tiedSeedSelection[4], 255,
+  'non-contiguous cap always retains the clicked seed when matches tie')
+assert.equal(tiedSeedSelection.filter(value => value >= 128).length, 1,
+  'clicked-seed priority does not exceed the configured solid-pixel budget')
+
 // Colour and luminance tolerances are independent axes: one can accept a
 // chroma shift while rejecting a brightness shift, and vice versa.
 const toleranceFixture = makeImage(3, 1, x =>
