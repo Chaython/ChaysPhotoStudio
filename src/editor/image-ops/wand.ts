@@ -764,8 +764,8 @@ export function perceptualWandMask(
         const edgeLimit = selectionThreshold + Math.max(2.5, selectionThreshold * 0.30)
         let edge = pairEdge
         // Only compute the more expensive 3x3 gradient when pair contrast did
-        // not already cross the barrier. Candidate pixels are visited once,
-        // so this avoids a full-image prepass and an extra canvas-sized buffer.
+        // not already cross the barrier. Rejected candidates can be checked
+        // from alternate approaches; accepted candidates are queued only once.
         if (edgeSnap && qScore + edge * edgeK * 0.38 <= edgeLimit) {
           sobelEdgeComponentsAt(data, w, h, qx, qy, sobel)
           const length = Math.hypot(qx - x, qy - y) || 1
