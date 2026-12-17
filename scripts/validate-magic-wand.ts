@@ -141,6 +141,20 @@ assert.equal(cappedMultiSample.filter(value => value >= 128).length, 3,
   'multi-sample regions share one global maximum-pixel budget')
 assert.equal(cappedMultiSample[2], 0, 'un-sampled colour remains outside the capped union')
 
+// Non-contiguous selection with a safety cap must retain the closest colour
+// matches, not whichever pixels happen to occur first in raster order.
+const rankedColours = makeImage(5, 1, x =>
+  x === 0 ? [120, 0, 0] : x === 1 ? [180, 0, 0] : x === 2 ? [20, 0, 0]
+    : x === 3 ? [200, 0, 0] : [220, 0, 0])
+const rankedSelection = perceptualWandMask(rankedColours, 4, 0, {
+  tolerance: 100, contiguous: false, sampleRadius: 0,
+  antiAlias: false, edgeDetection: 'none', maxRegionPixels: 2,
+})
+assert.equal(rankedSelection[4], 255, 'non-contiguous cap always retains the clicked seed')
+assert.equal(rankedSelection[3], 255, 'non-contiguous cap prefers the closest additional colour')
+assert.equal(rankedSelection[0], 0, 'non-contiguous cap excludes an earlier but less similar pixel')
+assert.equal(rankedSelection[2], 0, 'non-contiguous cap excludes the least similar pixel')
+
 // Colour and luminance tolerances are independent axes: one can accept a
 // chroma shift while rejecting a brightness shift, and vice versa.
 const toleranceFixture = makeImage(3, 1, x =>
