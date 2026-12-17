@@ -132,6 +132,24 @@ for (let x = 1; x <= 6; x++) {
 }
 assert.equal(thin[0 * 8 + 3], 0, 'gradient protection keeps the adjacent background out')
 
+// A candidate first encountered across a strong directional edge must remain
+// eligible for a later approach along the edge's tangent. Marking it visited
+// before testing the barrier incorrectly prevented that alternate route.
+const edgeDetour = makeImage(5, 3, (x, y) =>
+  (y === 0 && x >= 1 && x <= 3) ||
+  (x >= 1 && x <= 2 && (y === 1 || y === 2))
+    ? [210, 45, 35] : [8, 8, 8])
+const detourMask = perceptualWandMask(edgeDetour, 1, 1, {
+  tolerance: 0, contiguous: true, sampleRadius: 0,
+  adaptive: false, antiAlias: false, edgeAware: 100,
+  edgeSnap: true, preserveThinFeatures: false,
+  edgeDetection: 'detach',
+})
+assert.equal(detourMask[1 * 5 + 2], 255,
+  'edge candidate remains reachable by an alternate direction after initial edge rejection')
+assert.equal(detourMask[1 * 5 + 3], 0,
+  'alternate edge traversal does not leak into the background')
+
 // Multi-click sampling unions independent colour regions instead of averaging
 // them into an intermediate hue; Ctrl-click exclusion removes only that colour.
 const colourBands = makeImage(9, 1, x =>
