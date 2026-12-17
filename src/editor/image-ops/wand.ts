@@ -617,12 +617,20 @@ export function perceptualWandMask(
       if (cumulative >= maxRegionPixels) break
     }
     let selected = 0
-    for (let y = by; y < ey && selected < maxRegionPixels; y++) {
-      for (let x = bx; x < ex && selected < maxRegionPixels; x++) {
+    for (let y = by; y < ey; y++) {
+      for (let x = bx; x < ex; x++) {
         const p = y * w + x
         const score = scoreAt(p, seed)
         const alpha = maskSoftness(score, selectionThreshold, antiAlias)
-        if (alpha < 128 || bucketFor(score) > cutoffBucket) continue
+        if (alpha === 0) continue
+        // The safety budget counts fully selected pixels. Keep the soft
+        // anti-aliased fringe as well: dropping it only when the solid core
+        // exceeds the cap creates a visibly jagged edge at the cutoff.
+        if (alpha < 128) {
+          out[p] = alpha
+          continue
+        }
+        if (selected >= maxRegionPixels || bucketFor(score) > cutoffBucket) continue
         out[p] = alpha
         selected++
       }
