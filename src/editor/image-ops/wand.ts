@@ -433,22 +433,42 @@ export function perceptualWandMask(
     const merged = new Uint8ClampedArray(w * h)
     const points = (samplePoints?.length ? samplePoints : [{ x: x0, y: y0 }]).slice(0, 8)
     const regionLimit = Math.max(1, Math.min(w * h, Math.floor(options.maxRegionPixels ?? (w * h))))
-    let mergedCount = 0
-    let regionLimitReached = false
+
+    // Reserve each valid Shift-click seed before any large region can consume
+    // the shared cap. Recompute masks in the merge pass to avoid retaining up
+    // to eight full-canvas masks in memory.
+    const reservedSeeds: number[] = []
+    const reservedSet = new Set<number>()
     for (const point of points) {
-      if (regionLimitReached) break
+      const part = perceptualWandMask(img, point.x, point.y, {
+        ...options, samplePoints: undefined, excludeSamples: undefined, seeds: undefined,
+      })
+      const sx = Math.round(point.x)
+      const sy = Math.round(point.y)
+      if (sx < 0 || sy < 0 || sx >= w || sy >= h) continue
+      const seedIndex = sy * w + sx
+      if (part[seedIndex] >= 128 && !reservedSet.has(seedIndex) && reservedSeeds.length < regionLimit) {
+        reservedSet.add(seedIndex)
+        reservedSeeds.push(seedIndex)
+      }
+    }
+
+    const mergedCount = reservedSeeds.length
+    for (const seedIndex of reservedSeeds) merged[seedIndex] = 255
+
+    let selectedCount = mergedCount
+    for (const point of points) {
       const part = perceptualWandMask(img, point.x, point.y, {
         ...options, samplePoints: undefined, excludeSamples: undefined, seeds: undefined,
       })
       for (let i = 0; i < merged.length; i++) {
-        if (part[i] > merged[i]) {
-          const wasSelected = merged[i] >= 128
-          merged[i] = part[i]
-          if (!wasSelected && merged[i] >= 128 && ++mergedCount >= regionLimit) {
-            regionLimitReached = true
-            break
-          }
+        if (part[i] <= merged[i]) continue
+        const wasSelected = merged[i] >= 128
+        if (part[i] >= 128 && !wasSelected) {
+          if (selectedCount >= regionLimit) continue
+          selectedCount++
         }
+        merged[i] = part[i]
       }
     }
     for (const point of (excludeSamples ?? []).slice(0, 8)) {
