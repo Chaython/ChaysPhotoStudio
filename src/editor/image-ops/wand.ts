@@ -587,6 +587,9 @@ export function perceptualWandMask(
       0, bucketCount - 1,
     )
     const histogram = new Uint32Array(bucketCount)
+    const seedScore = scoreAt(seedIndex, seed)
+    const seedAlpha = maskSoftness(seedScore, selectionThreshold, antiAlias)
+    const seedIsSolid = seedAlpha >= 128
     let candidateCount = 0
     for (let y = by; y < ey; y++) {
       for (let x = bx; x < ex; x++) {
@@ -594,13 +597,14 @@ export function perceptualWandMask(
         const score = scoreAt(p, seed)
         const alpha = maskSoftness(score, selectionThreshold, antiAlias)
         out[p] = alpha
-        if (alpha >= 128) {
+        if (alpha >= 128 && p !== seedIndex) {
           histogram[bucketFor(score)]++
           candidateCount++
         }
       }
     }
-    if (candidateCount <= maxRegionPixels) return out
+    const remainingBudget = Math.max(0, maxRegionPixels - (seedIsSolid ? 1 : 0))
+    if (candidateCount <= remainingBudget) return out
 
     // The first pass wrote the uncapped mask. Rebuild it only when ranking is
     // necessary, so the common uncapped case performs one perceptual scan.
@@ -611,15 +615,22 @@ export function perceptualWandMask(
     // photos. Only equal/near-equal scores in the boundary bucket use raster
     // order as a deterministic tie-break.
     let cumulative = 0
-    let cutoffBucket = 0
-    for (; cutoffBucket < bucketCount; cutoffBucket++) {
-      cumulative += histogram[cutoffBucket]
-      if (cumulative >= maxRegionPixels) break
+    let cutoffBucket = -1
+    if (remainingBudget > 0) {
+      cutoffBucket = 0
+      for (; cutoffBucket < bucketCount; cutoffBucket++) {
+        cumulative += histogram[cutoffBucket]
+        if (cumulative >= remainingBudget) break
+      }
     }
-    let selected = 0
+    // Reserve one slot for the actual click. Without this explicit priority,
+    // an equally good pixel earlier in raster order can displace the seed.
+    let selected = seedIsSolid ? 1 : 0
+    if (seedIsSolid) out[seedIndex] = seedAlpha
     for (let y = by; y < ey; y++) {
       for (let x = bx; x < ex; x++) {
         const p = y * w + x
+        if (p === seedIndex) continue
         const score = scoreAt(p, seed)
         const alpha = maskSoftness(score, selectionThreshold, antiAlias)
         if (alpha === 0) continue
