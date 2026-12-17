@@ -368,7 +368,10 @@ function sobelEdgeComponentsAt(
     for (let kx = -1; kx <= 1; kx++) {
       const px = clamp(x + kx, 0, width - 1)
       const i = (py * width + px) * 4
-      const r = data[i], g = data[i + 1], b = data[i + 2]
+      // Ignore hidden matte RGB in transparent pixels here too; the pairwise
+      // edge metric uses the same premultiplied-colour convention.
+      const alpha = data[i + 3] / 255
+      const r = data[i] * alpha, g = data[i + 1] * alpha, b = data[i + 2] * alpha
       const yy = 0.299 * r + 0.587 * g + 0.114 * b
       const cb = -0.168736 * r - 0.331264 * g + 0.5 * b
       const cr = 0.5 * r - 0.418688 * g - 0.081312 * b
