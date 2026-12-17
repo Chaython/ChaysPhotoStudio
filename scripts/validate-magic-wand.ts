@@ -63,6 +63,23 @@ assert.equal(opaqueSelection[1], 0, 'opaque seed excludes transparent pixels wit
 assert.equal(opaqueSelection[2], 255, 'opaque seed still selects matching visible pixels')
 assert.equal(opaqueSelection[3], 0, 'opaque seed cannot leak through transparent padding')
 
+// A transparent click remains a transparency sample with the default 3x3
+// neighbourhood, even when an opaque pixel touches the sample radius. This
+// must hold for every seed aggregation method.
+const transparentEdge = makeImage(3, 3, (x, y) =>
+  x === 2 && y === 1 ? [220, 40, 40, 255]
+    : [(x * 71 + y * 29) % 256, (x * 31 + y * 83) % 256, (x * 97 + y * 13) % 256, 0])
+for (const sampleMethod of ['mean', 'median', 'weighted'] as const) {
+  const selection = perceptualWandMask(transparentEdge, 1, 1, {
+    tolerance: 0, contiguous: false, sampleRadius: 1,
+    sampleMethod, edgeDetection: 'none',
+  })
+  assert.equal(selection[4], 255, `transparent seed remains selected with ${sampleMethod} sampling`)
+  assert.equal(selection[5], 0, `adjacent visible pixel is excluded with ${sampleMethod} sampling`)
+  assert.equal(selection.filter((value, index) => index !== 5 && value >= 128).length, 8,
+    `all transparent pixels remain selected with ${sampleMethod} sampling`)
+}
+
 // Median sampling must ignore a lone noisy pixel in the sample area.
 const noisy = makeImage(5, 3, () => red)
 noisy.data.set([...blue, 255], (0 * 5 + 1) * 4)
