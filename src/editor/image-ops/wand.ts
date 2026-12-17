@@ -434,20 +434,25 @@ export function perceptualWandMask(
     const points = (samplePoints?.length ? samplePoints : [{ x: x0, y: y0 }]).slice(0, 8)
     const regionLimit = Math.max(1, Math.min(w * h, Math.floor(options.maxRegionPixels ?? (w * h))))
 
-    // Reserve each valid Shift-click seed before any large region can consume
-    // the shared cap. Recompute masks in the merge pass to avoid retaining up
-    // to eight full-canvas masks in memory.
+    // A sample's own clicked pixel is always a full-strength match to its
+    // seed model. Reserve these coordinates directly instead of computing
+    // every full mask once just to inspect its seed; this keeps the shared-cap
+    // fix from doubling the expensive flood-fill work.
     const reservedSeeds: number[] = []
     const reservedSet = new Set<number>()
+    const bounds = options.bounds
     for (const point of points) {
-      const part = perceptualWandMask(img, point.x, point.y, {
-        ...options, samplePoints: undefined, excludeSamples: undefined, seeds: undefined,
-      })
-      const sx = Math.round(point.x)
-      const sy = Math.round(point.y)
-      if (sx < 0 || sy < 0 || sx >= w || sy >= h) continue
+      const sx = clamp(Math.round(point.x), 0, w - 1)
+      const sy = clamp(Math.round(point.y), 0, h - 1)
+      if (bounds) {
+        const bx = clamp(Math.floor(bounds.x), 0, w)
+        const by = clamp(Math.floor(bounds.y), 0, h)
+        const ex = clamp(Math.ceil(bounds.x + bounds.w), 0, w)
+        const ey = clamp(Math.ceil(bounds.y + bounds.h), 0, h)
+        if (sx < bx || sx >= ex || sy < by || sy >= ey) continue
+      }
       const seedIndex = sy * w + sx
-      if (part[seedIndex] >= 128 && !reservedSet.has(seedIndex) && reservedSeeds.length < regionLimit) {
+      if (!reservedSet.has(seedIndex) && reservedSeeds.length < regionLimit) {
         reservedSet.add(seedIndex)
         reservedSeeds.push(seedIndex)
       }
