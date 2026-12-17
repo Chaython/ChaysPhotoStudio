@@ -158,6 +158,21 @@ assert.equal(cappedMultiSample.filter(value => value >= 128).length, 3,
   'multi-sample regions share one global maximum-pixel budget')
 assert.equal(cappedMultiSample[2], 0, 'un-sampled colour remains outside the capped union')
 
+// Every distinct Shift-click seed is reserved before the first region spends
+// the shared budget, so later sampled colours cannot be starved by a large
+// earlier region.
+const reservedSeedBands = makeImage(8, 1, x =>
+  x < 4 ? [220, 35, 35] : [35, 55, 220])
+const reservedSeedSelection = perceptualWandMask(reservedSeedBands, 0, 0, {
+  tolerance: 0, contiguous: true, sampleRadius: 0, edgeDetection: 'none',
+  samplePoints: [{ x: 0, y: 0 }, { x: 7, y: 0 }],
+  maxRegionPixels: 2,
+})
+assert.equal(reservedSeedSelection[0], 255, 'first Shift-click seed is retained under the shared cap')
+assert.equal(reservedSeedSelection[7], 255, 'later Shift-click seed is reserved before the first region consumes the cap')
+assert.equal(reservedSeedSelection.filter(value => value >= 128).length, 2,
+  'reserving multiple Shift-click seeds never exceeds the shared pixel budget')
+
 // Non-contiguous selection with a safety cap must retain the closest colour
 // matches, not whichever pixels happen to occur first in raster order.
 const rankedColours = makeImage(5, 1, x =>
