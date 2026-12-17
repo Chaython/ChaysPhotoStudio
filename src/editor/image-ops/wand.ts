@@ -758,7 +758,6 @@ export function perceptualWandMask(
       if (Math.abs(qx - x) > 1 || Math.abs(qy - y) > 1) continue
       const qi = localIndex(qx, qy)
       if (seen[qi]) continue
-      seen[qi] = 1
       if (edgeK > 0) {
         const pairEdge = neighborEdgePenalty(data, p, q)
         const qScore = scoreAt(q, adaptive && accepted > 8 ? region : seed)
@@ -782,6 +781,7 @@ export function perceptualWandMask(
           // Keep a confidently matching edge pixel, but never let it become a
           // bridge through a one-pixel feature into the background.
           if (preserveThinFeatures && qScore <= selectionThreshold * 0.75) {
+            seen[qi] = 1
             const wasSelected = out[q] >= 128
             out[q] = Math.max(out[q], 255)
             if (!wasSelected && ++selectedCount >= maxRegionPixels) break
@@ -799,6 +799,7 @@ export function perceptualWandMask(
           continue
         }
       }
+      seen[qi] = 1
       queue[qt++] = q
     }
   }
