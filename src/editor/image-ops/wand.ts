@@ -330,8 +330,14 @@ function sampleNoiseAllowance(img: ImageData, sx: number, sy: number, radius: nu
  *  fraction of a second Lab conversion per neighbour. */
 function neighborEdgePenalty(data: Uint8ClampedArray, p: number, q: number): number {
   const pi = p * 4, qi = q * 4
-  const r1 = data[pi], g1 = data[pi + 1], b1 = data[pi + 2]
-  const r2 = data[qi], g2 = data[qi + 1], b2 = data[qi + 2]
+  // RGB under zero alpha is undefined matte data, not a visible edge. Compare
+  // premultiplied channels so invisible colour changes cannot split a
+  // transparency selection, while partially transparent edges remain visible
+  // in proportion to their coverage.
+  const alpha1 = data[pi + 3] / 255
+  const alpha2 = data[qi + 3] / 255
+  const r1 = data[pi] * alpha1, g1 = data[pi + 1] * alpha1, b1 = data[pi + 2] * alpha1
+  const r2 = data[qi] * alpha2, g2 = data[qi + 1] * alpha2, b2 = data[qi + 2] * alpha2
   const y1 = 0.299 * r1 + 0.587 * g1 + 0.114 * b1
   const y2 = 0.299 * r2 + 0.587 * g2 + 0.114 * b2
   const cb1 = -0.168736 * r1 - 0.331264 * g1 + 0.5 * b1
