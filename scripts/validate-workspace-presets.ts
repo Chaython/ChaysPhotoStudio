@@ -12,7 +12,7 @@ import {
 } from '../src/editor/store'
 import type { ToolbarSection, ToolId } from '../src/editor/types'
 import { TOOL_DEFS } from '../src/editor/constants/tools'
-import { COMMANDS, findCommandByCombo } from '../src/editor/shortcuts'
+import { COMMANDS, findCommandByCombo, runDeleteKeyAction } from '../src/editor/shortcuts'
 import { DOCKABLE_PANEL_IDS, isDockablePanelId } from '../src/editor/constants/panel-ids'
 import {
   TOOL_CLUSTERS, TOOL_CLUSTER_PANEL_IDS, isToolClusterPanelId, toolClusterPanelId,
@@ -35,6 +35,13 @@ assert.equal(findCommandByCombo('delete'), 'deleteLayer',
   'Delete owns the default Delete shortcut')
 assert.equal(findCommandByCombo('backspace'), 'clearSelection',
   'Backspace clears the selected pixels')
+let deleteKeyResult = ''
+runDeleteKeyAction(true, () => { deleteKeyResult = 'clear-selection' }, () => { deleteKeyResult = 'delete-layer' })
+assert.equal(deleteKeyResult, 'clear-selection',
+  'Delete clears only selected pixels when a selection mask is active')
+runDeleteKeyAction(false, () => { deleteKeyResult = 'clear-selection' }, () => { deleteKeyResult = 'delete-layer' })
+assert.equal(deleteKeyResult, 'delete-layer',
+  'Delete retains layer deletion when no pixel selection exists')
 assert.equal(defaultWorkspaceShortcutProfile('gimp').deleteLayer, 'delete',
   'the GIMP profile keeps Delete bound to Delete Layer')
 assert.equal(defaultWorkspaceShortcutProfile('gimp').clearSelection, 'backspace',
