@@ -210,9 +210,17 @@ const chromeCount = zipFolder(chrome.dir, `chays-photo-studio-extension-v${VERSI
 // service worker, plus an AMO submission id.
 const firefox = buildVariant('firefox', (m) => {
   delete m.background
+  delete m.minimum_chrome_version
   m.background = { scripts: ['background.js'] }
   m.browser_specific_settings = {
-    gecko: { id: 'chays-photo-studio@chaython', strict_min_version: '109.0' },
+    gecko: {
+      id: 'chays-photo-studio@chaython',
+      strict_min_version: '109.0',
+      // Built-in data-consent declaration (AMO required): the
+      // extension collects no data — it only opens the bundled
+      // local editor and reads the clipboard on user action.
+      data_collection_permissions: { required: ['none'] },
+    },
   }
 })
 const ffCount = zipFolder(firefox.dir, `chays-photo-studio-extension-firefox-v${VERSION}.zip`)
