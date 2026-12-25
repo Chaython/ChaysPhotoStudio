@@ -379,6 +379,61 @@
       "sha256": "b3d09abd1fecad56b155ce8e3217c701c5d76ff4cd212034e31c47f62463f46b",
       "rgbaSha256": "b6c4dd9f36008b3a2cff79c0469507aecea42ac2d1553fa76c9e845755dc3135",
       "bytes": 4618
+    },
+    {
+      "name": "blend-if-this-gray",
+      "description": "gray this-layer range keeps mid-gray band, cuts dark and bright ends",
+      "doc": "blend-if-this-gray.doc.json",
+      "reference": "blend-if-this-gray.ref.png",
+      "width": 256,
+      "height": 256,
+      "sha256": "062bf7ceb7066fe8dcb0a0be1de96f4316d800a229f18d77786693497932eb0e",
+      "rgbaSha256": "8d0d68a9a468b1144c378d5ec409efd1a5ce2e50071b7b55edfa7275b1893906",
+      "bytes": 4642
+    },
+    {
+      "name": "blend-if-this-channel-r",
+      "description": "red this-layer per-channel range keeps only mid-reds",
+      "doc": "blend-if-this-channel-r.doc.json",
+      "reference": "blend-if-this-channel-r.ref.png",
+      "width": 256,
+      "height": 256,
+      "sha256": "2c632b3661a61cceee9e5a4bdba4f21364a4c257cb56738cf3374681b85d7d0d",
+      "rgbaSha256": "d50e90d4c8213ba79d024fafcd89a4ba980d4941ddd9f6163c1af1ef46767b22",
+      "bytes": 4643
+    },
+    {
+      "name": "blend-if-under-gray",
+      "description": "gray under-layer range hides where base beneath is bright",
+      "doc": "blend-if-under-gray.doc.json",
+      "reference": "blend-if-under-gray.ref.png",
+      "width": 256,
+      "height": 256,
+      "sha256": "d75e15509ad9324be311d3efc1667eee8b2405ce53173cd4b480af1599c323a6",
+      "rgbaSha256": "9a66987cb4abcb2b57b7d77823f4231f546e4397ed5fbb2049de89a7f693c14d",
+      "bytes": 3583
+    },
+    {
+      "name": "blend-if-under-channel-g",
+      "description": "green under-layer per-channel range",
+      "doc": "blend-if-under-channel-g.doc.json",
+      "reference": "blend-if-under-channel-g.ref.png",
+      "width": 256,
+      "height": 256,
+      "sha256": "8ebbd1eae4db2903e8656fc9d838a220df10dacfecaed619f90bc21e7d4f0e17",
+      "rgbaSha256": "a38d027c47e6d003e396d85672fd6938260e284b26edb31b9ee5f5fe141ac084",
+      "bytes": 4013
+    },
+    {
+      "name": "blend-if-multilayer-under",
+      "description": "under-layer sampled through visible base + clipped child stack",
+      "doc": "blend-if-multilayer-under.doc.json",
+      "reference": "blend-if-multilayer-under.ref.png",
+      "width": 256,
+      "height": 256,
+      "sha256": "01aede092f07354cfe5af847b222f48c4fe6459a6caad5f9458fb72a4f24fa51",
+      "rgbaSha256": "5d7ca0b5077f155b65db51d262ff23d9c8ca60f241f5debad752380f3b61e70e",
+      "bytes": 3961
     }
   ]
 }

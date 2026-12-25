@@ -492,8 +492,33 @@ export function renderShapeCanvas(doc: PsDocument, spec: ShapeSpec): HTMLCanvasE
 }
 
 // ---------- blend-if ----------
-function blendIfFactor(settings: BlendIfSettings, layerVal: number, underVal: number): number {
+/** Gray Rec.601 luma feeding the Blend-If range test. Float32 buffers keep
+ * the fractional luma so the range test sees sub-8-bit detail; Uint8 8-bit
+ * buffers keep the historical rounded integer luma. */
+export function blendIfLuma(r: number, g: number, b: number, float: boolean): number {
+  const v = 0.299 * r + 0.587 * g + 0.114 * b
+  return float ? v : Math.round(v)
+}
+
+/** Blend-If alpha for one source pixel. Float32 (32-bit / scene-linear)
+ * buffers keep the fractional product so soft transparency survives a factor
+ * < 1; Uint8 8-bit buffers keep the historical rounded integer alpha. */
+export function blendIfAlpha(a: number, f: number, float: boolean): number {
+  const out = a * f
+  return float ? out : Math.round(out)
+}
+
+export function blendIfFactor(settings: BlendIfSettings, layerVal: number, underVal: number): number {
+  // Scene-linear policy: the Blend-If sliders speak the 0-255 display range.
+  // Scene-linear (HDR) samples can exceed 255 (src/editor/image-ops/pixel-data.ts:13-15),
+  // so clamp the value used for the lo/hi range test into [0, 255] before
+  // testing -- an HDR highlight is tested like SDR white instead of being cut
+  // harder than a 255 pixel. 8-bit samples are already in range, so this is a
+  // no-op for them. Only the blend-if alpha factor is affected; the drawn
+  // pixel colors are never modified by the range test.
+  const display = (v: number) => clamp(v, 0, 255)
   const f = (s: { lo: number; loSoft: number; hi: number; hiSoft: number }, v: number) => {
+    v = display(v)
     let a = 1
     if (s.lo > 0 || s.loSoft > 0) {
       if (v < s.lo - s.loSoft) a = 0
@@ -528,18 +553,19 @@ function drawWithBlendIf(
   const accData = getProcessingPixelData(acc)
   const srcData = getProcessingPixelData(src)
   const ad = accData.data, sd = srcData.data
+  const floatSrc = imageOps.isFloatPixelImage(srcData)
   const b = layer.blendIf
   const chanIdx = b.channel === 'r' ? 0 : b.channel === 'g' ? 1 : b.channel === 'b' ? 2 : -1
   for (let i = 0; i < sd.length; i += 4) {
     if (sd[i + 3] === 0) continue
     const lv = chanIdx === -1
-      ? Math.round(0.299 * sd[i] + 0.587 * sd[i + 1] + 0.114 * sd[i + 2])
+      ? blendIfLuma(sd[i], sd[i + 1], sd[i + 2], floatSrc)
       : sd[i + chanIdx]
     const uv = chanIdx === -1
-      ? Math.round(0.299 * ad[i] + 0.587 * ad[i + 1] + 0.114 * ad[i + 2])
+      ? blendIfLuma(ad[i], ad[i + 1], ad[i + 2], floatSrc)
       : ad[i + chanIdx]
     const f = blendIfFactor(b, lv, uv)
-    if (f < 1) sd[i + 3] = Math.round(sd[i + 3] * f)
+    if (f < 1) sd[i + 3] = blendIfAlpha(sd[i + 3], f, floatSrc)
   }
   const tmp = createCanvas(w, h)
   putProcessingPixelData(tmp, srcData)

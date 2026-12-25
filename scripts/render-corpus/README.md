@@ -42,6 +42,11 @@ node scripts/render-corpus/cpu-render.mjs --in scripts/render-corpus/fixtures/sh
 - `stacked` — multi-layer combination (multiply + masked screen + faint opacity).
 - `hidden-base-skips-stack` — invisible base must skip its clipped children
   (`renderLayerRange` advances `i = j`).
+- `blend-if-this-gray`, `blend-if-this-channel-r`, `blend-if-under-gray`,
+  `blend-if-under-channel-g`, `blend-if-multilayer-under` — Blend-If This-layer
+  vs Underlying x gray vs per-channel on 8-bit, plus an under-layer path
+  through a visible base + clipped child stack (`drawWithBlendIf` in
+  `document.ts`).
 
 ## Semantics notes (phase-1 oracle)
 
@@ -53,8 +58,12 @@ node scripts/render-corpus/cpu-render.mjs --in scripts/render-corpus/fixtures/sh
   lighter-color, vivid-light, linear-light, pin-light, hard-mix, subtract,
   divide). The oracle implements their true W3C math — matching the GPU —
   which is the intended Photoshop semantics.
-- Adjustment layers and blend-if are out of phase-1 scope (no fixtures use
-  them); the oracle skips them like the sampling path in document.ts.
+- Adjustment layers are out of phase-1 scope (no fixtures use them); blend-if
+  is covered by five pinned fixtures (`blend-if-this-gray`, `blend-if-this-channel-r`,
+  `blend-if-under-gray`, `blend-if-under-channel-g`, `blend-if-multilayer-under`)
+  exercising This-layer vs Underlying x gray vs per-channel on 8-bit plus an
+  under-layer path through a visible base + clipped child stack. The oracle's
+  blend-if application mirrors `drawWithBlendIf` in document.ts.
 - The runner pins `rgbaSha256` (raw RGBA) for exact comparison and also
   verifies the reference PNG file hash for corpus integrity.
 

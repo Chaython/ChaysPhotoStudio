@@ -79,6 +79,39 @@ fixtures.push({ name: 'hidden-base-skips-stack', desc: 'invisible base must skip
   raster('orphan-child', [rectOp(70, 70, 116, 116, 240, 240, 10)], { clipped: true }),
 ] } });
 
+fixtures.push({ name: 'blend-if-this-gray', desc: 'gray this-layer range keeps mid-gray band, cuts dark and bright ends', doc: { width: W, height: H, layers: [
+  raster('bg', gradBackdrop()),
+  raster('dark', [rectOp(0, 128, 60, 100, 20, 20, 20)], { blendIf: { channel: 'gray', thisLayer: { lo: 80, loSoft: 0, hi: 180, hiSoft: 0 }, underLayer: { lo: 0, loSoft: 0, hi: 255, hiSoft: 0 } } }),
+  raster('mid', [rectOp(60, 128, 136, 100, 120, 120, 120)], { blendIf: { channel: 'gray', thisLayer: { lo: 80, loSoft: 0, hi: 180, hiSoft: 0 }, underLayer: { lo: 0, loSoft: 0, hi: 255, hiSoft: 0 } } }),
+  raster('bright', [rectOp(196, 128, 60, 100, 230, 230, 230)], { blendIf: { channel: 'gray', thisLayer: { lo: 80, loSoft: 0, hi: 180, hiSoft: 0 }, underLayer: { lo: 0, loSoft: 0, hi: 255, hiSoft: 0 } } }),
+] } });
+
+fixtures.push({ name: 'blend-if-this-channel-r', desc: 'red this-layer per-channel range keeps only mid-reds', doc: { width: W, height: H, layers: [
+  raster('bg', gradBackdrop()),
+  raster('lowR', [rectOp(0, 128, 60, 100, 40, 0, 0)], { blendIf: { channel: 'r', thisLayer: { lo: 90, loSoft: 0, hi: 170, hiSoft: 0 }, underLayer: { lo: 0, loSoft: 0, hi: 255, hiSoft: 0 } } }),
+  raster('midR', [rectOp(60, 128, 136, 100, 140, 0, 0)], { blendIf: { channel: 'r', thisLayer: { lo: 90, loSoft: 0, hi: 170, hiSoft: 0 }, underLayer: { lo: 0, loSoft: 0, hi: 255, hiSoft: 0 } } }),
+  raster('hiR', [rectOp(196, 128, 60, 100, 240, 0, 0)], { blendIf: { channel: 'r', thisLayer: { lo: 90, loSoft: 0, hi: 170, hiSoft: 0 }, underLayer: { lo: 0, loSoft: 0, hi: 255, hiSoft: 0 } } }),
+] } });
+
+fixtures.push({ name: 'blend-if-under-gray', desc: 'gray under-layer range hides where base beneath is bright', doc: { width: W, height: H, layers: [
+  raster('bg', gradBackdrop()),
+  raster('white-base', [rectOp(80, 80, 176, 176, 255, 255, 255)]),
+  raster('top', [rectOp(100, 100, 156, 156, 240, 60, 60)], { blendIf: { channel: 'gray', thisLayer: { lo: 0, loSoft: 0, hi: 255, hiSoft: 0 }, underLayer: { lo: 0, loSoft: 0, hi: 150, hiSoft: 0 } } } ),
+] } });
+
+fixtures.push({ name: 'blend-if-under-channel-g', desc: 'green under-layer per-channel range', doc: { width: W, height: H, layers: [
+  raster('bg', gradBackdrop()),
+  raster('green-base', [rectOp(80, 80, 176, 176, 0, 200, 0)]),
+  raster('top', [rectOp(100, 100, 156, 156, 60, 60, 240)], { blendIf: { channel: 'g', thisLayer: { lo: 0, loSoft: 0, hi: 255, hiSoft: 0 }, underLayer: { lo: 0, loSoft: 0, hi: 120, hiSoft: 0 } } } ),
+] } });
+
+fixtures.push({ name: 'blend-if-multilayer-under', desc: 'under-layer sampled through visible base + clipped child stack', doc: { width: W, height: H, layers: [
+  raster('bg', gradBackdrop()),
+  raster('base', [rectOp(60, 60, 136, 136, 100, 100, 250)]),
+  raster('clipped-child', [rectOp(70, 70, 116, 116, 40, 160, 240)], { clipped: true, blendMode: 'screen' }),
+  raster('top', [rectOp(90, 90, 166, 166, 240, 240, 60)], { blendIf: { channel: 'gray', thisLayer: { lo: 0, loSoft: 0, hi: 255, hiSoft: 0 }, underLayer: { lo: 0, loSoft: 0, hi: 200, hiSoft: 0 } } } ),
+] } });
+
 const manifest = {
   version: 1,
   canvas: { width: W, height: H },

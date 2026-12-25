@@ -39,6 +39,28 @@ const EPS = 1e-6;
 function clamp(v, lo, hi) { return v < lo ? lo : v > hi ? hi : v; }
 function lerp(a, b, t) { return a + (b - a) * t; }
 
+// Blend-If range test, mirroring src/editor/engine/document.ts (blendIfFactor).
+// Must stay in sync with document.ts: identical slider semantics, the same
+// scene-linear display-range clamp (clamp the tested value into [0, 255] before
+// the lo/hi test), and the same Rec.601 luma rounding for 8-bit buffers.
+function blendIfFactor(b, layerVal, underVal) {
+  const display = (v) => Math.max(0, Math.min(255, v))
+  const f = (s, v) => {
+    v = display(v)
+    let a = 1
+    if (s.lo > 0 || s.loSoft > 0) {
+      if (v < s.lo - s.loSoft) a = 0
+      else if (v < s.lo) a = (v - (s.lo - s.loSoft)) / Math.max(1, s.loSoft)
+    }
+    if (s.hi < 255 || s.hiSoft > 0) {
+      if (v > s.hi + s.hiSoft) a = 0
+      else if (v > s.hi) a *= (s.hi + s.hiSoft - v) / Math.max(1, s.hiSoft)
+    }
+    return Math.max(0, Math.min(1, a))
+  }
+  return f(b.thisLayer, layerVal) * f(b.underLayer, underVal)
+}
+
 // ---------- pixel buffer (straight alpha, 0-255) ----------
 
 function createBuffer(w, h) { return new Uint8ClampedArray(w * h * 4); }
@@ -282,6 +304,26 @@ function renderDoc(doc) {
       // clip child to accumulated stack alpha (destination-in), then blend in
       maskInto(cBuf, w, h, stackBuf);
       blendInto(stackBuf, w, h, cBuf, cl.opacity ?? 100, cl.blendMode ?? 'normal');
+    }
+
+    // blend-if: premultiply the stack's alpha by the Blend-If factor before it
+    // blends into the accumulator (mirrors drawWithBlendIf in document.ts).
+    // underVal is sampled from the current accumulation = visible layers below
+    // only, so hidden underlayers never influence the test (documented contract).
+    if (base.blendIf) {
+      const bb = base.blendIf
+      const chanIdx = bb.channel === 'r' ? 0 : bb.channel === 'g' ? 1 : bb.channel === 'b' ? 2 : -1
+      for (let i = 0; i < stackBuf.length; i += 4) {
+        if (stackBuf[i + 3] === 0) continue
+        const lv = chanIdx === -1
+          ? Math.round(0.299 * stackBuf[i] + 0.587 * stackBuf[i + 1] + 0.114 * stackBuf[i + 2])
+          : stackBuf[i + chanIdx]
+        const uv = chanIdx === -1
+          ? Math.round(0.299 * acc[i] + 0.587 * acc[i + 1] + 0.114 * acc[i + 2])
+          : acc[i + chanIdx]
+        const f = blendIfFactor(bb, lv, uv)
+        if (f < 1) stackBuf[i + 3] = Math.round(stackBuf[i + 3] * f)
+      }
     }
 
     blendInto(acc, w, h, stackBuf, base.opacity ?? 100, base.blendMode ?? 'normal');
