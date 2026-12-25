@@ -5794,6 +5794,8 @@ export class Engine {
     noiseAware?: boolean
     maxRegionPixels?: number
     contiguous: boolean
+    /** Region scope; overrides legacy `contiguous` when present. */
+    selectionMode?: 'contiguous' | 'global' | 'background'
     sample: 'composite' | 'layer'
     mode: SelectionCombine
     antiAlias?: boolean
@@ -5847,6 +5849,7 @@ export class Engine {
           noiseAware: opts.noiseAware,
           maxRegionPixels: opts.maxRegionPixels,
           contiguous: opts.contiguous,
+          selectionMode: opts.selectionMode,
           antiAlias: opts.antiAlias,
           diagonal: opts.diagonal,
           sampleRadius: opts.sampleRadius,
@@ -5905,6 +5908,8 @@ export class Engine {
     noiseAware?: boolean
     maxRegionPixels?: number
     contiguous: boolean
+    /** Region scope; overrides legacy `contiguous` when present. */
+    selectionMode?: 'contiguous' | 'global' | 'background'
     sample: 'composite' | 'layer'
     antiAlias?: boolean
     diagonal?: boolean
@@ -5950,6 +5955,7 @@ export class Engine {
           noiseAware: opts.noiseAware,
           maxRegionPixels: opts.maxRegionPixels,
           contiguous: opts.contiguous,
+          selectionMode: opts.selectionMode,
           antiAlias: opts.antiAlias,
           diagonal: opts.diagonal,
           sampleRadius: opts.sampleRadius,

@@ -1420,6 +1420,30 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   setToolOption: (tool, key, value) => set(s => {
     const current = { ...(s.toolOptions[tool] ?? {}) }
 
+    if (tool === 'magic-wand') {
+      // Legacy presets only carry the old boolean `contiguous` toggle. Keep
+      // both fields synchronized with the three-way Magic Wand region mode.
+      if (key === 'selectionMode') {
+        const selectionMode: 'contiguous' | 'global' | 'background' =
+          value === 'global' || value === 'background' ? value : 'contiguous'
+        return {
+          toolOptions: {
+            ...s.toolOptions,
+            [tool]: { ...current, selectionMode, contiguous: selectionMode !== 'global' },
+          },
+        }
+      }
+      if (key === 'contiguous') {
+        const selectionMode: 'contiguous' | 'global' = value === false ? 'global' : 'contiguous'
+        return {
+          toolOptions: {
+            ...s.toolOptions,
+            [tool]: { ...current, contiguous: value !== false, selectionMode },
+          },
+        }
+      }
+    }
+
     if (tool === 'clone-stamp') {
       const fallback = { rotate: 0, scale: 100, mirrored: false, showOverlay: true, overlayOpacity: 50, overlayAutoHide: true, overlayClipped: true, overlayBlend: 'normal', overlayInvert: false }
       const transforms = { ...(current.sourceTransforms ?? {}) }

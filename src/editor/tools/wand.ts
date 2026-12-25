@@ -17,6 +17,15 @@ import { engine } from '../engine/engine'
 import { getOptions, combineMode, drawCross } from './shared'
 import { useEditorStore } from '../store'
 
+type WandRegionMode = 'contiguous' | 'global' | 'background'
+
+function regionModeOf(opts: Record<string, any>): WandRegionMode {
+  if (opts.selectionMode === 'background' || opts.selectionMode === 'global' || opts.selectionMode === 'contiguous') {
+    return opts.selectionMode
+  }
+  return opts.contiguous === false ? 'global' : 'contiguous'
+}
+
 /** Most recent click; used as the preview anchor. */
 let seed: { x: number; y: number } | null = null
 /** Positive and negative click samples are kept as separate colour regions. */
@@ -42,7 +51,7 @@ function optionsKey(): string {
   const o = getOptions('magic-wand')
   return [
     o.tolerance, o.colorTolerance, o.luminanceTolerance, o.noiseAware, o.autoTolerance, o.maxRegionPixels,
-    o.contiguous, o.diagonal, o.sample, o.sampleRadius, o.sampleMethod,
+    regionModeOf(o), o.diagonal, o.sample, o.sampleRadius, o.sampleMethod,
     o.edgeAware, o.edgeDetection, o.edgeSnap, o.preserveThinFeatures,
     o.adaptive, o.lockReference, o.matchAlpha, o.exactPixels, o.antiAlias, o.smooth, o.feather,
     JSON.stringify(samplePoints), JSON.stringify(excludeSamples),
@@ -79,6 +88,7 @@ async function refreshPreview() {
   const point = seed
   if (!point) { previewAbortController = null; return }
   const opts = getOptions('magic-wand')
+  const regionMode = regionModeOf(opts)
   const mask = await engine.computeWandMask(point.x, point.y, {
     tolerance: opts.tolerance ?? 32,
     colorTolerance: opts.colorTolerance ?? opts.tolerance ?? 32,
@@ -87,7 +97,8 @@ async function refreshPreview() {
     maxRegionPixels: opts.maxRegionPixels ?? 5000000,
     samplePoints: samplePoints.length ? samplePoints : [point],
     excludeSamples,
-    contiguous: opts.contiguous !== false,
+    contiguous: regionMode !== 'global',
+    selectionMode: regionMode,
     diagonal: opts.diagonal === true,
     sample: opts.sample ?? 'composite',
     antiAlias: opts.antiAlias !== false,
@@ -161,6 +172,7 @@ export const magicWandTool: Tool = {
   onPointerDown(p: PointerInfo) {
     if (p.button !== 0) return
     const opts = getOptions('magic-wand')
+    const regionMode = regionModeOf(opts)
     const point = { x: p.docX, y: p.docY }
     let colorTolerance = opts.colorTolerance ?? opts.tolerance ?? 32
     let luminanceTolerance = opts.luminanceTolerance ?? opts.tolerance ?? 32
@@ -206,7 +218,8 @@ export const magicWandTool: Tool = {
       maxRegionPixels: opts.maxRegionPixels ?? 5000000,
       samplePoints: samplePoints.length ? samplePoints : [point],
       excludeSamples,
-      contiguous: opts.contiguous !== false,
+      contiguous: regionMode !== 'global',
+      selectionMode: regionMode,
       diagonal: opts.diagonal === true,
       sample: opts.sample ?? 'composite',
       antiAlias: opts.antiAlias !== false,
@@ -217,7 +230,7 @@ export const magicWandTool: Tool = {
       edgeAware: opts.edgeAware ?? 35,
       edgeDetection: (opts.edgeDetection ?? 'lasso') as 'none' | 'lasso' | 'detach',
       adaptive: opts.adaptive !== false,
-    lockReference: opts.lockReference === true,
+      lockReference: opts.lockReference === true,
       matchAlpha: opts.matchAlpha === true,
       exactPixels: opts.exactPixels === true,
       feather: opts.feather ?? 0,
@@ -273,6 +286,7 @@ export const magicWandTool: Tool = {
     drawCross(ctx, mouse)
     if (!mouse) return
     const opts = getOptions('magic-wand')
+    const regionMode = regionModeOf(opts)
     const sample = opts.exactPixels ? 'Exact'
       : `C${Math.round(opts.colorTolerance ?? opts.tolerance ?? 32)}/L${Math.round(opts.luminanceTolerance ?? opts.tolerance ?? 32)}`
     const sampler = opts.exactPixels ? 'Pixel' : (opts.sampleMethod ?? 'mean')
@@ -280,12 +294,12 @@ export const magicWandTool: Tool = {
     const edge = opts.edgeDetection === 'none' ? 'NoEdge'
       : opts.edgeDetection === 'detach' ? 'Detach' : 'Lasso'
     const stats = previewStats
-      ? `${previewStats.selected.toLocaleString()}px ${previewStats.percent.toFixed(1)}%${previewStats.limited ? ' LIMIT' : previewStats.percent >= 80 && opts.contiguous !== false ? ' CHECK LEAK' : ''}`
+      ? `${previewStats.selected.toLocaleString()}px ${previewStats.percent.toFixed(1)}%${previewStats.limited ? ' LIMIT' : previewStats.percent >= 80 && regionMode === 'contiguous' ? ' CHECK LEAK' : ''}`
       : ''
     const clicks = samplePoints.length > 1 || excludeSamples.length
       ? `${samplePoints.length} samples${excludeSamples.length ? ` -${excludeSamples.length}` : ''}`
       : '1 sample'
-    const text = [sample, sampler, clicks, opts.contiguous === false ? 'Global' : 'Contig', source, edge, stats].filter(Boolean).join(' · ')
+    const text = [sample, sampler, clicks, regionMode === 'global' ? 'Global' : regionMode === 'background' ? 'Background' : 'Contig', source, edge, stats].filter(Boolean).join(' · ')
     ctx.save()
     ctx.font = '10px ui-monospace, monospace'
     const tw = ctx.measureText(text).width + 10

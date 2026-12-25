@@ -20,6 +20,7 @@ import { clamp } from '../utils/canvas'
 import { rgbToLab } from './color'
 
 export type WandEdgeDetection = 'none' | 'lasso' | 'detach'
+export type WandSelectionMode = 'contiguous' | 'global' | 'background'
 
 interface WandLabCache {
   key: string
@@ -73,6 +74,10 @@ export interface PerceptualWandOptions {
   /** User-facing 0..100 perceptual tolerance. 0 = exact-ish, 100 = broad. */
   tolerance: number
   contiguous: boolean
+  /** Region scope. Overrides the legacy boolean `contiguous` when present.
+   *  `background` selects the clicked connected region plus matching regions
+   *  fully enclosed inside the search bounds (the document, by default). */
+  selectionMode?: WandSelectionMode
   diagonal?: boolean
   antiAlias?: boolean
   /** 0=point, 1=3x3, 2=5x5, 3=7x7 */
@@ -510,6 +515,11 @@ export function perceptualWandMask(
 
   const exactPixels = options.exactPixels === true
   const edgeMode: WandEdgeDetection = options.edgeDetection ?? 'lasso'
+  const selectionMode: WandSelectionMode = options.selectionMode === 'global'
+    || options.selectionMode === 'background'
+    || options.selectionMode === 'contiguous'
+    ? options.selectionMode
+    : options.contiguous ? 'contiguous' : 'global'
   const sampleRadius = options.sampleRadius ?? 1
   const sampleMethod = options.sampleMethod ?? 'mean'
 
@@ -619,7 +629,7 @@ export function perceptualWandMask(
     return d
   }
 
-  if (!options.contiguous) {
+  if (selectionMode === 'global') {
     // "Select by Color" — every pixel of the image is compared against the
     // seed model; no connectivity, no edge barrier. If the safety cap is hit,
     // keep the closest matches rather than biasing the selection toward the
@@ -833,6 +843,73 @@ export function perceptualWandMask(
       }
       seen[qi] = 1
       queue[qt++] = q
+    }
+  }
+
+  // Background mode: in addition to the clicked connected region, include
+  // every matching solid component fully enclosed inside the search bounds.
+  // This fills counters such as the inside of an "o" without pulling in
+  // unrelated matching regions that touch the canvas edge. Components already
+  // covered by the clicked flood stay untouched so edge barriers and adaptive
+  // behavior remain identical to Connected mode.
+  if (selectionMode === 'background' && selectedCount < maxRegionPixels) {
+    const candidate = new Uint8ClampedArray(Math.max(1, bw * bh))
+    for (let y = by; y < ey; y++) {
+      for (let x = bx; x < ex; x++) {
+        const p = y * w + x
+        candidate[localIndex(x, y)] = maskSoftness(
+          scoreAt(p, seed), selectionThreshold, antiAlias,
+        )
+      }
+    }
+    seen.fill(0)
+    for (let y = by; y < ey && selectedCount < maxRegionPixels; y++) {
+      for (let x = bx; x < ex && selectedCount < maxRegionPixels; x++) {
+        const start = localIndex(x, y)
+        if (seen[start] || candidate[start] < 128) continue
+        let cqh = 0, cqt = 0
+        queue[cqt++] = y * w + x
+        seen[start] = 1
+        let touchesBorder = false
+        let alreadySelected = false
+        while (cqh < cqt) {
+          const p = queue[cqh++]
+          const px = p % w, py = (p / w) | 0
+          if (px === bx || px === ex - 1 || py === by || py === ey - 1) {
+            touchesBorder = true
+          }
+          if (out[p] >= 128) alreadySelected = true
+          for (const d of dirs8) {
+            const q = p + d
+            if (q < 0 || q >= n) continue
+            const qx = q % w, qy = (q / w) | 0
+            if (qx < bx || qx >= ex || qy < by || qy >= ey) continue
+            if (Math.abs(qx - px) > 1 || Math.abs(qy - py) > 1) continue
+            const qi = localIndex(qx, qy)
+            if (seen[qi] || candidate[qi] < 128) continue
+            seen[qi] = 1
+            queue[cqt++] = q
+          }
+        }
+        if (touchesBorder || alreadySelected) continue
+        // Solid pixels consume the shared maximum-region budget; soft
+        // anti-aliased fringe pixels are kept without consuming it.
+        for (let k = 0; k < cqt && selectedCount < maxRegionPixels; k++) {
+          const p = queue[k]
+          const px = p % w, py = (p / w) | 0
+          writeAlpha(p, Math.max(out[p], candidate[localIndex(px, py)]))
+          for (const d of dirs8) {
+            const q = p + d
+            if (q < 0 || q >= n) continue
+            const qx = q % w, qy = (q / w) | 0
+            if (qx < bx || qx >= ex || qy < by || qy >= ey) continue
+            if (Math.abs(qx - px) > 1 || Math.abs(qy - py) > 1) continue
+            const fringe = candidate[localIndex(qx, qy)]
+            if (fringe === 0 || fringe >= 128 || out[q] >= 128) continue
+            out[q] = Math.max(out[q], fringe)
+          }
+        }
+      }
     }
   }
 

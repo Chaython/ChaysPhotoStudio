@@ -4,6 +4,7 @@ import {
   getWandLabCacheStats, resetWandLabCache,
 } from '../src/editor/image-ops/wand'
 import { refineMask } from '../src/editor/image-ops/selection'
+import { TOOL_DEFS } from '../src/editor/constants/tools'
 import type { PointerInfo, PsDocument } from '../src/editor/types'
 
 function makeImage(width: number, height: number, color: (x: number, y: number) => number[]): ImageData {
@@ -410,6 +411,122 @@ const capped = perceptualWandMask(flat, 3, 0, {
 assert.equal(capped.filter(value => value >= 128).length, 3,
   'maximum region cap stops a contiguous flood at the configured pixel count')
 
+// ---- Background / Include Enclosed Holes region mode ----------------
+// Clicking the outer paper of a wordmark fills matching counters inside the
+// glyph rings, while an unrelated matching paper region on the far side of a
+// border-to-border divider (which touches the document edge) stays out.
+const paper = [238, 238, 232]
+const solidInk = [22, 22, 26]
+const bgFixture = makeImage(22, 12, (x, y) => {
+  const inRing = (x1: number, x2: number, y1: number, y2: number) =>
+    x >= x1 && x <= x2 && y >= y1 && y <= y2 &&
+    (x === x1 || x === x2 || y === y1 || y === y2)
+  if (x === 14) return solidInk // divider; x=15..21 is a separate border-touching paper region
+  if (inRing(2, 6, 2, 8) || inRing(8, 12, 3, 7)) return solidInk
+  return paper
+})
+const crispWand = {
+  tolerance: 0, sampleRadius: 0, adaptive: false, antiAlias: false,
+  edgeDetection: 'none' as const, edgeAware: 0,
+}
+const solidCount = (mask: Uint8ClampedArray) =>
+  mask.reduce((count, value) => count + (value >= 128 ? 1 : 0), 0)
+const bgAt = (mask: Uint8ClampedArray, x: number, y: number) => mask[y * 22 + x]
+const connectedPaper = perceptualWandMask(bgFixture, 0, 0, {
+  ...crispWand, contiguous: true,
+})
+const globalPaper = perceptualWandMask(bgFixture, 0, 0, {
+  ...crispWand, contiguous: false,
+})
+const backgroundPaper = perceptualWandMask(bgFixture, 0, 0, {
+  ...crispWand, contiguous: true, selectionMode: 'background',
+})
+assert.equal(solidCount(connectedPaper), 108,
+  'Connected mode selects only the clicked outer paper component')
+assert.equal(solidCount(globalPaper), 216,
+  'All Similar mode selects every matching paper pixel')
+assert.equal(solidCount(backgroundPaper), 132,
+  'Background mode selects the clicked component plus both enclosed counters only')
+assert.equal(bgAt(backgroundPaper, 4, 5), 255,
+  'Background mode fills the first enclosed counter')
+assert.equal(bgAt(backgroundPaper, 10, 5), 255,
+  'Background mode fills every enclosed matching counter')
+assert.equal(bgAt(connectedPaper, 4, 5), 0,
+  'Connected mode keeps the enclosed counter unselected')
+assert.equal(bgAt(backgroundPaper, 5, 2), 0,
+  'Background mode never selects the enclosing glyph ink')
+assert.equal(bgAt(backgroundPaper, 18, 5), 0,
+  'Background mode excludes matching regions that touch the document border')
+assert.equal(bgAt(globalPaper, 18, 5), 255,
+  'All Similar mode includes the border-touching matching region')
+for (const diagonal of [false, true]) {
+  const diagonalBackground = perceptualWandMask(bgFixture, 0, 0, {
+    ...crispWand, contiguous: true, selectionMode: 'background', diagonal,
+  })
+  assert.equal(solidCount(diagonalBackground), 132,
+    `Background mode keeps enclosed counters with diagonal=${diagonal}`)
+}
+const cappedBackground = perceptualWandMask(bgFixture, 0, 0, {
+  ...crispWand, contiguous: true, selectionMode: 'background', maxRegionPixels: 112,
+})
+assert.equal(solidCount(cappedBackground), 112,
+  'enclosed-counter fill shares the maximum-region budget with the clicked component')
+assert.equal(bgAt(cappedBackground, 10, 5), 0,
+  'later enclosed counters are not filled after the shared cap is spent')
+
+// Explicit selectionMode supersedes the legacy contiguous boolean, both ways.
+assert.equal(solidCount(perceptualWandMask(bgFixture, 0, 0, {
+  ...crispWand, contiguous: false, selectionMode: 'contiguous',
+})), 108, 'selectionMode=contiguous overrides legacy contiguous:false')
+assert.equal(solidCount(perceptualWandMask(bgFixture, 0, 0, {
+  ...crispWand, contiguous: true, selectionMode: 'global',
+})), 216, 'selectionMode=global overrides legacy contiguous:true')
+assert.equal(solidCount(perceptualWandMask(bgFixture, 0, 0, {
+  ...crispWand, contiguous: false, selectionMode: 'background',
+})), 132, 'selectionMode=background overrides legacy contiguous:false')
+
+// Anti-aliased counter boundaries: the enclosed core is filled and the soft
+// transition around it is preserved, without counting fringe as solid pixels.
+const aaPaper = [240, 240, 240]
+const aaSoft = [212, 212, 212]
+const aaInk = [24, 24, 24]
+const aaFixture = makeImage(11, 11, (x, y) => {
+  const onRing = (x1: number, x2: number, y1: number, y2: number) =>
+    x >= x1 && x <= x2 && y >= y1 && y <= y2 &&
+    (x === x1 || x === x2 || y === y1 || y === y2)
+  if (onRing(2, 8, 2, 8)) return aaInk
+  if (onRing(3, 7, 3, 7)) return aaSoft
+  return aaPaper
+})
+const aaOptions = {
+  tolerance: 10, sampleRadius: 0, adaptive: false, antiAlias: true,
+  edgeDetection: 'none' as const, contiguous: true,
+}
+const aaConnected = perceptualWandMask(aaFixture, 0, 0, aaOptions)
+const aaBackground = perceptualWandMask(aaFixture, 0, 0, {
+  ...aaOptions, selectionMode: 'background', diagonal: true,
+})
+assert.equal(solidCount(aaConnected), 72,
+  'Connected mode selects only the outer anti-aliased-safe paper')
+assert.equal(solidCount(aaBackground), 81,
+  'Background mode adds only the solid counter core, not the soft fringe, to the solid count')
+assert.equal(aaBackground[5 * 11 + 5], 255,
+  'Background mode fills the enclosed anti-aliased counter core')
+assert.ok(aaBackground[3 * 11 + 4] > 0 && aaBackground[3 * 11 + 4] < 128,
+  'Background mode preserves the anti-aliased transition around an enclosed counter')
+assert.equal(aaConnected[3 * 11 + 4], 0,
+  'Connected mode does not select the enclosed counter fringe')
+
+// The Magic Wand tool definition exposes the three-way region selector.
+const wandDef = TOOL_DEFS.find(def => def.id === 'magic-wand')
+assert.equal(wandDef?.defaults?.selectionMode, 'contiguous',
+  'Magic Wand defaults to the Connected region mode')
+const regionControl = wandDef?.options?.find(control => control.key === 'selectionMode')
+assert.equal(regionControl?.type, 'select')
+assert.deepEqual(regionControl?.options?.map(option => option.value),
+  ['contiguous', 'global', 'background'],
+  'Magic Wand exposes Connected, All Similar and Background region modes')
+
 // Repeated clicks against an unchanged source reuse a bounded, lazily
 // populated Lab analysis. A changed revision key replaces the cached source.
 const cacheFixture = makeImage(600, 600, (x, y) =>
@@ -558,6 +675,21 @@ assert.ok(cappedPhotoRampMask[softRampPixel] > 0 && cappedPhotoRampMask[softRamp
     })
     const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 
+    // Region selection keeps the legacy contiguous boolean synchronized for
+    // older presets and secondary wand consumers.
+    const wandStore = useEditorStore.getState()
+    wandStore.setToolOption('magic-wand', 'selectionMode', 'background')
+    assert.equal(useEditorStore.getState().toolOptions['magic-wand'].selectionMode, 'background')
+    assert.equal(useEditorStore.getState().toolOptions['magic-wand'].contiguous, true,
+      'Background mode keeps the legacy contiguous flag true')
+    wandStore.setToolOption('magic-wand', 'contiguous', false)
+    assert.equal(useEditorStore.getState().toolOptions['magic-wand'].selectionMode, 'global',
+      'legacy contiguous:false maps to All Similar')
+    wandStore.setToolOption('magic-wand', 'selectionMode', 'background')
+    assert.equal(useEditorStore.getState().toolOptions['magic-wand'].contiguous, true,
+      'selecting Background clears the legacy non-contiguous flag')
+    wandStore.setToolOption('magic-wand', 'selectionMode', 'contiguous')
+
     magicWandTool.onPointerDown!(pointer(1, 1))
     magicWandTool.onPointerDown!(pointer(2, 2, { shift: true }))
     assert.equal(committed.length, 2, 'both clicks commit a Magic Wand selection')
@@ -591,6 +723,47 @@ assert.ok(cappedPhotoRampMask[softRampPixel] > 0 && cappedPhotoRampMask[softRamp
       'new document click samples its own location')
     assert.equal(committed[2].opts.excludeSamples?.length, 0,
       'Ctrl-click in a new document starts fresh instead of excluding an old sample')
+
+    useEditorStore.getState().setToolOption('magic-wand', 'selectionMode', 'background')
+    await wait(160)
+    assert.equal(previews.length, 2,
+      'changing Region to Background refreshes the live preview')
+    const backgroundPreview = previews[previews.length - 1]
+    assert.equal(backgroundPreview.opts.selectionMode, 'background',
+      'Background preview asks the engine for background region mode')
+    assert.equal(backgroundPreview.opts.contiguous, true,
+      'Background preview keeps the legacy contiguous flag true')
+    magicWandTool.onPointerDown!(pointer(1, 2))
+    const backgroundCommit = committed[committed.length - 1]
+    assert.equal(backgroundCommit.opts.selectionMode, 'background',
+      'Background click commits selectionMode=background')
+    assert.equal(backgroundCommit.opts.contiguous, true,
+      'Background click keeps the legacy contiguous flag true')
+
+    // A persisted legacy option record with only contiguous:false still maps
+    // to All Similar when selectionMode is absent.
+    const currentWandOptions = useEditorStore.getState().toolOptions['magic-wand']
+    useEditorStore.setState(state => ({
+      toolOptions: {
+        ...state.toolOptions,
+        'magic-wand': {
+          ...currentWandOptions, selectionMode: undefined, contiguous: false,
+          tolerance: 40, autoTolerance: false,
+        },
+      },
+    }))
+    await wait(160)
+    const legacyPreview = previews[previews.length - 1]
+    assert.equal(legacyPreview.opts.selectionMode, 'global',
+      'legacy contiguous:false preview maps to All Similar')
+    assert.equal(legacyPreview.opts.contiguous, false,
+      'legacy contiguous:false preview keeps the legacy flag false')
+    magicWandTool.onPointerDown!(pointer(2, 1))
+    const legacyCommit = committed[committed.length - 1]
+    assert.equal(legacyCommit.opts.selectionMode, 'global',
+      'legacy contiguous:false click maps to All Similar')
+    assert.equal(legacyCommit.opts.contiguous, false,
+      'legacy contiguous:false click keeps the legacy flag false')
   } finally {
     magicWandTool.onDeactivate?.()
     engine.magicWand = savedEngine.magicWand
@@ -610,4 +783,4 @@ assert.ok(cappedPhotoRampMask[softRampPixel] > 0 && cappedPhotoRampMask[softRamp
   }
 }
 
-console.log('Magic Wand: sampling, split tolerance, guided detail and cached Lab analysis passed')
+console.log('Magic Wand: sampling, split tolerance, guided detail, enclosed-hole background mode and cached Lab analysis passed')
