@@ -542,13 +542,11 @@ function drawWithBlendIf(
 ) {
   const alpha = layer.opacity / 100
   const gco = BLEND_GCO[layer.blendMode] || 'source-over'
-  if (layer.kind === 'group' || layer.opacity < 100) console.log('DBG-DWI: kind='+layer.kind+' opacity='+layer.opacity+' alpha='+(layer.opacity/100)+' srcPx0='+JSON.stringify(Array.from((src as any)._data?.slice(0,4) ?? [])))
   if (!layer.blendIf) {
     targetCtx.save()
     targetCtx.globalAlpha = alpha
     try { targetCtx.globalCompositeOperation = gco } catch { /* fallback */ }
     targetCtx.drawImage(src, 0, 0)
-    if (layer.kind === 'group' || layer.opacity < 100) console.log('DBG-DWI-drew: dstPx0='+JSON.stringify(Array.from((targetCtx.canvas as any)._data?.slice(0,4) ?? [])))
     targetCtx.restore()
     return
   }

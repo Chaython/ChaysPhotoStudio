@@ -366,18 +366,18 @@ stubDocument()
 
   // Fresh layers: the hidden-case above mutated `base.visible`, and layer
   // objects are shared by reference between docs.
-  assert.strictEqual(r, 0, 'clipped child masks base: base green shows (R)')
-  assert.strictEqual(g, 255, 'clipped child masks base: base green shows (G)')
-  assert.strictEqual(b, 0, 'clipped child masks base: base green shows (B)')
-  assert.strictEqual(a, 255, 'clipped child masks base: base green shows (A)')
+  const base2 = newLayer('raster', 'Base2', 4, 4)
+  fillLayer(base2, 0, 255, 0)
+  const clip2 = newLayer('raster', 'Clip2', 4, 4)
+  fillLayer(clip2, 255, 0, 0)
   clip2.clipped = true
   const docVisible = makeDoc([base2, clip2])
   const outVisible = composite(docVisible, docVisible.layers)
   const [r, g, b, a] = pixelAt(outVisible, 0, 0)
-  assert.strictEqual(r, 255, 'clipped child composites under visible base (R)')
-  assert.strictEqual(g, 0, 'clipped child composites under visible base (G)')
-  assert.strictEqual(b, 0, 'clipped child composites under visible base (B)')
-  assert.strictEqual(a, 255, 'clipped child composites under visible base (A)')
+  assert.strictEqual(r, 255, 'clipped child over base via source-over: red wins (R)')
+  assert.strictEqual(g, 0, 'clipped child over base via source-over: red wins (G)')
+  assert.strictEqual(b, 0, 'clipped child over base via source-over: red wins (B)')
+  assert.strictEqual(a, 255, 'clipped child over base via source-over: red wins (A)')
 }
 
 console.log(
