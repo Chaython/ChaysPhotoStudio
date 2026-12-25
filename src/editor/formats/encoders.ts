@@ -570,6 +570,139 @@ export function encodeQoi(rgba: Uint8ClampedArray, width: number, height: number
 }
 
 // ============================================================
+// PNG — signature, IHDR, optional iCCP, IDAT (stored deflate), IEND
+// A minimal from-scratch writer: the browser encoder (canvasToBlob) cannot
+// carry an ICC profile, so PNG export needs its own writer to embed iCCP.
+// Stored (uncompressed) deflate blocks keep this dependency-free and valid
+// for every inflate implementation (browsers, Node). No pixel conversion.
+// ============================================================
+
+export interface PngEncodeOptions {
+  /** Embed the profile as PNG iCCP (compression method 0) without pixel conversion. */
+  iccProfile?: Uint8Array
+}
+
+const PNG_SIGNATURE = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+
+// CRC-32 (IEEE, reflected polynomial 0xEDB88320)
+const crcTable: Uint32Array = (() => {
+  const table = new Uint32Array(256)
+  for (let n = 0; n < 256; n++) {
+    let c = n
+    for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1)
+    table[n] = c >>> 0
+  }
+  return table
+})()
+function crc32(data: Uint8Array): number {
+  let c = 0xffffffff
+  for (let i = 0; i < data.length; i++) c = crcTable[(c ^ data[i]) & 0xff] ^ (c >>> 8)
+  return (c ^ 0xffffffff) >>> 0
+}
+
+function adler32(data: Uint8Array): number {
+  let a = 1, b = 0
+  for (let i = 0; i < data.length; i++) {
+    a = (a + data[i]) % 65521
+    b = (b + a) % 65521
+  }
+  return (b << 16) | a
+}
+
+/** Raw deflate (stored blocks only, no zlib header / Adler-32 trailer),
+ *  which is what PNG IDAT and iCCP carry. BTYPE=00 stored blocks are decodable
+ *  by every inflate implementation. No pixel conversion. */
+function rawDeflateStored(data: Uint8Array): Uint8Array {
+  const parts: Uint8Array[] = []
+  for (let o = 0; o < data.length; o += 65535) {
+    const chunk = data.subarray(o, Math.min(o + 65535, data.length))
+    const finalBlock = o + chunk.length >= data.length
+    const block = new Uint8Array(5 + chunk.length)
+    block[0] = finalBlock ? 0x01 : 0x00        // BFINAL + BTYPE=00 (stored)
+    new DataView(block.buffer, block.byteOffset + 1, 2).setUint16(0, chunk.length, true)
+    new DataView(block.buffer, block.byteOffset + 3, 2).setUint16(0, (~chunk.length) & 0xffff, true)
+    block.set(chunk, 5)
+    parts.push(block)
+  }
+  let total = 0
+  for (const p of parts) total += p.length
+  const out = new Uint8Array(total)
+  let k = 0
+  for (const p of parts) { out.set(p, k); k += p.length }
+  return out
+}
+
+function pngChunk(type: string, data: Uint8Array): Uint8Array {
+  const typeBytes = new TextEncoder().encode(type)
+  const crcInput = new Uint8Array(typeBytes.length + data.length)
+  crcInput.set(typeBytes, 0)
+  crcInput.set(data, typeBytes.length)
+  const out = new Uint8Array(12 + data.length)
+  const view = new DataView(out.buffer)
+  view.setUint32(0, data.length, false)
+  out.set(typeBytes, 4)
+  out.set(data, 8)
+  view.setUint32(8 + data.length, crc32(crcInput), false)
+  return out
+}
+
+/** Minimal PNG (8-bit RGBA, non-interlaced, filter none per row). */
+export function encodePng(
+  rgba: Uint8ClampedArray,
+  width: number,
+  height: number,
+  opts: PngEncodeOptions = {},
+): Uint8Array {
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width < 1 || height < 1 ||
+    width > 0xffff || height > 0xffff || !rgba || rgba.length < width * height * 4)
+    throw Error('Invalid PNG dimensions')
+  const ihdr = new Uint8Array(13)
+  const iv = new DataView(ihdr.buffer)
+  iv.setUint32(0, width, false)
+  iv.setUint32(4, height, false)
+  ihdr[8] = 8   // bit depth
+  ihdr[9] = 6   // color type: RGBA
+  ihdr[10] = 0  // compression method: deflate
+  ihdr[11] = 0  // filter method
+  ihdr[12] = 0  // interlace: none
+
+  // One scanline per row, each starting with filter byte 0 (none).
+  const rowBytes = width * 4
+  const scan = new Uint8Array(height * (1 + rowBytes))
+  let p = 0
+  for (let y = 0; y < height; y++) {
+    scan[p++] = 0
+    scan.set(rgba.subarray(y * rowBytes, (y + 1) * rowBytes), p)
+    p += rowBytes
+  }
+  const idat = rawDeflateStored(scan)
+
+  const chunks: Uint8Array[] = [pngChunk('IHDR', ihdr)]
+  if (opts.iccProfile?.length) {
+    if (opts.iccProfile.length < 128 || opts.iccProfile.length > 1024 * 1024)
+      throw Error('Unsupported ICC profile length')
+    const name = new TextEncoder().encode("Chay's Photo Studio")
+    const compressed = rawDeflateStored(opts.iccProfile)
+    const iccp = new Uint8Array(name.length + 1 + 1 + compressed.length)
+    iccp.set(name, 0)
+    iccp[name.length] = 0                       // null separator
+    iccp[name.length + 1] = 0                   // compression method 0 (deflate)
+    iccp.set(compressed, name.length + 2)
+    chunks.push(pngChunk('iCCP', iccp))
+  }
+  chunks.push(pngChunk('IDAT', idat))
+  chunks.push(pngChunk('IEND', new Uint8Array(0)))
+
+  let total = PNG_SIGNATURE.length
+  for (const c of chunks) total += c.length
+  const out = new Uint8Array(total)
+  out.set(PNG_SIGNATURE, 0)
+  let o = PNG_SIGNATURE.length
+  for (const c of chunks) { out.set(c, o); o += c.length }
+  return out
+}
+
+// ============================================================
 // PPM — P6 binary RGB (alpha flattened)
 // ============================================================
 

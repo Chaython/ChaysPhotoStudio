@@ -8,14 +8,17 @@ import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { engine, type LayerStackScope, type TransformMode, type TransformReference } from '../../engine/engine'
 import { useEditorStore } from '../../store'
-import { createCanvas, ctx2d, downloadBlob, canvasPixelCapabilities } from '../../utils/canvas'
+import { createCanvas, ctx2d, downloadBlob, canvasPixelCapabilities, getImageData, getFloat16ImageData } from '../../utils/canvas'
 import { compositeDocument, getFlatComposite } from '../../engine/document'
 import { layersForActiveArtboard } from '../../artboards'
-import { FORMAT_INFO, ICO_SIZE_POOL, encodeCanvas, buildPsd, buildOpenRaster, psdBlendKeyToMode, psdPixelFingerprint, stripPsdNativeObjectBlocks, psdWillReplaceSourceFx, psdImportedSmartIsUnchanged } from '../../formats'
+import { FORMAT_INFO, ICO_SIZE_POOL, encodeCanvas, buildPsd, buildOpenRaster, psdBlendKeyToMode, psdPixelFingerprint, stripPsdNativeObjectBlocks, psdWillReplaceSourceFx, psdImportedSmartIsUnchanged, scanAlpha } from '../../formats'
+import { encodePng, encodeTiff, encodeTiff16, type TiffMetadataOptions } from '../../formats/encoders'
+import { generateSrgbIccV2 } from '../../formats/srgb-icc'
 import type { PsdLayerInput } from '../../formats'
 import type { DialogProps } from './generic-dialogs'
 import { TransformWarpEditor } from './transform-warp-editor'
-import { buildPhotoshopMetadataResources } from '../../formats/metadata-write'
+import { getAssignedProfile, type ICCProfile } from '../../plugins/gimp-color-management'
+import { buildPhotoshopMetadataResources, buildWritableXmp, embedRasterMetadata } from '../../formats/metadata-write'
 import { writePsdGuides } from '../../formats/psd-guides'
 import { writePsdPaths } from '../../formats/psd-paths'
 
@@ -308,6 +311,9 @@ export function ExportDialog({ onClose }: DialogProps) {
   // icon entries can't exceed the source dimensions
   const icoPool = ICO_SIZE_POOL.filter(s => s <= Math.min(doc?.width ?? 256, doc?.height ?? 256))
   const effectiveIcoSizes = icoSizes.filter(s => icoPool.includes(s))
+  const assigned = getAssignedProfile(doc)
+  const showIcc = ["tiff", "png", "psd"].includes(format)
+  const iccWritable = format === "tiff" || format === "png"
 
   const apply = async () => {
     if (!doc || busy) return
@@ -1211,3 +1217,4 @@ export function TransformDialog({ inst, onClose }: DialogProps) {
     </>
   )
 }
+
