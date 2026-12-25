@@ -105,7 +105,7 @@ export const srgbTrc: Trc = { decode: srgbDecode, encode: srgbEncode }
 
 /** Parse an ICC 'curv' (sampled transfer curve) tag into encode/decode functions.
  *  The tag stores linear light (0..65535) at evenly spaced encoded points.
- *  Matrix+TRC only: no parametric-curve or CLUT/LUT support is claimed here.
+ *  Matrix+TRC only (curv + para parametric curves); no CLUT/LUT support here.
  */
 function trcFromCurv(bytes: Uint8Array, off: number, size: number): Trc | null {
   if (size < 12 || sig(bytes, off) !== 'curv') return null
@@ -122,6 +122,52 @@ function trcFromCurv(bytes: Uint8Array, off: number, size: number): Trc | null {
     const t = x - i0
     return table[i0] * (1 - t) + table[i0 + 1] * t
   }
+  const encode = (v: number): number => {
+    v = clamp01(v)
+    let lo = 0, hi = 1
+    for (let it = 0; it < 48; it++) {
+      const mid = (lo + hi) / 2
+      if (decode(mid) < v) lo = mid; else hi = mid
+    }
+    return (lo + hi) / 2
+  }
+  return { decode, encode }
+}
+
+/** Parse an ICC 'para' (parametric curve) TRC tag into encode/decode functions.
+ *  The tag payload is a type UInt32 followed by g/a/b/c/d s15Fixed16 params —
+ *  no internal signature (unlike 'curv'). Types 0-4 are supported; types 5-7
+ *  return null so callers fall back to the analytic curve.
+ */
+function trcFromPara(bytes: Uint8Array, off: number, size: number): Trc | null {
+  if (size < 8) return null
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  const type = view.getUint32(off, false)
+  const at = (i: number): number => {
+    const p = off + 4 + i * 4
+    return p + 4 <= bytes.length ? s15Fixed16(view, p) : 0
+  }
+  const g = at(0), a = at(1), b = at(2), c = at(3), d = at(4)
+  let decode: (v: number) => number
+  if (type === 0) decode = (v) => clamp01(v)
+  else if (type === 1) decode = (v) => Math.pow(clamp01(v), g)
+  else if (type === 2 || type === 3) {
+    const x0 = a !== 0 ? -b / a : -Infinity
+    const floor = type === 2 ? c : 0
+    decode = (v) => {
+      v = clamp01(v)
+      if (v < x0) return floor
+      const base = a * v + b
+      return (base <= 0 ? 0 : Math.pow(base, g)) + c
+    }
+  } else if (type === 4) {
+    decode = (v) => {
+      v = clamp01(v)
+      if (v <= d) return 0
+      const base = a * v + b
+      return (base <= 0 ? 0 : Math.pow(base, g)) + c
+    }
+  } else return null
   const encode = (v: number): number => {
     v = clamp01(v)
     let lo = 0, hi = 1
@@ -340,7 +386,7 @@ export function parseMatrixRgbIcc(bytes:Uint8Array,fileName='Custom RGB ICC'): {
     if((tag==='rXYZ'||tag==='gXYZ'||tag==='bXYZ')&&size>=20&&sig(bytes,off)==='XYZ '){
       xyz[tag]=[s15Fixed16(view,off+8),s15Fixed16(view,off+12),s15Fixed16(view,off+16)]
     } else if((tag==='rTRC'||tag==='gTRC'||tag==='bTRC')&&size>=12){
-      const parsed=trcFromCurv(bytes,off,size)
+      const parsed=trcFromCurv(bytes,off,size) ?? trcFromPara(bytes,off,size)
       if(parsed) trc[tag]=parsed
     } else if(tag==='desc'&&size>=13&&sig(bytes,off)==='desc'){
       const n=Math.min(view.getUint32(off+8,false),size-12)
