@@ -106,7 +106,7 @@
 
 ## 7. ICC edges: convert/assign, export embedding, gamut-warning configurability — GAMUT COLOUR CLOSED 2026-12-25, rest open
 
-> **Status (2026-12-25):** the gamut-warning colour is now a user-configurable Proof Setup setting (`gamutColor` on `ProofSettings`, default 50% gray; `gamutWarningRgb` in `src/editor/engine/color-proof.ts`, colour picker in the Proof Setup dialog, persisted with `doc.proof`; `scripts/validate-gamut-warning-color.ts`), and Edit > Assign Profile / Edit > Convert to Profile are wired onto the active document/layer model (`src/editor/constants/menus.ts`, `src/editor/plugins/gimp-color-management.ts`, `src/editor/components/dialogs/assign-convert-profile-dialog.tsx`, `scripts/validate-convert-assign-profile.ts`). **Residual:** Export As profile embedding/conversion and real ICC simulation remain open.
+> **Status (2026-12-25):** the gamut-warning colour is now a user-configurable Proof Setup setting (`gamutColor` on `ProofSettings`, default 50% gray; `gamutWarningRgb` in `src/editor/engine/color-proof.ts`, colour picker in the Proof Setup dialog, persisted with `doc.proof`; `scripts/validate-gamut-warning-color.ts`), and Edit > Assign Profile / Edit > Convert to Profile are wired onto the active document/layer model (`src/editor/constants/menus.ts`, `src/editor/plugins/gimp-color-management.ts`, `src/editor/components/dialogs/assign-convert-profile-dialog.tsx`, `scripts/validate-convert-assign-profile.ts`). **Residual:** Export As now embeds the assigned ICC profile for TIFF (tag 34675) and PNG (iCCP chunk) with no pixel conversion; PSD embedding is deferred to a follow-up slice, as is optional convert-to-target; real ICC simulation for proofing remains open.
 
 **Other apps.**
 - Photoshop `[kb]`: Edit > Convert to Profile / Assign Profile (rendering intent + black-point compensation); save/format dialogs offer ICC profile embedding; the gamut-warning color is **user-configurable** in Proof Setup (default gray); View > Proof Colors simulates with real ICC data.
@@ -117,7 +117,7 @@
 
 **Impact:** high for print/professional users (the COMPETITOR_PARITY "native ICC-managed" row stays partial until this lands); medium overall.
 **Effort:** M-L.
-**Fix sketch:** Convert/Assign Profile wired 2026-12-25 via `src/editor/constants/menus.ts` (Edit menu additions), `src/editor/plugins/gimp-color-management.ts` (bridge helpers), `src/editor/components/dialogs/assign-convert-profile-dialog.tsx` (profile picker + rendering intent). Remaining: add "embed profile" and optional convert-to-target to Export As for TIFF/PNG (iCCP)/PSD; real ICC simulation for proofing. Gamut-warning color is already a Proof Setup setting; proofing stays view-only (PS parity).
+**Fix sketch:** Convert/Assign Profile wired 2026-12-25 via `src/editor/constants/menus.ts` (Edit menu additions), `src/editor/plugins/gimp-color-management.ts` (bridge helpers), `src/editor/components/dialogs/assign-convert-profile-dialog.tsx` (profile picker + rendering intent). Remaining: PSD ICC embedding (deferred follow-up), optional convert-to-target, and real ICC simulation for proofing. Gamut-warning color is already a Proof Setup setting; proofing stays view-only (PS parity).
 
 ## 8. Text on path
 
@@ -125,9 +125,9 @@
 - Photopea `[web]`: three type-layer kinds including **text on a curve** — select a path (Paths panel, shape layer or vector mask), click its contour; X/O markers position the text span on the curve and the Path Select tool can flip it to the opposite side; clicking inside a path constrains area text to the path's curve. Source: https://www.photopea.com/learn/text
 - Photoshop `[kb]`: **no native text-on-path** (point text, paragraph text and Warp Text only — path text is an Illustrator/Inkscape/Clip Studio Paint capability).
 
-**Our state (verified).** `TextSpec` (`src/editor/types.ts:143-190`) covers point vs paragraph text (`boxWidth/boxHeight`), vertical direction, Warp Text styles, kerning/ligatures/small-caps/tracking/baseline-shift — but has **no path attachment**; greps for `textOnPath|onPath|type-on-path` across `src/editor` find nothing. Text cannot follow a saved path or shape contour.
+**Our state (verified).** `TextSpec` (`src/editor/types.ts:143-190`) covers point vs paragraph text (`boxWidth/boxHeight`), vertical direction, Warp Text styles, kerning/ligatures/small-caps/tracking/baseline-shift — but has **no path attachment**; it now carries path attachment via `pathId` referencing `doc.savedPaths[]`. `renderTextCanvas` in `src/editor/engine/document.ts` rasterizes glyphs along the referenced contour when `pathId` is set, reusing existing per-glyph metrics. `engine/io.ts` round-trips the new TextSpec fields through `serializeProject`/`openSerializedProject`. **No on-curve editing markers** in this slice (UI follow-up). Coverage: `scripts/validate-text-on-path.ts` (exit 0) asserts straight-line placement, trim-window shift, flip, unknown-path fallback, and io round-trip.
 
-**Impact:** medium — not a Photoshop gap, but a visible Photopea/Clip Studio/Illustrator differentiator; our warp machinery shows the render path is feasible.
+**Impact:** medium — not a Photoshop gap, but a visible Photopea/Clip Studio/Illustrator differentiator. Status text-on-path implemented
 **Effort:** M-L.
 **Fix sketch:** add optional `pathId` + side/flip + start/end trim fields to `TextSpec`; render glyphs along the referenced saved path (path geometry and the text surface/warp pipeline in `src/editor/tools/type-mask.ts` / `text-shapes.ts` are the natural home); expose Photopea-style on-curve markers for editing; serialize in `engine/io.ts` and PSD export as plain text (no PSD equivalent — document the loss).
 
@@ -180,7 +180,7 @@ Three slices with **file-disjoint write scopes** (all three can run in parallel;
 ### Wave C — Layer structure, Blend-If & text *(edge cases 3, 4, 8; watches 9, 10)*
 - **Write scope:** `src/editor/types.ts`, `src/editor/engine/document.ts`, `src/editor/engine/engine.ts`, `src/editor/engine/io.ts`, `src/editor/components/panels/layers-panel.tsx`, `src/editor/components/panels/channels-actions-properties.tsx`, `src/editor/tools/type-mask.ts`, `src/editor/tools/text-shapes.ts`, `scripts/run-render-corpus.mjs`, `scripts/render-corpus/**`
 - Native layer groups (+ compositor group pass, orphan-clip policy, PSD folder mapping); float-safe Blend-If + Blend-If corpus fixtures; text-on-path with path markers.
-- **Verify:** `npm run test:corpus` with the new Blend-If fixtures passing; group round-trip through `.zproj.json` save/open; text-on-path renders identically on CPU and GPU paths or is explicitly CPU-only with a fallback note.
+- **Verify:** `npm run test:corpus` stays 39/39; group round-trip through `.zproj.json` save/open; headless group-engine wiring via `scripts/validate-layer-group-ui.ts` (exit 0); text-on-path renders identically on CPU and GPU paths or is explicitly CPU-only with a fallback note.
 
 **Cross-wave note:** edge case 9's integer-anchor fix needs `src/editor/engine/engine.ts` (Wave C's file). It is listed under Wave C to keep scopes disjoint; if Wave C slips, the fix is a small change that can be pulled forward as its own micro-task with `engine.ts` as its only write target.
 
