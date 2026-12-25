@@ -11,6 +11,7 @@ import { rgbToHex, hexToRgb, rgbToHsv, hsvToRgb, clamp } from '../../utils/canva
 import { cn } from '@/lib/utils'
 import { ArrowLeftRight, RotateCcw, Eraser, Upload } from 'lucide-react'
 import { parseGimpPalette, type ParsedGimpPalette } from '../../plugins/gimp-assets'
+import { getSpotSwatches, cmykToRgb, rgbToCmyk } from '../../plugins/spot-colors'
 
 const SWATCHES = [
   '#000000', '#ffffff', '#ef4444', '#f97316', '#eab308', '#84cc16', '#22c55e',
@@ -148,6 +149,13 @@ export function ColorPanel() {
     ))
   }
 
+  // CMYK editing (display/editing approximation — document stays RGB; no separations).
+  const cmyk = rgbToCmyk(r, g, b)
+  const commitCmyk = (ck: (typeof cmyk)) => {
+    const { r: nr, g: ng, b: nb } = cmykToRgb(ck.c, ck.m, ck.y, ck.k)
+    applyHex(rgbToHex(nr, ng, nb))
+  }
+
   const svRef = useRef<HTMLDivElement>(null)
   const svDragging = useRef(false)
 
@@ -277,6 +285,39 @@ export function ColorPanel() {
             />
           </div>
         ))}
+      </div>
+
+      {/* CMYK sliders (editing approximation; document stays RGB) */}
+      <div className="grid grid-cols-4 gap-1" aria-label="CMYK">
+        {(['c', 'm', 'y', 'k'] as const).map(key => (
+          <div key={key} className="flex items-center gap-1">
+            <span className="text-[10px] text-muted-foreground uppercase">{key}</span>
+            <input
+              type="range" min={0} max={100} value={cmyk[key]}
+              onChange={e2 => commitCmyk({ ...cmyk, [key]: Number(e2.target.value) })}
+              onPointerUp={() => pushRecent(lastHexValid)}
+              className="w-full h-3"
+              aria-label={`${key.toUpperCase()} (CMYK)`}
+            />
+          </div>
+        ))}
+      </div>
+
+      {/* Spot / swatch library (open set, not Pantone) */}
+      <div className="flex flex-col gap-1">
+        <span className="text-[10px] text-muted-foreground">Spot swatches</span>
+        <div className="grid grid-cols-8 gap-1" aria-label="Spot swatches">
+          {getSpotSwatches().map(sp => (
+            <button
+              key={sp.id}
+              className="w-full aspect-square rounded border"
+              style={{ background: rgbToHex(sp.rgb.r, sp.rgb.g, sp.rgb.b) }}
+              title={`${sp.name} — cmyk(${sp.cmyk.c},${sp.cmyk.m},${sp.cmyk.y},${sp.cmyk.k})`}
+              aria-label={sp.name}
+              onClick={() => { applyHex(rgbToHex(sp.rgb.r, sp.rgb.g, sp.rgb.b), true) }}
+            />
+          ))}
+        </div>
       </div>
 
       <div className="flex items-center justify-between text-[10px]">
