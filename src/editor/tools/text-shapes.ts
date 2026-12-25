@@ -9,8 +9,9 @@
 //  Shape: live preview of the actual shape path while dragging (overlay),
 //  Shift constrains to square / 45° lines.
 // ============================================================
-import type { Tool, PointerInfo, ShapeSpec, TextSpec } from '../types'
+import type { Tool, PointerInfo, ShapeSpec, TextSpec, PsDocument, SavedPath } from '../types'
 import { engine } from '../engine/engine'
+import { pathPointAtFraction, pathFractionAtPoint } from '../engine/document'
 import { getOptions, getFgColor, newDrag, drawCross, drawDashedRect } from './shared'
 import { measureTextSpecBounds } from './dab-utils'
 import { rectFromPoints, createCanvas, ctx2d, clamp } from '../utils/canvas'
@@ -60,6 +61,91 @@ interface TextResizeState {
   changed: boolean
 }
 let textResize: TextResizeState | null = null
+
+type TextPathHandle = 'start' | 'end'
+interface TextPathDrag {
+  layerId: string
+  handle: TextPathHandle
+  startX: number
+  startY: number
+  originalStartTrim: number
+  originalEndTrim: number
+  changed: boolean
+}
+let textPathDrag: TextPathDrag | null = null
+
+/** The active text layer attached to a saved path — its trim window is what
+ * the on-curve X/O markers edit. */
+function activePathTextLayer(): { id: string; spec: TextSpec; doc: PsDocument; path: SavedPath } | null {
+  const doc = engine.activeDoc
+  if (!doc?.activeLayerId) return null
+  const layer = engine.layerById(doc.activeLayerId)
+  if (!layer || layer.kind !== 'text' || !layer.text) return null
+  const spec = layer.text
+  if (!spec.pathId) return null
+  const path = doc.savedPaths?.find(p => p.id === spec.pathId)
+  if (!path) return null
+  return { id: layer.id, spec, doc, path }
+}
+
+/** Contour point at arc-length fraction f, converted to screen space for
+ * overlay drawing (panX/panY + zoom, same convention as the handle math). */
+function textPathPoint(doc: PsDocument, spec: TextSpec, path: SavedPath, fraction: number, view: { zoom: number; panX: number; panY: number }): { x: number; y: number; angle: number } | null {
+  const hit = pathPointAtFraction(path.anchors, !!path.closed, fraction)
+  if (!hit) return null
+  return { x: view.panX + hit.x * view.zoom, y: view.panY + hit.y * view.zoom, angle: hit.angle }
+}
+
+/** Which trim marker (start = X, end = O) sits under doc point p, if any. */
+function hitTextPathMarker(p: PointerInfo): { handle: TextPathHandle } | null {
+  const ptl = activePathTextLayer()
+  if (!ptl) return null
+  const { spec, doc, path } = ptl
+  const tol = Math.max(5, 10 / Math.max(.02, doc.view.zoom))
+  const start = pathPointAtFraction(path.anchors, !!path.closed, Number(spec.startTrim) || 0)
+  const end = pathPointAtFraction(path.anchors, !!path.closed, Number(spec.endTrim) || 1)
+  if (start && Math.hypot(p.docX - start.x, p.docY - start.y) <= tol) return { handle: 'start' }
+  if (end && Math.hypot(p.docX - end.x, p.docY - end.y) <= tol) return { handle: 'end' }
+  return null
+}
+
+function updateTextPathDrag(p: PointerInfo) {
+  const st = textPathDrag
+  if (!st) return
+  const ptl = activePathTextLayer()
+  if (!ptl || ptl.id !== st.layerId) return
+  const { spec, doc, path } = ptl
+  const frac = pathFractionAtPoint(path.anchors, !!path.closed, p.docX, p.docY)
+  if (frac === null) return
+  const startTrim = clamp(Number(spec.startTrim) || 0, 0, 1)
+  const endTrim = clamp(Number(spec.endTrim) || 1, 0, 1)
+  const next: TextSpec = st.handle === 'start'
+    ? { ...spec, startTrim: clamp(frac, 0, endTrim) }
+    : { ...spec, endTrim: clamp(frac, startTrim, 1) }
+  if (next.startTrim === startTrim && next.endTrim === endTrim) return
+  engine.setLayerProps(st.layerId, { text: next }, { history: false, silent: true })
+  st.changed = true
+  engine.requestRender()
+  engine.pokeOverlay()
+}
+
+function finishTextPathDrag(commit: boolean) {
+  const st = textPathDrag
+  if (!st) return
+  const ptl = activePathTextLayer()
+  textPathDrag = null
+  if (!commit) {
+    if (ptl) {
+      engine.setLayerProps(st.layerId, { text: { ...ptl.spec, startTrim: st.originalStartTrim, endTrim: st.originalEndTrim } }, { history: false, silent: true })
+      engine.emit()
+    }
+    return
+  }
+  if (st.changed) {
+    engine.pushHistory('Edit Text on Path')
+    engine.emit()
+  } else engine.pokeOverlay()
+}
 
 function activeParagraphText(): { id: string; text: TextSpec } | null {
   const doc = engine.activeDoc
@@ -221,6 +307,24 @@ export const textTool: Tool = {
       return
     }
 
+    // Text on a saved path: X (startTrim) / O (endTrim) markers sit on the
+    // contour; dragging one retimes the trim window.
+    const pathHit = hitTextPathMarker(p)
+    if (pathHit) {
+      const ptl = activePathTextLayer()!
+      textPathDrag = {
+        layerId: ptl.id,
+        handle: pathHit.handle,
+        startX: p.docX,
+        startY: p.docY,
+        originalStartTrim: Number(ptl.spec.startTrim) || 0,
+        originalEndTrim: Number(ptl.spec.endTrim) || 1,
+        changed: false,
+      }
+      engine.pokeOverlay()
+      return
+    }
+
     // Clicking an existing point/paragraph text frame activates it for editing.
     const hit = textLayerAt(p.docX, p.docY)
     if (hit) {
@@ -240,6 +344,7 @@ export const textTool: Tool = {
 
   onPointerMove(p: PointerInfo) {
     if (textResize) { updateTextResize(p); return }
+    if (textPathDrag) { updateTextPathDrag(p); return }
     if (!textDrag.active) return
     textFrame = rectFromPoints(textDrag.startX, textDrag.startY, p.docX, p.docY)
     engine.pokeOverlay()
@@ -247,6 +352,7 @@ export const textTool: Tool = {
 
   onPointerUp(p: PointerInfo) {
     if (textResize) { finishTextResize(true); return }
+    if (textPathDrag) { finishTextPathDrag(true); return }
     if (!textDrag.active) return
     textDrag.active = false
     const opts = getOptions('text')
@@ -270,9 +376,20 @@ export const textTool: Tool = {
   },
 
   onKeyDown(e: KeyboardEvent) {
-    if (e.key === 'Escape' && textResize) {
-      finishTextResize(false)
-      return true
+    if (e.key === 'Escape') {
+      if (textResize) { finishTextResize(false); return true }
+      if (textPathDrag) { finishTextPathDrag(false); return true }
+    }
+    if (e.key === 'f' || e.key === 'F') {
+      // Toggle flip: mirror each glyph across the path tangent, i.e. move
+      // the text to the opposite side of the curve. One history state.
+      const ptl = activePathTextLayer()
+      if (ptl) {
+        engine.setLayerProps(ptl.id, { text: { ...ptl.spec, flip: !ptl.spec.flip } }, { history: false, silent: true })
+        engine.pushHistory('Flip Text on Path')
+        engine.emit()
+        return true
+      }
     }
     if (e.key === 'Escape' && textDrag.active) {
       textDrag.active = false
@@ -285,6 +402,7 @@ export const textTool: Tool = {
 
   onDeactivate() {
     if (textResize) finishTextResize(true)
+    if (textPathDrag) finishTextPathDrag(true)
     textDrag.active = false
     textFrame = null
   },
@@ -342,6 +460,53 @@ export const textTool: Tool = {
       ctx.fillRect(x, y - 20, tw, 16)
       ctx.fillStyle = '#e8a33d'
       ctx.fillText(label, x + 5, y - 8)
+      ctx.restore()
+    }
+
+    // Text on a saved path: Photopea-style X/O markers on the contour mark
+    // the trim-window ends; drag retimes startTrim/endTrim, 'f' flips side.
+    const ptl = activePathTextLayer()
+    if (ptl) {
+      const { spec, doc, path } = ptl
+      const v = doc.view
+      const start = textPathPoint(doc, spec, path, Number(spec.startTrim) || 0, v)
+      const end = textPathPoint(doc, spec, path, Number(spec.endTrim) || 1, v)
+      const drawMarker = (pt: { x: number; y: number; angle: number } | null, kind: TextPathHandle) => {
+        if (!pt) return
+        const active = textPathDrag?.layerId === ptl.id && textPathDrag.handle === kind
+        const under = mouse && Math.hypot(mouse.x - pt.x, mouse.y - pt.y) <= Math.max(5, 10 / Math.max(.02, v.zoom))
+        ctx.save()
+        ctx.lineWidth = 1.5
+        ctx.strokeStyle = 'rgba(15,15,17,.9)'
+        ctx.fillStyle = active || under ? '#e8a33d' : '#ffffff'
+        const s = active ? 8 : 7
+        if (kind === 'start') {
+          // X = span start
+          ctx.beginPath()
+          ctx.moveTo(pt.x - s, pt.y - s); ctx.lineTo(pt.x + s, pt.y + s)
+          ctx.moveTo(pt.x + s, pt.y - s); ctx.lineTo(pt.x - s, pt.y + s)
+          ctx.stroke()
+        } else {
+          // O = span end
+          ctx.beginPath(); ctx.arc(pt.x, pt.y, s, 0, Math.PI * 2)
+          ctx.stroke(); ctx.fill()
+        }
+        ctx.restore()
+      }
+      drawMarker(start, 'start')
+      drawMarker(end, 'end')
+      // side / flip indicator next to the start marker
+      ctx.save()
+      ctx.font = '10px ui-monospace, monospace'
+      const side = spec.side === 'below' ? 'below' : 'above'
+      const label = `${side}${spec.flip ? ' · flipped' : ''}`
+      const tw = ctx.measureText(label).width + 10
+      const ly = (start ? start.y : 0) - 22
+      const lx = start ? start.x - tw / 2 : 0
+      ctx.fillStyle = 'rgba(10,10,12,.82)'
+      ctx.fillRect(lx, ly, tw, 16)
+      ctx.fillStyle = '#e8a33d'
+      ctx.fillText(label, lx + 5, ly + 12)
       ctx.restore()
     }
 

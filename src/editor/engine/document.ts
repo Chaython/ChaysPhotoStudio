@@ -235,6 +235,39 @@ function pointAtLength(samples: PathSample[], totalLength: number, s: number): P
   return { x: last.x, y: last.y, len: last.len, angle: last.angle }
 }
 
+/** Position + tangent at arc-length fraction `f` (0 = path start, 1 = path end)
+ * along a saved-path contour.
+ *
+ * Headless-testable marker geometry for text-on-path editing: given a path's
+ * anchors and an arc-length fraction, returns the doc-space point on the
+ * contour and the contour tangent angle there. Pure geometry — no canvas and
+ * no TextSpec. Returns null when the path has no measurable length.
+ */
+export function pathPointAtFraction(anchors: PathAnchor[], closed: boolean, f: number): { x: number; y: number; angle: number } | null {
+  const { samples, totalLength } = sampleContour(anchors, !!closed)
+  if (totalLength <= 0 || samples.length < 2) return null
+  const ff = Number.isFinite(f) ? f : 0
+  const s = clamp(ff, 0, 1) * totalLength
+  const p = pointAtLength(samples, totalLength, s)
+  return { x: p.x, y: p.y, angle: p.angle }
+}
+
+/** Nearest arc-length fraction (0..1) on the contour to doc point (x, y).
+ * Maps a marker drag position onto the trim window; returns null for empty
+ * paths. The returned fraction is always clamped to [0, 1].
+ */
+export function pathFractionAtPoint(anchors: PathAnchor[], closed: boolean, x: number, y: number): number | null {
+  const { samples, totalLength } = sampleContour(anchors, !!closed)
+  if (totalLength <= 0 || samples.length === 0) return null
+  let best = 0
+  let bestD = Infinity
+  for (const s of samples) {
+    const d = Math.hypot(s.x - x, s.y - y)
+    if (d < bestD) { bestD = d; best = s.len / totalLength }
+  }
+  return clamp(best, 0, 1)
+}
+
 /** Render glyphs along a saved-path contour. Each glyph is centered on its */
 function renderTextOnPath(ctx: CanvasRenderingContext2D, spec: TextSpec, path: SavedPath): void {
   const content = spec.content || ''

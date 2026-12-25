@@ -127,9 +127,8 @@
 
 **Our state (verified).** `TextSpec` (`src/editor/types.ts:143-190`) covers point vs paragraph text (`boxWidth/boxHeight`), vertical direction, Warp Text styles, kerning/ligatures/small-caps/tracking/baseline-shift — but has **no path attachment**; it now carries path attachment via `pathId` referencing `doc.savedPaths[]`. `renderTextCanvas` in `src/editor/engine/document.ts` rasterizes glyphs along the referenced contour when `pathId` is set, reusing existing per-glyph metrics. `engine/io.ts` round-trips the new TextSpec fields through `serializeProject`/`openSerializedProject`. **No on-curve editing markers** in this slice (UI follow-up). Coverage: `scripts/validate-text-on-path.ts` (exit 0) asserts straight-line placement, trim-window shift, flip, unknown-path fallback, and io round-trip.
 
-**Impact:** medium — not a Photoshop gap, but a visible Photopea/Clip Studio/Illustrator differentiator. Status text-on-path implemented
+**Status (updated 2026-12-25):** render slice landed in `b079c3e` (`TextSpec.pathId/side/flip/startTrim/endTrim` + `renderTextOnPath` in `src/editor/engine/document.ts`, io round-trip). UI slice closed: Photopea-style X/O markers render on the path contour at the trim-window positions (`src/editor/tools/text-shapes.ts`) — drag retimes `startTrim`/`endTrim` within [0, 1], 'f' toggles `flip`/`side` with one history state per commit; marker geometry (`pathPointAtFraction`, `pathFractionAtPoint`) is exposed as testable helpers in `src/editor/engine/document.ts`; headless coverage in `scripts/validate-text-markers.ts` (exit 0). Serialized via `engine/io.ts`; PSD export stays plain text (no PSD equivalent — document the loss).
 **Effort:** M-L.
-**Fix sketch:** add optional `pathId` + side/flip + start/end trim fields to `TextSpec`; render glyphs along the referenced saved path (path geometry and the text surface/warp pipeline in `src/editor/tools/type-mask.ts` / `text-shapes.ts` are the natural home); expose Photopea-style on-curve markers for editing; serialize in `engine/io.ts` and PSD export as plain text (no PSD equivalent — document the loss).
 
 ## 9. Canvas-resize anchoring corners
 
