@@ -726,6 +726,13 @@ export function perceptualWandMask(
   const driftLimit = Math.max(2, selectionThreshold * 0.45)
   let accepted = 0
   let selectedCount = 0
+  /** Write a contiguous mask pixel and keep the solid-pixel budget exact. */
+  const writeAlpha = (p: number, value: number) => {
+    const wasSelected = out[p] >= 128
+    out[p] = value
+    const isSelected = value >= 128
+    if (isSelected !== wasSelected) selectedCount += isSelected ? 1 : -1
+  }
   const currentLab = [0, 0, 0]
   const dirs4 = [-1, 1, -w, w]
   const dirs8 = diagonal ? [-1, 1, -w, w, -w - 1, -w + 1, w - 1, w + 1] : dirs4
@@ -741,8 +748,7 @@ export function perceptualWandMask(
     const colorScore = useRegion ? base * 0.42 + seedScore * 0.58 : base
     const alpha = maskSoftness(colorScore, selectionThreshold, antiAlias, edgeBand)
     if (alpha === 0) continue
-    out[p] = alpha
-    if (alpha >= 128) selectedCount++
+    writeAlpha(p, alpha)
 
     if (alpha >= 128 && adaptive) {
       const i = p * 4
@@ -803,8 +809,10 @@ export function perceptualWandMask(
           if (preserveThinFeatures && qScore <= selectionThreshold * 0.75) {
             seen[qi] = 1
             const wasSelected = out[q] >= 128
-            out[q] = Math.max(out[q], 255)
-            if (!wasSelected && ++selectedCount >= maxRegionPixels) break
+            if (wasSelected || selectedCount < maxRegionPixels) {
+              writeAlpha(q, Math.max(out[q], 255))
+              if (!wasSelected && selectedCount >= maxRegionPixels) break
+            }
             continue
           }
           // "detach" refuses the neighbour outright and leaves a hard edge.
@@ -814,7 +822,11 @@ export function perceptualWandMask(
           const soft = maskSoftness(qScore, selectionThreshold, antiAlias, edgeBand)
           const boundaryAlpha = Math.round(soft * 0.75)
           if (boundaryAlpha > 0) {
-            out[q] = out[q] === 0 ? boundaryAlpha : Math.min(out[q], boundaryAlpha)
+            const next = out[q] === 0 ? boundaryAlpha : Math.min(out[q], boundaryAlpha)
+            // Boundary pixels at or above half alpha are part of the final
+            // selection; they consume the same region budget as flood pixels.
+            if (next >= 128 && out[q] < 128 && selectedCount >= maxRegionPixels) continue
+            writeAlpha(q, next)
           }
           continue
         }

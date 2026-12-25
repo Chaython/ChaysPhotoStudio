@@ -176,6 +176,25 @@ const lasso = perceptualWandMask(edge, 0, 0, {
 assert.ok(lasso[1] > 0 && lasso[1] < 255,
   'lasso writes a partial-alpha boundary pixel instead of dropping it')
 
+// Lasso boundary pixels whose alpha is at least 128 are selected by the
+// engine. They must consume the shared maximum-region budget, not bypass it.
+const lassoCapFixture = makeImage(7, 7, (x, y) => {
+  const distance = Math.max(Math.abs(x - 3), Math.abs(y - 3))
+  return distance <= 1 ? [210, 45, 35] : distance === 2 ? [20, 30, 220] : [8, 8, 8]
+})
+for (const pixelCap of [1, 2, 4]) {
+  const cappedLasso = perceptualWandMask(lassoCapFixture, 3, 3, {
+    tolerance: 0, contiguous: true, sampleRadius: 0, adaptive: false,
+    antiAlias: true, edgeAware: 100, edgeSnap: true,
+    edgeDetection: 'lasso', preserveThinFeatures: false,
+    maxRegionPixels: pixelCap,
+  })
+  assert.equal(cappedLasso[3 * 7 + 3], 255,
+    `lasso cap ${pixelCap} keeps the clicked seed solid`)
+  assert.equal(cappedLasso.filter(value => value >= 128).length, pixelCap,
+    `lasso boundary pixels share the ${pixelCap}-pixel solid budget`)
+}
+
 // Directional gradients must not block travel along a one-pixel feature.
 const thinLine = makeImage(8, 3, (x, y) =>
   y === 1 && x >= 1 && x <= 6 ? [210, 45, 35] : [8, 8, 8])
