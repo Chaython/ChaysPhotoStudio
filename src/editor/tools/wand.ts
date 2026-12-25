@@ -139,6 +139,13 @@ function schedulePreview() {
 
 // Watch the tool options: any threshold change refreshes the live preview.
 useEditorStore.subscribe((state, prev) => {
+  // Seed points, sample lists and preview masks are document-space state.
+  // Switching the active document keeps Magic Wand selected but invalidates
+  // all of them; never paint or re-run the old document's pending preview.
+  if (state.activeDocId !== prev.activeDocId) {
+    clearPreview()
+    return
+  }
   if (state.toolOptions['magic-wand'] === prev.toolOptions['magic-wand']) return
   if (!seed) { lastOptionsKey = optionsKey(); return }
   const key = optionsKey()

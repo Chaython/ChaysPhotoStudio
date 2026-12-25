@@ -4,6 +4,7 @@ import {
   getWandLabCacheStats, resetWandLabCache,
 } from '../src/editor/image-ops/wand'
 import { refineMask } from '../src/editor/image-ops/selection'
+import type { PointerInfo, PsDocument } from '../src/editor/types'
 
 function makeImage(width: number, height: number, color: (x: number, y: number) => number[]): ImageData {
   const data = new Uint8ClampedArray(width * height * 4)
@@ -492,5 +493,121 @@ const softRampPixel = uncappedPhotoRampMask.findIndex(value => value > 0 && valu
 assert.ok(softRampPixel >= 0, 'uncapped photographic ramp has an anti-aliased fringe')
 assert.ok(cappedPhotoRampMask[softRampPixel] > 0 && cappedPhotoRampMask[softRampPixel] < 128,
   'pixel cap preserves the anti-aliased fringe beside the retained solid core')
+
+// Magic Wand interaction layer: switching documents while the tool remains
+// active must discard the old document's samples, pending preview timer and
+// tinted overlay before any option change or click in the new document.
+{
+  const { engine } = await import('../src/editor/engine/engine')
+  const { useEditorStore } = await import('../src/editor/store')
+  const { magicWandTool } = await import('../src/editor/tools/wand')
+  const savedEngine = {
+    magicWand: engine.magicWand,
+    computeWandMask: engine.computeWandMask,
+    suggestWandTolerances: engine.suggestWandTolerances,
+    pokeOverlay: engine.pokeOverlay,
+    docs: engine.docs,
+    activeId: (engine as unknown as { _activeId: string | null })._activeId,
+  }
+  const store = useEditorStore.getState()
+  const savedStore = {
+    activeDocId: store.activeDocId,
+    activeTool: store.activeTool,
+    magicWandOptions: store.toolOptions['magic-wand'],
+  }
+  try {
+    const docs = [
+      { id: 'wand-doc-a', width: 4, height: 4, layers: [] },
+      { id: 'wand-doc-b', width: 4, height: 4, layers: [] },
+    ] as unknown as PsDocument[]
+    engine.docs = docs
+    ;(engine as unknown as { _activeId: string | null })._activeId = 'wand-doc-a'
+    useEditorStore.setState(state => ({
+      activeDocId: 'wand-doc-a',
+      activeTool: 'magic-wand',
+      toolOptions: {
+        ...state.toolOptions,
+        'magic-wand': {
+          ...state.toolOptions['magic-wand'],
+          tolerance: 32,
+          autoTolerance: false,
+        },
+      },
+    }))
+    const committed: { x: number; y: number; opts: Record<string, any> }[] = []
+    const previews: { x: number; y: number; opts: Record<string, any> }[] = []
+    let pokes = 0
+    engine.magicWand = async (x, y, opts) => {
+      committed.push({ x, y, opts: opts as unknown as Record<string, any> })
+    }
+    engine.computeWandMask = async (x, y, opts) => {
+      previews.push({ x, y, opts: opts as unknown as Record<string, any> })
+      return new Uint8ClampedArray(16).fill(255)
+    }
+    engine.suggestWandTolerances = () => ({
+      colorTolerance: 32, luminanceTolerance: 32, confidence: 'high',
+    })
+    engine.pokeOverlay = () => { pokes++ }
+    const pointer = (docX: number, docY: number, overrides: Partial<PointerInfo> = {}): PointerInfo => ({
+      docX, docY, rawX: docX, rawY: docY,
+      shift: false, alt: false, ctrl: false, meta: false,
+      pressure: 1, tiltX: 0, tiltY: 0, twist: 0,
+      button: 0, pointerType: 'mouse',
+      isStart: true, isEnd: false,
+      ...overrides,
+    })
+    const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
+
+    magicWandTool.onPointerDown!(pointer(1, 1))
+    magicWandTool.onPointerDown!(pointer(2, 2, { shift: true }))
+    assert.equal(committed.length, 2, 'both clicks commit a Magic Wand selection')
+    assert.equal(committed[1].opts.samplePoints?.length, 2,
+      'Shift-click adds a second sample point in the original document')
+    await wait(160)
+    assert.equal(previews.length, 1, 'settled multi-sample click renders a preview')
+    const pokesBeforeSwitch = pokes
+
+    ;(engine as unknown as { _activeId: string | null })._activeId = 'wand-doc-b'
+    useEditorStore.setState({ activeDocId: 'wand-doc-b' })
+    assert.ok(pokes > pokesBeforeSwitch, 'document switch clears the preview and repaints the overlay')
+    assert.doesNotThrow(() => {
+      magicWandTool.renderOverlay!(
+        {} as unknown as CanvasRenderingContext2D,
+        { zoom: 1, panX: 0, panY: 0, autoFit: true } as never,
+        4, 4, null,
+      )
+    }, 'old document preview mask is discarded after switching documents')
+
+    useEditorStore.getState().setToolOption('magic-wand', 'tolerance', 45)
+    await wait(160)
+    assert.equal(previews.length, 1,
+      'option changes in the new document do not re-run the old document seed')
+
+    magicWandTool.onPointerDown!(pointer(3, 3, { ctrl: true }))
+    assert.equal(committed.length, 3, 'click in the new document commits a fresh selection')
+    assert.equal(committed[2].opts.samplePoints?.length, 1,
+      'document switch clears Shift-click sample points from the old document')
+    assert.deepEqual(committed[2].opts.samplePoints?.[0], { x: 3, y: 3 },
+      'new document click samples its own location')
+    assert.equal(committed[2].opts.excludeSamples?.length, 0,
+      'Ctrl-click in a new document starts fresh instead of excluding an old sample')
+  } finally {
+    magicWandTool.onDeactivate?.()
+    engine.magicWand = savedEngine.magicWand
+    engine.computeWandMask = savedEngine.computeWandMask
+    engine.suggestWandTolerances = savedEngine.suggestWandTolerances
+    engine.pokeOverlay = savedEngine.pokeOverlay
+    engine.docs = savedEngine.docs
+    ;(engine as unknown as { _activeId: string | null })._activeId = savedEngine.activeId
+    useEditorStore.setState({
+      activeDocId: savedStore.activeDocId,
+      activeTool: savedStore.activeTool,
+      toolOptions: {
+        ...useEditorStore.getState().toolOptions,
+        'magic-wand': savedStore.magicWandOptions,
+      },
+    })
+  }
+}
 
 console.log('Magic Wand: sampling, split tolerance, guided detail and cached Lab analysis passed')
