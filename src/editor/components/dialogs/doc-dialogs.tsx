@@ -17,7 +17,7 @@ import { generateSrgbIccV2 } from '../../formats/srgb-icc'
 import type { PsdLayerInput } from '../../formats'
 import type { DialogProps } from './generic-dialogs'
 import { TransformWarpEditor } from './transform-warp-editor'
-import { getAssignedProfile, type ICCProfile } from '../../plugins/gimp-color-management'
+import { getAssignedProfile, type ICCProfile, type ColorSpace, BUILT_IN_PROFILES, convertCanvasColorSpace } from '../../plugins/gimp-color-management'
 import { buildPhotoshopMetadataResources, buildWritableXmp, embedRasterMetadata } from '../../formats/metadata-write'
 import { writePsdGuides } from '../../formats/psd-guides'
 import { writePsdPaths } from '../../formats/psd-paths'
@@ -36,6 +36,23 @@ function photoshopResourceId(block: Uint8Array): number | null {
   const sig = String.fromCharCode(block[0], block[1], block[2], block[3])
   if (sig !== '8BIM' && sig !== 'MeSa') return null
   return (block[4] << 8) | block[5]
+}
+
+/** Photoshop image resource 1037 (0x040D): ICC profile, embedded verbatim.
+ * Layout: '8BIM' + u16be ID + u16be name length + name + u32be size + data (+ pad byte).
+ * buildPsd() writes preserved 8BIM resources into the PSD/PSB resource section
+ * unchanged, so an 0x040D block added here lands verbatim in the exported file.
+ */
+function psdIccResource(icc: Uint8Array): Uint8Array {
+  const pad = icc.length & 1
+  const block = new Uint8Array(12 + icc.length + pad)
+  block.set([0x38, 0x42, 0x49, 0x4d], 0) // '8BIM'
+  block[4] = 0x04
+  block[5] = 0x0d // resource ID 1037: ICC profile
+  // bytes 6..7: empty Pascal name (length 0, already zero)
+  new DataView(block.buffer).setUint32(8, icc.length, false) // size, big-endian
+  block.set(icc, 12)
+  return block
 }
 
 const PRESETS = [
@@ -296,6 +313,7 @@ export function ExportDialog({ onClose }: DialogProps) {
   const [name, setName] = useState(doc?.name ?? 'export')
   const [includeMetadata, setIncludeMetadata] = useState(true)
   const [embedIcc, setEmbedIcc] = useState(!!getAssignedProfile(doc))
+  const [convertIcc, setConvertIcc] = useState<string>('')
   const [keepVectors, setKeepVectors] = useState(true)
   const [fillableText, setFillableText] = useState(false)
   const [formScripts, setFormScripts] = useState(false)
@@ -313,8 +331,8 @@ export function ExportDialog({ onClose }: DialogProps) {
   const icoPool = ICO_SIZE_POOL.filter(s => s <= Math.min(doc?.width ?? 256, doc?.height ?? 256))
   const effectiveIcoSizes = icoSizes.filter(s => icoPool.includes(s))
   const assigned = getAssignedProfile(doc)
-  const showIcc = ["tiff", "png", "psd"].includes(format)
-  const iccWritable = format === "tiff" || format === "png"
+  const showIcc = ["tiff", "png", "psd", "psb"].includes(format)
+  const convertible = assigned && (format === "tiff" || format === "png")
 
   const apply = async () => {
     if (!doc || busy) return
@@ -630,11 +648,12 @@ export function ExportDialog({ onClose }: DialogProps) {
         addMarkers(doc.layers.length)
         showProgress(format === 'psb' ? 'Building PSB…' : 'Building PSD…')
         await sleep(16) // let the progress bar paint before the sync encode
+        const iccResource = (embedIcc && assigned) ? psdIccResource(new Uint8Array(assigned.data)) : undefined
         const preservedResources = (doc.psdImageResources ?? [])
           .map(base64Bytes)
           .filter(block => {
             const id = photoshopResourceId(block)
-            return id !== 0x0404 && id !== 0x0424
+            return id !== 0x0404 && id !== 0x0424 && !(iccResource && id === 0x040d)
           })
         const metadataResources = includeMetadata ? buildPhotoshopMetadataResources(doc.metadata) : []
         if (doc.psdGlobalOpaqueTail && format !== 'psb' &&
@@ -651,10 +670,10 @@ export function ExportDialog({ onClose }: DialogProps) {
           globalAdditionalInfo: doc.psdGlobalAdditionalInfo?.map(base64Bytes),
           globalOpaqueTail: format === 'psb' && doc.psdGlobalOpaqueTail ? base64Bytes(doc.psdGlobalOpaqueTail) : undefined,
           format: format === 'psb' ? 'psb' : 'psd',
-          imageResources: [...writePsdPaths(writePsdGuides(preservedResources, doc.guides ?? []), doc.savedPaths ?? [], doc.psdEditablePathResourceIds ?? [], doc.width, doc.height), ...metadataResources],
+          imageResources: [...writePsdPaths(writePsdGuides(preservedResources, doc.guides ?? []), doc.savedPaths ?? [], doc.psdEditablePathResourceIds ?? [], doc.width, doc.height), ...metadataResources, ...(iccResource ? [iccResource] : [])],
         })
         downloadBlob(blob, `${outName}.${format}`)
-        store.pushToast(`Exported ${outName}.${format} — ${inputs.length} layer${inputs.length === 1 ? '' : 's'}`, 'success')
+        store.pushToast(`Exported ${outName}.${format} — ${inputs.length} layer${inputs.length === 1 ? '' : 's'}${iccResource ? ' · ICC profile embedded' : ''}`, 'success')
       } else {
         // ---- flattened raster formats ----
         const flat = compositeDocument(doc)
@@ -668,14 +687,26 @@ export function ExportDialog({ onClose }: DialogProps) {
         let blob: Blob
         let ext = info.ext
 
-        // Direct ICC embedding for TIFF/PNG (canvasToBlob cannot carry an ICC profile).
-        if (embedIcc && assigned && (format === 'tiff' || format === 'png')) {
+        // ICC handling: embed-only (no pixel change) or convert-to-target
+        // (pixels are converted to the destination space, output tagged with it).
+        if (embedIcc || convertIcc) {
           showProgress(`Embedding ICC profile into ${info.label}…`)
           await sleep(16)
           const resolutionPpi = doc.resolutionPpi ?? 72
           const xmpStr = includeMetadata ? buildWritableXmp(doc.metadata) : undefined
           const xmp = xmpStr ? new TextEncoder().encode(xmpStr) : undefined
-          const iccBytes = new Uint8Array(assigned.data)
+          let iccBytes = new Uint8Array(0)
+          if (convertIcc && assigned) {
+            // Convert to target profile: this changes pixel values — not mere tagging.
+            const from = assigned.colorSpace as ColorSpace
+            const to = (convertIcc === 'DCI_P3' ? 'DCI-P3' : convertIcc) as ColorSpace
+            showProgress(`Converting to ${BUILT_IN_PROFILES[convertIcc as keyof typeof BUILT_IN_PROFILES].name}…`)
+            await sleep(16)
+            out = await convertCanvasColorSpace(out, from, to)
+            iccBytes = new Uint8Array(BUILT_IN_PROFILES[convertIcc as keyof typeof BUILT_IN_PROFILES].data)
+          } else if (embedIcc && assigned) {
+            iccBytes = new Uint8Array(assigned.data)
+          }
           if (format === 'tiff') {
             let bytes: Uint8Array
             if (tiffBitDepth === 16) {
@@ -904,21 +935,33 @@ export function ExportDialog({ onClose }: DialogProps) {
                 type="checkbox"
                 checked={embedIcc}
                 onChange={e => setEmbedIcc(e.target.checked)}
-                disabled={!iccWritable || !assigned}
+                disabled={!assigned}
                 className="accent-primary"
               />
-              {iccWritable && assigned
+              {assigned
                 ? `Embed ICC profile (${assigned.name})`
-                : !iccWritable
-                  ? 'PSD ICC embedding: follow-up slice'
-                  : 'No assigned ICC profile'}
+                : 'No assigned ICC profile'}
             </label>
+            {convertible && (
+              <div className="flex items-center gap-2 text-[11px] pt-1">
+                <span className="text-muted-foreground">Convert to profile:</span>
+                <Select value={convertIcc} onValueChange={(value: string) => setConvertIcc(value)}>
+                  <SelectTrigger className="h-6 text-xs w-40"><SelectValue /></SelectTrigger>
+                  <SelectContent className="z-50 text-xs">
+                    <SelectItem value="">Off — embed only</SelectItem>
+                    {Object.entries(BUILT_IN_PROFILES).map(([id, prof]) => (
+                      <SelectItem key={id} value={id}>{prof.name}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            )}
             <div className="text-[9px] text-muted-foreground pl-5">
-              {iccWritable && assigned
-                ? 'Embeds the document\u2019s assigned ICC profile without pixel conversion: TIFF tag 34675 / PNG iCCP chunk.'
-                : !iccWritable
-                  ? 'ICC embedding available for TIFF and PNG only.'
-                  : 'Assign a profile (Edit > Assign Profile) to enable ICC embedding.'}
+              {convertIcc
+                ? `Converts pixels to ${BUILT_IN_PROFILES[convertIcc as keyof typeof BUILT_IN_PROFILES].name} (pixel values change) and tags the output with that profile.`
+                : embedIcc && assigned
+                  ? 'Embeds the document\u2019s assigned ICC profile without pixel conversion: TIFF tag 34675 / PNG iCCP chunk / PSD image resource 1037.'
+                  : 'Assign a profile (Edit > Assign Profile) to enable ICC options.'}
             </div>
           </div>
         )}
