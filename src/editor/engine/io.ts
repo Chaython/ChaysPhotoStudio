@@ -420,7 +420,7 @@ function addStructuredDocument(name: string, decoded: DecodedImage, metadata?: I
 }
 
 /** build a document from decoded PSD layers */
-function addPsdDocument(name: string, decoded: DecodedImage, metadata?: ImageMetadata): PsDocument {
+export function addPsdDocument(name: string, decoded: DecodedImage, metadata?: ImageMetadata): PsDocument {
   const { width, height } = decoded
   const doc: PsDocument = {
     id: uid(), name, width, height,
@@ -445,6 +445,8 @@ function addPsdDocument(name: string, decoded: DecodedImage, metadata?: ImageMet
     dirty: false, previewFilter: null, previewAdjustment: null,
     _epoch: 1, _stroke: null, _strokeLayerId: null, _strokeErase: false, _strokeOpacity: 1, _strokeBlendMode: 'normal', _strokeBbox: null, _strokeBgColor: null, _strokeV: 0, _liveDrag: null,
   }
+  const layerIdByIndex = new Map<number, string>()
+  let psdIndex = 0
   for (const psd of decoded.psdLayers ?? []) {
     const layer = newLayer('raster', psd.name || 'Layer', width, height)
     layer.canvas = psd.canvas
@@ -478,7 +480,6 @@ function addPsdDocument(name: string, decoded: DecodedImage, metadata?: ImageMet
         maskEnabled: psd.mask ? psd.maskEnabled !== false : false,
       }
     }
-    if (psd.fx) layer.fx = structuredClone(psd.fx)
     if (psd.additionalInfo?.length) {
       layer.psdAdditionalInfo = psd.additionalInfo.map(bytesToBase64)
       const kind = psdNativeObjectKind(psd.additionalInfo)
@@ -513,6 +514,58 @@ function addPsdDocument(name: string, decoded: DecodedImage, metadata?: ImageMet
     if (psd.blendingRanges?.length) layer.psdBlendingRanges = bytesToBase64(psd.blendingRanges)
     if (psd.blendIf) layer.blendIf = structuredClone(psd.blendIf)
     doc.layers.push(layer as Layer)
+    layerIdByIndex.set(psdIndex, layer.id)
+    psdIndex++
+  }
+
+  // --- Build native PSD folder groups from `psdNativeGroups` ---
+  // `group.children` holds layer indices into `psdLayers`; map them to the
+  // created layer ids and nest groups via their `parent` link.
+  const decodedGroups = decoded.psdNativeGroups ?? []
+  if (decodedGroups.length) {
+    const groupLayerById = new Map<string, Layer>()
+    const groupIdByName = new Map<string, string>()
+    const topLevelGroups: Layer[] = []
+    for (const g of decodedGroups) {
+      const group = newLayer('group', g.name, width, height)
+      group.children = g.children
+        .map(idx => layerIdByIndex.get(idx))
+        .filter((id): id is string => Boolean(id))
+      groupLayerById.set(group.id, group)
+      groupIdByName.set(g.name, group.id)
+      if (g.parent === null) {
+        topLevelGroups.push(group)
+      } else {
+        const parent = groupLayerById.get(groupIdByName.get(g.parent) ?? '')
+        if (parent?.kind === 'group') {
+          parent.children = [...(parent.children ?? []), group.id]
+        } else {
+          topLevelGroups.push(group) // unresolvable parent: keep at top level
+        }
+      }
+    }
+    // Insert top-level groups at the stack position of their lowest member so
+    // folders land near their content instead of always on top of the doc.
+    const groupStackPos = (group: Layer): number => {
+      const first = group.children?.[0]
+      return first == null ? doc.layers.length : doc.layers.findIndex(l => l.id === first)
+    }
+    topLevelGroups.sort((a, b) => groupStackPos(a) - groupStackPos(b))
+    let offset = 0
+    for (const group of topLevelGroups) {
+      const at = Math.min(Math.max(groupStackPos(group) + offset, 0), doc.layers.length)
+      doc.layers.splice(at, 0, group)
+      offset++
+    }
+    // Nested groups exist in doc.layers too (findable by id) but are nested via
+    // their parent's `children` and skipped at top level by the render loop.
+    const topSet = new Set(topLevelGroups)
+    const nestedGroups = decodedGroups
+      .map(g => groupIdByName.get(g.name))
+      .filter((id): id is string => Boolean(id))
+      .map(id => groupLayerById.get(id))
+      .filter((g): g is Layer => g != null && !topSet.has(g))
+    for (const group of nestedGroups) doc.layers.push(group)
   }
   if (!doc.layers.length) return engine.addCanvasDocument(decoded.canvas, name, {
     sourceBitDepth: decoded.sourceBitDepth ?? 8,

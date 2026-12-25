@@ -122,11 +122,13 @@ export interface DecodedImage {
     /** Editable Photoshop Blend If range currently previewed by Studio. */
     blendIf?: BlendIfSettings | null
     /** Raw Photoshop blending ranges (Blend If) retained for round-trip. */
-    blendingRanges?: Uint8Array
-    /** opaque Photoshop additional-layer-information blocks */
-    additionalInfo?: Uint8Array[]
-  }[]
-}
+   blendingRanges?: Uint8Array
+   /** opaque Photoshop additional-layer-information blocks */
+   additionalInfo?: Uint8Array[]
+ }[]
+  /** Native layer groups reconstructed from Photoshop folder ancestry by `psdNativeGroups`. */
+  psdNativeGroups?: import('./psd').PsdNativeGroup[]
+ }
 
 /** file-input `accept` value covering every decodable format */
 export const IMPORT_ACCEPT = `${PHOTOPEA_IMPORT_ACCEPT},.zproj.json`
@@ -456,13 +458,14 @@ export async function decodeFile(file: File | Blob, options?: DecodeFileOptions)
         psdGlobalOpaqueTail: psd.globalOpaqueTail.slice(),
         psdColorModeData: psd.depth === 32 ? psd.colorModeData.slice() : undefined,
         psdSourceColorMode: psd.colorMode,
-        psdExtraMergedChannels: psd.extraMergedChannels.map(c => c.slice()),
-        psdSectionMarkers: psd.sectionMarkers.map(m => ({
-          ...m,
-          additionalInfo: m.additionalInfo.map(b => b.slice()),
-          blendingRanges: m.blendingRanges.slice(),
-        })),
-        psdLayers: psd.layers.map(l => ({
+       psdExtraMergedChannels: psd.extraMergedChannels.map(c => c.slice()),
+       psdSectionMarkers: psd.sectionMarkers.map(m => ({
+         ...m,
+         additionalInfo: m.additionalInfo.map(b => b.slice()),
+         blendingRanges: m.blendingRanges.slice(),
+       })),
+        psdNativeGroups: psd.psdNativeGroups,
+       psdLayers: psd.layers.map(l => ({
           name: l.name,
           canvas: l.canvas,
           left: l.left,
