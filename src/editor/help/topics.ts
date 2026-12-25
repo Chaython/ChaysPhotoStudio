@@ -69,6 +69,7 @@ export const HELP_TOPICS: readonly HelpTopic[] =
     ],
     "tips": [
       "Select → Modify → Expand grows an outline by a fixed pixel distance, unlike color matching.",
+      "The feather prompt offers a border-continuation option: when on, selections touching the canvas edge feather outward past the edge instead of clamping flat (GIMP's \"Selected area continue outside image\"; default off).",
       "Object Selection → Layer via Copy creates a native-size raster layer from the detected document region, retaining its position."
     ]
   },
@@ -247,7 +248,8 @@ export const HELP_TOPICS: readonly HelpTopic[] =
       "Use Crop or Perspective Crop to adjust the image frame."
     ],
     "tips": [
-      "Raster Warp and Puppet Warp have restrictions on authoritative 32-bit HDR layers."
+      "Raster Warp and Puppet Warp have restrictions on authoritative 32-bit HDR layers.",
+      "After a transform commits, the options-bar Readjust button re-opens it as a live drag for fine-tuning (rotate/scale/shear/unified); Escape cancels without committing."
     ]
   },
   {
@@ -299,6 +301,8 @@ export const HELP_TOPICS: readonly HelpTopic[] =
     "tips": [
       "Not every filter supports authoritative Float32 HDR.",
       "Soft proofing changes the preview, not source image pixels.",
+      "Edit → Assign Profile / Convert to Profile assigns a document profile or converts layer pixels to it (2026-12-25).",
+      "Export As can embed the document ICC profile in TIFF (tag 34675), PNG (iCCP) and PSD (8BIM resource 1037), and optionally convert pixels to a chosen profile.",
       "ICC LUT/CLUT support remains incomplete.",
       "Auto Tone, Auto Contrast, Auto Color and Match Color are not yet supported on 32-bit HDR documents.",
       "In 32-bit HDR, Object Selection → Layer via Copy preserves scene-linear Float32 highlights for simple raster stacks. Complex effects cannot yet be extracted without risking precision loss.",
