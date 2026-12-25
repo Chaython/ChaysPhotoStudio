@@ -28,6 +28,7 @@ import { isGlEnabled, setGlEnabled, glInfo, glAvailable } from './gl/gl-core'
 import { resampleCanvas } from '../utils/canvas'
 import {
   combineSelection, selectionFromMask, maskCanvasFromAlpha, modifySelection,
+  type ModifySelectionOptions,
   modifySelectionColorAware,
   channelMaskFromComposite, computeBounds, invertMaskAlpha,
 } from './selection'
@@ -5777,13 +5778,13 @@ export class Engine {
     this.emitOverlay()
   }
 
-  selectionModify(op: 'grow' | 'contract' | 'feather' | 'border' | 'smooth' | 'invert', px: number) {
+  selectionModify(op: 'grow' | 'contract' | 'feather' | 'border' | 'smooth' | 'invert', px: number, opts?: ModifySelectionOptions) {
     const doc = this.activeDoc
     if (!doc?.selection) { this.ui?.toast('No active selection', 'error'); return }
     // Invalid / zero-width selections must not silently round up to one pixel
     // or erase the user's selection and create a spurious History entry.
     if (op !== 'invert' && (!Number.isFinite(px) || px <= 0)) return
-    const next = modifySelection(doc.selection, op, px)
+    const next = modifySelection(doc.selection, op, px, opts)
     if (next === null && doc.selection.bounds.w <= 0) return
     doc.selection = next
     this.pushHistory(op === 'invert' ? 'Inverse' : `${op[0].toUpperCase()}${op.slice(1)} Selection`)

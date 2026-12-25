@@ -1,6 +1,6 @@
 // Selection state management — masks, combine modes, marching-ants contours
 import type { Rect, SelectionCombine, SelectionState, PsDocument } from '../types'
-import { createCanvas, ctx2d, cloneCanvas, getImageData, putImageData, setMaskAlpha, uid, clampRectToSize, unionRect } from '../utils/canvas'
+import { createCanvas, ctx2d, cloneCanvas, getImageData, putImageData, setMaskAlpha, uid, clamp, clampRectToSize, unionRect } from '../utils/canvas'
 import { gaussianBlurChannel } from '../image-ops/core'
 import { engine } from '../engine/engine'
 
@@ -173,6 +173,22 @@ function morphLocal(
   return out
 }
 
+/** Border-continuation options for `modifySelection`.
+ *
+ * `borderContinuation` implements GIMP's "Selected area continue outside image"
+ * feather policy: when the selection touches the canvas border the feather is
+ * allowed to extend beyond the edge instead of being replicate-clamped flat.
+ * Default: false — current clamp behavior, bitwise unchanged.
+ */
+export interface ModifySelectionOptions {
+  /** When true and the selection touches the canvas border, the feather blur is
+   *  computed on a reflect-padded buffer that extends past the canvas edge
+   *  (edge content mirrored outward), so border-touching selections feather
+   *  outward rather than clamping flat. Feather only; ignored by grow/contract/
+   *  border/smooth. Default false. */
+  borderContinuation?: boolean
+}
+
 /** modify selection: grow/contract/feather/border/smooth/invert
  *
  * All neighborhood-based operations work only on a padded selection rectangle.
@@ -181,13 +197,16 @@ function morphLocal(
  *
  * Radius-to-sigma contract (documented for parity audits): feather and smooth
  * use sigma = px (1:1, feather floored at 0.5); grow/contract/border use
- * sigma = radius/2. Kernel support is ceil(sigma*4)+2. The working region is
- * clamped to the canvas and the blur edge-replicates, so a selection touching
- * the border does NOT continue outside the image (no GIMP-style 'Selected area
- * continue outside image' option); the Feather menu warns on radii beyond half
- * the document's smaller dimension.
+ * sigma = radius/2. Kernel support is ceil(sigma*4)+2. By default the working
+ * region is clamped to the canvas and the blur edge-replicates, so a selection
+ * touching the border does NOT continue outside the image; pass
+ * { borderContinuation: true } for the feather op to opt into GIMP's "Selected
+ * area continue outside image" behavior: the blur then samples mirrored edge
+ * content beyond the canvas edge, so the feather continues outward instead of
+ * being clamped flat. With the option off, or when the selection does not reach
+ * the canvas border, results are bitwise identical to the historical behavior.
  */
-export function modifySelection(sel: SelectionState, op: 'grow' | 'contract' | 'feather' | 'border' | 'smooth' | 'invert', px: number): SelectionState | null {
+export function modifySelection(sel: SelectionState, op: 'grow' | 'contract' | 'feather' | 'border' | 'smooth' | 'invert', px: number, opts?: ModifySelectionOptions): SelectionState | null {
   const w = sel.mask.width, h = sel.mask.height
 
   // Invert genuinely affects the entire document and therefore cannot be
@@ -210,11 +229,14 @@ export function modifySelection(sel: SelectionState, op: 'grow' | 'contract' | '
     ? radius + Math.ceil(sigma * 4) + 2
     : Math.ceil(sigma * 4) + 2
 
-  const region = clampRectToSize({
+  const ideal = {
     x: sel.bounds.x - support,
     y: sel.bounds.y - support,
     w: sel.bounds.w + support * 2,
     h: sel.bounds.h + support * 2,
+  }
+  const region = clampRectToSize({
+    ...ideal,
   }, w, h)
   if (region.w <= 0 || region.h <= 0) return null
 
@@ -224,7 +246,14 @@ export function modifySelection(sel: SelectionState, op: 'grow' | 'contract' | '
   if (op === 'feather' || op === 'smooth') {
     const f = new Float32Array(alpha.length)
     for (let i = 0; i < alpha.length; i++) f[i] = alpha[i]
-    const b = gaussianBlurChannel(f, region.w, region.h, sigma)
+    const padL = region.x - ideal.x
+    const padT = region.y - ideal.y
+    const padR = (ideal.x + ideal.w) - (region.x + region.w)
+    const padB = (ideal.y + ideal.h) - (region.y + region.h)
+    const continued = op === 'feather' && opts?.borderContinuation === true && (padL || padT || padR || padB)
+    const b = continued
+      ? blurContinued(f, region.w, region.h, sigma, padL, padT, padR, padB)
+      : gaussianBlurChannel(f, region.w, region.h, sigma)
     result = new Uint8ClampedArray(alpha.length)
     if (op === 'feather') {
       for (let i = 0; i < result.length; i++) result[i] = b[i]
@@ -252,6 +281,57 @@ export function modifySelection(sel: SelectionState, op: 'grow' | 'contract' | '
   }
 
   return selectionFromLocalAlpha(result, region, w, h, sel._v + 1)
+}
+
+/** Gaussian blur of `buf` (w x h) with reflected ("continue outside image")
+ * edge sampling on the sides where `pad*` exceed zero: the buffer is extended
+ * by padL/padT/padR/padB, the padding is filled by whole-sample symmetric
+ * mirroring of the edge content, then the canvas-aligned body is returned.
+ * With zero padding this is bitwise identical to `gaussianBlurChannel`, but
+ * the padded path is only taken when `borderContinuation` is set. */
+function blurContinued(
+  buf: Float32Array,
+  w: number,
+  h: number,
+  sigma: number,
+  padL: number,
+  padT: number,
+  padR: number,
+  padB: number,
+): Float32Array {
+  const ew = w + padL + padR
+  const eh = h + padT + padB
+  const ext = new Float32Array(ew * eh)
+  for (let y = 0; y < h; y++) {
+    ext.set(buf.subarray(y * w, (y + 1) * w), (padT + y) * ew + padL)
+  }
+  // Horizontal padding, body rows only.
+  for (let y = 0; y < h; y++) {
+    const row = (padT + y) * ew
+    for (let k = 0; k < padL; k++) {
+      ext[row + padL - 1 - k] = ext[row + clamp(padL + 1 + k, padL, padL + w - 1)]
+    }
+    for (let k = 0; k < padR; k++) {
+      ext[row + padL + w + k] = ext[row + clamp(padL + w - 2 - k, padL, padL + w - 1)]
+    }
+  }
+  // Vertical padding across the full (already padded) width.
+  for (let k = 0; k < padT; k++) {
+    const row = padT - 1 - k
+    const srcRow = clamp(padT + 1 + k, padT, padT + h - 1)
+    for (let x = 0; x < ew; x++) ext[row * ew + x] = ext[srcRow * ew + x]
+  }
+  for (let k = 0; k < padB; k++) {
+    const row = padT + h + k
+    const srcRow = clamp(padT + h - 2 - k, padT, padT + h - 1)
+    for (let x = 0; x < ew; x++) ext[row * ew + x] = ext[srcRow * ew + x]
+  }
+  const blurred = gaussianBlurChannel(ext, ew, eh, sigma)
+  const out = new Float32Array(w * h)
+  for (let y = 0; y < h; y++) {
+    out.set(blurred.subarray((padT + y) * ew + padL, (padT + y) * ew + padL + w), y * w)
+  }
+  return out
 }
 
 /** Color-aware Selection Grow (Photoshop-style).

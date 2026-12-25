@@ -74,35 +74,35 @@
 
 ## 5. Selection Grow / Feather contracts differ per app — COLOR-AWARE GROW CLOSED 2026-12-15, feather/border contracts open
 
-> **Status (re-audit 2026-12-25):** color-aware Grow landed as `Select > Grow Selection (Color Aware)` (`sel-grow-color` in `src/editor/commands/`, `engine.selectionGrowColorAware` at engine.ts:5710; flood-fill with tolerance, TOOL_PARITY.md 2026-12-15 "Color-aware Selection Grow — closed"); morphology Grow remains the default. **Residual (updated 2026-12-25):** the radius-to-sigma relation is now documented in `modifySelection` and the Feather menu warns on radii beyond half the document's smaller dimension; the GIMP border-continuation option remains open.
+> **Status (re-audit 2026-12-25):** color-aware Grow landed as `Select > Grow Selection (Color Aware)` (`sel-grow-color` in `src/editor/commands/`, `engine.selectionGrowColorAware` at engine.ts:5710; flood-fill with tolerance, TOOL_PARITY.md 2026-12-15 "Color-aware Selection Grow — closed"); morphology Grow remains the default. **Residual (updated 2026-12-25):** the radius-to-sigma relation is now documented in `modifySelection` and the Feather menu warns on radii beyond half the document's smaller dimension; the GIMP border-continuation option is now implemented — `ModifySelectionOptions.borderContinuation` (default off) in `src/editor/engine/selection.ts` makes the feather blur sample mirrored edge content past the canvas border (`blurContinued`) so border-touching selections feather outward; with the option off the clamp behavior is bitwise unchanged. Wired through the Feather menu (`sel-feather` in `src/editor/constants/menus.ts`) as an opt-in prompt; default off preserves current behavior. Verified by `scripts/validate-feather-border.ts` (exit 0).
 
 **Other apps.**
 - Photoshop `[kb]`: Grow/Contract are **color-adjacency** based — Grow adds adjacent pixels of similar color to the selection, not a blind morphological dilation; the Feather dialog warns about very large radii.
 - GIMP `[web]`: Grow is morphological and produces **rounded corners** on rectangular selections (explicitly documented); Feather has a "Selected area continue outside image" option controlling behavior when the selection touches the canvas border. Sources: https://docs.gimp.org/2.10/en/gimp-selection-grow.html and https://docs.gimp.org/2.10/en/gimp-selection-feather.html
 
-**Our state (verified).** `modifySelection` (`src/editor/engine/selection.ts:175-250`): grow/contract are separable min/max morphology with a **square** structuring element (`morphLocal`, `:143`) — square corners, no color similarity; border = `alpha - erode(alpha)` (ring semantics, matches PS); feather = Gaussian blur with `sigma = amount` and **no maximum-radius guard**; the working region is clamped to the canvas and the blur edge-replicates (`clampRectToSize` + clamped indexing), so there is no GIMP-style "continue outside" behavior; empty selection returns `null` (menu commands no-op silently).
+**Our state (verified).** `modifySelection` (`src/editor/engine/selection.ts:175-250`): grow/contract are separable min/max morphology with a **square** structuring element (`morphLocal`, `:143`) — square corners, no color similarity; border = `alpha - erode(alpha)` (ring semantics, matches PS); feather = Gaussian blur with `sigma = amount` and **no maximum-radius guard**; the working region is clamped to the canvas and the blur edge-replicates (`clampRectToSize` + clamped indexing) unless `ModifySelectionOptions.borderContinuation` is set, in which case the blur samples mirrored edge content past the canvas border (`blurContinued`) so border-touching selections feather outward; with the option off the clamp behavior is bitwise unchanged. Empty selection returns `null` (menu commands no-op silently).
 
 **Impact:** medium — Grow on multi-colored adjacency regions diverges from Photoshop users' expectations; the feather-radius and border-edge contracts are undocumented.
 **Effort:** M.
 **Fix sketch:** add an optional color-aware Grow (sample selection-boundary colors, tolerance like the wand) as a tool option or second menu command, keeping morphology as default; document the feather radius-to-sigma relation and consider a max-radius warning; optionally implement GIMP's border-continuation via an off-canvas extension buffer.
 
-## 6. Brush stroke replay fidelity at stroke boundaries — TILT/TRUNCATION CLOSED 2026-12-15, smoothing re-sim open
+## 6. Brush stroke replay fidelity at stroke boundaries — TILT/TRUNCATION CLOSED 2026-12-15, smoothing re-sim closed 2026-12-25
 
-> **Status (re-audit 2026-12-25):** recorded points now carry `tiltX`/`tiltY`/`twist` (brush.ts:105,138) and `replayPointer()` synthesizes them; truncation at `MAX_RECORDED_POINTS` toasts (brush.ts:147). TOOL_PARITY.md 2026-12-15 "Brush replay tilt/speed recording — closed". **Residual:** lazy-brush/pulled-string smoothing is still not re-simulated during replay; airbrush dwell stamping does not repeat.
+> **Status (re-audit 2026-12-25):** recorded points now carry `tiltX`/`tiltY`/`twist` (brush.ts:105,138) and `replayPointer()` synthesizes them; truncation at `MAX_RECORDED_POINTS` toasts (brush.ts:147). TOOL_PARITY.md 2026-12-15 "Brush replay tilt/speed recording — closed". **Residual:** tilt/twist are not recorded (base pose on replay); speed-driven dynamics replay at rest speed; `MAX_RECORDED_POINTS = 2048` silently truncates long strokes. Smoothing re-sim closed: replay re-simulates lazy-brush/pulled-string smoothing over the recorded raw points and repeats airbrush dwell stamping at the recorded ~50 ms cadence.
 
 **Other apps.** Photoshop and Krita have no stroke-replay feature `[kb]`, so the parity risk here is internal: our replay must not diverge from the live stroke it claims to re-execute. Krita's engine evaluates dynamics from the live input stream per dab without truncation `[kb?]` (verify before matching).
 
-**Our state (verified).** Recorded strokes store **only** `{x, y, pressure, pen}` per point (`src/editor/tools/brush.ts:104-105`). Documented limitations (same file, `:173-190` doc comment and `:110-115`):
+**Our state (verified).** Recorded strokes store `{x, y, pressure, pen, t}` per point (`src/editor/tools/brush.ts`: `t` = ms since stroke start, added to drive airbrush dwell; lazy-brush/pulled-string state is recovered from the point sequence, so no other per-point state is needed). Documented limitations (same file, `:173-190` doc comment and `:110-115`):
 - **tilt/twist are not recorded** — options reading them fall back to the base pose on replay (brush-pose dynamics diverge live-vs-replay);
 - **speed-driven dynamics replay at rest speed**;
 - **`MAX_RECORDED_POINTS = 2048` silently truncates** long strokes — the replayed stroke is a shorter stroke;
-- `MAX_RECORDED_STROKES = 10` bounded history; lazy-brush/pulled-string smoothing is not re-simulated; airbrush dwell stamping does not repeat;
+- `MAX_RECORDED_STROKES = 10` bounded history;
 - replay is document-guarded (toast if the active doc differs, `:184-188`) — good;
 - endpoint effects (transfer ramp-out, wet edges) are a post-pass over the stroke bbox at `endStroke` (`finalizeStroke`, `:549-610`), so replay re-derives them consistently — but they apply per stroke, so overlapping strokes each ramp independently.
 
 **Impact:** medium — replay is a differentiator feature; tilt loss and silent truncation undercut it.
 **Effort:** M.
-**Fix sketch:** record tilt/twist (and derived speed) per point within a raised or delta-encoded point budget; re-simulate the smoothing filter during replay; toast when a stroke was truncated at record time; document the per-stroke ramp-out contract.
+**Fix sketch:** record tilt/twist (and derived speed) per point within a raised or delta-encoded point budget; smoothing filter re-simulated during replay (done 2026-12-25); toast when a stroke was truncated at record time; document the per-stroke ramp-out contract.
 
 ## 7. ICC edges: convert/assign, export embedding, gamut-warning configurability — GAMUT COLOUR CLOSED 2026-12-25, rest open
 
