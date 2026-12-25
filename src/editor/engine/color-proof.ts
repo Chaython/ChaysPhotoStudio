@@ -423,3 +423,84 @@ export function iccProfileTrtFromBytes(bytes: Uint8Array): { r: Trc; g: Trc; b: 
   const parsed = parseMatrixRgbIcc(bytes)
   return parsed ? parsed.trc : null
 }
+
+/** A parsed ICC 'mft2' CLUT: grid dimensions, channel counts and the raw table.
+ *  Foundation for real-ICC proofing — forward (device->PCS) sampling is provided
+ *  here; inverse/proof wiring and real-profile byte-offset cross-check are the
+ *  documented follow-up. */
+export interface IccClut {
+  inCh: number
+  outCh: number
+  /** grid points per input axis */
+  grid: [number, number, number]
+  /** 0 = 16-bit int, 1 = 32-bit float */
+  dataType: number
+  /** outCh values per grid point, row-major over grid[0]xgrid[1]xgrid[2] */
+  data: Float64Array
+}
+
+/** Read the 'mft2' CLUT tag from ICC profile bytes; null when absent/invalid.
+ *  Tag layout: 'mft2' sig, inCh u8, outCh u8, pad u8, grid[3] u8, dataType u16,
+ *  pad u16, then outCh * grid[0]*grid[1]*grid[2] samples (u16 or f32). */
+export function iccProfileClutFromBytes(bytes: Uint8Array): IccClut | null {
+  if (bytes.length < 132) return null
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  const count = Math.min(2048, view.getUint32(128, false))
+  for (let i = 0; i < count; i++) {
+    const p = 132 + i * 12
+    if (p + 12 > bytes.length) break
+    if (sig(bytes, p) !== 'mft2') continue
+    const off = view.getUint32(p + 4, false)
+    const size = view.getUint32(p + 8, false)
+    if (off < 0 || size < 14 || off + size > bytes.length) continue
+    if (sig(bytes, off) !== 'mft2') continue
+    const inCh = bytes[off + 4]
+    const outCh = bytes[off + 5]
+    const grid: [number, number, number] = [bytes[off + 7], bytes[off + 8], bytes[off + 9]]
+    const dataType = view.getUint16(off + 10, false)
+    if (inCh < 1 || inCh > 4 || outCh < 1 || outCh > 4) continue
+    if (grid[0] < 2 || grid[1] < 2 || grid[2] < 2) continue
+    const points = grid[0] * grid[1] * grid[2]
+    const sampleBytes = dataType === 1 ? 4 : 2
+    if (off + 14 + points * outCh * sampleBytes > bytes.length) continue
+    const data = new Float64Array(points * outCh)
+    for (let s = 0; s < points * outCh; s++) {
+      const o = off + 14 + s * sampleBytes
+      data[s] = dataType === 1 ? view.getFloat32(o, false) : view.getUint16(o, false) / 65535
+    }
+    return { inCh, outCh, grid, dataType, data }
+  }
+  return null
+}
+
+/** Trilinear forward sample of an mft2 CLUT. `rgb01` is normalised device input
+ *  in [0,1]; returns `outCh` interpolated values (for an RGB->PCS CLUT, XYZ). */
+export function clutSample(clut: IccClut, rgb01: [number, number, number]): number[] {
+  const [g0, g1, g2] = clut.grid
+  const fx = clamp01(rgb01[0]) * (g0 - 1)
+  const fy = clamp01(rgb01[1]) * (g1 - 1)
+  const fz = clamp01(rgb01[2]) * (g2 - 1)
+  const x0 = Math.min(Math.floor(fx), g0 - 1)
+  const y0 = Math.min(Math.floor(fy), g1 - 1)
+  const z0 = Math.min(Math.floor(fz), g2 - 1)
+  const x1 = Math.min(x0 + 1, g0 - 1)
+  const y1 = Math.min(y0 + 1, g1 - 1)
+  const z1 = Math.min(z0 + 1, g2 - 1)
+  const tx = fx - x0, ty = fy - y0, tz = fz - z0
+  const out = new Array(clut.outCh).fill(0)
+  const at = (x: number, y: number, z: number, c: number) => clut.data[(x * g1 * g2 + y * g2 + z) * clut.outCh + c]
+  for (let c = 0; c < clut.outCh; c++) {
+    const c000 = at(x0, y0, z0, c), c100 = at(x1, y0, z0, c)
+    const c010 = at(x0, y1, z0, c), c110 = at(x1, y1, z0, c)
+    const c001 = at(x0, y0, z1, c), c101 = at(x1, y0, z1, c)
+    const c011 = at(x0, y1, z1, c), c111 = at(x1, y1, z1, c)
+    const lx0 = c000 + (c100 - c000) * tx
+    const lx1 = c010 + (c110 - c010) * tx
+    const lx2 = c001 + (c101 - c001) * tx
+    const lx3 = c011 + (c111 - c011) * tx
+    const ly0 = lx0 + (lx1 - lx0) * ty
+    const ly1 = lx2 + (lx3 - lx2) * ty
+    out[c] = ly0 + (ly1 - ly0) * tz
+  }
+  return out
+}

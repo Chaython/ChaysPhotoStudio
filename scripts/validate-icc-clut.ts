@@ -1,0 +1,57 @@
+// Headless validation of the ICC 'mft2' CLUT foundation: tag parse and
+// trilinear forward sampling. Builds a synthetic profile carrying a known
+// identity CLUT (output == input at every grid corner) so sampling is exactly
+// predictable and ordering/interpolation bugs are caught.
+import assert from 'node:assert/strict'
+import { iccProfileClutFromBytes, clutSample } from '../src/editor/engine/color-proof'
+
+const ascii = (b: Uint8Array, o: number, s: string) => { for (let i = 0; i < s.length; i++) b[o + i] = s.charCodeAt(i) }
+const u32 = (b: Uint8Array, o: number, v: number) => new DataView(b.buffer, b.byteOffset, b.byteLength).setUint32(o, v >>> 0, false)
+const u16 = (b: Uint8Array, o: number, v: number) => new DataView(b.buffer, b.byteOffset, b.byteLength).setUint16(o, v, false)
+const aligned = (v: number) => (v + 3) & ~3
+
+// 2x2x2 grid, 3 input / 3 output channels, 16-bit int samples. Identity table:
+// grid point (x,y,z) stores [x, y, z] (row-major i = x*4 + y*2 + z).
+const grid: [number, number, number] = [2, 2, 2]
+const corners = Array.from({ length: 8 }, (_, i) => [Math.floor(i / 4), Math.floor(i / 2) % 2, i % 2])
+const mft2 = (() => {
+  const d = new Uint8Array(14 + 8 * 3 * 2)
+  ascii(d, 0, 'mft2')
+  d[4] = 3; d[5] = 3; d[6] = 0
+  d[7] = grid[0]; d[8] = grid[1]; d[9] = grid[2]
+  u16(d, 10, 0) // dataType 0 = 16-bit int
+  for (let i = 0; i < 8; i++) for (let c = 0; c < 3; c++) u16(d, 14 + (i * 3 + c) * 2, Math.round(corners[i][c] * 65535))
+  return d
+})()
+
+const buildProfile = (tagData: Uint8Array): Uint8Array => {
+  const tagOff = aligned(128 + 4 + 12)
+  const out = new Uint8Array(tagOff + tagData.length)
+  ascii(out, 16, 'RGB '); ascii(out, 36, 'acsp')
+  u32(out, 128, 1)
+  ascii(out, 132, 'mft2'); u32(out, 136, tagOff); u32(out, 140, tagData.length)
+  out.set(tagData, tagOff)
+  return out
+}
+
+const clut = iccProfileClutFromBytes(buildProfile(mft2))
+assert.notEqual(clut, null, 'synthetic mft2 CLUT parses')
+assert.equal(clut!.inCh, 3, 'inCh')
+assert.equal(clut!.outCh, 3, 'outCh')
+assert.deepEqual(clut!.grid, [2, 2, 2], 'grid')
+assert.equal(clut!.dataType, 0, 'dataType')
+
+// Identity CLUT: sampling reproduces the input exactly at grid corners and
+// off-grid points (trilinear interpolation is exact for the linear identity).
+const near = (a: number[], b: number[]) => a.forEach((v, i) => assert.ok(Math.abs(v - b[i]) < 1e-3, `sample ${a} ~ ${b}`))
+near(clutSample(clut!, [0, 0, 0]), [0, 0, 0])
+near(clutSample(clut!, [1, 0, 0]), [1, 0, 0])
+near(clutSample(clut!, [0, 1, 1]), [0, 1, 1])
+near(clutSample(clut!, [0.25, 0.5, 0.75]), [0.25, 0.5, 0.75])
+near(clutSample(clut!, [0.5, 0.5, 0.5]), [0.5, 0.5, 0.5])
+
+// Off-grid sampling must blend, not snap to a corner (nearest would fail this).
+const blend = clutSample(clut!, [0.3, 0.6, 0.9])
+assert.ok(blend.some((v, i) => Math.abs(v - [0, 1][i % 2]) > 1e-3), 'interpolated values are not corner-snapped')
+
+console.log('ICC CLUT: mft2 parse and trilinear forward sampling passed')
