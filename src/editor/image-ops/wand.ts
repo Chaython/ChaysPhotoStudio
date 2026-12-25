@@ -261,7 +261,11 @@ function sampledSeed(
     L: L / colourDenominator,
     a: a / colourDenominator,
     b: b / colourDenominator,
-    alpha: alpha / Math.max(1, alphaWeight),
+    // A visible clicked pixel whose small sample disc mostly contains
+    // transparent padding must not average below the visibility threshold:
+    // that would flip the seed into the transparency class and exclude the
+    // clicked pixel itself.
+    alpha: Math.max(8, alpha / Math.max(1, alphaWeight)),
   }
 }
 

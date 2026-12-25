@@ -105,6 +105,22 @@ const opaqueSampleMask = perceptualWandMask(opaqueSample, 1, 0, {
 assert.deepEqual([...lowAlphaMask], [...opaqueSampleMask],
   'visible low-opacity seed keeps the same colour match as its opaque RGB equivalent')
 
+// A visible click whose sample disc mostly contains transparent padding must
+// stay a visible-colour seed rather than averaging below the transparency
+// threshold and selecting the empty surrounding pixels instead.
+const paddedLowAlpha = makeImage(3, 3, (x, y) =>
+  x === 1 && y === 1 ? [180, 55, 35, 10] : [0, 0, 0, 0])
+for (const sampleMethod of ['mean', 'weighted', 'median'] as const) {
+  const paddedSelection = perceptualWandMask(paddedLowAlpha, 1, 1, {
+    tolerance: 0, contiguous: false, sampleRadius: 1,
+    sampleMethod, edgeDetection: 'none',
+  })
+  assert.equal(paddedSelection[4], 255,
+    `visible clicked seed stays selected with ${sampleMethod} sampling over transparent padding`)
+  assert.equal(paddedSelection.filter((value, index) => index !== 4 && value >= 128).length, 0,
+    `transparent sample padding is not selected as a transparency match with ${sampleMethod} sampling`)
+}
+
 // Hidden RGB under invisible pixels must never influence an opaque seed's
 // mean or weighted colour sample. Only the alpha estimate may include them.
 const makeMatteVariant = (matte: number[]) => makeImage(5, 1, x =>
