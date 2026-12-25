@@ -6,7 +6,7 @@
 
 **Constraint note:** this document is the only file changed. No code was modified and no git commands were run.
 
-**Status re-audit — 2026-12-25 (Lead, verified in-tree at `bab0c88`).** The 2026-12-15 wave closed most of Wave A: case 1's on-canvas reference-point locator, case 2's transform commit-on-tool-switch, case 5's color-aware Grow (`sel-grow-color` command + `engine.selectionGrowColorAware`) and case 6's tilt/twist recording with truncation toast are all present in the tree (see TOOL_PARITY.md status updates). Residuals stay open and are noted per case. Cases 3, 4, 7, 8 and 9 remain genuinely open; case 10 stays a regression-watch item.
+**Status re-audit — 2026-12-25 (Lead, verified in-tree at `bab0c88`).** The 2026-12-15 wave closed most of Wave A: case 1's on-canvas reference-point locator, case 2's transform commit-on-tool-switch, case 5's color-aware Grow (`sel-grow-color` command + `engine.selectionGrowColorAware`) and case 6's tilt/twist recording with truncation toast are all present in the tree (see TOOL_PARITY.md status updates). Residuals stay open and are noted per case. Case 9's fractional-anchor fix landed 2026-12-25 (`Math.floor(delta/2)` per-side split + `validate-canvas-anchor.ts`); cases 3, 4, 7 (residual) and 8 remain genuinely open; case 10 stays a regression-watch item.
 
 ---
 
@@ -135,14 +135,14 @@
 - Photoshop `[kb]`: Canvas Size has the 3x3 anchor grid; Reveal All expands the frame to include off-canvas content.
 - Photopea `[web]`: Canvas Size exists; anchor behavior not documented. Source: https://www.photopea.com/learn/image-size
 
-**Our state (verified).** The headline feature is at parity: 9-anchor grid in the dialog (`src/editor/components/dialogs/doc-dialogs.tsx:236-267`) and engine (`resizeCanvas`, `src/editor/engine/engine.ts:7628-7695`) that shifts raster registration (`offsetX/offsetY`), rebuilds non-raster canvases, and translates selection masks, saved channels, paths, guides, measurements, animation frames, color samplers and artboards; Reveal All exists (`engine.ts:7579-7581`); one history state is pushed. Residual edges:
-- **fractional anchors**: for odd size deltas with a center/left/top anchor, `dx = dw / 2` is fractional (`engine.ts:7637-7643`) and raster `offsetX` becomes half-pixel — sub-pixel registration can smear subsequent resampling of that layer;
-- guides and color samplers that fall outside the new bounds are **dropped** (`engine.ts:7698-7703, 7727-7730`) — PS keeps-or-drops behavior unverified; at minimum document it;
+**Our state (verified).** The headline feature is at parity: 9-anchor grid in the dialog (`src/editor/components/dialogs/doc-dialogs.tsx:236-267`) and engine (`resizeCanvas`, `src/editor/engine/engine.ts:7758-7866`) that shifts raster registration (`offsetX/offsetY`), rebuilds non-raster canvases, and translates selection masks, saved channels, paths, guides, measurements, animation frames, color samplers and artboards; Reveal All exists (`engine.ts:7579-7581`); one history state is pushed. Residual edges:
+- **fractional anchors — fixed 2026-12-25**: odd deltas are split into integer per-side amounts (`engine.ts:7763-7770`). For center anchors the left/top side receives `Math.floor(delta / 2)` and the far side receives the remainder, so `dx`/`dy` and every `offsetX`/`offsetY`, transform `x`/`y`, text/shape position, mask, guide, sampler, frame and artboard translation stay integral for all 9 anchors in both grow and shrink directions; the per-side amounts still sum to delta. Left/right/top/bottom anchors were already integral and are unchanged. Covered by `scripts/validate-canvas-anchor.ts` (exits 0).
+- **guide/sampler drop policy (documented as intentional)**: guides and color samplers that translate outside the new bounds are dropped — guides filtered to `pos` in `[0, w/h]` (`engine.ts:7826-7830`), color samplers to `x` in `[0, w)` and `y` in `[0, h)` (`engine.ts:7852-7856`); the same filter applies in the crop path (`engine.ts:7646-7650`). Photoshop keep-or-drop behavior is unverified; the policy is documented here as intentional, not claimed as parity.
 - no warning when shrinking below existing content (content simply overflows — PS-like, but undocumented).
 
 **Impact:** low-medium.
 **Effort:** S.
-**Fix sketch:** split odd deltas into integer per-side amounts so `offsetX/offsetY` stay integral; decide and document the guide/sampler drop policy (or clamp-and-keep); optional shrink warning toast.
+**Fix sketch:** integer per-side anchor splits applied 2026-12-25 (`Math.floor(delta / 2)` start side, remainder on the far side); guide/sampler drop policy documented above as intentional; no shrink-warning toast added.
 
 ## 10. History across document switches — verified parity, two residual edges
 

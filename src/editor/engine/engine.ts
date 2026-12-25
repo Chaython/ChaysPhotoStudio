@@ -7762,12 +7762,18 @@ export class Engine {
     if (w === doc.width && h === doc.height) return
     let dx = 0, dy = 0
     const dw = w - doc.width, dh = h - doc.height
+    // Canvas Size keeps every registration shift integral. For odd deltas the
+    // start (left/top) side receives Math.floor(delta / 2) and the far side
+    // receives the remainder, so dx/dy — and every offsetX/offsetY, transform
+    // x/y, text/shape position, mask, guide, sampler, frame and artboard
+    // translation derived from them — stay whole pixels for all 9 anchors in
+    // both grow and shrink directions. The per-side amounts always sum to delta.
     if (opts.anchor.includes('left')) dx = 0
     else if (opts.anchor.includes('right')) dx = dw
-    else dx = dw / 2
+    else dx = Math.floor(dw / 2)      // center: start side floor(delta/2), far side the remainder
     if (opts.anchor.includes('top')) dy = 0
     else if (opts.anchor.includes('bottom')) dy = dh
-    else dy = dh / 2
+    else dy = Math.floor(dh / 2)      // center: start side floor(delta/2), far side the remainder
     for (const l of doc.layers) {
       if (l.canvas && l.kind === 'raster') {
         // shift the registration — the pixels themselves don't need to move
