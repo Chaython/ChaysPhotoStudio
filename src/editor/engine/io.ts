@@ -480,6 +480,7 @@ export function addPsdDocument(name: string, decoded: DecodedImage, metadata?: I
         maskEnabled: psd.mask ? psd.maskEnabled !== false : false,
       }
     }
+    if (psd.fx) layer.fx = structuredClone(psd.fx)
     if (psd.additionalInfo?.length) {
       layer.psdAdditionalInfo = psd.additionalInfo.map(bytesToBase64)
       const kind = psdNativeObjectKind(psd.additionalInfo)
