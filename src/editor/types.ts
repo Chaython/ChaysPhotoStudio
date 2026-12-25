@@ -175,6 +175,16 @@ export interface TextSpec {
   warpBend?: number
   warpHorizontal?: number
   warpVertical?: number
+  /** Optional id of a saved path (doc.savedPaths) whose contour the glyphs follow. */
+  pathId?: string | null
+  /** 'above' places glyphs on the left of the path direction, 'below' on the right. */
+  side?: 'above' | 'below'
+  /** Mirror each glyph across the path tangent (flips to the opposite side). */
+  flip?: boolean
+  /** Start of the text span along the path, 0 = path start, 1 = path end. */
+  startTrim?: number
+  /** End of the text span along the path, 0 = path start, 1 = path end. */
+  endTrim?: number
   x: number
   y: number
 }

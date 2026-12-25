@@ -1,5 +1,5 @@
 // ---------- Document model: layer factories, layer preparation (content/mask/filters), full composite ----------
-import type { Layer, LayerKind, PsDocument, Rect, TextSpec, ShapeSpec, BlendIfSettings, AdjustmentType, FilterType, LiveLayerDrag } from '../types'
+import type { Layer, LayerKind, PathAnchor, PsDocument, Rect, SavedPath, ShapeSpec, TextSpec, BlendIfSettings, AdjustmentType, FilterType, LiveLayerDrag } from '../types'
 import { BLEND_GCO } from '../constants/tools'
 import { createCanvas, ctx2d, cloneCanvas, uid, getImageData, getProcessingPixelData, putProcessingPixelData, hexToRgb, clamp, canvasProfile, currentCanvasWorkingProfile } from '../utils/canvas'
 import * as imageOps from '../image-ops'
@@ -160,6 +160,115 @@ function warpTextCanvas(doc: PsDocument, base: HTMLCanvasElement, spec: TextSpec
   return out
 }
 
+
+type PathSample = { x: number; y: number; len: number; angle: number }
+
+/** Evaluate a cubic Bezier at t (0..1). */
+function cubicPoint(p0: PathAnchor, c1: { x: number; y: number }, c2: { x: number; y: number }, p3: PathAnchor, t: number): { x: number; y: number } {
+  const omt = 1 - t
+  const omt2 = omt * omt
+  const t2 = t * t
+  return {
+    x: omt2 * omt * p0.x + 3 * omt2 * t * c1.x + 3 * omt * t2 * c2.x + t2 * t * p3.x,
+    y: omt2 * omt * p0.y + 3 * omt2 * t * c1.y + 3 * omt * t2 * c2.y + t2 * t * p3.y,
+  }
+}
+
+/** Derivative of the cubic at t; used as the contour tangent. */
+function cubicTangent(p0: PathAnchor, c1: { x: number; y: number }, c2: { x: number; y: number }, p3: PathAnchor, t: number): { x: number; y: number } {
+  const omt = 1 - t
+  return {
+    x: 3 * omt * omt * (c1.x - p0.x) + 6 * omt * t * (c2.x - c1.x) + 3 * t * t * (p3.x - c2.x),
+    y: 3 * omt * omt * (c1.y - p0.y) + 6 * omt * t * (c2.y - c1.y) + 3 * t * t * (p3.y - c2.y),
+  }
+}
+
+/** Sample a saved-path contour into arc-length ordered points with tangents. */
+function sampleContour(anchors: PathAnchor[], closed: boolean): { samples: PathSample[]; totalLength: number } {
+  const samples: PathSample[] = []
+  let len = 0
+  const n = anchors.length
+  if (n < 2) return { samples, totalLength: 0 }
+  const segCount = closed ? n : n - 1
+  let prev: { x: number; y: number } | null = null
+  for (let si = 0; si < segCount; si++) {
+    const p0 = anchors[si]
+    const p1 = anchors[(si + 1) % n]
+    const c1 = { x: p0.x + p0.outX, y: p0.y + p0.outY }
+    const c2 = { x: p1.x + p1.inX, y: p1.y + p1.inY }
+    const est = Math.hypot(c1.x - p0.x, c1.y - p0.y)
+      + Math.hypot(c2.x - c1.x, c2.y - c1.y)
+      + Math.hypot(p1.x - c2.x, p1.y - c2.y)
+    const steps = Math.max(8, Math.ceil(est / 2))
+    for (let k = 0; k <= steps; k++) {
+      const t = k / steps
+      const pt = cubicPoint(p0, c1, c2, p1, t)
+      if (k === 0 && prev !== null) continue
+      const tan = cubicTangent(p0, c1, c2, p1, t)
+      const angle = Math.atan2(tan.y, tan.x)
+      if (prev) len += Math.hypot(pt.x - prev.x, pt.y - prev.y)
+      samples.push({ x: pt.x, y: pt.y, len, angle })
+      prev = pt
+    }
+  }
+  for (let i = 0; i < samples.length; i++) {
+    const next = samples[(i + 1) % samples.length]
+    const curr = samples[i]
+    const dx = next.x - curr.x, dy = next.y - curr.y
+    if (dx !== 0 || dy !== 0) curr.angle = Math.atan2(dy, dx)
+  }
+  return { samples, totalLength: len }
+}
+
+/** Position + tangent at arc-length distance s along the sampled contour. */
+function pointAtLength(samples: PathSample[], totalLength: number, s: number): PathSample {
+  if (samples.length === 0) return { x: 0, y: 0, len: 0, angle: 0 }
+  s = clamp(s, 0, totalLength)
+  for (let i = 0; i < samples.length - 1; i++) {
+    const a = samples[i], b = samples[i + 1]
+    if (s >= a.len && s <= b.len) {
+      const t = b.len === a.len ? 0 : (s - a.len) / (b.len - a.len)
+      return { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t, len: s, angle: a.angle }
+    }
+  }
+  const last = samples[samples.length - 1]
+  return { x: last.x, y: last.y, len: last.len, angle: last.angle }
+}
+
+/** Render glyphs along a saved-path contour. Each glyph is centered on its */
+function renderTextOnPath(ctx: CanvasRenderingContext2D, spec: TextSpec, path: SavedPath): void {
+  const content = spec.content || ''
+  const fontSize = Math.max(1, spec.fontSize)
+  const tracking = Number(spec.tracking) || 0
+  const baselineShift = Number(spec.baselineShift) || 0
+  const side = spec.side === 'below' ? -1 : 1
+  const flip = !!spec.flip
+  const startTrim = clamp(Number(spec.startTrim) || 0, 0, 1)
+  const endTrim = clamp(Number(spec.endTrim) || 1, 0, 1)
+  const nOff = side * fontSize * 0.35 + baselineShift
+  const { samples, totalLength } = sampleContour(path.anchors, !!path.closed)
+  if (totalLength <= 0 || samples.length < 2) return
+  const s0 = startTrim * totalLength
+  const s1 = endTrim * totalLength
+  let s = s0
+  for (const ch of content) {
+    if (s > s1) break
+    const p = pointAtLength(samples, totalLength, s)
+    const nx = Math.sin(p.angle)
+    const ny = -Math.cos(p.angle)
+    const px = p.x + nx * nOff
+    const py = p.y + ny * nOff
+    const width = ctx.measureText(ch).width
+    ctx.save()
+    ctx.translate(px, py)
+    ctx.rotate(p.angle)
+    if (flip) ctx.scale(1, -1)
+    ctx.fillText(ch, -width / 2, 0)
+    ctx.restore()
+    s += width + tracking
+  }
+}
+
 export function renderTextCanvas(doc: PsDocument, spec: TextSpec): HTMLCanvasElement {
   const c = createCanvas(doc.width, doc.height)
   const ctx = ctx2d(c)
@@ -185,6 +294,15 @@ export function renderTextCanvas(doc: PsDocument, spec: TextSpec): HTMLCanvasEle
   const wordSpacing = Number(spec.wordSpacing) || 0
   const baselineShift = Number(spec.baselineShift) || 0
   const lh = spec.fontSize * (spec.lineHeight || 1.2)
+
+  if (spec.pathId) {
+    const path = doc.savedPaths?.find(p => p.id === spec.pathId)
+    if (path && path.anchors && path.anchors.length >= 2) {
+      renderTextOnPath(ctx, spec, path)
+    }
+    ctx.restore()
+    return warpTextCanvas(doc, c, spec)
+  }
 
   if (spec.direction === 'vertical') {
     const columns = wrapVerticalColumns(spec)
