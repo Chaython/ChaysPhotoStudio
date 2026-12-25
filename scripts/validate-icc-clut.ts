@@ -3,7 +3,7 @@
 // identity CLUT (output == input at every grid corner) so sampling is exactly
 // predictable and ordering/interpolation bugs are caught.
 import assert from 'node:assert/strict'
-import { iccProfileClutFromBytes, clutSample, clutInverseSample } from '../src/editor/engine/color-proof'
+import { iccProfileClutFromBytes, clutSample, clutInverseSample, proofRgbIcc, type Mat3 } from '../src/editor/engine/color-proof'
 
 const ascii = (b: Uint8Array, o: number, s: string) => { for (let i = 0; i < s.length; i++) b[o + i] = s.charCodeAt(i) }
 const u32 = (b: Uint8Array, o: number, v: number) => new DataView(b.buffer, b.byteOffset, b.byteLength).setUint32(o, v >>> 0, false)
@@ -64,4 +64,11 @@ near(roundTrip, target)
 const invBlack = clutInverseSample(clut!, [0, 0, 0])
 near(invBlack, [0, 0, 0])
 
-console.log('ICC CLUT: mft2 parse, trilinear forward sampling, and inverse round-trip passed')
+// Wiring: a CLUT destination changes proofRgbIcc's result vs the matrix-only path.
+const D50: Mat3 = [0.4360747, 0.3850649, 0.1430804, 0.2225045, 0.7168786, 0.0606169, 0.0139322, 0.0971045, 0.7141733]
+const withClut = proofRgbIcc([0.5, 0.5, 0.5], D50, D50, false, null, 'relative', clut!)
+const noClut = proofRgbIcc([0.5, 0.5, 0.5], D50, D50, false, null, 'relative', null)
+assert.ok(withClut.rgb.some((v, i) => Math.abs(v - noClut.rgb[i]) > 1e-4), 'CLUT destination changes the proof result')
+assert.ok(withClut.rgb.every(v => v >= 0 && v <= 1), 'CLUT proof result stays in range')
+
+console.log('ICC CLUT: mft2 parse, trilinear forward/inverse sampling, and proofRgbIcc wiring passed')

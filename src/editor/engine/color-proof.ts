@@ -187,8 +187,13 @@ function trcFromPara(bytes: Uint8Array, off: number, size: number): Trc | null {
  */
 const trcByMatrix = new Map<string, { r: Trc; g: Trc; b: Trc }>()
 
+/** Cache of parsed mft2 CLUTs keyed by profile matrix JSON, populated by
+ *  parseMatrixRgbIcc alongside the TRC cache. Mirrors trcByMatrix so a loaded
+ *  profile's CLUT is resolved by matrix identity without persisting the table. */
+const clutByMatrix = new Map<string, IccClut>()
+
 /** Real matrix+TRC simulation: source working space -> PCS -> destination device.
- *  Matrix+TRC only; no CLUT/LUT. `dstTrc` may be null, which falls back to the
+ *  Matrix+TRC, with an optional mft2 CLUT destination (`dstClut`). `dstTrc` may be null, which falls back to the
  *  sRGB TRC for encoding device values. Returns the simulated display RGB and
  *  whether the source point lies outside the destination gamut (destination
  *  linear device values outside [0,1]).
@@ -200,14 +205,24 @@ export function proofRgbIcc(
   customPcs: boolean,
   dstTrc: { r: Trc; g: Trc; b: Trc } | null,
   intent: ProofSettings['intent'],
+  dstClut: IccClut | null = null,
 ): { rgb: [number, number, number]; out: boolean } {
   const inverse = inv(dstMatrix)
   if (!inverse) return { rgb, out: false }
   const src: [number, number, number] = [srgbDecode(rgb[0]), srgbDecode(rgb[1]), srgbDecode(rgb[2])]
   let xyz = mul(srcMatrix, src)
   if (customPcs) xyz = mul(D65_TO_D50, xyz)
-  const dev = mul(inverse, xyz) // destination linear device light
-  const out = dev.some(v => v < -1e-5 || v > 1.00001)
+  let dev: [number, number, number]
+  let out: boolean
+  if (dstClut) {
+    // CLUT destination: PCS -> device via inverse sampling; out-of-gamut when
+    // the PCS point falls outside the CLUT's per-channel output range.
+    dev = clutInverseSample(dstClut, xyz)
+    out = xyz.some((v, c) => v < dstClut.bounds[c * 2] - 1e-4 || v > dstClut.bounds[c * 2 + 1] + 1e-4)
+  } else {
+    dev = mul(inverse, xyz) // destination linear device light
+    out = dev.some(v => v < -1e-5 || v > 1.00001)
+  }
   const devC = compressToGamut(dev, intent)
   const t = dstTrc ?? { r: srgbTrc, g: srgbTrc, b: srgbTrc }
   return {
@@ -257,7 +272,9 @@ function proofRgb(
   // approximation below.
   if (settings.profile === 'custom-rgb' && settings.customMatrix?.length === 9) {
     const dstTrc = trcByMatrix.get(JSON.stringify(settings.customMatrix)) ?? null
-    return proofRgbIcc(rgb, srcMatrix, target.matrix, target.customPcs, dstTrc, settings.intent)
+    const key = JSON.stringify(settings.customMatrix)
+    const dstClut = clutByMatrix.get(key) ?? null
+    return proofRgbIcc(rgb, srcMatrix, target.matrix, target.customPcs, dstTrc, settings.intent, dstClut)
   }
   let xyz=mul(srcMatrix,[srgbDecode(rgb[0]),srgbDecode(rgb[1]),srgbDecode(rgb[2])])
   if (target.customPcs) xyz=mul(D65_TO_D50,xyz)
@@ -409,6 +426,8 @@ export function parseMatrixRgbIcc(bytes:Uint8Array,fileName='Custom RGB ICC'): {
     trc: profileTrc,
   }
   if (profileTrc) trcByMatrix.set(JSON.stringify(result.matrix), profileTrc)
+  const clut = iccProfileClutFromBytes(bytes)
+  if (clut) clutByMatrix.set(JSON.stringify(result.matrix), clut)
   return result
 }
 
@@ -437,6 +456,8 @@ export interface IccClut {
   dataType: number
   /** outCh values per grid point, row-major over grid[0]xgrid[1]xgrid[2] */
   data: Float64Array
+  /** per-output-channel [min,max] over the whole table, for gamut testing */
+  bounds: [number, number, number, number, number, number]
 }
 
 /** Read the 'mft2' CLUT tag from ICC profile bytes; null when absent/invalid.
@@ -464,11 +485,16 @@ export function iccProfileClutFromBytes(bytes: Uint8Array): IccClut | null {
     const sampleBytes = dataType === 1 ? 4 : 2
     if (off + 14 + points * outCh * sampleBytes > bytes.length) continue
     const data = new Float64Array(points * outCh)
+    const bounds: [number, number, number, number, number, number] = [Infinity, -Infinity, Infinity, -Infinity, Infinity, -Infinity]
     for (let s = 0; s < points * outCh; s++) {
       const o = off + 14 + s * sampleBytes
-      data[s] = dataType === 1 ? view.getFloat32(o, false) : view.getUint16(o, false) / 65535
+      const v = dataType === 1 ? view.getFloat32(o, false) : view.getUint16(o, false) / 65535
+      data[s] = v
+      const c = s % outCh
+      if (v < bounds[c * 2]) bounds[c * 2] = v
+      if (v > bounds[c * 2 + 1]) bounds[c * 2 + 1] = v
     }
-    return { inCh, outCh, grid, dataType, data }
+    return { inCh, outCh, grid, dataType, data, bounds }
   }
   return null
 }
