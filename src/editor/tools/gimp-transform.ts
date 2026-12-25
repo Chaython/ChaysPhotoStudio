@@ -223,6 +223,108 @@ interface LiveMulti {
 
 let liveMulti: LiveMulti | null = null
 
+// ------------------------------------------------------------
+// Readjust — GIMP-style re-adjust
+//
+// commitAffine records the last committed affine spec (target ids, pivot
+// and owning document) so readjust() can re-open the same transform as a
+// live drag: the remembered spec is pre-filled into the beginLive preview,
+// the user drags to re-adjust, releasing commits as exactly one history
+// state, and Escape cancels and restores the pixels that were current when
+// Readjust was clicked. The remembered state is scoped to a document and
+// cleared on document switch.
+// ------------------------------------------------------------
+
+interface CommittedTransform {
+  ids: string[]
+  id: string
+  spec: LiveTransform
+  toolId: string
+  docId: string | null
+}
+
+let lastCommitted: CommittedTransform | null = null
+
+/** Last pointer position in document space. Seeds a Readjust drag so the
+ *  preview continues from where the pointer last was instead of snapping. */
+let lastDocPointer: Point2 = { x: 0, y: 0 }
+
+/** Record a successful commit so Readjust can re-open it. */
+export function rememberCommit(ids: string[], id: string, spec: LiveTransform, toolId: string) {
+  const doc = engine.activeDoc
+  lastCommitted = { ids: [...ids], id, spec: { ...spec }, toolId, docId: doc ? doc.id : null }
+}
+
+/** Whether a committed transform exists on the active document. */
+export function hasReadjust(): boolean {
+  const m = lastCommitted
+  if (!m) return false
+  const doc = engine.activeDoc
+  return !!doc && doc.id === m.docId
+}
+
+/** Drop the remembered transform. */
+export function clearRememberedTransform(): void {
+  lastCommitted = null
+}
+
+/** Re-open the last committed transform as a live drag (GIMP Readjust).
+ *  Returns false when there is nothing to readjust (nothing committed yet,
+  *  the document switched, or the committed transform belongs to another
+  *  tool). */
+export function readjust(): boolean {
+  const m = lastCommitted
+  if (!m) return false
+  const doc = engine.activeDoc
+  if (!doc || doc.id !== m.docId) {
+    // Document switched: the remembered targets and pivot are stale.
+    lastCommitted = null
+    return false
+  }
+  const active = useEditorStore.getState().activeTool
+  if (m.toolId !== active) return false
+  const target = targets()
+  if (!target.id) return false
+  // Layers from the remembered commit may have been deleted; fall back to
+  // the current selection so Readjust never hard-fails on a stale id list.
+  const ids = m.ids.every(layerId => !!engine.layerById(layerId)) ? m.ids : target.ids
+  const rect = targetBounds(ids)
+  if (!rect) return false
+  const pivot = { x: m.spec.ax, y: m.spec.ay }
+  const lp = lastDocPointer
+  switch (m.toolId) {
+    case 'rotate': {
+      const live = beginLive(ids, pivot)
+      rotateDrag = {
+        ids, id: m.id, rect, pivot,
+        startAngle: Math.atan2(lp.y - pivot.y, lp.x - pivot.x) - m.spec.rotation,
+        rotation: m.spec.rotation,
+        live, moved: true,
+      }
+      if (live) setLiveAny(live, { rotation: m.spec.rotation })
+      engine.requestRender()
+      return true
+    }
+    case 'scale': {
+      const live = beginLive(ids, pivot)
+      scaleDrag = {
+        ids, id: m.id, rect, pivot,
+        start: {
+          x: pivot.x + (lp.x - pivot.x) / m.spec.sx,
+          y: pivot.y + (lp.y - pivot.y) / m.spec.sy,
+        },
+        startDist: Math.max(4, Math.hypot(lp.x - pivot.x, lp.y - pivot.y) / Math.abs(m.spec.sx)),
+        sx: m.spec.sx, sy: m.spec.sy, live, moved: true,
+      }
+      if (live) setLiveAny(live, { sx: m.spec.sx, sy: m.spec.sy })
+      engine.requestRender()
+      return true
+    }
+    default:
+      return false
+  }
+}
+
 function beginLive(ids: string[], pivot: Point2, transform = true): LiveLayerDrag | null {
   const doc = engine.activeDoc
   if (!doc) return null
@@ -428,6 +530,9 @@ function commitAffine(ids: string[], id: string, spec: LiveTransform, toolId?: s
     return
   }
   const unique = [...new Set(ids)]
+  const tool = toolId ?? (useEditorStore.getState().activeTool as ToolId)
+  const doc = engine.activeDoc
+  lastDocPointer = { x: spec.ax, y: spec.ay }
   const opts = toolId ? readTransformOptions(toolId) : { interpolation: 'linear' as InterpQuality, clip: false, cropAspect: false }
   const layer = engine.layerById(id)
   // Single simple raster layer: resample through the quality-aware helper,
@@ -485,6 +590,7 @@ function commitAffine(ids: string[], id: string, spec: LiveTransform, toolId?: s
     shearX: spec.shearX,
     shearY: spec.shearY,
   })
+  rememberCommit(unique, id, spec, tool)
 }
 
 function commitSkew(ids: string[], id: string, pivot: Point2, shearX: number, shearY: number, toolId?: string) {
@@ -798,6 +904,7 @@ export const rotateTool: Tool = {
   onPointerMove(p) {
     const d = rotateDrag
     const rd = rotateRefPointDrag
+    lastDocPointer = { x: p.docX, y: p.docY }
     if (rd) {
       // Dragging the reference point
       const dx = p.docX - rd.startX
@@ -999,6 +1106,7 @@ export const scaleTool: Tool = {
   onPointerMove(p) {
     const d = scaleDrag
     const rd = scaleRefPointDrag
+    lastDocPointer = { x: p.docX, y: p.docY }
     if (rd) {
       const dx = p.docX - rd.startX
       const dy = p.docY - rd.startY
