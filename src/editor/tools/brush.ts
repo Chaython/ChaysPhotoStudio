@@ -82,7 +82,7 @@ const MAX_TEXTURE_TILES = 128
 // Stroke recording + replay (Task 22-2)
 // ============================================================
 // Committed brush/pencil strokes record their RAW input (doc-space
-// points + pen pressure) plus an options snapshot in engine-level,
+// points + pen pressure + a per-point timestamp) plus an options snapshot in engine-level,
 // session-only state — bounded to the last MAX_RECORDED_STROKES, never
 // persisted, shared by both makeBrush closures. replayLastStroke()
 // re-executes the newest recording through the recorded tool's own dab
@@ -102,7 +102,7 @@ interface RecordedStroke {
   /** Pencil Auto-Erase resolved color (null for brush strokes) */
   strokeColor: string | null
   /** raw pointer input: doc-space position + pen pressure + stylus tilt/twist (pen only) */
-  points: { x: number; y: number; pressure: number; pen: boolean; tiltX?: number; tiltY?: number; twist?: number }[]
+  points: { x: number; y: number; pressure: number; pen: boolean; tiltX?: number; tiltY?: number; twist?: number; /** ms since stroke start (monotonic) */ t: number }[]
 }
 
 /** bounded history: the last N committed strokes survive */
@@ -113,6 +113,8 @@ const MAX_RECORDED_POINTS = 2048
 let recordedStrokes: RecordedStroke[] = []
 /** stroke currently being recorded — null between strokes */
 let activeRecording: RecordedStroke | null = null
+/** performance.now() timestamp (ms) when the in-progress recording started; 0 when none */
+let strokeStartTime = 0
 /** per-kind replay drivers, registered by each makeBrush closure */
 const replayDrivers: Partial<Record<'brush' | 'pencil', (rec: RecordedStroke) => void>> = {}
 
@@ -126,6 +128,7 @@ function recordStrokeStart(docId: string, layerId: string, kind: 'brush' | 'penc
     strokeColor,
     points: [],
   }
+  strokeStartTime = performance.now()
 }
 
 /** record one raw pointer input point (coalesced near-duplicates) */
@@ -135,7 +138,7 @@ function recordStrokePoint(p: PointerInfo): void {
   const pressure = clamp(p.pressure, 0, 1)
   const last = rec.points[rec.points.length - 1]
   if (last && Math.hypot(p.docX - last.x, p.docY - last.y) < 0.5 && Math.abs(pressure - last.pressure) < 0.01) return
-  rec.points.push({ x: p.docX, y: p.docY, pressure, pen: p.pointerType === 'pen', tiltX: p.tiltX, tiltY: p.tiltY, twist: p.twist })
+  rec.points.push({ x: p.docX, y: p.docY, pressure, pen: p.pointerType === 'pen', tiltX: p.tiltX, tiltY: p.tiltY, twist: p.twist, t: performance.now() - strokeStartTime })
 }
 
 /** commit the in-progress recording (call after endStroke) */
@@ -146,6 +149,16 @@ function recordStrokeEnd(): void {
   if (rec.points.length >= MAX_RECORDED_POINTS) {
     useEditorStore.getState().pushToast('Stroke recording truncated at maximum points', 'info')
   }
+  recordedStrokes.push(rec)
+  if (recordedStrokes.length > MAX_RECORDED_STROKES) {
+    recordedStrokes.splice(0, recordedStrokes.length - MAX_RECORDED_STROKES)
+  }
+}
+
+/** Test-only: queue a committed recorded stroke so replayLastStroke() can
+ * drive it deterministically (used by scripts/validate-stroke-replay.ts).
+ * Mirrors recordStrokeEnd's commit without the truncation toast. */
+export function injectRecordedStrokeForTesting(rec: RecordedStroke): void {
   recordedStrokes.push(rec)
   if (recordedStrokes.length > MAX_RECORDED_STROKES) {
     recordedStrokes.splice(0, recordedStrokes.length - MAX_RECORDED_STROKES)
@@ -167,11 +180,18 @@ export function recordedStrokeCount(): number {
  * stroke was recorded in; the recorded layer is reused when it still
  * exists, else the active layer.
  *
- * Known limitations (input-only recording, per spec): the lazy-brush
- * filter / pulled-string state is not re-simulated (the recorded raw
- * path is re-walked directly), airbrush dwell stamping does not repeat,
- * and speed-driven dynamics replay at rest speed. Stylus tilt/twist are
- * not recorded; options that read them fall back to the base pose.
+ * Replay re-simulates the live smoothing over the recorded raw points:
+ * the lazy-brush filtered cursor and the pulled-string paint point are
+ * driven by the same filter math as onPointerMove, using the stroke's
+ * recorded options snapshot (deterministic for a given recording), and
+ * airbrush dwell stamping repeats at the recorded ~50 ms cadence. The
+ * only per-point state beyond {x, y, pressure, pen, tiltX, tiltY, twist}
+ * is `t` (ms since stroke start), recorded to drive airbrush dwell;
+ * lazy-brush and pulled-string state are fully recovered from the point
+ * sequence — nothing else is added to the recording budget.
+ *
+ * Known limitations: speed-driven dynamics replay at rest speed (the
+ * smoothing positions themselves match live exactly).
  */
 export function replayLastStroke(): void {
   const rec = recordedStrokes[recordedStrokes.length - 1]
@@ -917,17 +937,83 @@ function makeBrush(kind: 'brush' | 'pencil'): Tool {
     engine.beginStroke(layerId, { opacity: rec.strokeOpacity, blendMode: rec.strokeBlend })
     if (!engine.activeDoc?._stroke) return // beginStroke refused (e.g. adjustment layer)
     const spacing = strokeSpacing(opts, stamp)
-    let ax = rec.points[0].x, ay = rec.points[0].y
-    stampDabWith(ax, ay, replayPointer(rec.points[0]), 1, opts, rst)
+    const mode = typeof opts.smoothingMode === 'string' ? opts.smoothingMode : 'lazy'
+    // lazy-brush follow factor, identical to onPointerMove's filter
+    const follow = 1 - (clamp(opts.smoothing ?? 0, 0, 100) / 100) * 0.88
+    const maxSlack = 60
+    const slack = (clamp(opts.smoothing ?? 0, 0, 90) / 100) * maxSlack
+    // Seed smoothing state from the first recorded point, exactly as the live
+    // stroke seeds it at pointer-down. All paint positions below are derived
+    // by re-running the live filter over the recorded raw points, so replay
+    // is deterministic for a given recording.
+    const start = rec.points[0]
+    rst.filtered = { x: start.x, y: start.y }
+    rst.pullPos = { x: start.x, y: start.y }
+    rst.last = { x: start.x, y: start.y }
+    stampDabWith(start.x, start.y, replayPointer(start), 1, opts, rst)
+    rst.airbrushPos = { x: start.x, y: start.y }
     for (let i = 1; i < rec.points.length; i++) {
       const pt = rec.points[i]
-      let vx = ax, vy = ay
-      const walked = walkDabsEach(ax, ay, pt.x, pt.y, spacing, (x, y) => {
-        rst.traveled += Math.hypot(x - vx, y - vy)
-        vx = x; vy = y
-        stampDabWith(x, y, replayPointer(pt), 1, opts, rst)
-      })
-      ax = walked.lastX; ay = walked.lastY
+      const target = { x: pt.x, y: pt.y }
+      if (mode === 'pulled-string') {
+        // Pulled-string: advance the paint point only once the string is taut,
+        // mirroring onPointerMove's pulled-string branch.
+        if (rst.pullPos === null) rst.pullPos = { ...target }
+        const pdx = target.x - rst.pullPos.x
+        const pdy = target.y - rst.pullPos.y
+        const d = Math.hypot(pdx, pdy)
+        rst.filtered.x = target.x
+        rst.filtered.y = target.y
+        rst.airbrushPos = { x: target.x, y: target.y }
+        if (d > slack && d > 0.01) {
+          const paintX = rst.pullPos.x + pdx * (d - slack) / d
+          const paintY = rst.pullPos.y + pdy * (d - slack) / d
+          const walked = walkDabsEach(rst.pullPos.x, rst.pullPos.y, paintX, paintY, spacing, (x, y) =>
+            stampDabWith(x, y, replayPointer(pt), 1, opts, rst))
+          rst.traveled += Math.hypot(paintX - rst.pullPos.x, paintY - rst.pullPos.y)
+          rst.pullPos.x = paintX
+          rst.pullPos.y = paintY
+          rst.last.x = paintX
+          rst.last.y = paintY
+          rst.airbrushPos = { x: paintX, y: paintY }
+        }
+      } else {
+        // lazy-brush: filtered cursor chases the raw pointer — same EMA chase
+        // as onPointerMove; dabs are laid on the filtered path.
+        rst.filtered.x += (target.x - rst.filtered.x) * follow
+        rst.filtered.y += (target.y - rst.filtered.y) * follow
+        const fx = rst.filtered.x, fy = rst.filtered.y
+        const dist = Math.hypot(fx - rst.last.x, fy - rst.last.y)
+        if (dist > 0.01) {
+          rst.traveled += dist
+          walkDabsEach(rst.last.x, rst.last.y, fx, fy, spacing, (x, y) =>
+            stampDabWith(x, y, replayPointer(pt), 1, opts, rst))
+          if (dist >= spacing) { rst.last.x = fx; rst.last.y = fy }
+        }
+        rst.airbrushPos = { x: fx, y: fy }
+      }
+      // Airbrush dwell stamping: while the pointer dwells at a position the
+      // live tool keeps stamping at flow·0.18 every AIRBRUSH_INTERVAL_MS.
+      // Replay the same cadence from the recorded per-point timestamps so a
+      // stationary stretch repeats stamps instead of painting a single dab.
+      if (opts.airbrush === true && rst.airbrushPos) {
+        const prevT = rec.points[i - 1]?.t ?? 0
+        const dwell = Math.max(0, Math.round((pt.t - prevT) / AIRBRUSH_INTERVAL_MS))
+        const { x: ax, y: ay } = rst.airbrushPos
+        const ptr = replayPointer(pt)
+        for (let k = 0; k < dwell; k++) {
+          stampDabWith(ax, ay, ptr, AIRBRUSH_FLOW_FACTOR, opts, rst)
+        }
+      }
+    }
+    // Pulled string: paint the remaining slack up to the release point,
+    // mirroring onPointerUp's final slack pass so the paint point catches
+    // up to the cursor at the end of the stroke.
+    if (mode === 'pulled-string' && rst.pullPos) {
+      const end = rec.points[rec.points.length - 1]
+      const walked = walkDabsEach(rst.pullPos.x, rst.pullPos.y, end.x, end.y, spacing, (x, y) =>
+        stampDabWith(x, y, replayPointer(end), 1, opts, rst))
+      rst.traveled += Math.hypot(end.x - rst.pullPos.x, end.y - rst.pullPos.y)
     }
     const endpoint = rec.points[rec.points.length - 1]
     finalizeStroke(doc, opts, { x: endpoint.x, y: endpoint.y })
