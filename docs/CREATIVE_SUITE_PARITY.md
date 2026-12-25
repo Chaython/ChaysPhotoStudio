@@ -70,7 +70,7 @@ This companion to the [Photoshop/GIMP/Fireworks/Illustrator/PhotoCraft matrix](C
 | Non-destructive smart-source and live-filter workflow | ◐ | ✓ | ✓ | ◐ | Studio has Smart Objects/Filters, but complex foreign smart sources are not fully round-tripped |
 | True professional vector/nodes and curve construction | ◐ | ✓ | ✓ | ◐ | Studio now has point-level node tools (add/delete/convert-point on saved paths and vector masks) and a 23-shape registry with a visual picker; still lacks a comprehensive vector appearance, boolean-on-node and typography editor |
 | Print page layout, facing spreads and master pages | — | ✓ | — | — | Studio's artboard-export rectangles are not publication pages or linked masters |
-| CMYK/ICC-managed pro-print editing | ◐ | ✓ | ◐ | — | RGB-centric processing; CMYK/Lab previews are not native separations |
+| CMYK/ICC-managed pro-print editing | ◐ | ✓ | ◐ | — | RGB-centric processing; CMYK/Lab previews are not native separations. ICC assign/convert + TIFF/PNG export embedding landed 2026-12-25 (docs/PARITY-EDGE-CASES.md §7) |
 | Broad camera RAW develop and lens pipelines | ◐ | ✓ | ◐ | ? | Studio proprietary RAW/lens matrix remains incomplete; check sample cameras/codecs |
 | Frame-by-frame animated image output | ◐ | ◐ | ✓ | ◐ | Studio GIF/APNG timeline exists but not a full video/motion editor |
 | Exact editable SVG/AI design interchange | ◐ | ◐ | ◐ | ◐ | Source-object preservation and gradient/vector operators are incomplete |
