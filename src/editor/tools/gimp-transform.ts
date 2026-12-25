@@ -27,7 +27,7 @@ import { warpCanvasToQuad, warpCanvasToMesh, type InterpQuality, type QuadWarpOp
 import { useEditorStore } from '../store'
 import { layersForActiveArtboard } from '../artboards'
 
-const RAD = Math.PI / 180 // test — em dash
+const RAD = Math.PI / 180
 const UNIT_QUAD: Point2[] = [{ x: 0, y: 0 }, { x: 1, y: 0 }, { x: 1, y: 1 }, { x: 0, y: 1 }]
 
 // ------------------------------------------------------------
@@ -323,14 +323,6 @@ function applyLiveMultiMove(dx: number, dy: number) {
     layer._v = o.v
   }
   engine.requestRender()
-}
-
-/** Commit a multi-layer live preview: restore the stashed originals, then let
- * commitAffine apply the shared gesture map to every layer through the engine
- * path — exactly one history state for the whole set. */
-function commitLiveMulti(ids: string[], id: string, spec: LiveTransform, toolId?: string) {
-  abortLiveMulti()
-  commitAffine(ids, id, spec, toolId)
 }
 
 /** Abort a multi-layer live preview: restore every stashed original canvas
