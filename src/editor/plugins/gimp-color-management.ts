@@ -1,5 +1,6 @@
 'use client'
 import type { PsDocument } from '../types'
+import { iccProfileMatrixFromBytes, iccProfileTrtFromBytes, type Mat3, type Trc } from '../engine/color-proof'
 // GIMP-style Color Management
 // ICC profile support, color space conversions, soft proofing
 
@@ -19,6 +20,25 @@ export interface ColorManagedImage {
   canvas: HTMLCanvasElement
   profile: ICCProfile | null
   assignedProfile: ICCProfile | null // the profile we're treating it as
+}
+
+// ============================================================
+// ICC profile matrix / TRC accessors (matrix+TRC simulation)
+// ============================================================
+
+/** Read the RGB PCS matrix (rXYZ/gXYZ/bXYZ, row-major) from an ICC profile's
+ *  embedded bytes. Returns null when the profile carries no usable matrix data.
+ *  Matrix+TRC only: no CLUT/LUT. */
+export function getProfileMatrix(profile: ICCProfile): Mat3 | null {
+  if (!profile || !profile.data || profile.data.byteLength === 0) return null
+  return iccProfileMatrixFromBytes(new Uint8Array(profile.data))
+}
+
+/** Read the per-channel TRC (rTRC/gTRC/bTRC) from an ICC profile's embedded bytes.
+ *  Returns null when no usable transfer curves are present. */
+export function getProfileTrt(profile: ICCProfile): { r: Trc; g: Trc; b: Trc } | null {
+  if (!profile || !profile.data || profile.data.byteLength === 0) return null
+  return iccProfileTrtFromBytes(new Uint8Array(profile.data))
 }
 
 export interface SoftProofConfig {

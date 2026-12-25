@@ -1,7 +1,7 @@
 import type { ProofSettings, PsDocument } from '../types'
 import { createCanvas, ctx2d, getImageData } from '../utils/canvas'
 
-type Mat3 = [number, number, number, number, number, number, number, number, number]
+export type Mat3 = [number, number, number, number, number, number, number, number, number]
 
 const SRGB_TO_XYZ: Mat3 = [
   0.4124564, 0.3575761, 0.1804375,
@@ -92,6 +92,84 @@ function srgbEncode(v: number): number {
 function adobeDecode(v: number): number { return Math.pow(clamp01(v), 2.19921875) }
 function adobeEncode(v: number): number { return Math.pow(clamp01(v), 1/2.19921875) }
 
+/** A transfer curve: encoded (0..1) <-> linear light (0..1). */
+export interface Trc {
+  /** encoded display value -> linear light */
+  decode: (v: number) => number
+  /** linear light -> encoded display value */
+  encode: (v: number) => number
+}
+
+/** sRGB transfer curve (IEC 61966-2-1). */
+export const srgbTrc: Trc = { decode: srgbDecode, encode: srgbEncode }
+
+/** Parse an ICC 'curv' (sampled transfer curve) tag into encode/decode functions.
+ *  The tag stores linear light (0..65535) at evenly spaced encoded points.
+ *  Matrix+TRC only: no parametric-curve or CLUT/LUT support is claimed here.
+ */
+function trcFromCurv(bytes: Uint8Array, off: number, size: number): Trc | null {
+  if (size < 12 || sig(bytes, off) !== 'curv') return null
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  const count = view.getUint32(off + 8, false)
+  if (!Number.isFinite(count) || count < 2 || off + 12 + count * 2 > bytes.length) return null
+  const table = new Float64Array(count)
+  for (let i = 0; i < count; i++) table[i] = view.getUint16(off + 12 + i * 2, false) / 65535
+  const decode = (v: number): number => {
+    v = clamp01(v)
+    const x = v * (count - 1)
+    const i0 = Math.floor(x)
+    if (i0 >= count - 1) return table[count - 1]
+    const t = x - i0
+    return table[i0] * (1 - t) + table[i0 + 1] * t
+  }
+  const encode = (v: number): number => {
+    v = clamp01(v)
+    let lo = 0, hi = 1
+    for (let it = 0; it < 48; it++) {
+      const mid = (lo + hi) / 2
+      if (decode(mid) < v) lo = mid; else hi = mid
+    }
+    return (lo + hi) / 2
+  }
+  return { decode, encode }
+}
+
+/** Cache of TRC curves keyed by profile matrix JSON, populated by parseMatrixRgbIcc.
+ *  ProofSettings (types.ts, owned by the document.ts counterpart) carries
+ *  customMatrix but no transfer curve, so a loaded profile's TRC is resolved
+ *  here by matrix identity. Two profiles sharing one matrix share one TRC.
+ */
+const trcByMatrix = new Map<string, { r: Trc; g: Trc; b: Trc }>()
+
+/** Real matrix+TRC simulation: source working space -> PCS -> destination device.
+ *  Matrix+TRC only; no CLUT/LUT. `dstTrc` may be null, which falls back to the
+ *  sRGB TRC for encoding device values. Returns the simulated display RGB and
+ *  whether the source point lies outside the destination gamut (destination
+ *  linear device values outside [0,1]).
+ */
+export function proofRgbIcc(
+  rgb: [number, number, number],
+  srcMatrix: Mat3,
+  dstMatrix: Mat3,
+  customPcs: boolean,
+  dstTrc: { r: Trc; g: Trc; b: Trc } | null,
+  intent: ProofSettings['intent'],
+): { rgb: [number, number, number]; out: boolean } {
+  const inverse = inv(dstMatrix)
+  if (!inverse) return { rgb, out: false }
+  const src: [number, number, number] = [srgbDecode(rgb[0]), srgbDecode(rgb[1]), srgbDecode(rgb[2])]
+  let xyz = mul(srcMatrix, src)
+  if (customPcs) xyz = mul(D65_TO_D50, xyz)
+  const dev = mul(inverse, xyz) // destination linear device light
+  const out = dev.some(v => v < -1e-5 || v > 1.00001)
+  const devC = compressToGamut(dev, intent)
+  const t = dstTrc ?? { r: srgbTrc, g: srgbTrc, b: srgbTrc }
+  return {
+    rgb: [t.r.encode(devC[0]), t.g.encode(devC[1]), t.b.encode(devC[2])],
+    out,
+  }
+}
+
 function profileMatrix(settings: ProofSettings): { matrix: Mat3; customPcs: boolean; adobeGamma: boolean } | null {
   if (settings.profile === 'srgb') return { matrix: SRGB_TO_XYZ, customPcs: false, adobeGamma: false }
   if (settings.profile === 'display-p3') return { matrix: P3_TO_XYZ, customPcs: false, adobeGamma: false }
@@ -127,6 +205,14 @@ function proofRgb(
 ): { rgb: [number,number,number]; out: boolean } {
   const target=profileMatrix(settings)
   if (!target) return { rgb, out:false }
+  // Real ICC simulation for a loaded custom matrix RGB profile: source->
+  // PCS->destination through the profile's actual matrix/TRC. Built-in RGB
+  // proofs (sRGB / P3 / Adobe RGB) and the SWOP/Gray presets keep the analytic
+  // approximation below.
+  if (settings.profile === 'custom-rgb' && settings.customMatrix?.length === 9) {
+    const dstTrc = trcByMatrix.get(JSON.stringify(settings.customMatrix)) ?? null
+    return proofRgbIcc(rgb, srcMatrix, target.matrix, target.customPcs, dstTrc, settings.intent)
+  }
   let xyz=mul(srcMatrix,[srgbDecode(rgb[0]),srgbDecode(rgb[1]),srgbDecode(rgb[2])])
   if (target.customPcs) xyz=mul(D65_TO_D50,xyz)
   const inverse=inv(target.matrix)
@@ -238,11 +324,13 @@ function s15Fixed16(view:DataView,offset:number):number{return view.getInt32(off
 export function parseMatrixRgbIcc(bytes:Uint8Array,fileName='Custom RGB ICC'): {
   name:string
   matrix:[number,number,number,number,number,number,number,number,number]
+  trc: { r: Trc; g: Trc; b: Trc } | null
 }|null {
   if(bytes.length<132||sig(bytes,36)!=='acsp'||sig(bytes,16)!=='RGB ')return null
   const view=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength)
   const count=Math.min(2048,view.getUint32(128,false))
   const xyz:Record<string,[number,number,number]>={}
+  const trc: Record<string,Trc> = {}
   let profileName=fileName.replace(/\.(icc|icm)$/i,'')||'Custom RGB ICC'
   for(let i=0;i<count;i++){
     const p=132+i*12
@@ -251,6 +339,9 @@ export function parseMatrixRgbIcc(bytes:Uint8Array,fileName='Custom RGB ICC'): {
     if(off<0||size<0||off+size>bytes.length)continue
     if((tag==='rXYZ'||tag==='gXYZ'||tag==='bXYZ')&&size>=20&&sig(bytes,off)==='XYZ '){
       xyz[tag]=[s15Fixed16(view,off+8),s15Fixed16(view,off+12),s15Fixed16(view,off+16)]
+    } else if((tag==='rTRC'||tag==='gTRC'||tag==='bTRC')&&size>=12){
+      const parsed=trcFromCurv(bytes,off,size)
+      if(parsed) trc[tag]=parsed
     } else if(tag==='desc'&&size>=13&&sig(bytes,off)==='desc'){
       const n=Math.min(view.getUint32(off+8,false),size-12)
       if(n>1){
@@ -261,12 +352,28 @@ export function parseMatrixRgbIcc(bytes:Uint8Array,fileName='Custom RGB ICC'): {
     }
   }
   if(!xyz.rXYZ||!xyz.gXYZ||!xyz.bXYZ)return null
-  return {
-    name:profileName,
-    matrix:[
-      xyz.rXYZ[0],xyz.gXYZ[0],xyz.bXYZ[0],
-      xyz.rXYZ[1],xyz.gXYZ[1],xyz.bXYZ[1],
-      xyz.rXYZ[2],xyz.gXYZ[2],xyz.bXYZ[2],
+  const profileTrc = trc.rTRC && trc.gTRC && trc.bTRC ? { r: trc.rTRC, g: trc.gTRC, b: trc.bTRC } : null
+  const result: { name: string; matrix: Mat3; trc: { r: Trc; g: Trc; b: Trc } | null } = {
+    name: profileName,
+    matrix: [
+      xyz.rXYZ[0], xyz.gXYZ[0], xyz.bXYZ[0],
+      xyz.rXYZ[1], xyz.gXYZ[1], xyz.bXYZ[1],
+      xyz.rXYZ[2], xyz.gXYZ[2], xyz.bXYZ[2],
     ],
+    trc: profileTrc,
   }
+  if (profileTrc) trcByMatrix.set(JSON.stringify(result.matrix), profileTrc)
+  return result
+}
+
+/** Read the RGB PCS matrix (rXYZ/gXYZ/bXYZ, row-major) from ICC profile bytes. */
+export function iccProfileMatrixFromBytes(bytes: Uint8Array): Mat3 | null {
+  const parsed = parseMatrixRgbIcc(bytes)
+  return parsed ? parsed.matrix : null
+}
+
+/** Read the per-channel TRC (rTRC/gTRC/bTRC) from ICC profile bytes. */
+export function iccProfileTrtFromBytes(bytes: Uint8Array): { r: Trc; g: Trc; b: Trc } | null {
+  const parsed = parseMatrixRgbIcc(bytes)
+  return parsed ? parsed.trc : null
 }
