@@ -570,6 +570,49 @@ export function psdGroupPaths(layerCount: number, markers: readonly PsdSectionMa
   return output
 }
 
+
+export interface PsdNativeGroup {
+  /** Photoshop folder name (last segment of the folder ancestry). */
+  name: string
+  /** Direct child layer indices into `PsdDecoded.layers` (storage order =
+   * bottom-to-top stacking order), in stacking order. */
+  children: number[]
+  /** Parent folder name, or null for a top-level group. */
+  parent: string | null
+}
+
+/** Reconstruct native group hierarchy from Photoshop folder ancestry.
+ *
+ * `groupPaths[i]` is the outermost-first folder ancestry of layer `i` in
+ * storage order (bottom-to-top). Every prefix of a path is a group; the
+ * innermost segment directly contains the layer. Returns one entry per
+ * distinct folder, with `children` holding the directly-contained layer
+ * indices in stacking order and `parent` linking nested folders.
+ */
+export function psdNativeGroups(layerCount: number, groupPaths: readonly string[][]): PsdNativeGroup[] {
+  if (!Number.isSafeInteger(layerCount) || layerCount < 0) throw new Error('Invalid Photoshop layer count')
+  type Group = { name: string; parent: string | null; children: number[] }
+  const groups = new Map<string, Group>()
+  const getGroup = (path: string[]): Group => {
+    const key = path.join('\0')
+    let group = groups.get(key)
+    if (!group) {
+      group = { name: path[path.length - 1], parent: path.length > 1 ? path[path.length - 2] : null, children: [] }
+      groups.set(key, group)
+    }
+    return group
+  }
+  for (let i = 0; i < layerCount; i++) {
+    const path = groupPaths[i]
+    if (!path || path.length === 0) continue
+    // Every prefix of a layer's ancestry is a real folder.
+    for (let level = 0; level < path.length; level++) getGroup(path.slice(0, level + 1))
+    // The innermost folder directly contains this layer.
+    getGroup(path).children.push(i)
+  }
+  return Array.from(groups.values())
+}
+
 export interface PsdDecoded {
   /** Original PSD color mode; RGB-only exports cannot reuse CMYK/Lab ICC profiles. */
   colorMode: number
@@ -583,6 +626,8 @@ export interface PsdDecoded {
   hdrPixels?: Float32Array
   hasAlpha: boolean
   layers: PsdLayer[]             // storage order
+  /** Native layer groups reconstructed from Photoshop folder ancestry. */
+  psdNativeGroups: PsdNativeGroup[]
   /** Photoshop folder and opaque zero-channel adjustment records retained separately. */
   sectionMarkers: PsdSectionMarker[]
   /** ResolutionInfo image-resource metadata, pixels per inch. */
@@ -1478,6 +1523,7 @@ export async function decodePsd(bytes: Uint8Array): Promise<PsdDecoded> {
 
   const groupPaths = psdGroupPaths(layers.length, sectionMarkers)
   for (let i = 0; i < layers.length; i++) layers[i].groupPath = groupPaths[i]
+  const nativeGroups = psdNativeGroups(layers.length, groupPaths)
 
   // ---- merged composite (Image Data section) ----
   let composite: HTMLCanvasElement | null = null
@@ -1583,7 +1629,7 @@ export async function decodePsd(bytes: Uint8Array): Promise<PsdDecoded> {
     hasAlpha = getImageData(composite).data.some((v, i) => i % 4 === 3 && v < 255)
   }
 
-  return { canvas: composite, width, height, colorMode, depth: depth as 8 | 16 | 32, hdrPixels: hdrComposite, hasAlpha, layers, sectionMarkers, resolutionPpi, imageResources, guides: readPsdGuides(imageResources), paths: readPsdPaths(imageResources, width, height), globalLayerMaskData, globalAdditionalInfo, globalOpaqueTail, colorModeData, extraMergedChannels, warnings: [...compatibilityWarnings] }
+  return { canvas: composite, width, height, colorMode, depth: depth as 8 | 16 | 32, hdrPixels: hdrComposite, hasAlpha, layers, psdNativeGroups: nativeGroups, sectionMarkers, resolutionPpi, imageResources, guides: readPsdGuides(imageResources), paths: readPsdPaths(imageResources, width, height), globalLayerMaskData, globalAdditionalInfo, globalOpaqueTail, colorModeData, extraMergedChannels, warnings: [...compatibilityWarnings] }
 }
 
 // ============================================================
