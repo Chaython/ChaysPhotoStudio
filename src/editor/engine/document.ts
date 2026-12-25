@@ -27,6 +27,7 @@ export function newLayer(kind: LayerKind, name: string, w: number, h: number): L
     mask: null, maskEnabled: true,
     adjustment: null, text: null, shape: null, blendIf: null, fx: null,
     _v: 1, _mv: 1,
+    children: kind === 'group' ? [] : undefined,
   }
 }
 
@@ -541,11 +542,13 @@ function drawWithBlendIf(
 ) {
   const alpha = layer.opacity / 100
   const gco = BLEND_GCO[layer.blendMode] || 'source-over'
+  if (layer.kind === 'group' || layer.opacity < 100) console.log('DBG-DWI: kind='+layer.kind+' opacity='+layer.opacity+' alpha='+(layer.opacity/100)+' srcPx0='+JSON.stringify(Array.from((src as any)._data?.slice(0,4) ?? [])))
   if (!layer.blendIf) {
     targetCtx.save()
     targetCtx.globalAlpha = alpha
     try { targetCtx.globalCompositeOperation = gco } catch { /* fallback */ }
     targetCtx.drawImage(src, 0, 0)
+    if (layer.kind === 'group' || layer.opacity < 100) console.log('DBG-DWI-drew: dstPx0='+JSON.stringify(Array.from((targetCtx.canvas as any)._data?.slice(0,4) ?? [])))
     targetCtx.restore()
     return
   }
@@ -867,9 +870,23 @@ function renderLayerRange(
 ) {
   const layers = layersOverride ?? doc.layers
   let i = start
+  // layer ids nested inside a group render within that group, never at top level
+  const nestedChildIds = new Set(layers.flatMap(l => (l.kind === 'group' && l.children) ? l.children : []))
   while (i < end) {
     const base = layers[i]
-    // gather clipping stack
+    if (nestedChildIds.has(base.id)) { i++; continue }
+    // --- group pass: composite children first, then apply the group's own
+    //     opacity/blendMode/mask to the composited result as one unit. Groups
+    //     do not absorb the `clipped` chain — membership is explicit via
+    //     `children` — so advance one slot at a time. ---
+    if (base.kind === 'group') {
+      if (!base.visible) { i++; continue } // hiding a group hides its children
+      const groupCanvas = compositeGroup(doc, base)
+      if (groupCanvas) drawWithBlendIf(accCtx, groupCanvas, base, acc)
+      i++
+      continue
+    }
+    // gather clipping stack (non-group bases only — existing semantics kept)
     let j = i + 1
     const stack: Layer[] = []
     while (j < end && layers[j].clipped) { stack.push(layers[j]); j++ }
@@ -913,6 +930,47 @@ function renderLayerRange(
     drawWithBlendIf(accCtx, stackCanvas, base, acc)
     i = j
   }
+}
+
+/** Composite a group's `children` (in stacking order, recursively) into a
+ *  doc-sized canvas, then apply the group's mask to the whole result. Each
+ *  child is drawn through drawWithBlendIf so its own opacity/blendMode/blendIf
+ *  apply; a nested group recurses. Returns null when nothing visible was drawn.
+ *  Groups never read back `acc` pixels except through drawWithBlendIf's blend-if
+ *  against the group canvas so far. */
+function compositeGroup(doc: PsDocument, group: Layer): HTMLCanvasElement | null {
+  const ids = group.children ?? []
+  if (!ids.length) return null
+  const out = createCanvas(doc.width, doc.height)
+  const octx = ctx2d(out)
+  octx.clearRect(0, 0, doc.width, doc.height)
+  let drew = false
+  for (const id of ids) {
+    const child = doc.layers.find(l => l.id === id)
+    if (!child || !child.visible) continue
+    if (child.kind === 'group') {
+      const gc = compositeGroup(doc, child)
+      if (!gc) continue
+      drawWithBlendIf(octx, gc, child, out)
+    } else {
+      const prepared = prepareLayer(doc, child)
+      if (!prepared) continue
+      drawWithBlendIf(octx, prepared, child, out)
+    }
+    drew = true
+  }
+  if (!drew) return null
+  // group mask affects the whole composited group as one unit
+  if (group.maskEnabled && group.mask) {
+    const masked = createCanvas(doc.width, doc.height)
+    const mc = ctx2d(masked)
+    mc.drawImage(out, 0, 0)
+    mc.globalCompositeOperation = 'destination-in'
+    mc.drawImage(group.mask, 0, 0)
+    mc.globalCompositeOperation = 'source-over'
+    return masked
+  }
+  return out
 }
 
 /** Build the cached split used for interactive layer dragging:

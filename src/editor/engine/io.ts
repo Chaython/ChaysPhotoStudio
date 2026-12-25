@@ -1,4 +1,4 @@
-﻿// File IO: open images, place layers, project save/load, export
+// File IO: open images, place layers, project save/load, export
 import { engine } from './engine'
 import { normalizeCountMarkers } from '../count-markers'
 import { useEditorStore } from '../store'
@@ -1011,6 +1011,7 @@ function serializeLayer(l: Layer, toDataURL: (c: HTMLCanvasElement) => string): 
         ? structuredClone(l.psdPreservedMaskChannels) : undefined,
       psdNativeOrigin: l.psdNativeOrigin ? structuredClone(l.psdNativeOrigin) : undefined,
       psdGroupPath: l.psdGroupPath ? [...l.psdGroupPath] : undefined,
+      children: l.kind === 'group' ? [...(l.children ?? [])] : undefined,
       offsetX: l.offsetX ?? 0, offsetY: l.offsetY ?? 0, origin: l.origin ?? null,
       rawSmart: l.kind === 'smart' && l.rawSmart ? structuredClone(l.rawSmart) : undefined,
     },
@@ -1187,6 +1188,9 @@ async function deserializeHistoryLayer(sl: SerializedLayer, width: number, heigh
     name: sl.props.name, kind: sl.props.kind, visible: sl.props.visible ?? true,
     opacity: sl.props.opacity ?? 100, blendMode: sl.props.blendMode ?? 'normal',
     locked: !!sl.props.locked, clipped: !!sl.props.clipped,
+    children: Array.isArray(sl.props.children)
+      ? sl.props.children.filter((v: unknown) => typeof v === 'string')
+      : undefined,
     maskEnabled: sl.props.maskEnabled ?? true,
     transform: sl.props.transform ?? null,
     smartFilters: sl.props.smartFilters ?? [],
@@ -1459,6 +1463,9 @@ export async function openSerializedProject(project: SerializedProject, label = 
       name: sl.props.name, kind: sl.props.kind, visible: sl.props.visible ?? true,
       opacity: sl.props.opacity ?? 100, blendMode: sl.props.blendMode ?? 'normal',
       locked: !!sl.props.locked, clipped: !!sl.props.clipped,
+      children: Array.isArray(sl.props.children)
+        ? sl.props.children.filter((v: unknown) => typeof v === 'string')
+        : undefined,
       maskEnabled: sl.props.maskEnabled ?? true,
       transform: sl.props.transform ?? null,
       smartFilters: sl.props.smartFilters ?? [],

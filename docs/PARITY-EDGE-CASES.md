@@ -50,8 +50,10 @@
 - empty/transparent base → clipped children clip to nothing via `destination-in` — correct, matches PS;
 - a clipped layer whose base was deleted renders as an ordinary unclipped layer (the loop treats it as a base) — *a deliberate-looking choice; PS behavior unverified*.
 
-**Impact:** high — groups are table-stakes for professional layer workflows and block non-read-only PSD folder structure; the COMPETITOR_PARITY "Nested groups and group compositing" row stays partial until this lands.
-**Effort:** L.
+**Status (engine slice landed 2026-12-25).** The engine-side minimal slice is implemented: `LayerKind` gains `'group'` with a `children: string[]` membership list (nesting allowed); `compositeGroup` in `document.ts` composites children (recursing into nested groups) into a doc-sized canvas, applies the group mask to the whole result, then the group's own opacity/blendMode apply once via `drawWithBlendIf` — hiding a group hides its children; groups never absorb the clipped chain (membership is explicit). `engine.ts` adds `createGroup`, group parent lookup, cycle-proof reparenting, and dangling-ref cleanup on delete; `io.ts` round-trips `children`. Headless coverage: `scripts/validate-layer-groups.ts` (exit 0) — nested-composite equivalence, opacity-applied-once, group mask as one unit, hidden-group behavior, io round trip, orphan-clipped-child policy unchanged. **Follow-ups (open):** Layers-panel drag-in/out + group context-menu UI, PSD folder → native group mapping, and native state inheritance questions (Blend-If inside groups) are unverified against Photoshop.
+
+**Impact:** high (was) → medium — groups exist engine-side and persist; the COMPETITOR_PARITY "Nested groups and group compositing" row can move toward full once the UI slice lands.
+**Effort:** L (engine slice done; UI + PSD mapping remain).
 **Fix sketch:** add a `group` LayerKind (index-range or children-list semantics), a compositor group pass in `document.ts` (group opacity/blend/mask applied to the composited children, nested groups recurse), Layers-panel drag-in/out and group context menu, serialization in `engine/io.ts`, and map PSD-import folders to native groups. Decide and document the orphan-clipped-child policy (current: renders unclipped) while touching the compositor.
 
 ## 4. Blend-If corners: float/HDR quantization, corpus gap, underlying-layer visibility

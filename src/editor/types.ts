@@ -107,7 +107,7 @@ export interface FilterDef {
 }
 
 // ---------- Layers ----------
-export type LayerKind = 'raster' | 'smart' | 'adjustment' | 'text' | 'shape'
+export type LayerKind = 'raster' | 'smart' | 'adjustment' | 'text' | 'shape' | 'group'
 
 export interface SmartFilter {
   id: string
@@ -489,6 +489,12 @@ export interface Layer {
    * raster pixels AND geometry remain unchanged from the original import. */
   /** Imported Photoshop nested folder names for read-only Layers panel context. */
   psdGroupPath?: string[]
+  /** Native layer group. `children` holds member layer ids in stacking order;
+   *  nesting is allowed (a child may itself be a group). A group's pixels are
+   *  composited from its children; its own opacity/blendMode/mask apply to the
+   *  composited result as one unit. Rendered groups carry no canvas of their
+   *  own (`canvas` stays null). */
+  children?: string[]
   psdNativeOrigin?: {
     kind: 'text' | 'smart' | 'vector'
     pixelFingerprint: string

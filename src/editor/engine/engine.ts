@@ -2666,6 +2666,10 @@ export class Engine {
     const removedAt = doc.layers.findIndex(l => l.id === layer.id)
     if (removedAt < 0) return
     doc.layers.splice(removedAt, 1)
+    // Drop the deleted layer from any group's children so no dangling refs remain
+    for (const g of doc.layers) {
+      if (g.kind === 'group' && g.children) g.children = g.children.filter(id => id !== layer.id)
+    }
     rememberDeletedPdfAnnotations(doc, [layer], doc.layers)
     // Choose the neighbor at the original stack position, not a lookup for
     // the already deleted ID (which always returned -1 and selected the top).
@@ -2710,6 +2714,87 @@ export class Engine {
     invalidateFlat(doc)
     this.pushHistory('Reorder Layer')
     this.emit()
+  }
+
+  /** Id of the group that directly contains `id`, or null when `id` is a top-level layer. */
+  private layerParentGroupId(doc: PsDocument, id: string): string | null {
+    for (const layer of doc.layers) {
+      if (layer.kind === 'group' && layer.children?.includes(id)) return layer.id
+    }
+    return null
+  }
+
+  /** True when `ancestorId`'s subtree (group children, recursive) contains `descendantId`. */
+  private isAncestorOf(doc: PsDocument, ancestorId: string, descendantId: string): boolean {
+    const ancestor = this.layerById(ancestorId)
+    if (!ancestor || !ancestor.children) return false
+    for (const cid of ancestor.children) {
+      if (cid === descendantId) return true
+      const child = this.layerById(cid)
+      if (child?.kind === 'group' && this.isAncestorOf(doc, cid, descendantId)) return true
+    }
+    return false
+  }
+
+  /** Create a new group layer above the active layer (Photoshop convention) as one History step. */
+  createGroup(name?: string, opts: LayerStackMutationOptions = {}): Layer | null {
+    const doc = this.activeDoc
+    if (!doc || this.refuseLayerStackMutation('New Group', opts.scope ?? 'view')) return null
+    const group = newLayer('group', name || this.nextLayerName(), doc.width, doc.height)
+    const activeIdx = doc.activeLayerId ? doc.layers.findIndex(l => l.id === doc.activeLayerId) : -1
+    const insertAt = activeIdx >= 0 ? clamp(activeIdx + 1, 0, doc.layers.length) : doc.layers.length
+    doc.layers.splice(insertAt, 0, group)
+    doc.activeLayerId = group.id
+    doc.selectedLayerIds = [group.id]
+    invalidateFlat(doc)
+    this.pushHistory('New Group', doc)
+    this.emit()
+    return group
+  }
+
+  /** Move top-level layers into a group as one History step. `layerIds` keeps their
+   *  relative stacking order inside the group. Layers already nested or locked are
+   *  skipped/refused, and a group can never be nested inside itself or a descendant. */
+  moveLayersIntoGroup(groupId: string, layerIds: string[], opts: LayerStackMutationOptions = {}): boolean {
+    const doc = this.activeDoc
+    if (!doc || this.refuseLayerStackMutation('Move Layers into Group', opts.scope ?? 'view')) return false
+    const group = this.layerById(groupId)
+    if (!group || group.kind !== 'group') { this.ui?.toast('Target is not a group layer', 'info'); return false }
+    if (group.locked) { this.ui?.toast('Cannot move layers into a locked group', 'info'); return false }
+    const already = new Set(group.children ?? [])
+    const target: string[] = []
+    for (const id of layerIds) {
+      if (id === groupId || already.has(id)) continue
+      const layer = doc.layers.find(l => l.id === id)
+      if (!layer) continue
+      if (layer.locked) { this.ui?.toast('Cannot move a locked layer into a group', 'info'); return false }
+      if (this.refuseLayerTargetScope('Move Layers into Group', id, opts.scope ?? 'view')) return false
+      if (this.isAncestorOf(doc, id, groupId)) { this.ui?.toast('Cannot nest a group inside itself', 'info'); return false }
+      target.push(id)
+    }
+    if (!target.length) return false
+    group.children = [...(group.children ?? []), ...target]
+    invalidateFlat(doc)
+    this.pushHistory('Move Layers into Group', doc)
+    this.emit()
+    return true
+  }
+
+  /** Move direct children out of a group back to the top level as one History step.
+   *  They keep their current stack index and simply start rendering at top level. */
+  moveLayersOutOfGroup(groupId: string, layerIds: string[], opts: LayerStackMutationOptions = {}): boolean {
+    const doc = this.activeDoc
+    if (!doc || this.refuseLayerStackMutation('Move Layers out of Group', opts.scope ?? 'view')) return false
+    const group = this.layerById(groupId)
+    if (!group || group.kind !== 'group') { this.ui?.toast('Target is not a group layer', 'info'); return false }
+    if (group.locked) { this.ui?.toast('Cannot move layers out of a locked group', 'info'); return false }
+    const toMove = layerIds.filter(id => (group.children ?? []).includes(id))
+    if (!toMove.length) return false
+    group.children = (group.children ?? []).filter(id => !toMove.includes(id))
+    invalidateFlat(doc)
+    this.pushHistory('Move Layers out of Group', doc)
+    this.emit()
+    return true
   }
 
   /** Lock or unlock all selected layers as one Photoshop-style History step.
