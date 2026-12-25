@@ -247,7 +247,7 @@ These may be optional Studio modules, but exporting a PNG or connecting an exter
 | **P1** | Advanced Bulk Create | Image placeholders, conditional mapping, layered output and resumable jobs | 100+ rows, row errors, cancellation and source immutability. |
 | **P1** | Vector/typography | Node point tools (add/delete/convert-point) landed; remaining: object booleans, live appearance and text styles | SVG/AI/PDF corpus and multilingual shaping tests. |
 | **P1** | Painting/comics | Brush engine, perspective assistants, panels/balloons/tones | Tablet replay, comic export and print proof. |
-| **P1** | Print/color | CMYK/spot, bleed, master pages and PDF/X preflight | ICC/spot-color and print corpus. |
+| **P1** | Print/color | CMYK/spot, bleed, master pages and PDF/X preflight (spot swatch library + CMYK sliders landed 2026-12-25, `31d4c26`) | ICC/spot-color and print corpus. |
 | **P2** | Prototyping | Trigger/transition graph and state-aware components | Browser playback and interactive export. |
 | **P2** | Collaboration | Optional private sync, comments and review | Security, conflict, offline and revocation tests. |
 | **P3** | Publishing/video/3D | Separate opt-in modules | Privacy, performance, codec and service-level tests. |
