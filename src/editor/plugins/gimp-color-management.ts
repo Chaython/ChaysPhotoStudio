@@ -1,4 +1,5 @@
 'use client'
+import type { PsDocument } from '../types'
 // GIMP-style Color Management
 // ICC profile support, color space conversions, soft proofing
 
@@ -367,4 +368,53 @@ export function getColorSpaceInfo(space: ColorSpace) {
 
 export function listColorSpaces(): ColorSpace[] {
   return Object.keys(COLOR_SPACE_INFO) as ColorSpace[]
+}
+
+// ============================================================
+// Document-level profile bridge (Edit > Assign / Convert to Profile)
+// NOTE: the Layer / PsDocument model carries no dedicated profile field
+// (types.ts is frozen by the concurrent document.ts owner), so the assigned
+// profile is persisted in the document's existing ImageMetadata.fields under
+// the ICC group. assignProfile / convertCanvasColorSpace stay pure and operate
+// on ColorManagedImage; the helpers below are the thin document-model bridge.
+// ============================================================
+
+const ICC_META_GROUP = 'ICC'
+const ICC_META_TAG_ASSIGNED = 'AssignedProfile'
+
+/** The profile currently assigned to a document, or none. */
+export function getAssignedProfile(doc: PsDocument | null): ICCProfile | null {
+  if (!doc?.metadata) return null
+  const field = doc.metadata.fields.find(f => f.group === ICC_META_GROUP && f.tag === ICC_META_TAG_ASSIGNED)
+  if (!field) return null
+  return Object.values(BUILT_IN_PROFILES).find(p => p.name === field.value) ?? null
+}
+
+/** Assign a profile to a document (interpretation only — pixels untouched). */
+export function assignProfileToDocument(doc: PsDocument, profile: ICCProfile): ICCProfile {
+  if (!doc.metadata) {
+    doc.metadata = {
+      fileName: doc.name,
+      mimeType: 'image/x-chays-photo-studio',
+      fileSize: 0,
+      format: 'zproj',
+      fields: [],
+    }
+  }
+  const fields = doc.metadata.fields.filter(
+    f => !(f.group === ICC_META_GROUP && f.tag === ICC_META_TAG_ASSIGNED),
+  )
+  fields.push({ group: ICC_META_GROUP, tag: ICC_META_TAG_ASSIGNED, label: 'Assigned Profile', value: profile.name })
+  doc.metadata.fields = fields
+  return profile
+}
+
+export interface HdrCheck { allowed: boolean; reason?: string }
+
+/** 32-bit HDR documents cannot be converted until a scene-linear path exists. */
+export function hdrConversionAllowed(workingBitDepth: 8 | 16 | 32): HdrCheck {
+  if (workingBitDepth === 32) {
+    return { allowed: false, reason: '32-bit HDR documents cannot be converted to another profile — no scene-linear conversion path exists yet.' }
+  }
+  return { allowed: true }
 }

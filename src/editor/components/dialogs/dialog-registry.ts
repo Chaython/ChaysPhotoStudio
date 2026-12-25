@@ -49,6 +49,7 @@ const StrokeSelectionDialog = deferredDialog(() => import('./stroke-selection-di
 const HelpGuideDialog = deferredDialog(() => import('./help-guide-dialog').then(m => ({ default: m.HelpGuideDialog })))
 const ProofSetupDialog = deferredDialog(() => import('./proof-setup-dialog').then(m => ({ default: m.ProofSetupDialog })))
 const PdfPagesDialog = deferredDialog(() => import('./pdf-pages-dialog').then(m => ({ default: m.PdfPagesDialog })))
+const AssignConvertProfileDialog = deferredDialog(() => import('./assign-convert-profile-dialog').then(m => ({ default: m.AssignConvertProfileDialog })))
 const PuppetWarpDialog = deferredDialog(() => import('./puppet-warp-dialog').then(m => ({ default: m.PuppetWarpDialog })))
 const VanishingPointDialog = deferredDialog(() => import('./vanishing-point-dialog').then(m => ({ default: m.VanishingPointDialog })))
 const BlurGalleryDialog = deferredDialog(() => import('./blur-gallery-dialog').then(m => ({ default: m.BlurGalleryDialog })))
@@ -122,6 +123,7 @@ export const DIALOG_COMPONENTS: Partial<Record<DialogType, (props: DialogProps) 
   'about': AboutDialog,
   'recovery': RecoveryDialog,
   'prompt': PromptDialog,
+  'assign-convert-profile': AssignConvertProfileDialog,
   // schema-driven dialogs
   ...Object.fromEntries(ADJUSTMENT_TYPES.map(t => [t, GenericAdjustmentDialog])),
   ...Object.fromEntries(FILTER_TYPES.map(t => [t, GenericFilterDialog])),
