@@ -369,14 +369,15 @@ function neighborEdgePenalty(data: Uint8ClampedArray, p: number, q: number): num
 
 
 /**
- * Read Sobel luminance/chroma gradients at a candidate pixel. Components are
- * direction-separated so an edge parallel to a thin feature does not block
- * travel along it. The caller supplies a reusable two-value output buffer.
+ * Project Sobel luminance/chroma gradients at a candidate pixel onto the
+ * travel direction. Signed directional components cancel when the path runs
+ * along an edge tangent, so a diagonal feature does not block travel along
+ * itself. Axis-aligned travel keeps the same axis-only projection as before.
  */
-function sobelEdgeComponentsAt(
+function sobelEdgeAt(
   data: Uint8ClampedArray, width: number, height: number,
-  x: number, y: number, out: number[],
-): void {
+  x: number, y: number, dx: number, dy: number,
+): number {
   let gxY = 0, gyY = 0
   let gxCb = 0, gyCb = 0, gxCr = 0, gyCr = 0
   for (let ky = -1; ky <= 1; ky++) {
@@ -398,12 +399,9 @@ function sobelEdgeComponentsAt(
       gxCr += cr * wx; gyCr += cr * wy
     }
   }
-  const lumaX = Math.abs(gxY) / 4
-  const lumaY = Math.abs(gyY) / 4
-  const chromaX = Math.hypot(gxCb, gxCr) / 4
-  const chromaY = Math.hypot(gyCb, gyCr) / 4
-  out[0] = lumaX * 0.42 + chromaX * 0.75
-  out[1] = lumaY * 0.42 + chromaY * 0.75
+  const luma = Math.abs(gxY * dx + gyY * dy) / 4
+  const chroma = Math.hypot(gxCb * dx + gyCb * dy, gxCr * dx + gyCr * dy) / 4
+  return luma * 0.42 + chroma * 0.75
 }
 
 /** Anti-aliased transition between "inside" and "outside".
@@ -566,7 +564,6 @@ export function perceptualWandMask(
   const preserveThinFeatures = options.preserveThinFeatures === true
   const edgeSnap = edgeK > 0 && options.edgeSnap === true
   // Reused for candidate-side Sobel calculations; no full-canvas edge buffer.
-  const sobel = [0, 0]
   const lab = [0, 0, 0]
 
   const seedIndex = (y0 * w + x0) * 4
@@ -792,11 +789,9 @@ export function perceptualWandMask(
         // not already cross the barrier. Rejected candidates can be checked
         // from alternate approaches; accepted candidates are queued only once.
         if (edgeSnap && qScore + edge * edgeK * 0.38 <= edgeLimit) {
-          sobelEdgeComponentsAt(data, w, h, qx, qy, sobel)
           const length = Math.hypot(qx - x, qy - y) || 1
-          const gradientEdge = Math.hypot(
-            sobel[0] * (qx - x) / length,
-            sobel[1] * (qy - y) / length,
+          const gradientEdge = sobelEdgeAt(
+            data, w, h, qx, qy, (qx - x) / length, (qy - y) / length,
           )
           edge = Math.max(edge, gradientEdge)
         }

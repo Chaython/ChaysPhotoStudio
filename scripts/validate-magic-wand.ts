@@ -190,6 +190,25 @@ for (let x = 1; x <= 6; x++) {
 }
 assert.equal(thin[0 * 8 + 3], 0, 'gradient protection keeps the adjacent background out')
 
+// Along a two-pixel diagonal strip the edge tangent itself is diagonal.
+// Projecting signed Sobel gradients onto the travel direction cancels the
+// perpendicular barrier, so the feature remains connected instead of only
+// retaining its clicked pixel.
+const diagonalStrip = makeImage(15, 15, (x, y) =>
+  (y === x || y === x + 1) && x >= 2 && x <= 12 ? [210, 45, 35] : [8, 8, 8])
+const diagonalStripMask = perceptualWandMask(diagonalStrip, 2, 2, {
+  tolerance: 0, contiguous: true, sampleRadius: 0,
+  adaptive: false, antiAlias: false, edgeAware: 100,
+  edgeSnap: true, preserveThinFeatures: false,
+  edgeDetection: 'detach', diagonal: true,
+})
+for (let i = 2; i <= 11; i++) {
+  assert.equal(diagonalStripMask[i * 15 + i], 255,
+    `diagonal feature pixel ${i} stays reachable along its tangent`)
+}
+assert.equal(diagonalStripMask[7 * 15 + 8], 0,
+  'diagonal edge projection still blocks crossing into the background')
+
 // A candidate first encountered across a strong directional edge must remain
 // eligible for a later approach along the edge's tangent. Marking it visited
 // before testing the barrier incorrectly prevented that alternate route.
