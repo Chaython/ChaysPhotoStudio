@@ -16,6 +16,7 @@ import * as gradientPresets from '../../plugins/gradient-presets'
 import { cleanMixerBrush, loadMixerBrushFromForeground } from '../../tools/mixer-brush'
 import { saveCurrentMeasurement, clearCurrentMeasurement } from '../../tools/measure'
 import { exportCountMarkersCsv } from '../../tools/count'
+import { readjust, hasReadjust } from '../../tools/gimp-transform'
 
 /** fixed-height vertical divider — shadcn Separator stretches h-full which
  *  breaks in a wrapping flex row, so the options bar uses plain divs */
@@ -36,6 +37,8 @@ export function ToolOptionsBar({ embedded = false, mobile = false, layout = 'hor
   const setToolOption = useEditorStore(s => s.setToolOption)
   const def = TOOL_MAP[activeTool as ToolId]
   const [collapsed, setCollapsed] = useState(loadCollapsed)
+  const READJUST_TOOLS = new Set<ToolId>(['rotate', 'scale', 'shear', 'unified-transform'])
+  const canReadjust = READJUST_TOOLS.has(activeTool as ToolId) && hasReadjust()
 
   if (!def) return null
 
@@ -75,6 +78,18 @@ export function ToolOptionsBar({ embedded = false, mobile = false, layout = 'hor
           {def.label}
         </span>
         {layout !== 'vertical' && <VDivider />}
+        {READJUST_TOOLS.has(activeTool as ToolId) && (
+          <button
+            type="button"
+            disabled={!canReadjust}
+            className="h-6 shrink-0 rounded border border-border px-2 text-[10px] hover:bg-accent disabled:opacity-40"
+            onClick={() => { readjust() }}
+            title="Re-open the last committed transform as a live drag (GIMP Readjust)"
+            aria-label="Readjust"
+          >
+            Readjust
+          </button>
+        )}
         {(activeTool === 'brush' || activeTool === 'eraser') && (
           <>
             <BrushTipPicker tool={activeTool} />
