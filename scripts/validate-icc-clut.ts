@@ -71,4 +71,20 @@ const noClut = proofRgbIcc([0.5, 0.5, 0.5], D50, D50, false, null, 'relative', n
 assert.ok(withClut.rgb.some((v, i) => Math.abs(v - noClut.rgb[i]) > 1e-4), 'CLUT destination changes the proof result')
 assert.ok(withClut.rgb.every(v => v >= 0 && v <= 1), 'CLUT proof result stays in range')
 
-console.log('ICC CLUT: mft2 parse, trilinear forward/inverse sampling, and proofRgbIcc wiring passed')
+// Float-data CLUT (dataType 1, float32 samples) parses and samples identically.
+const mft2Float = (() => {
+  const d = new Uint8Array(14 + 8 * 3 * 4)
+  ascii(d, 0, 'mft2')
+  d[4] = 3; d[5] = 3; d[6] = 0
+  d[7] = 2; d[8] = 2; d[9] = 2
+  new DataView(d.buffer).setUint16(10, 1, false)
+  for (let i = 0; i < 8; i++) for (let c = 0; c < 3; c++) new DataView(d.buffer).setFloat32(14 + (i * 3 + c) * 4, corners[i][c], false)
+  return d
+})()
+const fclut = iccProfileClutFromBytes(buildProfile(mft2Float))
+assert.notEqual(fclut, null, 'float mft2 CLUT parses')
+assert.equal(fclut!.dataType, 1, 'float dataType recorded')
+near(clutSample(fclut!, [0.25, 0.5, 0.75]), [0.25, 0.5, 0.75])
+near(clutInverseSample(fclut!, [0.3, 0.6, 0.9]), [0.3, 0.6, 0.9])
+
+console.log('ICC CLUT: mft2 parse (int + float), trilinear forward/inverse sampling, and proofRgbIcc wiring passed')
