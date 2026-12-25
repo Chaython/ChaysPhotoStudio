@@ -295,6 +295,7 @@ export function ExportDialog({ onClose }: DialogProps) {
   const [icoSizes, setIcoSizes] = useState<number[]>([16, 32, 48, 256])
   const [name, setName] = useState(doc?.name ?? 'export')
   const [includeMetadata, setIncludeMetadata] = useState(true)
+  const [embedIcc, setEmbedIcc] = useState(!!getAssignedProfile(doc))
   const [keepVectors, setKeepVectors] = useState(true)
   const [fillableText, setFillableText] = useState(false)
   const [formScripts, setFormScripts] = useState(false)
@@ -664,21 +665,69 @@ export function ExportDialog({ onClose }: DialogProps) {
           c.imageSmoothingQuality = 'high'
           c.drawImage(flat, 0, 0, out.width, out.height)
         }
-        showProgress(`Encoding ${info.label}…`)
-        await sleep(16) // let the progress bar paint before the (partly sync) encode
-        const blob = await encodeCanvas(out, info.id, {
-          quality,
-          background,
-          icoSizes: effectiveIcoSizes.length ? effectiveIcoSizes : undefined,
-          tiffCompression,
-          tiffBitDepth,
-          metadata: doc.metadata,
-          includeMetadata,
-          resolutionPpi: doc.resolutionPpi ?? 72,
-          fileName: outName,
-        })
-        downloadBlob(blob, `${outName}.${info.ext}`)
-        store.pushToast(`Exported ${outName}.${info.ext}`, 'success')
+        let blob: Blob
+        let ext = info.ext
+
+        // Direct ICC embedding for TIFF/PNG (canvasToBlob cannot carry an ICC profile).
+        if (embedIcc && assigned && (format === 'tiff' || format === 'png')) {
+          showProgress(`Embedding ICC profile into ${info.label}…`)
+          await sleep(16)
+          const resolutionPpi = doc.resolutionPpi ?? 72
+          const xmpStr = includeMetadata ? buildWritableXmp(doc.metadata) : undefined
+          const xmp = xmpStr ? new TextEncoder().encode(xmpStr) : undefined
+          const iccBytes = new Uint8Array(assigned.data)
+          if (format === 'tiff') {
+            let bytes: Uint8Array
+            if (tiffBitDepth === 16) {
+              const f16 = getFloat16ImageData(out)
+              if (f16?.data) {
+                bytes = encodeTiff16(f16.data, out.width, out.height, tiffCompression === 'lzw', {
+                  resolutionPpi,
+                  xmp,
+                  iccProfile: iccBytes,
+                })
+              } else {
+                bytes = encodeTiff(getImageData(out).data, out.width, out.height, tiffCompression === 'lzw', {
+                  resolutionPpi,
+                  xmp,
+                  iccProfile: iccBytes,
+                })
+              }
+            } else {
+              bytes = encodeTiff(getImageData(out).data, out.width, out.height, tiffCompression === 'lzw', {
+                resolutionPpi,
+                xmp,
+                iccProfile: iccBytes,
+              })
+            }
+            blob = new Blob([bytes as any], { type: 'image/tiff' })
+            ext = 'tif'
+          } else {
+            const bytes = encodePng(getImageData(out).data, out.width, out.height, {
+              iccProfile: iccBytes,
+            })
+            blob = new Blob([bytes as any], { type: 'image/png' })
+            ext = 'png'
+          }
+        } else {
+          showProgress(`Encoding ${info.label}…`)
+          await sleep(16) // let the progress bar paint before the (partly sync) encode
+          const encoded = await encodeCanvas(out, info.id, {
+            quality,
+            background,
+            icoSizes: effectiveIcoSizes.length ? effectiveIcoSizes : undefined,
+            tiffCompression,
+            tiffBitDepth,
+            metadata: doc.metadata,
+            includeMetadata,
+            resolutionPpi: doc.resolutionPpi ?? 72,
+            fileName: outName,
+          })
+          blob = encoded
+        }
+
+        downloadBlob(blob, `${outName}.${ext}`)
+        store.pushToast(`Exported ${outName}.${ext}`, 'success')
       }
       onClose()
     } catch (err) {
@@ -844,6 +893,32 @@ export function ExportDialog({ onClose }: DialogProps) {
             <div className="text-[9px] text-muted-foreground pl-5">
               Writes document metadata and resolution. Raster formats use XMP/IPTC; PDF uses Info fields.
               Source GPS/camera EXIF stays view-only after editing.
+            </div>
+          </div>
+        )}
+
+        {showIcc && (
+          <div className="rounded border border-border/60 p-2 space-y-1">
+            <label className="flex items-center gap-2 text-[11px] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={embedIcc}
+                onChange={e => setEmbedIcc(e.target.checked)}
+                disabled={!iccWritable || !assigned}
+                className="accent-primary"
+              />
+              {iccWritable && assigned
+                ? `Embed ICC profile (${assigned.name})`
+                : !iccWritable
+                  ? 'PSD ICC embedding: follow-up slice'
+                  : 'No assigned ICC profile'}
+            </label>
+            <div className="text-[9px] text-muted-foreground pl-5">
+              {iccWritable && assigned
+                ? 'Embeds the document\u2019s assigned ICC profile without pixel conversion: TIFF tag 34675 / PNG iCCP chunk.'
+                : !iccWritable
+                  ? 'ICC embedding available for TIFF and PNG only.'
+                  : 'Assign a profile (Edit > Assign Profile) to enable ICC embedding.'}
             </div>
           </div>
         )}
