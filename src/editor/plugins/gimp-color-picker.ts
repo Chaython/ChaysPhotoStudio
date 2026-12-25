@@ -2,7 +2,8 @@
 // GIMP Color Picker Enhancement
 // Advanced color picker with sampling ring, color history, palette generation, and color analysis
 
-import { createCanvas, ctx2d } from '../utils/canvas'
+import { createCanvas, ctx2d, rgbToOklab, oklabToLch, labToLch } from '../utils/canvas'
+import { rgbToXyz as profilesRgbToXyz, xyzToLab } from './gimp-color-profiles'
 
 export interface ColorSample {
   id: string
@@ -13,6 +14,9 @@ export interface ColorSample {
   lab: { l: number; a: number; b: number }
   cmyk: { c: number; m: number; y: number; k: number }
   xyz: { x: number; y: number; z: number }
+  oklab: { l: number; a: number; b: number }
+  oklch: { l: number; c: number; h: number }
+  lch: { l: number; c: number; h: number }
   position: { x: number; y: number }
   timestamp: number
   label?: string
@@ -33,7 +37,9 @@ export interface ColorPickerOptions {
   /** Show color values */
   showValues: boolean
   /** Value format */
-  valueFormat: 'hex' | 'rgb' | 'hsl' | 'hsv' | 'lab' | 'cmyk' | 'xyz'
+  valueFormat: 'hex' | 'rgb' | 'hsl' | 'hsv' | 'lab' | 'cmyk' | 'xyz' | 'oklab' | 'oklch' | 'lch'
+  /** Numeric precision for rgb/hsl/hsv values: 8-bit (0-255), 16-bit (0-65535), 32-bit float (0-1). Hex stays 8-bit sRGB. */
+  valuePrecision: '8' | '16' | '32'
   /** Show color wheel */
   showWheel: boolean
   /** Show sliders */
@@ -85,6 +91,7 @@ export class ColorPickerManager {
         autoAddHistory: true,
         showValues: true,
         valueFormat: 'hex',
+        valuePrecision: '8',
         showWheel: true,
         showSliders: true,
         showPalette: true,
@@ -164,6 +171,9 @@ export class ColorPickerManager {
     const lab = rgbToLab(r, g, b)
     const cmyk = rgbToCmyk(r, g, b)
     const xyz = rgbToXyz(r, g, b)
+    const ok = rgbToOklab(r, g, b)
+    const oklch = oklabToLch(ok[0], ok[1], ok[2])
+    const lch = labToLch(lab.l, lab.a, lab.b)
 
     const hex = rgbToHex(r, g, b)
 
@@ -176,6 +186,9 @@ export class ColorPickerManager {
       lab,
       cmyk,
       xyz,
+      oklab: { l: ok[0], a: ok[1], b: ok[2] },
+      oklch: { l: oklch[0], c: oklch[1], h: oklch[2] },
+      lch: { l: lch[0], c: lch[1], h: lch[2] },
       position: { x: 0, y: 0 }, // Would be set by caller
       timestamp: Date.now(),
       locked: false,
@@ -411,15 +424,24 @@ export class ColorPickerManager {
     const lab = rgbToLab(rgb.r, rgb.g, rgb.b)
     const cmyk = rgbToCmyk(rgb.r, rgb.g, rgb.b)
     const xyz = rgbToXyz(rgb.r, rgb.g, rgb.b)
+    const ok = rgbToOklab(rgb.r, rgb.g, rgb.b)
+    const oklch = oklabToLch(ok[0], ok[1], ok[2])
+    const lch = labToLch(lab.l, lab.a, lab.b)
+    const p = this.getOptions().valuePrecision ?? '8'
+    const ch = (v: number) => p === '8' ? String(Math.round(v)) : p === '16' ? String(Math.round(v / 255 * 65535)) : (v / 255).toFixed(4)
+    const pc = (v: number) => p === '8' ? String(Math.round(v)) : p === '16' ? v.toFixed(2) : v.toFixed(4)
 
     return {
       hex: color,
-      rgb: `rgb(${rgb.r}, ${rgb.g}, ${rgb.b})`,
-      hsl: `hsl(${Math.round(hsl.h)}, ${Math.round(hsl.s)}%, ${Math.round(hsl.l)}%)`,
-      hsv: `hsv(${Math.round(hsv.h)}, ${Math.round(hsv.s)}%, ${Math.round(hsv.v)}%)`,
+      rgb: `rgb(${ch(rgb.r)}, ${ch(rgb.g)}, ${ch(rgb.b)})`,
+      hsl: `hsl(${pc(hsl.h)}, ${pc(hsl.s)}%, ${pc(hsl.l)}%)`,
+      hsv: `hsv(${pc(hsv.h)}, ${pc(hsv.s)}%, ${pc(hsv.v)}%)`,
       lab: `lab(${lab.l.toFixed(1)}, ${lab.a.toFixed(1)}, ${lab.b.toFixed(1)})`,
       cmyk: `cmyk(${Math.round(cmyk.c)}%, ${Math.round(cmyk.m)}%, ${Math.round(cmyk.y)}%, ${Math.round(cmyk.k)}%)`,
       xyz: `xyz(${xyz.x.toFixed(2)}, ${xyz.y.toFixed(2)}, ${xyz.z.toFixed(2)})`,
+      oklab: `oklab(${ok[0].toFixed(4)}, ${ok[1].toFixed(4)}, ${ok[2].toFixed(4)})`,
+      oklch: `oklch(${oklch[0].toFixed(4)}, ${oklch[1].toFixed(4)}, ${oklch[2].toFixed(1)})`,
+      lch: `lch(${lch[0].toFixed(1)}, ${lch[1].toFixed(1)}, ${lch[2].toFixed(1)})`,
     }
   }
 
@@ -572,18 +594,11 @@ function rgbToHsv(r: number, g: number, b: number): { h: number; s: number; v: n
 }
 
 function rgbToLab(r: number, g: number, b: number): { l: number; a: number; b: number } {
-  // Simplified sRGB to Lab conversion
+  // Colorimetric sRGB -> Lab via the shared D65 converters (gimp-color-profiles).
+  // xyzToLab expects 0-1 XYZ (white point 1.0); rgbToXyz returns 0-100 for display.
   const xyz = rgbToXyz(r, g, b)
-  const x = xyz.x, y = xyz.y, z = xyz.z
-  const xr = x / 95.047, yr = y / 100, zr = z / 108.883
-  const fx = xr > 0.008856 ? Math.cbrt(xr) : 7.787 * xr + 16 / 116
-  const fy = yr > 0.008856 ? Math.cbrt(yr) : 7.787 * yr + 16 / 116
-  const fz = zr > 0.008856 ? Math.cbrt(zr) : 7.787 * zr + 16 / 116
-  return {
-    l: Math.max(0, 116 * fy - 16),
-    a: 500 * (fx - fy),
-    b: 200 * (fy - fz),
-  }
+  const [l, a, bl] = xyzToLab(xyz.x / 100, xyz.y / 100, xyz.z / 100)
+  return { l, a, b: bl }
 }
 
 function rgbToCmyk(r: number, g: number, b: number): { c: number; m: number; y: number; k: number } {
@@ -599,15 +614,9 @@ function rgbToCmyk(r: number, g: number, b: number): { c: number; m: number; y: 
 }
 
 function rgbToXyz(r: number, g: number, b: number): { x: number; y: number; z: number } {
-  r /= 255; g /= 255; b /= 255
-  r = r > 0.04045 ? Math.pow((r + 0.055) / 1.055, 2.4) : r / 12.92
-  g = g > 0.04045 ? Math.pow((g + 0.055) / 1.055, 2.4) : g / 12.92
-  b = b > 0.04045 ? Math.pow((b + 0.055) / 1.055, 2.4) : b / 12.92
-  return {
-    x: (r * 0.4124 + g * 0.3576 + b * 0.1805) * 100,
-    y: (r * 0.2126 + g * 0.7152 + b * 0.0722) * 100,
-    z: (r * 0.0193 + g * 0.1192 + b * 0.9505) * 100,
-  }
+  // Shared D65 sRGB->XYZ (gimp-color-profiles), rescaled 0-1 -> 0-100 for Lab/XYZ display.
+  const [x, y, z] = profilesRgbToXyz(r / 255, g / 255, b / 255)
+  return { x: x * 100, y: y * 100, z: z * 100 }
 }
 
 function hslToHex(h: number, s: number, l: number): string {

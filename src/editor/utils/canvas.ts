@@ -470,6 +470,37 @@ export function hsvToRgb(h: number, s: number, v: number): [number, number, numb
   return [(r + m) * 255, (g + m) * 255, (b + m) * 255]
 }
 
+// --- OKLab / OKLCH / LCH (perceptually uniform) -------------------------
+// OKLab (Björn Ottosson): sRGB 0-255 in, [L,a,b] out (L 0..1, a/b roughly -0.4..0.4).
+export function rgbToOklab(r: number, g: number, b: number): [number, number, number] {
+  const toLinear = (v: number) => { v /= 255; return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4) }
+  const lr = toLinear(r), lg = toLinear(g), lb = toLinear(b)
+  const l = Math.cbrt(0.4122214708 * lr + 0.5363325363 * lg + 0.0514459929 * lb)
+  const m = Math.cbrt(0.2119034982 * lr + 0.6806995451 * lg + 0.1073969566 * lb)
+  const s = Math.cbrt(0.0883024619 * lr + 0.2817188376 * lg + 0.6299787005 * lb)
+  return [
+    0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s,
+    1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
+    0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s,
+  ]
+}
+
+/** OKLab -> OKLCH (polar): [L, C, h(deg)]. */
+export function oklabToLch(L: number, a: number, b: number): [number, number, number] {
+  const C = Math.hypot(a, b)
+  let h = Math.atan2(b, a) * 180 / Math.PI
+  if (h < 0) h += 360
+  return [L, C, h]
+}
+
+/** CIELAB -> LCH (polar): [l, C, h(deg)]. */
+export function labToLch(l: number, a: number, b: number): [number, number, number] {
+  const C = Math.hypot(a, b)
+  let h = Math.atan2(b, a) * 180 / Math.PI
+  if (h < 0) h += 360
+  return [l, C, h]
+}
+
 export function srgbToLinear(v: number): number {
   v /= 255
   return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4)
