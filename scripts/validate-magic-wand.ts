@@ -345,6 +345,21 @@ assert.ok(flatSuggestion.colorTolerance >= 2 && flatSuggestion.colorTolerance <=
 assert.ok(flatSuggestion.luminanceTolerance >= 2 && flatSuggestion.luminanceTolerance <= 100)
 assert.equal(flatSuggestion.confidence, 'high', 'a fully sampled neighbourhood reports high confidence')
 
+// A transparent click has no visible colour of its own. Hidden matte RGB and
+// nearby opaque pixels must not fabricate a broad high-confidence tolerance
+// suggestion for the transparency class.
+const transparentSuggestionFixture = makeImage(5, 5, (x, y) =>
+  x === 2 && y === 2 ? [255, 0, 255, 0]
+    : (x === 1 && y === 2) || (x === 3 && y === 2) ? [220, 30, 30, 255]
+      : [255, 0, 255, 0])
+const transparentSuggestion = suggestPerceptualWandTolerances(transparentSuggestionFixture, 2, 2, 2)
+assert.equal(transparentSuggestion.colorTolerance, 2,
+  'transparent seed suggestion keeps colour tolerance conservative')
+assert.equal(transparentSuggestion.luminanceTolerance, 2,
+  'transparent seed suggestion keeps luminance tolerance conservative')
+assert.equal(transparentSuggestion.confidence, 'low',
+  'transparent seed suggestion reports low confidence')
+
 // The maximum-region guard must apply even when adaptive region matching is
 // disabled; exactly the configured number of pixels can be accepted.
 const flat = makeImage(8, 1, () => [120, 120, 120])

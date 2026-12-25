@@ -283,6 +283,9 @@ export function suggestPerceptualWandTolerances(
   const x = clamp(Math.round(sx), 0, width - 1)
   const y = clamp(Math.round(sy), 0, height - 1)
   const i = (y * width + x) * 4
+  // A transparent click has no visible colour to compare against; hidden
+  // matte RGB would otherwise fabricate confident broad tolerances.
+  if (data[i + 3] < 8) return { colorTolerance: 2, luminanceTolerance: 2, confidence: 'low' }
   const centre = [0, 0, 0]
   rgbToLab(data[i], data[i + 1], data[i + 2], centre)
   const chroma: number[] = []
