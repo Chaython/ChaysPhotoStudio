@@ -259,6 +259,14 @@ function beginLive(ids: string[], pivot: Point2, transform = true): LiveLayerDra
   return null
 }
 
+/** Merge a partial transform into the single-layer cached live drag and
+ *  re-render (restored verbatim from the pre-multi-layer fast path). */
+function setLive(ld: LiveLayerDrag | null, next: Partial<LiveTransform>) {
+  if (!ld?.liveTransform) return
+  Object.assign(ld.liveTransform, next)
+  engine.requestRender()
+}
+
 /** Apply a live-transform update to whichever preview is in flight: the
  * single-layer fast path (setLive) or the multi-layer canvas preview. */
 function setLiveAny(ld: LiveLayerDrag | null, next: Partial<LiveTransform>) {
