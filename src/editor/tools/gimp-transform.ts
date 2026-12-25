@@ -27,7 +27,7 @@ import { warpCanvasToQuad, warpCanvasToMesh, type InterpQuality, type QuadWarpOp
 import { useEditorStore } from '../store'
 import { layersForActiveArtboard } from '../artboards'
 
-const RAD = Math.PI / 180
+const RAD = Math.PI / 180 // test — em dash
 const UNIT_QUAD: Point2[] = [{ x: 0, y: 0 }, { x: 1, y: 0 }, { x: 1, y: 1 }, { x: 0, y: 1 }]
 
 // ------------------------------------------------------------
@@ -199,28 +199,156 @@ interface LiveTransform {
   shearY?: number
 }
 
-function beginLive(id: string, pivot: Point2, transform = true): LiveLayerDrag | null {
-  const doc = engine.activeDoc
-  if (!doc) return null
-  const ld = buildLiveDrag(doc, id)
-  if (!ld) return null
-  ld.dx = 0
-  ld.dy = 0
-  if (transform) {
-    ld.liveTransform = { sx: 1, sy: 1, rotation: 0, ax: pivot.x, ay: pivot.y, shearX: 0, shearY: 0 }
-  }
-  doc._liveDrag = ld
-  return ld
+// Stashed originals for an in-flight multi-layer canvas preview.
+interface LiveMultiOriginal {
+  canvas: HTMLCanvasElement | null
+  offsetX: number
+  offsetY: number
+  v: number
 }
 
-function setLive(ld: LiveLayerDrag | null, next: Partial<LiveTransform>) {
-  if (!ld?.liveTransform) return
-  Object.assign(ld.liveTransform, next)
+/**
+ * Multi-layer live-preview state. doc._liveDrag caches a below/stack/above
+ * split for a single layer only, so a shared gesture map is previewed by
+ * resampling every target canvas in place under the same mapCorners spec
+ * commitAffine commits. Originals are stashed so Escape / abort restores them
+ * pixel-exact; a commit keeps the resampled canvases and pushes exactly one
+ * history state via commitAffine.
+ */
+interface LiveMulti {
+  ids: string[]
+  originals: Map<string, LiveMultiOriginal>
+  spec: LiveTransform | null
+}
+
+let liveMulti: LiveMulti | null = null
+
+function beginLive(ids: string[], pivot: Point2, transform = true): LiveLayerDrag | null {
+  const doc = engine.activeDoc
+  if (!doc) return null
+  // Single target keeps the cached below/stack/above fast path — identical
+  // to today's behavior.
+  if (ids.length === 1) {
+    liveMulti = null
+    const ld = buildLiveDrag(doc, ids[0])
+    if (!ld) return null
+    ld.dx = 0
+    ld.dy = 0
+    if (transform) {
+      ld.liveTransform = { sx: 1, sy: 1, rotation: 0, ax: pivot.x, ay: pivot.y, shearX: 0, shearY: 0 }
+    }
+    doc._liveDrag = ld
+    return ld
+  }
+  // Multi-layer target: preview the shared gesture map on every target canvas.
+  liveMulti = null
+  const layers = ids.map(id => engine.layerById(id))
+  if (!layers.every(layer => layer && layer.kind !== 'adjustment' && !layer.locked)) return null
+  const originals = new Map<string, LiveMultiOriginal>()
+  for (const id of ids) {
+    const layer = engine.layerById(id)!
+    originals.set(id, { canvas: layer.canvas, offsetX: layer.offsetX ?? 0, offsetY: layer.offsetY ?? 0, v: layer._v })
+  }
+  liveMulti = {
+    ids,
+    originals,
+    spec: transform ? { sx: 1, sy: 1, rotation: 0, ax: pivot.x, ay: pivot.y, shearX: 0, shearY: 0 } : null,
+  }
+  doc._liveDrag = null
   engine.requestRender()
+  return null
+}
+
+/** Apply a live-transform update to whichever preview is in flight: the
+ * single-layer fast path (setLive) or the multi-layer canvas preview. */
+function setLiveAny(ld: LiveLayerDrag | null, next: Partial<LiveTransform>) {
+  setLive(ld, next)
+  if (liveMulti) applyLiveMulti(next)
+}
+
+/** Resample every stashed target canvas from its original under the current
+ * multi-layer gesture map merged with `next`. Non-raster targets commit
+ * through the engine path and have no pixel canvas to preview here. */
+function applyLiveMulti(next: Partial<LiveTransform>) {
+  const m = liveMulti
+  if (!m) return
+  const doc = engine.activeDoc
+  if (!doc) return
+  const base = m.spec ?? { sx: 1, sy: 1, rotation: 0, ax: 0, ay: 0, shearX: 0, shearY: 0 }
+  m.spec = { ...base, ...next } as LiveTransform
+  const spec = m.spec
+  for (const [id, o] of m.originals) {
+    const layer = engine.layerById(id)
+    if (!layer) continue
+    layer.canvas = o.canvas
+    layer.offsetX = o.offsetX
+    layer.offsetY = o.offsetY
+    layer._v = o.v
+  }
+  if (Math.abs(1 - (spec.shearX ?? 0) * (spec.shearY ?? 0)) < 1e-6) {
+    engine.requestRender()
+    return
+  }
+  for (const id of m.ids) {
+    const layer = engine.layerById(id)
+    if (!layer || !isSimpleRaster(layer)) continue
+    const rect = engine.layerContentRect(id)
+    if (!rect) continue
+    applyRasterTransformQuad(layer, mapCorners(rect, spec), { interpolation: 'linear', clip: false, cropAspect: false })
+  }
+  engine.requestRender()
+}
+
+/** Translate every stashed target canvas by dx/dy for multi-layer move preview.
+ * Restores originals first so each pointer-move applies cumulative deltas. */
+function applyLiveMultiMove(dx: number, dy: number) {
+  const m = liveMulti
+  if (!m) return
+  const doc = engine.activeDoc
+  if (!doc) return
+  for (const [id, o] of m.originals) {
+    const layer = engine.layerById(id)
+    if (!layer) continue
+    layer.canvas = o.canvas
+    layer.offsetX = o.offsetX + dx
+    layer.offsetY = o.offsetY + dy
+    layer._v = o.v
+  }
+  engine.requestRender()
+}
+
+/** Commit a multi-layer live preview: restore the stashed originals, then let
+ * commitAffine apply the shared gesture map to every layer through the engine
+ * path — exactly one history state for the whole set. */
+function commitLiveMulti(ids: string[], id: string, spec: LiveTransform, toolId?: string) {
+  abortLiveMulti()
+  commitAffine(ids, id, spec, toolId)
+}
+
+/** Abort a multi-layer live preview: restore every stashed original canvas
+ * and offset, then re-render. */
+function abortLiveMulti() {
+  const m = liveMulti
+  if (!m) return
+  const doc = engine.activeDoc
+  for (const [id, o] of m.originals) {
+    const layer = engine.layerById(id)
+    if (!layer) continue
+    layer.canvas = o.canvas
+    layer.offsetX = o.offsetX
+    layer.offsetY = o.offsetY
+    layer._v = o.v
+  }
+  liveMulti = null
+  if (doc) {
+    invalidateFlat(doc)
+    engine.requestRender()
+  }
 }
 
 function clearLive() {
   const doc = engine.activeDoc
+  if (liveMulti) { abortLiveMulti(); return }
   if (doc) doc._liveDrag = null
   engine.requestRender()
 }
@@ -653,7 +781,7 @@ export const rotateTool: Tool = {
     }
 
     const pivot = pivotFor(rect, { ...opts, _toolId: 'rotate' })
-    const live = target.ids.length === 1 ? beginLive(target.id, pivot) : null
+    const live = beginLive(target.ids, pivot)
     rotateDrag = {
       ids: target.ids,
       id: target.id,
@@ -699,7 +827,7 @@ export const rotateTool: Tool = {
       if (d) {
         const newPivot = { x: rect.x + rect.w * rd.state.x / 100, y: rect.y + rect.h * rd.state.y / 100 }
         d.pivot = newPivot
-        if (d.live) setLive(d.live, { ax: newPivot.x, ay: newPivot.y })
+        if (d.live) setLiveAny(d.live, { ax: newPivot.x, ay: newPivot.y })
       }
       engine.requestRender()
       return
@@ -710,7 +838,7 @@ export const rotateTool: Tool = {
     if (p.shift) delta = Math.round(delta / (15 * RAD)) * 15 * RAD
     d.rotation = delta
     d.moved = Math.abs(delta) > 0.001
-    setLive(d.live, { rotation: delta })
+    setLiveAny(d.live, { rotation: delta })
   },
 
   onPointerUp(p) {
@@ -747,12 +875,12 @@ export const rotateTool: Tool = {
   },
 
   onDeactivate() {
+    clearLive()
     if (rotateDrag?.moved) {
       commitAffine(rotateDrag.ids, rotateDrag.id, { sx: 1, sy: 1, rotation: rotateDrag.rotation, ax: rotateDrag.pivot.x, ay: rotateDrag.pivot.y }, 'rotate')
     }
     rotateDrag = null
     rotateRefPointDrag = null
-    clearLive()
   },
 
   renderOverlay(ctx, view, w, h) {
@@ -862,7 +990,7 @@ export const scaleTool: Tool = {
       startDist,
       sx: 1,
       sy: 1,
-      live: target.ids.length === 1 ? beginLive(target.id, pivot) : null,
+      live: beginLive(target.ids, pivot),
       moved: false,
     }
     engine.requestRender()
@@ -895,7 +1023,7 @@ export const scaleTool: Tool = {
       if (d) {
         const newPivot = { x: rect.x + rect.w * rd.state.x / 100, y: rect.y + rect.h * rd.state.y / 100 }
         d.pivot = newPivot
-        if (d.live) setLive(d.live, { ax: newPivot.x, ay: newPivot.y })
+        if (d.live) setLiveAny(d.live, { ax: newPivot.x, ay: newPivot.y })
       }
       engine.requestRender()
       return
@@ -927,7 +1055,7 @@ export const scaleTool: Tool = {
     d.sx = clampScale(sx)
     d.sy = clampScale(sy)
     d.moved = Math.abs(d.sx - 1) > 0.001 || Math.abs(d.sy - 1) > 0.001
-    setLive(d.live, { sx: d.sx, sy: d.sy, rotation: 0 })
+    setLiveAny(d.live, { sx: d.sx, sy: d.sy, rotation: 0 })
   },
 
   onPointerUp() {
@@ -962,12 +1090,12 @@ export const scaleTool: Tool = {
   },
 
   onDeactivate() {
+    clearLive()
     if (scaleDrag?.moved) {
       commitAffine(scaleDrag.ids, scaleDrag.id, { sx: scaleDrag.sx, sy: scaleDrag.sy, rotation: 0, ax: scaleDrag.pivot.x, ay: scaleDrag.pivot.y }, 'scale')
     }
     scaleDrag = null
     scaleRefPointDrag = null
-    clearLive()
   },
 
   renderOverlay(ctx, view, w, h) {
@@ -1067,7 +1195,7 @@ export const shearTool: Tool = {
       start: { x: p.docX, y: p.docY },
       shearX: 0,
       shearY: 0,
-      live: target.ids.length === 1 ? beginLive(target.id, pivot) : null,
+      live: beginLive(target.ids, pivot),
       moved: false,
     }
     engine.requestRender()
@@ -1100,7 +1228,7 @@ export const shearTool: Tool = {
       if (d) {
         const newPivot = { x: rect.x + rect.w * rd.state.x / 100, y: rect.y + rect.h * rd.state.y / 100 }
         d.pivot = newPivot
-        if (d.live) setLive(d.live, { ax: newPivot.x, ay: newPivot.y })
+        if (d.live) setLiveAny(d.live, { ax: newPivot.x, ay: newPivot.y })
       }
       engine.requestRender()
       return
@@ -1117,7 +1245,7 @@ export const shearTool: Tool = {
     d.shearX = shearX
     d.shearY = shearY
     d.moved = Math.abs(shearX) > 0.001 || Math.abs(shearY) > 0.001
-    setLive(d.live, { shearX, shearY, sx: 1, sy: 1, rotation: 0 })
+    setLiveAny(d.live, { shearX, shearY, sx: 1, sy: 1, rotation: 0 })
   },
 
   onPointerUp() {
@@ -1152,12 +1280,12 @@ export const shearTool: Tool = {
   },
 
   onDeactivate() {
+    clearLive()
     if (shearDrag?.moved) {
       commitSkew(shearDrag.ids, shearDrag.id, shearDrag.pivot, shearDrag.shearX, shearDrag.shearY, 'shear')
     }
     shearDrag = null
     shearRefPointDrag = null
-    clearLive()
   },
 
   renderOverlay(ctx, view, w, h) {
@@ -1457,7 +1585,7 @@ export const unifiedTransformTool: Tool = {
     const hit = hitUnifiedHandle(rect, p, doc.view.zoom)
 
     if (hitRotate) {
-      const live = target.ids.length === 1 ? beginLive(target.id, center, true) : null
+      const live = beginLive(target.ids, center, true)
       unifiedDrag = {
         ids: target.ids, id: target.id, rect, pivot: center, anchor: center,
         handle: 'rotate', mode: 'rotate', start: { x: p.docX, y: p.docY },
@@ -1471,7 +1599,7 @@ export const unifiedTransformTool: Tool = {
 
     if (hit) {
       const anchor = p.alt ? center : (unifiedHandles(rect).find(h => h.id === oppositeHandle(hit.id))?.p ?? center)
-      const live = target.ids.length === 1 ? beginLive(target.id, anchor, true) : null
+      const live = beginLive(target.ids, anchor, true)
       unifiedDrag = {
         ids: target.ids, id: target.id, rect, pivot: center, anchor,
         handle: hit.id, mode: 'scale', start: { x: p.docX, y: p.docY },
@@ -1483,7 +1611,7 @@ export const unifiedTransformTool: Tool = {
     }
 
     if (pointInRect({ x: p.docX, y: p.docY }, rect)) {
-      const live = target.ids.length === 1 ? beginLive(target.id, center, false) : null
+      const live = beginLive(target.ids, center, false)
       unifiedDrag = {
         ids: target.ids, id: target.id, rect, pivot: center, anchor: center,
         handle: 'n', mode: 'move', start: { x: p.docX, y: p.docY },
@@ -1495,7 +1623,7 @@ export const unifiedTransformTool: Tool = {
     }
 
     // Outside the box: rotate around the center.
-    const live = target.ids.length === 1 ? beginLive(target.id, center, true) : null
+    const live = beginLive(target.ids, center, true)
     unifiedDrag = {
       ids: target.ids, id: target.id, rect, pivot: center, anchor: center,
       handle: 'rotate', mode: 'rotate', start: { x: p.docX, y: p.docY },
@@ -1519,7 +1647,8 @@ export const unifiedTransformTool: Tool = {
       d.dx = dx
       d.dy = dy
       d.moved = dx !== 0 || dy !== 0
-      if (d.live) {
+      if (liveMulti) applyLiveMultiMove(dx, dy)
+      else if (d.live) {
         d.live.dx = dx
         d.live.dy = dy
         engine.requestRender()
@@ -1533,7 +1662,7 @@ export const unifiedTransformTool: Tool = {
       if (p.shift) delta = Math.round(delta / (15 * RAD)) * 15 * RAD
       d.rotation = delta
       d.moved = Math.abs(delta) > 0.001
-      setLive(d.live, { rotation: delta, sx: 1, sy: 1 })
+      setLiveAny(d.live, { rotation: delta, sx: 1, sy: 1 })
       return
     }
 
@@ -1555,7 +1684,7 @@ export const unifiedTransformTool: Tool = {
     d.sx = clampScale(sx)
     d.sy = clampScale(sy)
     d.moved = Math.abs(d.sx - 1) > 0.001 || Math.abs(d.sy - 1) > 0.001
-    setLive(d.live, { sx: d.sx, sy: d.sy, rotation: 0 })
+    setLiveAny(d.live, { sx: d.sx, sy: d.sy, rotation: 0 })
   },
 
   onPointerUp() {
@@ -1591,6 +1720,7 @@ export const unifiedTransformTool: Tool = {
   },
 
   onDeactivate() {
+    clearLive()
     if (unifiedDrag?.moved) {
       const d = unifiedDrag
       if (d.mode === 'move') {
@@ -1602,7 +1732,6 @@ export const unifiedTransformTool: Tool = {
       }
     }
     unifiedDrag = null
-    clearLive()
   },
 
   renderOverlay(ctx, view, w, h) {
