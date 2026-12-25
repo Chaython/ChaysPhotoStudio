@@ -504,3 +504,35 @@ export function clutSample(clut: IccClut, rgb01: [number, number, number]): numb
   }
   return out
 }
+
+/** Inverse forward sample: find the device input (0-1) whose CLUT output is
+ *  closest to `out` (PCS values). Coarse grid search then local refinement.
+ *  This is the PCS->device direction proofing needs; real-profile validation and
+ *  wiring into proofRgbIcc are the documented follow-up. */
+export function clutInverseSample(clut: IccClut, out: number[], steps = 16): [number, number, number] {
+  const n = Math.max(2, Math.floor(steps))
+  const dist = (a: number[]): number => {
+    let s = 0
+    for (let i = 0; i < clut.outCh && i < out.length; i++) { const d = a[i] - out[i]; s += d * d }
+    return s
+  }
+  let best: [number, number, number] = [0, 0, 0]
+  let bestDist = Infinity
+  for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) for (let k = 0; k < n; k++) {
+    const cand: [number, number, number] = [i / (n - 1), j / (n - 1), k / (n - 1)]
+    const d = dist(clutSample(clut, cand))
+    if (d < bestDist) { bestDist = d; best = cand }
+  }
+  let step = 1 / (n - 1)
+  for (let it = 0; it < 32; it++) {
+    let improved = false
+    const dirs: [number, number, number][] = [[step,0,0],[-step,0,0],[0,step,0],[0,-step,0],[0,0,step],[0,0,-step]]
+    for (const [dx, dy, dz] of dirs) {
+      const cand: [number, number, number] = [clamp01(best[0]+dx), clamp01(best[1]+dy), clamp01(best[2]+dz)]
+      const d = dist(clutSample(clut, cand))
+      if (d < bestDist) { bestDist = d; best = cand; improved = true }
+    }
+    if (!improved) { step *= 0.5; if (step < 1e-4) break }
+  }
+  return best
+}

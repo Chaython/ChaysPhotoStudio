@@ -3,7 +3,7 @@
 // identity CLUT (output == input at every grid corner) so sampling is exactly
 // predictable and ordering/interpolation bugs are caught.
 import assert from 'node:assert/strict'
-import { iccProfileClutFromBytes, clutSample } from '../src/editor/engine/color-proof'
+import { iccProfileClutFromBytes, clutSample, clutInverseSample } from '../src/editor/engine/color-proof'
 
 const ascii = (b: Uint8Array, o: number, s: string) => { for (let i = 0; i < s.length; i++) b[o + i] = s.charCodeAt(i) }
 const u32 = (b: Uint8Array, o: number, v: number) => new DataView(b.buffer, b.byteOffset, b.byteLength).setUint32(o, v >>> 0, false)
@@ -54,4 +54,14 @@ near(clutSample(clut!, [0.5, 0.5, 0.5]), [0.5, 0.5, 0.5])
 const blend = clutSample(clut!, [0.3, 0.6, 0.9])
 assert.ok(blend.some((v, i) => Math.abs(v - [0, 1][i % 2]) > 1e-3), 'interpolated values are not corner-snapped')
 
-console.log('ICC CLUT: mft2 parse and trilinear forward sampling passed')
+// Inverse (PCS->device): for the identity CLUT the inverse recovers the input,
+// and forward(inverse(x)) round-trips back to x.
+const target: [number, number, number] = [0.3, 0.6, 0.9]
+const inv = clutInverseSample(clut!, target)
+near(inv, target)
+const roundTrip = clutSample(clut!, inv)
+near(roundTrip, target)
+const invBlack = clutInverseSample(clut!, [0, 0, 0])
+near(invBlack, [0, 0, 0])
+
+console.log('ICC CLUT: mft2 parse, trilinear forward sampling, and inverse round-trip passed')
