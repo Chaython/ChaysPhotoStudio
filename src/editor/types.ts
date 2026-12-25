@@ -940,6 +940,9 @@ export interface ProofSettings {
   /** Matrix-shaper RGB ICC primaries, row-major XYZ PCS matrix. */
   customMatrix?: [number, number, number, number, number, number, number, number, number]
   customProfileName?: string
+  /** Gamut-warning fill colour as 0-255 RGB (Proof Setup, Photoshop parity);
+   *  defaults to 50% gray. Display-only — never touches layer pixels. */
+  gamutColor?: [number, number, number]
 }
 
 export interface ViewportState {

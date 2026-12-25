@@ -31,6 +31,10 @@ const D50_TO_D65: Mat3 = [
    0.0122982, -0.0204830,  1.3299098,
 ]
 
+/** Photoshop-parity default: the gamut warning paints 50% gray unless the
+ *  user picks another colour in Proof Setup. */
+export const DEFAULT_GAMUT_COLOR: [number, number, number] = [128, 128, 128]
+
 export const DEFAULT_PROOF_SETTINGS: ProofSettings = {
   enabled: false,
   gamutWarning: false,
@@ -38,6 +42,15 @@ export const DEFAULT_PROOF_SETTINGS: ProofSettings = {
   intent: 'relative',
   blackPointCompensation: true,
   simulatePaperColor: false,
+  gamutColor: DEFAULT_GAMUT_COLOR,
+}
+
+/** Gamut-warning fill as 0-1 RGB from the (optional) user colour, clamped to
+ *  0-255 integers. Pure — exported for headless validation. */
+export function gamutWarningRgb(settings: Pick<ProofSettings, 'gamutColor'>): [number, number, number] {
+  const gc = settings.gamutColor ?? DEFAULT_GAMUT_COLOR
+  const ch = (v: number) => Math.min(255, Math.max(0, Math.round(Number.isFinite(v) ? v : 128))) / 255
+  return [ch(gc[0]), ch(gc[1]), ch(gc[2])]
 }
 
 const proofCache = new WeakMap<PsDocument, {
@@ -194,7 +207,7 @@ export function proofDisplayCanvas(doc: PsDocument, source: HTMLCanvasElement): 
   const image=new ImageData(new Uint8ClampedArray(src.data),src.width,src.height)
   const d=image.data
   const srcMatrix=sourceMatrix(doc)
-  const warning:[number,number,number]=[128/255,128/255,128/255]
+  const warning=gamutWarningRgb(settings)
 
   for(let i=0;i<d.length;i+=4){
     if(d[i+3]===0) continue

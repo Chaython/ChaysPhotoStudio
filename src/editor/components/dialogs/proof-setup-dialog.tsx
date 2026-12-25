@@ -8,8 +8,17 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { engine } from '../../engine/engine'
 import { DEFAULT_PROOF_SETTINGS, parseMatrixRgbIcc } from '../../engine/color-proof'
 import { useEditorStore } from '../../store'
+import { DEFAULT_GAMUT_COLOR } from '../../engine/color-proof'
 import type { ProofProfileId, ProofSettings } from '../../types'
 import type { DialogProps } from './generic-dialogs'
+
+const rgbToHex=(c:[number,number,number])=>'#'+c.map(v=>Math.min(255,Math.max(0,Math.round(v))).toString(16).padStart(2,'0')).join('')
+const hexToRgb=(hex:string):[number,number,number]=>{
+  const m=/^#?([0-9a-f]{6})$/i.exec(hex.trim())
+  if(!m) return [128,128,128]
+  const n=parseInt(m[1],16)
+  return [(n>>16)&255,(n>>8)&255,n&255]
+}
 
 const PROFILE_LABELS: Record<ProofProfileId,string> = {
   'srgb':'sRGB IEC61966-2.1',
@@ -155,6 +164,17 @@ export function ProofSetupDialog({ onClose }: DialogProps) {
           <CheckRow label="Black Point Compensation" checked={settings.blackPointCompensation} onChange={v=>patch('blackPointCompensation',v)} />
           <CheckRow label="Simulate Paper Color" checked={settings.simulatePaperColor} onChange={v=>patch('simulatePaperColor',v)} />
           <CheckRow label="Gamut Warning" checked={settings.gamutWarning} onChange={v=>patch('gamutWarning',v)} />
+          <label className={'flex items-center gap-2 text-[11px] ' + (settings.gamutWarning ? 'cursor-pointer' : 'opacity-50')}>
+            <span>Warning colour</span>
+            <input
+              type="color"
+              className="h-5 w-8 cursor-pointer rounded border border-border bg-transparent p-0"
+              value={rgbToHex(settings.gamutColor ?? DEFAULT_GAMUT_COLOR)}
+              disabled={!settings.gamutWarning}
+              onChange={e=>patch('gamutColor',hexToRgb(e.target.value))}
+              aria-label="Gamut warning colour"
+            />
+          </label>
         </div>
 
         <div className="text-[10px] leading-relaxed text-muted-foreground">

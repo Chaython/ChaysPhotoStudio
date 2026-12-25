@@ -178,6 +178,14 @@ function morphLocal(
  * All neighborhood-based operations work only on a padded selection rectangle.
  * The mask canvas remains document-space for compatibility, but expensive
  * Float32/temporary arrays scale with the selected area rather than the photo.
+ *
+ * Radius-to-sigma contract (documented for parity audits): feather and smooth
+ * use sigma = px (1:1, feather floored at 0.5); grow/contract/border use
+ * sigma = radius/2. Kernel support is ceil(sigma*4)+2. The working region is
+ * clamped to the canvas and the blur edge-replicates, so a selection touching
+ * the border does NOT continue outside the image (no GIMP-style 'Selected area
+ * continue outside image' option); the Feather menu warns on radii beyond half
+ * the document's smaller dimension.
  */
 export function modifySelection(sel: SelectionState, op: 'grow' | 'contract' | 'feather' | 'border' | 'smooth' | 'invert', px: number): SelectionState | null {
   const w = sel.mask.width, h = sel.mask.height

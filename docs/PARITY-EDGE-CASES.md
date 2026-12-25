@@ -6,9 +6,13 @@
 
 **Constraint note:** this document is the only file changed. No code was modified and no git commands were run.
 
+**Status re-audit — 2026-12-25 (Lead, verified in-tree at `bab0c88`).** The 2026-12-15 wave closed most of Wave A: case 1's on-canvas reference-point locator, case 2's transform commit-on-tool-switch, case 5's color-aware Grow (`sel-grow-color` command + `engine.selectionGrowColorAware`) and case 6's tilt/twist recording with truncation toast are all present in the tree (see TOOL_PARITY.md status updates). Residuals stay open and are noted per case. Cases 3, 4, 7, 8 and 9 remain genuinely open; case 10 stays a regression-watch item.
+
 ---
 
-## 1. Transform reference point (anchored scale / rotate / shear)
+## 1. Transform reference point (anchored scale / rotate / shear) — CORE CLOSED 2026-12-15, residual open
+
+> **Status (re-audit 2026-12-25):** the draggable 3×3-grid + free-dot reference-point locator is implemented for all GIMP-style transform tools (`src/editor/tools/gimp-transform.ts` — `pivotFor`, `rotateRefPointDrag`, on-canvas pivot rendering; TOOL_PARITY.md 2026-12-15 "On-canvas Transform Reference Point — closed"). **Residual:** multi-layer transforms still skip the live preview (`beginLive` gated on `target.ids.length === 1`, gimp-transform.ts:656/865/1070/1460-1498); Readjust-style re-adjust remains unimplemented.
 
 **Other apps.**
 - Photoshop `[kb]`: Free Transform's options bar carries a 3x3 reference-point locator (toggleable). Alt/Opt-click places the reference point anywhere; it can be dragged; every transform pivots around it.
@@ -21,7 +25,9 @@
 **Effort:** M.
 **Fix sketch:** draw a draggable reference-point locator (3x3 grid + free dot) in the transform overlays of rotate/scale/shear/perspective/unified, wired into the existing `pivotFor`/`selectionTransformPivot` plumbing; Alt-click on canvas sets the pivot; extend `beginLive` to multi-layer targets so the preview matches `commitAffine`'s shared-map semantics.
 
-## 2. Tool-switch mid-gesture: commit-vs-discard contract is inconsistent
+## 2. Tool-switch mid-gesture: commit-vs-discard contract is inconsistent — CLOSED 2026-12-15
+
+> **Status (re-audit 2026-12-25):** transform tools now commit an in-progress drag on `onDeactivate` (e.g. gimp-transform.ts:749-756 commits `rotateDrag` via `commitAffine`), mirroring the `onPointerUp` path; TOOL_PARITY.md 2026-12-15 "Transform tool-switch commit — closed". Escape still cancels. Lasso cancel-on-switch is documented behavior, kept.
 
 **Other apps.**
 - Photoshop `[kb?]`: switching tools during Free Transform commits the transform; paint strokes are applied. *(medium confidence — verify against a real Photoshop session before matching)*
@@ -64,7 +70,9 @@
 **Effort:** S-M.
 **Fix sketch:** alpha-preserving multiply on float buffers (no `Math.round` when `isFloatPixelImage`); define and document a scene-linear policy (clamp to 255 for the range test, or reject Blend-If on scene-linear with a toast); add Blend-If fixtures (this/underlying x gray/per-channel x 8/16/32-bit) to `scripts/run-render-corpus.mjs` including the GPU-bail assertion.
 
-## 5. Selection Grow / Feather contracts differ per app
+## 5. Selection Grow / Feather contracts differ per app — COLOR-AWARE GROW CLOSED 2026-12-15, feather/border contracts open
+
+> **Status (re-audit 2026-12-25):** color-aware Grow landed as `Select > Grow Selection (Color Aware)` (`sel-grow-color` in `src/editor/commands/`, `engine.selectionGrowColorAware` at engine.ts:5710; flood-fill with tolerance, TOOL_PARITY.md 2026-12-15 "Color-aware Selection Grow — closed"); morphology Grow remains the default. **Residual (updated 2026-12-25):** the radius-to-sigma relation is now documented in `modifySelection` and the Feather menu warns on radii beyond half the document's smaller dimension; the GIMP border-continuation option remains open.
 
 **Other apps.**
 - Photoshop `[kb]`: Grow/Contract are **color-adjacency** based — Grow adds adjacent pixels of similar color to the selection, not a blind morphological dilation; the Feather dialog warns about very large radii.
@@ -76,7 +84,9 @@
 **Effort:** M.
 **Fix sketch:** add an optional color-aware Grow (sample selection-boundary colors, tolerance like the wand) as a tool option or second menu command, keeping morphology as default; document the feather radius-to-sigma relation and consider a max-radius warning; optionally implement GIMP's border-continuation via an off-canvas extension buffer.
 
-## 6. Brush stroke replay fidelity at stroke boundaries
+## 6. Brush stroke replay fidelity at stroke boundaries — TILT/TRUNCATION CLOSED 2026-12-15, smoothing re-sim open
+
+> **Status (re-audit 2026-12-25):** recorded points now carry `tiltX`/`tiltY`/`twist` (brush.ts:105,138) and `replayPointer()` synthesizes them; truncation at `MAX_RECORDED_POINTS` toasts (brush.ts:147). TOOL_PARITY.md 2026-12-15 "Brush replay tilt/speed recording — closed". **Residual:** lazy-brush/pulled-string smoothing is still not re-simulated during replay; airbrush dwell stamping does not repeat.
 
 **Other apps.** Photoshop and Krita have no stroke-replay feature `[kb]`, so the parity risk here is internal: our replay must not diverge from the live stroke it claims to re-execute. Krita's engine evaluates dynamics from the live input stream per dab without truncation `[kb?]` (verify before matching).
 
@@ -92,7 +102,9 @@
 **Effort:** M.
 **Fix sketch:** record tilt/twist (and derived speed) per point within a raised or delta-encoded point budget; re-simulate the smoothing filter during replay; toast when a stroke was truncated at record time; document the per-stroke ramp-out contract.
 
-## 7. ICC edges: convert/assign, export embedding, gamut-warning configurability
+## 7. ICC edges: convert/assign, export embedding, gamut-warning configurability — GAMUT COLOUR CLOSED 2026-12-25, rest open
+
+> **Status (2026-12-25):** the gamut-warning colour is now a user-configurable Proof Setup setting (`gamutColor` on `ProofSettings`, default 50% gray; `gamutWarningRgb` in `src/editor/engine/color-proof.ts`, colour picker in the Proof Setup dialog, persisted with `doc.proof`; `scripts/validate-gamut-warning-color.ts`). **Residual:** Convert to Profile / Assign Profile commands, Export As profile embedding/conversion and real ICC simulation remain open.
 
 **Other apps.**
 - Photoshop `[kb]`: Edit > Convert to Profile / Assign Profile (rendering intent + black-point compensation); save/format dialogs offer ICC profile embedding; the gamut-warning color is **user-configurable** in Proof Setup (default gray); View > Proof Colors simulates with real ICC data.
@@ -139,7 +151,7 @@
 - Photoshop `[kb]`: history is per-document and never saved to disk.
 
 **Our state (verified).** Per-document history matches: `doc.history` per document (`src/editor/engine/engine.ts:1060, 1138, 1318`), `captureState`/`restoreState` round-trips layers, selection, **canvas view (zoom/pan/rotation)**, dimensions, channels, paths, guides, samplers, frames, artboards and active-artboard context (`engine.ts:1455-1580`); duplicate-document resets history (`engine.ts:1318`) and project-open resets it (`src/editor/engine/io.ts:397`) — both GIMP/PS-consistent; 256 MiB byte budget + 50-state cap (`engine.ts:80-87`); stroke replay is document-guarded (`brush.ts:184-188`). Residual edges:
-- named history **snapshots** persist in the project file (`io.ts:744`) while undo states do not — intentional, but worth a doc note;
+- named history **snapshots** persist in the project file (`io.ts:744`) while undo states do not — intentional and now documented as the contract (matches GIMP: history is image-local and never saved into XCF; PS never saves history);
 - mid-gesture tool switches are the only place undo/redo can interleave with live strokes — see edge case 2 (the transform discard path bypasses the stroke-commit path).
 
 **Impact:** low (parity verified — regression-watch item, not a gap).
@@ -151,7 +163,9 @@
 
 Three slices with **file-disjoint write scopes** (all three can run in parallel; C is the largest). Every file below is touched by exactly one slice.
 
-### Wave A — Transform, stroke & selection contracts *(edge cases 1, 2, 5, 6)*
+### Wave A — Transform, stroke & selection contracts *(edge cases 1, 2, 5, 6)* — LANDED 2026-12-15
+
+> **Status (re-audit 2026-12-25):** reference-point locator, commit-on-tool-switch, color-aware Grow, tilt/twist recording and truncation toast are all in the tree. Remaining Wave A residuals (multi-layer live preview, feather contract docs, replay smoothing re-simulation) are tracked under the per-case residuals above.
 - **Write scope:** `src/editor/tools/gimp-transform.ts`, `src/editor/tools/selection-transform-utils.ts`, `src/editor/tools/lasso.ts`, `src/editor/tools/brush.ts`, `src/editor/engine/selection.ts`, `src/editor/constants/tools.ts`, `src/editor/components/toolbar/tool-options-bar.tsx`
 - On-canvas reference point for transform tools + multi-layer live preview; transform `onDeactivate` commits instead of discards; optional color-aware Grow + feather contract docs; replay records tilt/speed and toasts on truncation.
 - **Verify:** `npm run test:corpus` (must stay 34/34), plus a transform-replay fixture if the corpus harness can express strokes; manual pen-tablet smoke for replay.
