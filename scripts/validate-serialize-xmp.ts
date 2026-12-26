@@ -1,7 +1,7 @@
 // Headless validation of serializeXmp in src/editor/plugins/gimp-metadata.ts.
 // Pure string builder: wraps Dublin Core fields in an XMP packet scaffold.
 import assert from 'node:assert/strict'
-import { serializeXmp, parseXmp, type XmpData } from '../src/editor/plugins/gimp-metadata'
+import { serializeXmp, parseXmp, createMetadataBlob, DEFAULT_METADATA_OPTIONS, type XmpData } from '../src/editor/plugins/gimp-metadata'
 
 
 
@@ -50,5 +50,23 @@ import { serializeXmp, parseXmp, type XmpData } from '../src/editor/plugins/gimp
   assert.deepStrictEqual(parseXmp(enc('<x:xmpmeta><dc:title>T</dc:title><photoshop:Notes>n</photoshop:Notes></x:xmpmeta>')), { title: ['T'], psNotes: 'n' }, 'dc and photoshop together')
 }
 
-console.log('metadata: serializeXmp scaffold/fields/escaping and parseXmp dc/photoshop extraction verified.')
+// createMetadataBlob assembles the enabled metadata blocks into one Blob.
+{
+  const meta = { xmp: { title: ['T'] } as XmpData, iccProfile: new Uint8Array([1, 2, 3]).buffer }
+  const blob = createMetadataBlob(meta)
+  assert.ok(blob instanceof Blob, 'a Blob is returned')
+  const text = await blob.text()
+  assert.ok(text.includes('<dc:title>') && text.includes('<rdf:li>T</rdf:li>'), 'the XMP block is included')
+  assert.strictEqual(blob.size, new Blob([serializeXmp({ title: ['T'] } as XmpData)]).size + 3, 'empty exif stub + xmp + icc bytes')
+}
+
+// Option toggles and empty metadata.
+{
+  const meta = { xmp: { title: ['T'] } as XmpData }
+  const noXmp = createMetadataBlob(meta, { ...DEFAULT_METADATA_OPTIONS, includeXmp: false })
+  assert.strictEqual(await noXmp.text(), '', 'includeXmp false drops the XMP block')
+  assert.strictEqual(createMetadataBlob({}).size, 0, 'no metadata yields an empty blob')
+}
+
+console.log('metadata: serializeXmp scaffold/fields/escaping, parseXmp dc/photoshop extraction, and createMetadataBlob assembly verified.')
 
