@@ -230,6 +230,9 @@ jobs:
       - name: Validate PDF value helpers
         run: bun scripts/validate-pdf-values.ts
 
+      - name: Validate PDF annotation identity
+        run: bun scripts/validate-pdf-annotation-id.ts
+
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
 
