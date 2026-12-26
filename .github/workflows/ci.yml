@@ -1001,6 +1001,9 @@ jobs:
       - name: Validate shortcuts
         run: bun scripts/validate-shortcuts.ts
 
+      - name: Validate point tools
+        run: bun scripts/validate-point-tools.ts
+
       - name: Typecheck
         run: bunx tsc --noEmit
 
