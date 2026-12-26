@@ -1067,6 +1067,9 @@ jobs:
       - name: Validate count
         run: bun scripts/validate-count.ts
 
+      - name: Validate text shapes
+        run: bun scripts/validate-text-shapes.ts
+
       - name: Typecheck
         run: bunx tsc --noEmit
 
