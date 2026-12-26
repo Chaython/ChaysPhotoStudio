@@ -2,7 +2,7 @@
 // Pure: true when any editable ImageMetadata field is meaningfully set (trimmed
 // non-empty string, a finite rating, or a non-empty list). Type-only import.
 import assert from 'node:assert/strict'
-import { hasWritableMetadata, buildWritableXmp, buildWritableIptc, buildPhotoshopMetadataResources, buildExportExif } from '../src/editor/formats/metadata-write'
+import { hasWritableMetadata, buildWritableXmp, buildWritableIptc, buildPhotoshopMetadataResources, buildExportExif, embedRasterMetadata } from '../src/editor/formats/metadata-write'
 
 // No metadata, or an empty editable block, is not writable.
 assert.strictEqual(hasWritableMetadata(undefined), false, 'undefined is not writable')
@@ -96,6 +96,34 @@ assert.strictEqual(buildPhotoshopMetadataResources({ editable: {} } as never).le
   assert.strictEqual(view.getUint32(view.getUint32(p + 8, true), true), 72000, 'ppi 0 clamps to 72')
 }
 
-console.log('metadata-write: hasWritableMetadata detection, buildWritableXmp/Iptc, buildPhotoshopMetadataResources bundling, and buildExportExif TIFF encoding verified.')
+// embedRasterMetadata jpeg: SOI + APP1/APP13 segments + EOI; non-JPEG passes through.
+{
+  const walk = (bytes: Uint8Array): number[] => {
+    const markers: number[] = []
+    let i = 2
+    while (i + 4 <= bytes.length && bytes[i] === 0xff) {
+      const marker = bytes[i + 1]
+      const len = (bytes[i + 2] << 8) | bytes[i + 3]
+      markers.push(marker)
+      i += 2 + len
+    }
+    return markers
+  }
+  const rich = new Blob([Uint8Array.from([0xff, 0xd8, 0xff, 0xd9])], { type: 'image/jpeg' })
+  const out = await embedRasterMetadata(rich, 'jpeg', { editable: { title: 'T', description: 'D' } } as never, { resolutionPpi: 72, width: 1, height: 1 })
+  const bytes = new Uint8Array(await out.arrayBuffer())
+  assert.strictEqual(bytes[0], 0xff, 'SOI kept')
+  assert.strictEqual(bytes[1], 0xd8, 'SOI kept')
+  const markers = walk(bytes)
+  assert.strictEqual(markers.filter(m => m === 0xe1).length, 2, 'EXIF and XMP APP1 segments')
+  assert.ok(markers.includes(0xed), 'an IPTC APP13 segment is added')
+  const bare = await embedRasterMetadata(rich, 'jpeg', undefined, { resolutionPpi: 72, width: 1, height: 1 })
+  const bareMarkers = walk(new Uint8Array(await bare.arrayBuffer()))
+  assert.strictEqual(bareMarkers.filter(m => m === 0xe1).length, 1, 'only the EXIF APP1 without metadata')
+  const notJpeg = new Blob([Uint8Array.from([0x00, 0x01, 0x02, 0x03])], { type: 'image/png' })
+  assert.strictEqual(await embedRasterMetadata(notJpeg, 'jpeg', undefined, { resolutionPpi: 72, width: 1, height: 1 }), notJpeg, 'a non-JPEG blob passes through unchanged')
+}
+
+console.log('metadata-write: hasWritableMetadata detection, buildWritableXmp/Iptc, buildPhotoshopMetadataResources bundling, buildExportExif TIFF encoding, and embedRasterMetadata JPEG segments verified.')
 
 
