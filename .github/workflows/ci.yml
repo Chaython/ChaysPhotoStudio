@@ -1076,6 +1076,9 @@ jobs:
       - name: Validate brush
         run: bun scripts/validate-brush.ts
 
+      - name: Validate mixer brush
+        run: bun scripts/validate-mixer-brush.ts
+
       - name: Typecheck
         run: bunx tsc --noEmit
 
