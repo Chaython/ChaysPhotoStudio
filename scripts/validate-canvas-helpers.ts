@@ -1,0 +1,49 @@
+// Headless validation of the pure geometry/color/format helpers in
+// src/editor/utils/canvas.ts (the module import is headless-safe).
+import assert from 'node:assert/strict'
+import { lerp, rectFromPoints, rectsIntersect, inflateRect, clampRectToSize, unionRect, rgbToHex, linearToSrgb, formatBytes, uid } from '../src/editor/utils/canvas'
+
+// lerp interpolates linearly between a and b.
+assert.strictEqual(lerp(0, 10, 0.5), 5, 'lerp midpoint')
+assert.strictEqual(lerp(2, 8, 0), 2, 'lerp at t=0 is a')
+assert.strictEqual(lerp(2, 8, 1), 8, 'lerp at t=1 is b')
+
+// rectFromPoints normalizes two corners into an axis-aligned rect.
+assert.deepStrictEqual(rectFromPoints(10, 20, 4, 6), { x: 4, y: 6, w: 6, h: 14 }, 'rectFromPoints normalizes')
+
+// rectsIntersect is a strict overlap test (edge-touching does not intersect).
+assert.strictEqual(rectsIntersect({ x: 0, y: 0, w: 10, h: 10 }, { x: 5, y: 5, w: 10, h: 10 }), true, 'overlapping rects intersect')
+assert.strictEqual(rectsIntersect({ x: 0, y: 0, w: 10, h: 10 }, { x: 20, y: 20, w: 10, h: 10 }), false, 'disjoint rects do not')
+assert.strictEqual(rectsIntersect({ x: 0, y: 0, w: 10, h: 10 }, { x: 10, y: 0, w: 10, h: 10 }), false, 'edge-touching does not intersect')
+
+// inflateRect expands every side by px.
+assert.deepStrictEqual(inflateRect({ x: 5, y: 5, w: 10, h: 10 }, 2), { x: 3, y: 3, w: 14, h: 14 }, 'inflateRect')
+
+// clampRectToSize clips a rect into [0,w]x[0,h] and floors/ceils the edges.
+assert.deepStrictEqual(clampRectToSize({ x: -5, y: -5, w: 20, h: 20 }, 10, 10), { x: 0, y: 0, w: 10, h: 10 }, 'clampRectToSize clips overflow')
+assert.deepStrictEqual(clampRectToSize({ x: 2, y: 2, w: 3, h: 3 }, 10, 10), { x: 2, y: 2, w: 3, h: 3 }, 'clampRectToSize keeps in-bounds')
+
+// unionRect is the bounding box of two rects.
+assert.deepStrictEqual(unionRect({ x: 0, y: 0, w: 10, h: 10 }, { x: 5, y: 5, w: 10, h: 10 }), { x: 0, y: 0, w: 15, h: 15 }, 'unionRect')
+
+// rgbToHex clamps/rounds each channel to two hex digits.
+assert.strictEqual(rgbToHex(255, 0, 0), '#ff0000', 'rgbToHex red')
+assert.strictEqual(rgbToHex(16, 16, 16), '#101010', 'rgbToHex pads')
+assert.strictEqual(rgbToHex(300, -5, 0), '#ff0000', 'rgbToHex clamps out-of-range')
+
+// linearToSrgb applies the sRGB transfer function and scales to 0..255.
+assert.strictEqual(linearToSrgb(0), 0, 'linearToSrgb(0)')
+assert.ok(Math.abs(linearToSrgb(1) - 255) < 1e-6, 'linearToSrgb(1) is 255 (within float tolerance)')
+assert.ok(linearToSrgb(0.5) > 180 && linearToSrgb(0.5) < 195, 'linearToSrgb(0.5) is mid-gamma')
+
+// formatBytes picks B/KB/MB with one decimal.
+assert.strictEqual(formatBytes(512), '512 B', 'formatBytes bytes')
+assert.strictEqual(formatBytes(1024), '1.0 KB', 'formatBytes kilobytes')
+assert.strictEqual(formatBytes(5 * 1024 * 1024), '5.0 MB', 'formatBytes megabytes')
+
+// uid returns a non-empty string and varies across calls.
+assert.strictEqual(typeof uid(), 'string', 'uid is a string')
+assert.ok(uid().length > 0, 'uid is non-empty')
+assert.notStrictEqual(uid(), uid(), 'uid varies')
+
+console.log('canvas-helpers: lerp, rectFromPoints, rectsIntersect, inflateRect, clampRectToSize, unionRect, rgbToHex, linearToSrgb, formatBytes, uid verified.')
