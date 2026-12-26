@@ -665,6 +665,9 @@ jobs:
       - name: Validate gegl ops
         run: bun scripts/validate-gegl-ops.ts
 
+      - name: Validate script-fu
+        run: bun scripts/validate-script-fu.ts
+
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
 
