@@ -236,6 +236,9 @@ jobs:
       - name: Validate metadata resolution
         run: bun scripts/validate-metadata-resolution.ts
 
+      - name: Validate pixel data helpers
+        run: bun scripts/validate-pixel-data.ts
+
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
 
