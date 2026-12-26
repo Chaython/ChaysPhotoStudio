@@ -968,6 +968,9 @@ jobs:
       - name: Validate plugin worker
         run: bun scripts/validate-plugin-worker.ts
 
+      - name: Validate image metadata
+        run: bun scripts/validate-image-metadata.ts
+
       - name: Typecheck
         run: bunx tsc --noEmit
 
