@@ -1172,6 +1172,9 @@ jobs:
       - name: Validate gimp texture clone presets
         run: bun scripts/validate-gimp-texture-clone-presets.ts
 
+      - name: Validate animation frames apng
+        run: bun scripts/validate-animation-frames-apng.ts
+
       - name: Typecheck
         run: bunx tsc --noEmit
 
