@@ -113,7 +113,7 @@ assert.throws(() => parseGgrGradient(['GIMP Gradient', 'Segments: 0'].join(NL)),
 {
   const be = (u, off, val) => { u[off] = (val >>> 24) & 255; u[off + 1] = (val >>> 16) & 255; u[off + 2] = (val >>> 8) & 255; u[off + 3] = val & 255 }
   const le = (u, off, val) => { u[off] = val & 255; u[off + 1] = (val >>> 8) & 255; u[off + 2] = (val >>> 16) & 255; u[off + 3] = (val >>> 24) & 255 }
-  const pat = (o = {}) => {
+  const pat = (o: { headerSize?: number; version?: number; width?: number; height?: number; bpp?: number; magic?: string } = {}) => {
     const u = new Uint8Array(32)
     be(u, 0, o.headerSize ?? 25); be(u, 4, o.version ?? 1); be(u, 8, o.width ?? 2)
     be(u, 12, o.height ?? 2); be(u, 16, o.bpp ?? 4)
