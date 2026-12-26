@@ -2,7 +2,7 @@
 // It is pure translation logic (tip type, spacing/size/hardness/angle/roundness);
 // it only reads preset.canvas.width/height, so a mock canvas suffices.
 import assert from 'node:assert/strict'
-import { brushToEngine, type BrushPreset } from '../src/editor/plugins/gimp-brush-import'
+import { brushToEngine, exportBrushAsMyPaint, type BrushPreset } from '../src/editor/plugins/gimp-brush-import'
 
 const canvas = (w: number, h: number) => ({ width: w, height: h }) as unknown as HTMLCanvasElement
 const preset = (over: Partial<BrushPreset>): BrushPreset => ({ name: 'b', type: 'vbr', canvas: canvas(64, 64), spacing: 25, ...over })
@@ -42,4 +42,22 @@ assert.strictEqual(brushToEngine(preset({ type: 'vbr', shape: 'circle', aspectRa
   assert.strictEqual(e.angle, 30, 'explicit angle')
 }
 
-console.log('brush-engine: brushToEngine tip mapping (vbr circle/square/diamond, gbr/abr image, gih image-hose), size/hardness/spacing/angle defaults and overrides, and aspect-ratio roundness verified.')
+// exportBrushAsMyPaint builds a MyPaint settings JSON from the preset fields.
+{
+  const json = JSON.parse(exportBrushAsMyPaint(preset({ name: 'MyBrush', type: 'vbr', shape: 'circle' })))
+  assert.strictEqual(json.name, 'MyBrush', 'name')
+  assert.strictEqual(json.radius, 32, 'radius defaults to max(canvas)/2')
+  assert.strictEqual(json.hardness, 0.5, 'hardness is hardness/100')
+  assert.strictEqual(json.spacing, 0.25, 'spacing is spacing/100')
+  assert.strictEqual(json.opacity, 1.0, 'opacity')
+  assert.strictEqual(json.random, 0.0, 'random')
+}
+{
+  const json = JSON.parse(exportBrushAsMyPaint(preset({ name: 'X', type: 'vbr', radius: 10, hardness: 80, spacing: 40, settings: { foo: 'bar' } })))
+  assert.strictEqual(json.radius, 10, 'explicit radius')
+  assert.strictEqual(json.hardness, 0.8, 'explicit hardness/100')
+  assert.strictEqual(json.spacing, 0.4, 'explicit spacing/100')
+  assert.strictEqual(json.foo, 'bar', 'settings spread through')
+}
+
+console.log('brush-engine: brushToEngine tip mapping (vbr circle/square/diamond, gbr/abr image, gih image-hose), size/hardness/spacing/angle defaults and overrides, aspect-ratio roundness, and exportBrushAsMyPaint settings JSON verified.')
