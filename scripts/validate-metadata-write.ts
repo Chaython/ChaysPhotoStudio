@@ -124,6 +124,72 @@ assert.strictEqual(buildPhotoshopMetadataResources({ editable: {} } as never).le
   assert.strictEqual(await embedRasterMetadata(notJpeg, 'jpeg', undefined, { resolutionPpi: 72, width: 1, height: 1 }), notJpeg, 'a non-JPEG blob passes through unchanged')
 }
 
-console.log('metadata-write: hasWritableMetadata detection, buildWritableXmp/Iptc, buildPhotoshopMetadataResources bundling, buildExportExif TIFF encoding, and embedRasterMetadata JPEG segments verified.')
+// embedRasterMetadata png/webp: pHYs/iTXt (PNG) and VP8X/EXIF/XMP (WebP) chunks.
+{
+  const enc = new TextEncoder()
+  const cat = (...parts: Uint8Array[]): Uint8Array => {
+    const size = parts.reduce((n, p) => n + p.length, 0)
+    const out = new Uint8Array(size)
+    let o = 0
+    for (const p of parts) { out.set(p, o); o += p.length }
+    return out
+  }
+  const pngChunk = (type: string, data: Uint8Array): Uint8Array => {
+    const out = new Uint8Array(12 + data.length)
+    const view = new DataView(out.buffer)
+    view.setUint32(0, data.length, false)
+    out.set(enc.encode(type), 4)
+    out.set(data, 8)
+    return out
+  }
+  const sig = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+  const iend = pngChunk('IEND', new Uint8Array(0))
+  const pngOf = (...chunks: Uint8Array[]) => new Blob([cat(sig, ...chunks) as unknown as BlobPart])
+  const pngTypes = (bytes: Uint8Array): string[] => {
+    const types: string[] = []
+    let p = 8
+    while (p + 12 <= bytes.length) {
+      const len = new DataView(bytes.buffer, bytes.byteOffset + p, 4).getUint32(0, false)
+      types.push(String.fromCharCode(bytes[p + 4], bytes[p + 5], bytes[p + 6], bytes[p + 7]))
+      p += 12 + len
+    }
+    return types
+  }
+  const pngOut = await embedRasterMetadata(pngOf(iend), 'png', undefined, { resolutionPpi: 72, width: 1, height: 1 })
+  const pngBytes = new Uint8Array(await pngOut.arrayBuffer())
+  assert.deepStrictEqual(pngTypes(pngBytes), ['pHYs', 'IEND'], 'pHYs inserted before IEND without metadata')
+  const physStart = 8 + 8
+  assert.strictEqual(new DataView(pngBytes.buffer, pngBytes.byteOffset + physStart, 4).getUint32(0, false), 2835, 'pHYs x ppm = round(72 * 39.37)')
+  assert.strictEqual(pngBytes[physStart + 8], 1, 'pHYs unit is meters')
+  const richPng = await embedRasterMetadata(pngOf(iend), 'png', { editable: { title: 'T' } } as never, { resolutionPpi: 72, width: 1, height: 1 })
+  assert.deepStrictEqual(pngTypes(new Uint8Array(await richPng.arrayBuffer())), ['pHYs', 'iTXt', 'IEND'], 'iTXt added with XMP metadata')
+  const notPng = new Blob([Uint8Array.from([1, 2, 3, 4, 5, 6, 7, 8, 9])])
+  assert.strictEqual(await embedRasterMetadata(notPng, 'png', undefined, { resolutionPpi: 72, width: 1, height: 1 }), notPng, 'a non-PNG blob passes through')
+
+  const webpIn = new Blob([cat(enc.encode('RIFF'), new Uint8Array(4), enc.encode('WEBP')) as unknown as BlobPart])
+  const webpTypes = (bytes: Uint8Array): { type: string; flags: number }[] => {
+    const out: { type: string; flags: number }[] = []
+    let p = 12
+    while (p + 8 <= bytes.length) {
+      const type = String.fromCharCode(bytes[p], bytes[p + 1], bytes[p + 2], bytes[p + 3])
+      const size = new DataView(bytes.buffer, bytes.byteOffset + p + 4, 4).getUint32(0, true)
+      out.push({ type, flags: type === 'VP8X' ? bytes[p + 8] : -1 })
+      p += 8 + size + (size & 1)
+    }
+    return out
+  }
+  const webpOut = await embedRasterMetadata(webpIn, 'webp', undefined, { resolutionPpi: 72, width: 10, height: 20 })
+  const webpChunks = webpTypes(new Uint8Array(await webpOut.arrayBuffer()))
+  assert.deepStrictEqual(webpChunks.map(c => c.type), ['VP8X', 'EXIF'], 'VP8X + EXIF chunks rebuilt')
+  assert.strictEqual(webpChunks[0].flags & 0x08, 0x08, 'VP8X animation-less flag set')
+  const richWebp = await embedRasterMetadata(webpIn, 'webp', { editable: { title: 'T' } } as never, { resolutionPpi: 72, width: 10, height: 20, hasAlpha: true })
+  const richChunks = webpTypes(new Uint8Array(await richWebp.arrayBuffer()))
+  assert.deepStrictEqual(richChunks.map(c => c.type), ['VP8X', 'EXIF', 'XMP '], 'XMP chunk added with metadata')
+  assert.strictEqual(richChunks[0].flags & 0x10, 0x10, 'alpha flag set from hasAlpha')
+  const notWebp = new Blob([Uint8Array.from([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12])])
+  assert.strictEqual(await embedRasterMetadata(notWebp, 'webp', undefined, { resolutionPpi: 72, width: 1, height: 1 }), notWebp, 'a non-WebP blob passes through')
+}
+
+console.log('metadata-write: hasWritableMetadata detection, buildWritableXmp/Iptc, buildPhotoshopMetadataResources bundling, buildExportExif TIFF encoding, and embedRasterMetadata JPEG/PNG/WebP segments verified.')
 
 
