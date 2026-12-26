@@ -2,7 +2,7 @@
 // chunk-recovery.ts (no imports — headless-safe). The predicate classifies a
 // failed dynamic import from a string, an Error message, or a digest.
 import assert from 'node:assert/strict'
-import { isChunkLoadError } from '../src/editor/utils/chunk-recovery'
+import { isChunkLoadError, reloadOnceForChunkError, clearChunkReloadGuard } from '../src/editor/utils/chunk-recovery'
 
 // A matching message string, Error message, and digest all classify as chunk errors.
 assert.strictEqual(isChunkLoadError('ChunkLoadError: boom'), true, 'a ChunkLoadError string matches')
@@ -18,4 +18,8 @@ assert.strictEqual(isChunkLoadError(undefined), false, 'undefined is not a chunk
 assert.strictEqual(isChunkLoadError(''), false, 'an empty string is not a chunk error')
 assert.strictEqual(isChunkLoadError({}), false, 'an object without message/digest is not a chunk error')
 
-console.log('chunk recovery: isChunkLoadError message/digest matching and empty/non-match rejection verified.')
+// Headless: with no window the reload guard refuses and the clear is a no-op.
+assert.strictEqual(reloadOnceForChunkError(), false, 'no window headlessly -> no reload')
+assert.doesNotThrow(() => clearChunkReloadGuard(), 'clearChunkReloadGuard is a no-op headlessly')
+
+console.log('chunk recovery: isChunkLoadError message/digest matching, empty/non-match rejection, and the headless reload/clear guards verified.')
