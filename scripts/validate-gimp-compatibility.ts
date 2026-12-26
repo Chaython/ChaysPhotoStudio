@@ -3,7 +3,7 @@ import { Script } from 'node:vm'
 import { evaluateScheme } from '../src/editor/plugins/embedded-scheme'
 import { getEmbeddedWorkerSource } from '../src/editor/plugins/embedded-interpreters'
 import { analyzeGimpScript } from '../src/editor/plugins/gimp-script-analyzer'
-import { analyzeGimpPluginSource, analyzePluginCompatibility, detectPluginSourceFormat } from '../src/editor/plugins/compatibility'
+import { analyzeGimpPluginSource, analyzePluginCompatibility, detectPluginSourceFormat, analyzeUxpCompatibility, uxpManifestToPlugin } from '../src/editor/plugins/compatibility'
 
 const scm = [
   '(script-fu-register "sample" "Sample" ...)',
@@ -46,6 +46,21 @@ assert.equal(compat?.ecosystem, 'gimp')
 assert.ok(compat?.warnings.some(w => w.includes('manual review')))
 assert.throws(() => analyzeGimpScript('x'.repeat(2_000_001)), /limit/)
 assert.deepEqual(analyzeGimpScript('throw new Error("EXECUTED")', 'unsafe.py').operations, [])
+// UXP manifest analysis: panels drive warnings, and the manifest converter
+// normalises ids while keeping name and version.
+{
+  const uxpReport = analyzeUxpCompatibility(
+    { manifestVersion: 5, host: { app: 'photoshop' }, entrypoints: [{ type: 'panel' }, { type: 'command' }] },
+    'entrypoints.setup = () => {}'
+  )
+  assert.equal(uxpReport.ecosystem, 'photoshop-uxp', 'uxp analysis reports the photoshop-uxp ecosystem')
+  assert.ok(uxpReport.warnings.some(w => w.includes('1 UXP panel entrypoint')), 'the panel entrypoint is warned about')
+  const converted = uxpManifestToPlugin({ id: 'My Plugin!', name: 'My Plugin', version: '1.2.3' }, 'entrypoints.setup = () => {}', 'fallback')
+  assert.equal(converted.manifest.id, 'uxp-my-plugin-', 'the uxp id is normalised')
+  assert.equal(converted.manifest.version, '1.2.3', 'the uxp version is kept')
+  assert.equal(converted.sourceFormat, 'uxp', 'the converted plugin is uxp-sourced')
+}
+
 console.log('GIMP script analysis is static, bounded, and classifies native/bridge-only references')
 
 assert.equal(evaluateScheme('(+ 2 (* 3 4))'), '14')
