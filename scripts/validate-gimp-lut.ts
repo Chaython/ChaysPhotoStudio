@@ -3,7 +3,8 @@
 // into Lut3D {size, title?, domainMin, domainMax, data:RGBA}. The image-ops
 // LUT helpers are covered by validate-lut-formats.ts / validate-lut-core.ts.
 import assert from 'node:assert/strict'
-import { parseCubeFile, parse3dlFile, createIdentityLut } from '../src/editor/plugins/gimp-lut'
+import { parseCubeFile, parse3dlFile, createIdentityLut, exportLutToCube, exportLutTo3dl } from '../src/editor/plugins/gimp-lut'
+
 
 // parseCubeFile reads TITLE / LUT_3D_SIZE / DOMAIN_MIN / DOMAIN_MAX and the RGB
 // data lines, expanding each to RGBA with alpha 1.
@@ -40,4 +41,24 @@ import { parseCubeFile, parse3dlFile, createIdentityLut } from '../src/editor/pl
   assert.strictEqual(lut.data[idx + 3], 1.0, 'identity alpha')
 }
 
-console.log('gimp-lut: parseCubeFile/parse3dlFile RGB->RGBA parsing and createIdentityLut normalized grid verified.')
+// exportLutToCube / exportLutTo3dl serialize a Lut3D back to text and
+// round-trip through the matching parser (identity LUT at size 2).
+{
+  const id = createIdentityLut(2)
+  const cube = exportLutToCube(id)
+  assert.ok(cube.startsWith('TITLE "Identity"'), 'cube keeps the title')
+  assert.ok(cube.includes('LUT_3D_SIZE 2'), 'cube keeps the size')
+  const back = parseCubeFile(cube) as import('../src/editor/plugins/gimp-lut').Lut3D
+  assert.strictEqual(back.size, 2, 'cube round-trip size')
+  assert.ok(Array.from(back.data).every((v, i) => Math.abs(v - id.data[i]) < 1e-6), 'cube round-trip data')
+}
+{
+  const id = createIdentityLut(2)
+  const dl = exportLutTo3dl(id)
+  assert.strictEqual(dl.split('\n')[0], '2', '3dl leads with the size')
+  const back = parse3dlFile(dl)
+  assert.strictEqual(back.size, 2, '3dl round-trip size')
+  assert.ok(Array.from(back.data).every((v, i) => Math.abs(v - id.data[i]) < 1e-6), '3dl round-trip data')
+}
+
+console.log('gimp-lut: parseCubeFile/parse3dlFile RGB->RGBA parsing, createIdentityLut normalized grid, and exportLutToCube/3dl round-trips verified.')
