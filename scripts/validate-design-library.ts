@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import {
   MAX_TEMPLATE_BYTES, normalizeHex, normalizeTemplate, normalizeBrandKit,
   parseTemplateFile, parseBrandKitFile, safeDesignFilename,
+  DESIGN_DATABASE, MAX_TEMPLATES, MAX_BRAND_KITS, HEX_COLOR,
 } from '../src/editor/library/design-library'
 
 const project = JSON.stringify({
@@ -48,4 +49,11 @@ assert.deepEqual(parseBrandKitFile({ format:'chays-brand-kit', version:1, kit })
 assert.throws(() => parseBrandKitFile({ format:'chays-brand-kit', version: 2, kit }), /Unsupported/)
 assert.equal(normalizeBrandKit({ ...kit, logos: [{ id:'logo1', name:'bad', dataUrl:'data:image/svg+xml;base64,AA==' }] }).logos.length, 0)
 assert.equal(normalizeBrandKit({ ...kit, swatches: Array.from({length:50},(_,i)=>({id:'s'+i,name:'color',color:'#AABBCC'})) }).swatches.length, 32)
-console.log('Validated native editable design templates, bounded imports, brand palettes, fonts and logo safety')
+// Storage identity and bounds, plus the brand hex-colour guard.
+assert.strictEqual(DESIGN_DATABASE, 'chays-design-library', 'design database name')
+assert.strictEqual(MAX_TEMPLATES, 40, 'template cap')
+assert.strictEqual(MAX_BRAND_KITS, 32, 'brand kit cap')
+assert.ok(HEX_COLOR.test('#ff00aa') && HEX_COLOR.test('#FF00AA'), 'hex colour accepts 6-digit hashes, any case')
+assert.ok(!HEX_COLOR.test('ff00aa') && !HEX_COLOR.test('#ff00') && !HEX_COLOR.test('#ff00aagg'), 'hex colour rejects missing hash and wrong lengths')
+
+console.log('Validated native editable design templates, bounded imports, brand palettes, fonts, logo safety and storage bounds')
