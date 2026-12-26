@@ -1004,6 +1004,9 @@ jobs:
       - name: Validate point tools
         run: bun scripts/validate-point-tools.ts
 
+      - name: Validate slice select
+        run: bun scripts/validate-slice-select.ts
+
       - name: Typecheck
         run: bunx tsc --noEmit
 
