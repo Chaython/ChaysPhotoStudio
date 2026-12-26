@@ -1058,6 +1058,9 @@ jobs:
       - name: Validate GIMP selection
         run: bun scripts/validate-gimp-selection.ts
 
+      - name: Validate GIMP transform
+        run: bun scripts/validate-gimp-transform.ts
+
       - name: Typecheck
         run: bunx tsc --noEmit
 
