@@ -980,6 +980,12 @@ jobs:
       - name: Validate XCF guards
         run: bun scripts/validate-xcf.ts
 
+      - name: Validate GIMP color management
+        run: bun scripts/validate-gimp-color-management.ts
+
+      - name: Validate open sponsors
+        run: bun scripts/validate-open-sponsors.ts
+
       - name: Typecheck
         run: bunx tsc --noEmit
 
