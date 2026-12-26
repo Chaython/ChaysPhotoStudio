@@ -1073,6 +1073,9 @@ jobs:
       - name: Validate crop
         run: bun scripts/validate-crop.ts
 
+      - name: Validate brush
+        run: bun scripts/validate-brush.ts
+
       - name: Typecheck
         run: bunx tsc --noEmit
 
