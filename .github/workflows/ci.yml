@@ -662,6 +662,9 @@ jobs:
       - name: Validate lzw tiff
         run: bun scripts/validate-lzw-tiff.ts
 
+      - name: Validate gegl ops
+        run: bun scripts/validate-gegl-ops.ts
+
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
 
