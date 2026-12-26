@@ -227,6 +227,9 @@ jobs:
       - name: Validate ATN class/descriptor round-trips
         run: bun scripts/validate-atn-class-desc.ts
 
+      - name: Validate PDF value helpers
+        run: bun scripts/validate-pdf-values.ts
+
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
 
