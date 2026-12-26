@@ -1049,6 +1049,9 @@ jobs:
       - name: Validate quick mask
         run: bun scripts/validate-quick-mask.ts
 
+      - name: Validate GIMP paint
+        run: bun scripts/validate-gimp-paint.ts
+
       - name: Typecheck
         run: bunx tsc --noEmit
 
