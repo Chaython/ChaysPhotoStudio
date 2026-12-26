@@ -3,7 +3,7 @@
 // isPhotopeaPublishedExtension, isVideoImport) and the structured-document gate
 // hasDedicatedDocumentParser in src/editor/formats/structured.ts. All pure.
 import assert from 'node:assert/strict'
-import { fileExtension, publishedFormatKind, isPhotopeaPublishedExtension, isVideoImport, PHOTOPEA_COMPLEX_EXTENSIONS, PHOTOPEA_RASTER_EXTENSIONS, PHOTOPEA_RAW_EXTENSIONS, PHOTOPEA_ANIMATED_EXTENSIONS, EXTRA_IMPORT_EXTENSIONS, PHOTOPEA_IMPORT_ACCEPT } from '../src/editor/formats/photopea-formats'
+import { fileExtension, publishedFormatKind, isPhotopeaPublishedExtension, isVideoImport, PHOTOPEA_COMPLEX_EXTENSIONS, PHOTOPEA_RASTER_EXTENSIONS, PHOTOPEA_RAW_EXTENSIONS, PHOTOPEA_ANIMATED_EXTENSIONS, EXTRA_IMPORT_EXTENSIONS, PHOTOPEA_IMPORT_ACCEPT, decodePublishedFormatPreview } from '../src/editor/formats/photopea-formats'
 
 import { hasDedicatedDocumentParser } from '../src/editor/formats/structured'
 
@@ -44,4 +44,12 @@ assert.ok(PHOTOPEA_ANIMATED_EXTENSIONS.includes('gif') && PHOTOPEA_ANIMATED_EXTE
 assert.ok(EXTRA_IMPORT_EXTENSIONS.includes('qoi'), 'qoi is an extra import')
 assert.strictEqual(typeof PHOTOPEA_IMPORT_ACCEPT, 'string', 'import accept is a string')
 
-console.log('photopea-formats: fileExtension/publishedFormatKind/isVideoImport, extension tables, and structured document gate verified.')
+// decodePublishedFormatPreview headlessly: no canvas decoder exists, so a
+// recognized file names its extension in the failure instead of previewing.
+await assert.rejects(
+  () => decodePublishedFormatPreview(new Blob([Uint8Array.from([1, 2, 3, 4])]), 'x.png'),
+  /PNG file is recognized, but this runtime has no decoder/,
+  'a recognized file fails with its extension headlessly',
+)
+
+console.log('photopea-formats: fileExtension/publishedFormatKind/isVideoImport, extension tables, and structured document gate verified. Preview decoding names the extension when no decoder exists.')
