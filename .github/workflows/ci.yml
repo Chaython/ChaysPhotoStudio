@@ -728,6 +728,9 @@ jobs:
       - name: Validate gen config
         run: bun scripts/validate-gen-config.ts
 
+      - name: Validate default text
+        run: bun scripts/validate-default-text.ts
+
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
 
