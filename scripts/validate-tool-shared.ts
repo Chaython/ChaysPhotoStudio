@@ -2,7 +2,7 @@
 // (combineMode, ema, symmetricPoints, brushSettingsFrom). The module's
 // store/engine imports load headlessly; these functions are pure.
 import assert from 'node:assert/strict'
-import { combineMode, ema, symmetricPoints, brushSettingsFrom, walkDabs, symmetricPointsInto } from '../src/editor/tools/shared'
+import { combineMode, ema, symmetricPoints, brushSettingsFrom, walkDabs, symmetricPointsInto, newDrag, pointerDoc, getBgColor } from '../src/editor/tools/shared'
 
 // combineMode maps shift/alt modifiers to a selection-combine mode.
 assert.strictEqual(combineMode({ shift: true, alt: true }), 'intersect', 'shift+alt intersects')
@@ -46,4 +46,9 @@ assert.deepStrictEqual(brushSettingsFrom({ size: 40, hardness: 80, opacity: 100,
   assert.strictEqual(symmetricPointsInto(5, 5, { mode: 'off' } as never, off), 1, 'off writes only the source point')
 }
 
-console.log('tool-shared: combineMode modifier mapping, ema clamped average, symmetricPoints mirror/point/mandala, walkDabs/symmetricPointsInto geometry, and brushSettingsFrom defaults/spacing verified.')
+// Fresh drag state, pointer->doc mapping, and the store-backed background colour.
+assert.deepStrictEqual(newDrag(), { startX: 0, startY: 0, lastX: 0, lastY: 0, active: false }, 'newDrag starts idle at the origin')
+assert.deepStrictEqual(pointerDoc({ docX: 3, docY: 7 } as never), { x: 3, y: 7 }, 'pointerDoc maps doc coordinates')
+assert.strictEqual(getBgColor(), '#000000', 'default background colour')
+
+console.log('tool-shared: combineMode modifier mapping, ema clamped average, symmetricPoints mirror/point/mandala, walkDabs/symmetricPointsInto geometry, drag/pointer helpers and brushSettingsFrom defaults/spacing verified.')
