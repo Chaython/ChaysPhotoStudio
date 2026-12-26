@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { checkForReleases, compareCoreVersions, compareVersions, currentVersion, detectUpdateChannel, getUpdateState, getUpdateTier, subscribeUpdateState } from '../src/editor/update-check'
+import { checkForReleases, compareCoreVersions, compareVersions, currentVersion, detectUpdateChannel, getUpdateState, getUpdateTier, setUpdateTier, subscribeUpdateState } from '../src/editor/update-check'
 
 assert.match(currentVersion, /^\d+\.\d+\.\d+$/)
 assert.equal(compareCoreVersions('v1.3.1-beta.1009', '1.3.1'), 0)
@@ -71,4 +71,16 @@ assert.equal(getUpdateTier(), 'stable', 'getUpdateTier falls back to the stored 
   assert.deepEqual(seen, ['idle'], 'unsubscribing adds no further calls')
 }
 
-console.log('Release checker selects unique beta prereleases, keeps stable clients on stable, handles offline/API failures, and exposes the headless update state/subscription.')
+// setUpdateTier on the unknown headless channel: remembers the tier, stays idle.
+{
+  const beta = await setUpdateTier('beta')
+  assert.equal(beta.tier, 'beta', 'the tier switches to beta')
+  assert.equal(beta.phase, 'idle', 'the phase stays idle')
+  assert.equal(beta.message, 'Automatic updates are unavailable in this runtime.', 'the unknown-channel message')
+  assert.equal(getUpdateTier(), 'beta', 'the tier is remembered')
+  const stable = await setUpdateTier('stable')
+  assert.equal(stable.tier, 'stable', 'the tier switches back')
+  assert.equal(getUpdateTier(), 'stable', 'the stable tier is remembered')
+}
+
+console.log('Release checker selects unique beta prereleases, keeps stable clients on stable, handles offline/API failures, exposes the headless update state/subscription, and round-trips setUpdateTier.')
