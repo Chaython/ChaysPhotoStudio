@@ -151,11 +151,11 @@ export function parse3dlFile(text: string): Lut3D {
 export function parseLookFile(buffer: ArrayBuffer): Lut3D {
   // .look is a binary format with header + 3D LUT data
   // Simplified parser
+  if (buffer.byteLength < 4) throw new Error('Truncated .look file')
   const view = new DataView(buffer)
-  const size = view.getUint32(0, false)
   const data = new Float32Array(buffer, 4)
 
-  const rgba = new Float32Array(data.length / 3 * 4)
+  const rgba = new Float32Array((data.length / 3) * 4)
   for (let i = 0; i < data.length; i += 3) {
     const idx = (i / 3) * 4
     rgba[idx] = data[i]
@@ -170,7 +170,7 @@ export function parseLookFile(buffer: ArrayBuffer): Lut3D {
     size: size3D,
     domainMin: [0, 0, 0],
     domainMax: [1, 1, 1],
-    data: new Float32Array(data.length / 3 * 4),
+    data: rgba,
   }
 }
 

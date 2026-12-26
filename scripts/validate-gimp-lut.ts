@@ -3,7 +3,7 @@
 // into Lut3D {size, title?, domainMin, domainMax, data:RGBA}. The image-ops
 // LUT helpers are covered by validate-lut-formats.ts / validate-lut-core.ts.
 import assert from 'node:assert/strict'
-import { parseCubeFile, parse3dlFile, parseIccProfile, createIdentityLut, createLutFromAdjustments, exportLutToCube, exportLutTo3dl } from '../src/editor/plugins/gimp-lut'
+import { parseCubeFile, parse3dlFile, parseIccProfile, parseLookFile, createIdentityLut, createLutFromAdjustments, exportLutToCube, exportLutTo3dl } from '../src/editor/plugins/gimp-lut'
 
 
 
@@ -75,6 +75,25 @@ import { parseCubeFile, parse3dlFile, parseIccProfile, createIdentityLut, create
 
 // parseIccProfile is explicitly unimplemented and throws, documenting the gap.
 assert.throws(() => parseIccProfile(new ArrayBuffer(8)), /not fully implemented/, 'parseIccProfile throws')
+
+// parseLookFile: header u32 size + RGB float triples -> RGBA (alpha 1). Fixed:
+// it used to build the RGBA buffer then return an EMPTY one.
+{
+  const triples = [[0.25, 0.5, 0.75], [1, 0, 0], [0, 1, 0], [0, 0, 1], [0.5, 0.5, 0.5], [0.1, 0.2, 0.3], [0.9, 0.8, 0.7], [0.5, 0.25, 0.75]]
+  const buf = new ArrayBuffer(4 + triples.length * 3 * 4)
+  const view = new DataView(buf)
+  view.setUint32(0, 2, false)
+  triples.forEach((t, i) => t.forEach((v, j) => view.setFloat32(4 + (i * 3 + j) * 4, v, true)))
+  const lut = parseLookFile(buf)
+  assert.strictEqual(lut.size, 2, 'look size from cube root')
+  assert.strictEqual(lut.data.length, 32, 'look RGBA length')
+  assert.strictEqual(lut.data[0], 0.25, 'look first red')
+  assert.strictEqual(lut.data[1], 0.5, 'look first green')
+  assert.strictEqual(lut.data[2], 0.75, 'look first blue')
+  assert.strictEqual(lut.data[3], 1, 'look alpha forced to 1')
+  assert.strictEqual(lut.data[28], 0.5, 'look last red')
+  assert.throws(() => parseLookFile(new ArrayBuffer(2)), /Truncated \.look file/, 'tiny .look buffer throws')
+}
 
 console.log('gimp-lut: parseCubeFile/parse3dlFile RGB->RGBA parsing, createIdentityLut normalized grid, createLutFromAdjustments identity seed, exportLutToCube/3dl round-trips, and parseIccProfile not-implemented throw verified.')
 
