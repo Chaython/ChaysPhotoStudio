@@ -620,6 +620,9 @@ jobs:
       - name: Validate color space info
         run: bun scripts/validate-color-space-info.ts
 
+      - name: Validate pattern palette
+        run: bun scripts/validate-pattern-palette.ts
+
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
 
