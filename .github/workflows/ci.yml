@@ -1145,6 +1145,9 @@ jobs:
       - name: Validate gimp package gallery sky
         run: bun scripts/validate-gimp-package-gallery-sky.ts
 
+      - name: Validate gimp workspace neural measure
+        run: bun scripts/validate-gimp-workspace-neural-measure.ts
+
       - name: Typecheck
         run: bunx tsc --noEmit
 
