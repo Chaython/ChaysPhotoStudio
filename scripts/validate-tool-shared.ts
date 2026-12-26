@@ -1,0 +1,35 @@
+// Headless validation of the pure helpers in src/editor/tools/shared.ts
+// (combineMode, ema, symmetricPoints, brushSettingsFrom). The module's
+// store/engine imports load headlessly; these functions are pure.
+import assert from 'node:assert/strict'
+import { combineMode, ema, symmetricPoints, brushSettingsFrom } from '../src/editor/tools/shared'
+
+// combineMode maps shift/alt modifiers to a selection-combine mode.
+assert.strictEqual(combineMode({ shift: true, alt: true }), 'intersect', 'shift+alt intersects')
+assert.strictEqual(combineMode({ shift: true, alt: false }), 'add', 'shift adds')
+assert.strictEqual(combineMode({ shift: false, alt: true }), 'subtract', 'alt subtracts')
+assert.strictEqual(combineMode({ shift: false, alt: false }, 'add'), 'add', 'no modifier keeps the base mode')
+
+// ema is a clamped-alpha exponential moving average.
+assert.strictEqual(ema(0, 10, 0.5), 5, 'ema midpoint')
+assert.strictEqual(ema(10, 0, 0.5), 5, 'ema converges toward the target')
+assert.strictEqual(ema(0, 10, 2), 10, 'alpha clamps high to 1')
+assert.strictEqual(ema(0, 10, -1), 0, 'alpha clamps low to 0')
+
+// symmetricPoints mirrors a point per the symmetry mode.
+assert.deepStrictEqual(symmetricPoints(10, 20, { mode: 'mirror-x', count: 6, w: 100, h: 100 }), [{ x: 10, y: 20 }, { x: 90, y: 20 }], 'mirror-x reflects across x')
+assert.deepStrictEqual(symmetricPoints(10, 20, { mode: 'mirror-y', count: 6, w: 100, h: 100 }), [{ x: 10, y: 20 }, { x: 10, y: 80 }], 'mirror-y reflects across y')
+assert.deepStrictEqual(symmetricPoints(10, 20, { mode: 'point', count: 6, w: 100, h: 100 }), [{ x: 10, y: 20 }, { x: 90, y: 20 }, { x: 10, y: 80 }, { x: 90, y: 80 }], 'point reflects both axes')
+assert.strictEqual(symmetricPoints(10, 20, { mode: 'off', count: 6, w: 100, h: 100 }).length, 1, 'off emits only the source point')
+assert.strictEqual(symmetricPoints(60, 50, { mode: 'mandala', count: 6, w: 100, h: 100 }).length, 12, 'mandala with 6 sectors emits 12 points')
+
+// brushSettingsFrom applies defaults and scales spacing to 0..1.
+assert.deepStrictEqual(brushSettingsFrom({ size: 40, hardness: 80, opacity: 100, flow: 100, spacing: 15 }, '#ff0000'), { size: 40, hardness: 80, opacity: 100, flow: 100, spacing: 0.15, color: '#ff0000' }, 'brushSettingsFrom explicit')
+{
+  const d = brushSettingsFrom({})
+  assert.strictEqual(d.size, 40, 'default size')
+  assert.strictEqual(d.spacing, 0.15, 'default spacing scaled')
+  assert.strictEqual(d.color, undefined, 'no color without one')
+}
+
+console.log('tool-shared: combineMode modifier mapping, ema clamped average, symmetricPoints mirror/point/mandala, and brushSettingsFrom defaults/spacing verified.')

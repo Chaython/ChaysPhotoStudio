@@ -602,6 +602,9 @@ jobs:
       - name: Validate disk region
         run: bun scripts/validate-disk-region.ts
 
+      - name: Validate tool shared
+        run: bun scripts/validate-tool-shared.ts
+
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
 
