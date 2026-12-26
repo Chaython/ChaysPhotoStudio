@@ -1,0 +1,43 @@
+// Headless validation of the LUT parsers in src/editor/plugins/gimp-lut.ts
+// (parseCubeFile, parse3dlFile, createIdentityLut). Pure text/buffer parsing
+// into Lut3D {size, title?, domainMin, domainMax, data:RGBA}. The image-ops
+// LUT helpers are covered by validate-lut-formats.ts / validate-lut-core.ts.
+import assert from 'node:assert/strict'
+import { parseCubeFile, parse3dlFile, createIdentityLut } from '../src/editor/plugins/gimp-lut'
+
+// parseCubeFile reads TITLE / LUT_3D_SIZE / DOMAIN_MIN / DOMAIN_MAX and the RGB
+// data lines, expanding each to RGBA with alpha 1.
+{
+  const cube = 'TITLE "Test"\nLUT_3D_SIZE 2\nDOMAIN_MIN 0 0 0\nDOMAIN_MAX 1 1 1\n0 0 0\n1 0 0\n0 1 0\n0 0 1\n1 1 0\n1 0 1\n0 1 1\n1 1 1\n'
+  const lut = parseCubeFile(cube) as import('../src/editor/plugins/gimp-lut').Lut3D
+  assert.strictEqual(lut.size, 2, 'cube size')
+  assert.strictEqual(lut.title, 'Test', 'cube title (quotes stripped)')
+  assert.deepStrictEqual(lut.domainMin, [0, 0, 0], 'domain min')
+  assert.deepStrictEqual(lut.domainMax, [1, 1, 1], 'domain max')
+  assert.strictEqual(lut.data.length, 2 * 2 * 2 * 4, 'RGBA length for size 2')
+  assert.strictEqual(lut.data[3], 1.0, 'alpha is 1')
+}
+
+// parse3dlFile reads a leading size line then RGB data lines.
+{
+  const dl = '2\n0 0 0\n1 0 0\n0 1 0\n0 0 1\n1 1 0\n1 0 1\n0 1 1\n1 1 1\n'
+  const lut = parse3dlFile(dl)
+  assert.strictEqual(lut.size, 2, '3dl size')
+  assert.strictEqual(lut.data.length, 2 * 2 * 2 * 4, '3dl RGBA length')
+  assert.deepStrictEqual(lut.domainMax, [1, 1, 1], '3dl default domain max')
+}
+
+// createIdentityLut maps each grid point to its normalized coordinate.
+{
+  const lut = createIdentityLut(2)
+  assert.strictEqual(lut.size, 2, 'identity size')
+  assert.strictEqual(lut.title, 'Identity', 'identity title')
+  // r=1, g=0, b=0 at size 2 -> (1/(2-1), 0, 0) = (1, 0, 0).
+  const idx = (1 * 2 * 2 + 0 * 2 + 0) * 4
+  assert.strictEqual(lut.data[idx], 1, 'identity r component')
+  assert.strictEqual(lut.data[idx + 1], 0, 'identity g component')
+  assert.strictEqual(lut.data[idx + 2], 0, 'identity b component')
+  assert.strictEqual(lut.data[idx + 3], 1.0, 'identity alpha')
+}
+
+console.log('gimp-lut: parseCubeFile/parse3dlFile RGB->RGBA parsing and createIdentityLut normalized grid verified.')

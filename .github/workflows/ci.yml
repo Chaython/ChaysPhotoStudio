@@ -653,6 +653,9 @@ jobs:
       - name: Validate gradient export
         run: bun scripts/validate-gradient-export.ts
 
+      - name: Validate gimp lut
+        run: bun scripts/validate-gimp-lut.ts
+
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
 
