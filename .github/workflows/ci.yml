@@ -722,6 +722,9 @@ jobs:
       - name: Validate pixel worker
         run: bun scripts/validate-pixel-worker.ts
 
+      - name: Validate tool presets
+        run: bun scripts/validate-tool-presets.ts
+
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
 
