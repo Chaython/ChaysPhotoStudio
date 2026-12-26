@@ -31,4 +31,13 @@ for (const [key, preset] of Object.entries(FIBER_PRESETS)) {
   assert.match(preset.backgroundColor!, /^#[0-9a-f]{6}$/i, key + ' background is a hex triplet')
 }
 
-console.log('gimp-clouds-fibers: cloud/fiber preset keys and option ranges verified.')
+// Signature pinning: storm-clouds is the big-contrast preset; cirrus stays
+// fine; fine-hair is the longest hair; brushed-metal runs 500px.
+assert.strictEqual(CLOUD_PRESETS['storm-clouds'].contrast, 80, 'storm-clouds carries contrast 80')
+assert.strictEqual(CLOUD_PRESETS['storm-clouds'].octaves, 6, 'storm-clouds stacks 6 octaves')
+assert.strictEqual(CLOUD_PRESETS['cirrus'].size, 20, 'cirrus stays fine at size 20')
+assert.strictEqual(FIBER_PRESETS['fine-hair'].length, 200, 'fine-hair strands run 200px')
+assert.strictEqual(FIBER_PRESETS['fine-hair'].type, 'hair', 'fine-hair is a hair type')
+assert.strictEqual(FIBER_PRESETS['brushed-metal'].length, 500, 'brushed-metal runs 500px')
+
+console.log('gimp-clouds-fibers: cloud/fiber preset keys, option ranges and signature pinning verified.')
