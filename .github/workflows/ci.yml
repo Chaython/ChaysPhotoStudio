@@ -797,6 +797,9 @@ jobs:
       - name: Validate GL core
         run: bun scripts/validate-gl-core.ts
 
+      - name: Validate PDF source id
+        run: bun scripts/validate-pdf-source-id.ts
+
       - name: Validate Puppet Warp geometry
         run: bun run warp:validate
 
