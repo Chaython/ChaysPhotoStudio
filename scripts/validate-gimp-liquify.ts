@@ -3,7 +3,7 @@
 // getMeshBounds). The image-ops/liquify.ts mesh helpers are covered by
 // validate-liquify-mesh.ts.
 import assert from 'node:assert/strict'
-import { createLiquifyMesh, getVertexAt, getMeshBounds } from '../src/editor/plugins/gimp-liquify'
+import { createLiquifyMesh, getVertexAt, getMeshBounds, saveMeshState, restoreMeshState, resetMesh } from '../src/editor/plugins/gimp-liquify'
 import type { LiquifyMesh } from '../src/editor/plugins/gimp-liquify'
 
 // createLiquifyMesh builds a (cols x rows) grid of x/y/u/v vertices.
@@ -33,4 +33,16 @@ import type { LiquifyMesh } from '../src/editor/plugins/gimp-liquify'
   assert.deepStrictEqual(getMeshBounds(mesh), { minX: 0, minY: 0, maxX: 32, maxY: 32 }, 'bounds')
 }
 
-console.log('gimp-liquify: createLiquifyMesh grid, getVertexAt lookup, and getMeshBounds extent verified.')
+// Mesh state round-trips: save/restore and reset behave on a mutated mesh.
+{
+  const mesh = createLiquifyMesh(64, 64, 16)
+  const before = saveMeshState(mesh)
+  mesh.vertices[0] = 999
+  restoreMeshState(mesh, before)
+  assert.strictEqual(mesh.vertices[0], before[0], 'restoreMeshState puts the vertex back')
+  mesh.vertices[0] = -123
+  resetMesh(mesh)
+  assert.strictEqual(mesh.vertices[0], mesh.originalVertices[0], 'resetMesh restores the original vertex')
+}
+
+console.log('gimp-liquify: createLiquifyMesh grid, getVertexAt lookup, getMeshBounds extent and mesh state round-trips verified.')
