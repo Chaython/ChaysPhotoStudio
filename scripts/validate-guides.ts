@@ -3,7 +3,7 @@
 // guide within a screen threshold), snapToGuides (snap a doc point to nearby
 // guides), and gridStep (fixed or zoom-adaptive grid step). All pure.
 import assert from 'node:assert/strict'
-import { docToScreen, hitGuide, snapToGuides, gridStep } from '../src/editor/engine/guides'
+import { docToScreen, hitGuide, snapToGuides, gridStep, RULER_W } from '../src/editor/engine/guides'
 import type { Guide, ViewportState } from '../src/editor/types'
 
 function view(zoom: number, panX = 0, panY = 0): ViewportState { return { zoom, panX, panY } }
@@ -56,4 +56,7 @@ function doc(guides: Guide[]): any { return { guides } }
   assert.strictEqual(gridStep(view(0.05), 0), 1000, 'at very low zoom the largest step wins')
 }
 
-console.log('guides: docToScreen, hitGuide, snapToGuides, and gridStep verified.')
+// The ruler strip is a fixed 18 px wide in screen space.
+assert.strictEqual(RULER_W, 18, 'ruler strip width')
+
+console.log('guides: docToScreen, hitGuide, snapToGuides, gridStep and RULER_W verified.')
