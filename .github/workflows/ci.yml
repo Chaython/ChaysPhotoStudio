@@ -791,6 +791,9 @@ jobs:
       - name: Validate GIMP export personas
         run: bun scripts/validate-gimp-export-personas.ts
 
+      - name: Validate GIMP GPU pipelines
+        run: bun scripts/validate-gimp-gpu.ts
+
       - name: Validate Puppet Warp geometry
         run: bun run warp:validate
 
