@@ -1,0 +1,53 @@
+// Headless validation of the GIMP asset parsers in
+// src/editor/plugins/gimp-assets.ts: parseGimpPalette (.gpl text format) and
+// stopsToGradientMapParams (gradient stops -> sorted hex stops).
+import assert from 'node:assert/strict'
+import { parseGimpPalette, stopsToGradientMapParams } from '../src/editor/plugins/gimp-assets'
+
+const NL = String.fromCharCode(10)
+
+// A valid .gpl palette: header, optional Name/Columns, then R G B name rows.
+{
+  const text = ['GIMP Palette', 'Name: My Palette', '#', '0 0 0 Black', '255 128 0 Orange'].join(NL)
+  const p = parseGimpPalette(text)
+  assert.strictEqual(p.name, 'My Palette', 'the Name line is used')
+  assert.strictEqual(p.columns, 0, 'columns default to 0')
+  assert.strictEqual(p.colors.length, 2, 'both color rows parse')
+  assert.strictEqual(p.colors[0].hex, '#000000', 'black hex')
+  assert.strictEqual(p.colors[0].name, 'Black', 'black name')
+  assert.strictEqual(p.colors[1].hex, '#ff8000', 'orange hex')
+}
+
+// Columns are parsed when present.
+{
+  const p = parseGimpPalette(['GIMP Palette', 'Columns: 4', '10 20 30'].join(NL))
+  assert.strictEqual(p.columns, 4, 'the Columns line is parsed')
+  assert.strictEqual(p.colors[0].hex, '#0a141e', 'rgb 10,20,30 hex')
+}
+
+// The fallback name is used when no Name line is present.
+{
+  const p = parseGimpPalette(['GIMP Palette', '1 2 3'].join(NL), 'Fallback')
+  assert.strictEqual(p.name, 'Fallback', 'the fallback name is used')
+}
+
+// Malformed input throws.
+assert.throws(() => parseGimpPalette('not a palette'), /Not a GIMP/, 'a missing header throws')
+assert.throws(() => parseGimpPalette(['GIMP Palette', 'abc'].join(NL)), /Malformed/, 'a malformed color row throws')
+assert.throws(() => parseGimpPalette(['GIMP Palette', '256 0 0'].join(NL)), /must be/, 'an out-of-range channel throws')
+assert.throws(() => parseGimpPalette(['GIMP Palette', '# only a comment'].join(NL)), /no colors/, 'a palette with no colors throws')
+assert.throws(() => parseGimpPalette(['GIMP Palette', 'Columns: abc', '1 2 3'].join(NL)), /column count/, 'a non-numeric Columns throws')
+
+// stopsToGradientMapParams sorts by position and converts 0..1 floats to hex.
+{
+  const out = stopsToGradientMapParams([
+    { pos: 1, r: 1, g: 1, b: 1, a: 1 },
+    { pos: 0, r: 0, g: 0, b: 0, a: 1 },
+  ])
+  assert.strictEqual(out.stops.length, 2, 'both stops are kept')
+  assert.strictEqual(out.stops[0].pos, 0, 'stops are sorted by position')
+  assert.strictEqual(out.stops[0].color, '#000000', 'black stop hex')
+  assert.strictEqual(out.stops[1].color, '#ffffff', 'white stop hex')
+}
+
+console.log('gimp assets: parseGimpPalette header/name/columns/colors and error cases, plus stopsToGradientMapParams verified.')
