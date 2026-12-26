@@ -704,6 +704,9 @@ jobs:
       - name: Validate text presets
         run: bun scripts/validate-text-presets.ts
 
+      - name: Validate format info
+        run: bun scripts/validate-format-info.ts
+
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
 
