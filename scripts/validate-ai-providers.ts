@@ -3,7 +3,7 @@
 // back to its defaults; inspectComfyWorkflow scans a workflow for placeholder
 // tokens; AI_PROVIDERS is the static descriptor list.
 import assert from 'node:assert/strict'
-import { AI_PROVIDERS, loadComfyConfig, inspectComfyWorkflow } from '../src/editor/ai/providers'
+import { AI_PROVIDERS, loadComfyConfig, inspectComfyWorkflow, runComfyWorkflow, saveComfyConfig } from '../src/editor/ai/providers'
 
 // The static provider registry: builtin, ComfyUI and an OpenAI-compatible endpoint.
 assert.strictEqual(AI_PROVIDERS.length, 3, 'three AI providers')
@@ -23,4 +23,10 @@ assert.deepStrictEqual(
 )
 assert.deepStrictEqual(inspectComfyWorkflow('not json'), [], 'invalid JSON yields no tokens')
 
-console.log('ai providers: AI_PROVIDERS registry, loadComfyConfig defaults and inspectComfyWorkflow tokens verified.')
+// runComfyWorkflow guards fire before any fetch; saveComfyConfig is storage-guarded.
+await assert.rejects(() => runComfyWorkflow({ baseUrl: '  ', workflow: '', negativePrompt: '' }, { prompt: 'x' }), /Set the ComfyUI base URL first/, 'an empty base URL is refused')
+await assert.rejects(() => runComfyWorkflow({ baseUrl: 'http://x', workflow: '', negativePrompt: '' }, { prompt: 'x' }), /Import or paste a ComfyUI API workflow first/, 'a missing workflow is refused')
+await assert.rejects(() => runComfyWorkflow({ baseUrl: 'http://x', workflow: 'not json', negativePrompt: '' }, { prompt: 'x' }), /must be valid API-format JSON/, 'an invalid workflow JSON is refused')
+assert.doesNotThrow(() => saveComfyConfig({ baseUrl: 'http://x', workflow: '{}', negativePrompt: '' }), 'saveComfyConfig is a guarded no-op without localStorage')
+
+console.log('ai providers: AI_PROVIDERS registry, loadComfyConfig defaults, inspectComfyWorkflow tokens, runComfyWorkflow guards and saveComfyConfig verified.')
