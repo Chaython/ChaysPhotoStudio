@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { checkForReleases, compareCoreVersions, compareVersions, currentVersion, detectUpdateChannel } from '../src/editor/update-check'
+import { checkForReleases, compareCoreVersions, compareVersions, currentVersion, detectUpdateChannel, getUpdateState, getUpdateTier, subscribeUpdateState } from '../src/editor/update-check'
 
 assert.match(currentVersion, /^\d+\.\d+\.\d+$/)
 assert.equal(compareCoreVersions('v1.3.1-beta.1009', '1.3.1'), 0)
@@ -53,4 +53,22 @@ assert.match(betaInfo.url, /^https:\/\/github\.com\/Chaython\/ChaysPhotoStudio\/
 const failedFetch = (async () => new Response('unavailable', { status: 503 })) as unknown as typeof fetch
 await assert.rejects(() => checkForReleases(failedFetch), /HTTP 503/)
 assert.equal(detectUpdateChannel(), 'unknown', 'server-side rendering must not assume a native update channel')
-console.log('Release checker selects unique beta prereleases, keeps stable clients on stable, and handles offline/API failures')
+// Headless update state: unknown channel, stable tier, idle phase.
+const initial = getUpdateState()
+assert.equal(initial.channel, 'unknown', 'headless channel is unknown')
+assert.equal(initial.tier, 'stable', 'headless tier is stable')
+assert.equal(initial.phase, 'idle', 'headless phase is idle')
+assert.equal(initial.automatic, false, 'no automatic updater headlessly')
+assert.equal(getUpdateTier(), 'stable', 'getUpdateTier falls back to the stored stable tier')
+
+// subscribeUpdateState fires immediately with the current state and unsubscribes.
+{
+  const seen: string[] = []
+  const unsubscribe = subscribeUpdateState(next => seen.push(next.phase))
+  assert.deepEqual(seen, ['idle'], 'a new subscriber is called immediately')
+  assert.equal(typeof unsubscribe, 'function', 'unsubscribe is a function')
+  unsubscribe()
+  assert.deepEqual(seen, ['idle'], 'unsubscribing adds no further calls')
+}
+
+console.log('Release checker selects unique beta prereleases, keeps stable clients on stable, handles offline/API failures, and exposes the headless update state/subscription.')
