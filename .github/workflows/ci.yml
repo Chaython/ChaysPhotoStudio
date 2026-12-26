@@ -611,6 +611,9 @@ jobs:
       - name: Validate gimp formats
         run: bun scripts/validate-gimp-formats.ts
 
+      - name: Validate animation
+        run: bun scripts/validate-animation.ts
+
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
 
