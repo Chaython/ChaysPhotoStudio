@@ -986,6 +986,9 @@ jobs:
       - name: Validate open sponsors
         run: bun scripts/validate-open-sponsors.ts
 
+      - name: Validate user patterns
+        run: bun scripts/validate-user-patterns.ts
+
       - name: Typecheck
         run: bunx tsc --noEmit
 
