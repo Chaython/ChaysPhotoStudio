@@ -2,7 +2,8 @@
 // src/editor/formats/pdf-fonts.ts: pick the primary family, map it to a bundled
 // font role (mono/serif/sans), and pick the bold/italic style.
 import assert from 'node:assert/strict'
-import { primaryFontFamily, pdfFontRoleFor, pdfFontStyleFor, pdfFontFileName, pdfFontUrl } from '../src/editor/formats/pdf-fonts'
+import { PDFDocument, StandardFonts } from 'pdf-lib'
+import { primaryFontFamily, pdfFontRoleFor, pdfFontStyleFor, pdfFontFileName, pdfFontUrl, pdfFontCanEncode } from '../src/editor/formats/pdf-fonts'
 
 // primaryFontFamily takes the first comma-separated family, unquotes and lowercases.
 assert.strictEqual(primaryFontFamily('"Times New Roman", serif'), 'times new roman', 'first family, unquoted, lowercased')
@@ -27,4 +28,14 @@ assert.strictEqual(pdfFontFileName('serif', 'italic'), 'Tinos-Italic.ttf', 'seri
 // With no document there is no base URI, so resolution yields null.
 assert.strictEqual(pdfFontUrl('x.ttf'), null, 'no base URI headlessly')
 
-console.log('pdf fonts: primary family, font role mapping, bold/italic style, font-file lookup and base-URI guard verified.')
+// pdfFontCanEncode checks a font's character set; newlines are skipped.
+{
+  const doc = await PDFDocument.create()
+  const helv = await doc.embedFont(StandardFonts.Helvetica)
+  assert.strictEqual(pdfFontCanEncode(helv, 'Hello World'), true, 'Latin text encodes')
+  assert.strictEqual(pdfFontCanEncode(helv, 'a\nb\r\n'), true, 'newlines are skipped')
+  assert.strictEqual(pdfFontCanEncode(helv, ''), true, 'empty text encodes')
+  assert.strictEqual(pdfFontCanEncode(helv, '中文'), false, 'non-WinAnsi glyphs are refused')
+}
+
+console.log('pdf fonts: primary family, font role mapping, bold/italic style, font-file lookup, base-URI guard and pdfFontCanEncode character sets verified.')
