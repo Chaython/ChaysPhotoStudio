@@ -638,6 +638,9 @@ jobs:
       - name: Validate alpha bounds
         run: bun scripts/validate-alpha-bounds.ts
 
+      - name: Validate mask morphology
+        run: bun scripts/validate-mask-morphology.ts
+
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
 
