@@ -587,6 +587,9 @@ jobs:
       - name: Validate atn
         run: bun scripts/validate-atn.ts
 
+      - name: Validate brush engine
+        run: bun scripts/validate-brush-engine.ts
+
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
 
