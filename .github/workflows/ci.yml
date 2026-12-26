@@ -415,6 +415,65 @@ jobs:
 
       - name: Validate selection color
         run: bun scripts/validate-selection-color.ts
+      - name: Validate worker error
+        run: bun scripts/validate-worker-error.ts
+
+      - name: Validate worker timeout
+        run: bun scripts/validate-worker-timeout.ts
+
+      - name: Validate HDR geometry
+        run: bun scripts/validate-hdr-geometry.ts
+
+      - name: Validate PSD roundtrip
+        run: bun scripts/validate-psd-roundtrip.ts
+
+      - name: Validate drop import
+        run: bun scripts/validate-drop-import.ts
+
+      - name: Validate transform
+        run: bun scripts/validate-transform.ts
+
+      - name: Validate stroke replay
+        run: bun scripts/validate-stroke-replay.ts
+
+      - name: Validate video frame picker
+        run: bun scripts/validate-video-frame-picker.ts
+
+      - name: Validate web assets
+        run: bun scripts/validate-web-assets.ts
+
+      - name: Validate heritage raster
+        run: bun scripts/validate-heritage-raster.ts
+
+      - name: Validate retouch safety
+        run: bun scripts/validate-retouch-safety.ts
+
+      - name: Validate vector trace
+        run: bun scripts/validate-vector-trace.ts
+
+      - name: Validate vector live paint
+        run: bun scripts/validate-vector-live-paint.ts
+
+      - name: Validate fill coverage
+        run: bun scripts/validate-fill-coverage.ts
+
+      - name: Validate feather border
+        run: bun scripts/validate-feather-border.ts
+
+      - name: Validate blur core
+        run: bun scripts/validate-blur-core.ts
+
+      - name: Validate blur gallery preview
+        run: bun scripts/validate-blur-gallery-preview.ts
+
+      - name: Validate offset
+        run: bun scripts/validate-offset.ts
+
+      - name: Validate layer alpha
+        run: bun scripts/validate-layer-alpha.ts
+
+      - name: Validate layer mask
+        run: bun scripts/validate-layer-mask.ts
 
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
