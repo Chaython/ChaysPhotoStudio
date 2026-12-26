@@ -1151,6 +1151,9 @@ jobs:
       - name: Validate gimp animation easing
         run: bun scripts/validate-gimp-animation-easing.ts
 
+      - name: Validate gimp batch gpu text
+        run: bun scripts/validate-gimp-batch-gpu-text.ts
+
       - name: Typecheck
         run: bunx tsc --noEmit
 
