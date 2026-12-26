@@ -4,12 +4,12 @@ import {
   PDFSignature, PDFStream, PDFString, PDFTextField, StandardFonts, decodePDFRawStream,
 } from 'pdf-lib'
 import type { PDFObject } from 'pdf-lib'
-import { PDFRef } from 'pdf-lib'
+import { PDFObjectCopier, PDFRef } from 'pdf-lib'
 import {
   assertPdfBytes, deletePdfPages, extractPdfPages, insertPdfPages, loadPdfDocument,
   mergePdfDocuments, applyPdfMetadata, readPdfInfo, reorderPdfPages, rotatePdfPages,
   updatePdfMetadata, assertPageIndices, assertPageOrder, mergePdfMetadata, keywordsOf, writePdfXmpMetadata, pdfDestinationArray,
-  MAX_PDF_OPERATION_PAGES, MAX_PDF_PAGE_POINTS, PDF_FORM_RESOURCE_CATEGORIES,
+  MAX_PDF_OPERATION_PAGES, MAX_PDF_PAGE_POINTS, PDF_FORM_RESOURCE_CATEGORIES, mergePdfFormResources,
 } from '../src/editor/formats/pdf-pages'
 
 async function makePdf(sizes: Array<[number, number]>, title: string): Promise<Uint8Array> {
@@ -1510,6 +1510,27 @@ assert.ok(MAX_PDF_OPERATION_PAGES > 0 && MAX_PDF_PAGE_POINTS > 0, 'caps are posi
   const cycleRef = pdf.context.register(cycle)
   cycle.set(PDFName.of('D'), cycleRef)
   assert.strictEqual(pdfDestinationArray(pdf, cycleRef), null, 'the depth guard stops a cycle')
+}
+
+// mergePdfFormResources copies per-category resources across contexts,
+// skipping keys the target already carries.
+{
+  const src = await PDFDocument.create()
+  const dst = await PDFDocument.create()
+  const copier = PDFObjectCopier.for(src.context, dst.context)
+  assert.strictEqual(mergePdfFormResources(dst.context, dst.context.obj({}), null, copier), 0, 'a null source copies nothing')
+  const srcForm = src.context.obj({
+    Font: src.context.obj({ F1: src.context.register(src.context.obj({ BaseFont: 'Helvetica' })) }),
+    XObject: src.context.obj({ X1: src.context.register(src.context.obj({ Subtype: '/Form' })) }),
+  })
+  const dstForm = dst.context.obj({ Font: dst.context.obj({ F0: dst.context.obj({}) }) })
+  assert.strictEqual(mergePdfFormResources(dst.context, dstForm, srcForm, copier), 2, 'the missing font and xobject are copied')
+  const font = dstForm.lookupMaybe(PDFName.of('Font'), PDFDict)!
+  assert.ok(font.has(PDFName.of('F0')), 'the target key survives')
+  assert.ok(font.has(PDFName.of('F1')), 'the copied font lands')
+  const xobject = dstForm.lookupMaybe(PDFName.of('XObject'), PDFDict)!
+  assert.ok(xobject.has(PDFName.of('X1')), 'a missing category is created')
+  assert.strictEqual(mergePdfFormResources(dst.context, dstForm, srcForm, copier), 0, 'existing keys are skipped on a second pass')
 }
 
 console.log('PDF page operations, page-index/order guards and size/resource constants validation passed')
