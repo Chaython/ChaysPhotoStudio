@@ -1097,6 +1097,9 @@ jobs:
       - name: Validate pen
         run: bun scripts/validate-pen.ts
 
+      - name: Validate pattern stamp
+        run: bun scripts/validate-pattern-stamp.ts
+
       - name: Typecheck
         run: bunx tsc --noEmit
 
