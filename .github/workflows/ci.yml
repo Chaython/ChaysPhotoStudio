@@ -155,6 +155,9 @@ jobs:
       - name: Validate defringe
         run: bun scripts/validate-defringe.ts
 
+      - name: Validate color range luminance bands
+        run: bun scripts/validate-color-range.ts
+
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
 
