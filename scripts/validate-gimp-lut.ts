@@ -3,7 +3,8 @@
 // into Lut3D {size, title?, domainMin, domainMax, data:RGBA}. The image-ops
 // LUT helpers are covered by validate-lut-formats.ts / validate-lut-core.ts.
 import assert from 'node:assert/strict'
-import { parseCubeFile, parse3dlFile, createIdentityLut, exportLutToCube, exportLutTo3dl } from '../src/editor/plugins/gimp-lut'
+import { parseCubeFile, parse3dlFile, createIdentityLut, createLutFromAdjustments, exportLutToCube, exportLutTo3dl } from '../src/editor/plugins/gimp-lut'
+
 
 
 // parseCubeFile reads TITLE / LUT_3D_SIZE / DOMAIN_MIN / DOMAIN_MAX and the RGB
@@ -61,4 +62,15 @@ import { parseCubeFile, parse3dlFile, createIdentityLut, exportLutToCube, export
   assert.ok(Array.from(back.data).every((v, i) => Math.abs(v - id.data[i]) < 1e-6), '3dl round-trip data')
 }
 
-console.log('gimp-lut: parseCubeFile/parse3dlFile RGB->RGBA parsing, createIdentityLut normalized grid, and exportLutToCube/3dl round-trips verified.')
+// createLutFromAdjustments currently seeds an identity grid (adjustments are a
+// no-op in this simplified builder), so it matches createIdentityLut data.
+{
+  const lut = createLutFromAdjustments(2, {})
+  assert.strictEqual(lut.title, 'Generated LUT', 'generated title')
+  assert.strictEqual(lut.size, 2, 'generated size')
+  const id = createIdentityLut(2)
+  assert.ok(Array.from(lut.data).every((v, i) => v === id.data[i]), 'adjustment LUT matches identity data')
+}
+
+console.log('gimp-lut: parseCubeFile/parse3dlFile RGB->RGBA parsing, createIdentityLut normalized grid, createLutFromAdjustments identity seed, and exportLutToCube/3dl round-trips verified.')
+
