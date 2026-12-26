@@ -1103,6 +1103,9 @@ jobs:
       - name: Validate red-eye remove
         run: bun scripts/validate-red-eye-remove.ts
 
+      - name: Validate content-aware move
+        run: bun scripts/validate-content-aware-move.ts
+
       - name: Typecheck
         run: bunx tsc --noEmit
 
