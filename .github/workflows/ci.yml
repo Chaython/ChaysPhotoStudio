@@ -719,6 +719,9 @@ jobs:
       - name: Validate measurement presets
         run: bun scripts/validate-measurement-presets.ts
 
+      - name: Validate pixel worker
+        run: bun scripts/validate-pixel-worker.ts
+
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
 
