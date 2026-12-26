@@ -2,7 +2,8 @@
 // detects the native GIMP bridge (window.chaysPhotoStudio.gimpRuntime); with no
 // window in Node it must report false, the correct headless fallback contract.
 import assert from 'node:assert/strict'
-import { gimpAvailable, listAllProcedures, getProcedureInfo, runGimpProcedure } from '../src/editor/plugins/gimp-host'
+import { gimpAvailable, listAllProcedures, getProcedureInfo, runGimpProcedure, runGimpPipeline } from '../src/editor/plugins/gimp-host'
+
 
 
 
@@ -35,5 +36,16 @@ assert.strictEqual(gimpAvailable(), false, 'no native bridge headlessly -> unava
   assert.ok(/not available in browser fallback/.test(none.error ?? ''), 'unavailable message')
 }
 
-console.log('gimp-host: gimpAvailable fallback, browser-registry procedure list/info, and runGimpProcedure fallback paths verified.')
+// runGimpPipeline runs steps in order and stops at the first non-success step.
+{
+  const ok = await runGimpPipeline([{ name: 'gimp-brightness-contrast', params: {} }, { name: 'gimp-color-balance', params: {} }])
+  assert.strictEqual(ok.length, 2, 'all steps run when all succeed')
+  assert.ok(ok.every(r => r.status === 'success'), 'all succeed')
+  const stopped = await runGimpPipeline([{ name: 'gimp-brightness-contrast', params: {} }, { name: 'nope', params: {} }, { name: 'gimp-color-balance', params: {} }])
+  assert.strictEqual(stopped.length, 2, 'pipeline stops after the failing step')
+  assert.strictEqual(stopped[1].status, 'calling_error', 'failing step status')
+}
+
+console.log('gimp-host: gimpAvailable fallback, browser-registry procedure list/info, runGimpProcedure fallback, and runGimpPipeline break-on-error verified.')
+
 
