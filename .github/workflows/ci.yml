@@ -1106,6 +1106,9 @@ jobs:
       - name: Validate content-aware move
         run: bun scripts/validate-content-aware-move.ts
 
+      - name: Validate magnetic lasso
+        run: bun scripts/validate-magnetic-lasso.ts
+
       - name: Typecheck
         run: bunx tsc --noEmit
 
