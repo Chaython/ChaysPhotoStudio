@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { buildImageMapHtml, normalizeWebRegions, webSafeHref, fileStem, escapeWebHtml } from '../src/editor/web-assets'
+import { buildImageMapHtml, normalizeWebRegions, webSafeHref, fileStem, escapeWebHtml, regionShape, circleMetrics, MAX_WEB_REGION_POINTS } from '../src/editor/web-assets'
 
 const sample = [
   { id: 's1', kind: 'slice', name: 'Logo', x: 3, y: 4, width: 12, height: 10 },
@@ -35,5 +35,27 @@ assert.strictEqual(escapeWebHtml('<b>Hi & "bye"</b>'), '&lt;b&gt;Hi &amp; &quot;
 assert.strictEqual(escapeWebHtml("it's"), 'it&#39;s', 'escapeWebHtml single quote')
 assert.strictEqual(escapeWebHtml('plain'), 'plain', 'escapeWebHtml leaves plain text')
 assert.strictEqual(escapeWebHtml('&'), '&amp;', 'escapeWebHtml bare ampersand')
+
+// Shape resolution, circle metrics and the polygon-vertex limit.
+assert.equal(regionShape({ kind: 'hotspot', shape: 'circle' }), 'circle', 'a circle hotspot keeps its shape')
+assert.equal(regionShape({ kind: 'hotspot' }), 'rect', 'a hotspot without a shape is a rect')
+assert.equal(regionShape({ kind: 'slice', shape: 'circle' }), 'rect', 'a slice is always a rect')
+assert.deepStrictEqual(circleMetrics({ x: 10, y: 20, width: 30, height: 30 }), { cx: 25, cy: 35, radius: 15 }, 'circle metrics derive centre and radius')
+assert.equal(MAX_WEB_REGION_POINTS, 60, 'polygon vertex limit')
+// Polygons: vertices clamp to the document and the bounding box is recomputed.
+{
+  const poly = normalizeWebRegions([{ id: 'p', kind: 'hotspot', shape: 'poly', x: 0, y: 0, width: 10, height: 10, points: [5, 5, 40, 8, 20, 30, -4, 2] }], 50, 40)
+  assert.equal(poly.length, 1, 'a valid polygon normalizes')
+  assert.deepStrictEqual(poly[0].points, [5, 5, 40, 8, 20, 30, 0, 2], 'vertices clamp to the document')
+  assert.deepStrictEqual({ x: poly[0].x, y: poly[0].y, width: poly[0].width, height: poly[0].height }, { x: 0, y: 2, width: 41, height: 29 }, 'the bounding box is recomputed')
+  assert.equal(normalizeWebRegions([{ id: 'p', kind: 'hotspot', shape: 'poly', x: 0, y: 0, width: 10, height: 10, points: [5, 5, 5, 5, 5, 5] }], 50, 40).length, 0, 'a degenerate polygon is rejected')
+  assert.equal(normalizeWebRegions([{ id: 'p', kind: 'hotspot', shape: 'poly', x: 0, y: 0, width: 10, height: 10, points: [5, 5, 9] }], 50, 40).length, 0, 'an odd vertex count is rejected')
+}
+// Circles keep a square bounding box so the radius matches the drawn bounds.
+assert.deepStrictEqual({ width: normalizeWebRegions([{ id: 'c', kind: 'hotspot', shape: 'circle', x: 5, y: 5, width: 30, height: 12 }], 50, 40)[0].width, height: normalizeWebRegions([{ id: 'c', kind: 'hotspot', shape: 'circle', x: 5, y: 5, width: 30, height: 12 }], 50, 40)[0].height }, { width: 12, height: 12 }, 'a circle is square-ified')
+// fileStem strips the project suffix and falls back for empty names.
+assert.equal(fileStem('artwork.zproj.json'), 'artwork', 'the project suffix is stripped')
+assert.equal(fileStem('...'), 'Artwork', 'a stem of only dots falls back')
+assert.equal(fileStem('   '), '-', 'whitespace collapses to a dash') 
 
 console.log('Web slice/hotspot geometry, safe URL rules, HTML escaping (escapeWebHtml) and image-map output verified')
