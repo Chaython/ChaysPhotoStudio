@@ -2,7 +2,7 @@
 // in src/editor/engine/gl/gl-core.ts. The module is import-free; with no WebGL
 // context the renderer reports unavailable even though the toggle stays enabled.
 import assert from 'node:assert/strict'
-import { glAvailable, setGlEnabled, isGlEnabled, glInfo, glFatal, compileProgram, uploadBytes, uploadLUT, bindTarget, QUAD_VS } from '../src/editor/engine/gl/gl-core'
+import { glAvailable, setGlEnabled, isGlEnabled, glInfo, glFatal, compileProgram, uploadBytes, uploadLUT, bindTarget, acquireFBO, releaseFBO, drawQuad, cachedUniformLocation, QUAD_VS } from '../src/editor/engine/gl/gl-core'
 
 // The toggle round-trips through isGlEnabled; localStorage is guarded headlessly.
 setGlEnabled(true)
@@ -27,7 +27,7 @@ assert.doesNotThrow(() => glFatal(), 'glFatal is a no-op without a context')
 assert.strictEqual(glAvailable(), false, 'still unavailable after glFatal')
 
 // ---- the GL helpers over a fake WebGL2 context ----
-function fakeGl(ok: { shader: boolean; link: boolean }) {
+function fakeGl(ok: { shader: boolean; link: boolean; fboOk?: boolean }) {
   const calls: string[] = []
   const gl: any = {
     VERTEX_SHADER: 1, FRAGMENT_SHADER: 2, COMPILE_STATUS: 3, LINK_STATUS: 4,
@@ -36,6 +36,8 @@ function fakeGl(ok: { shader: boolean; link: boolean }) {
     UNPACK_FLIP_Y_WEBGL: 14, UNPACK_PREMULTIPLY_ALPHA_WEBGL: 15,
     TEXTURE_MIN_FILTER: 16, TEXTURE_MAG_FILTER: 17, TEXTURE_WRAP_S: 18, TEXTURE_WRAP_T: 19,
     drawingBufferWidth: 800, drawingBufferHeight: 600,
+    RGBA16F: 20, RGBA8: 21, HALF_FLOAT: 22, NEAREST: 23, COLOR_ATTACHMENT0: 24,
+    FRAMEBUFFER_COMPLETE: 25, TRIANGLES: 26, FLOAT: 27,
     createShader: () => { calls.push('createShader'); return { shader: true } },
     shaderSource: () => calls.push('shaderSource'),
     compileShader: () => calls.push('compileShader'),
@@ -57,6 +59,21 @@ function fakeGl(ok: { shader: boolean; link: boolean }) {
     texImage2D: () => calls.push('texImage2D'),
     texSubImage2D: () => calls.push('texSubImage2D'),
     texParameteri: () => calls.push('texParameteri'),
+    getExtension: () => null,
+    framebufferTexture2D: () => calls.push('framebufferTexture2D'),
+    checkFramebufferStatus: () => (ok.fboOk ? 25 : 0),
+    deleteFramebuffer: () => calls.push('deleteFramebuffer'),
+    deleteTexture: () => calls.push('deleteTexture'),
+    createBuffer: () => { calls.push('createBuffer'); return { buf: true } },
+    bindBuffer: () => calls.push('bindBuffer'),
+    bufferData: () => calls.push('bufferData'),
+    useProgram: () => calls.push('useProgram'),
+    getAttribLocation: () => 0,
+    createVertexArray: () => { calls.push('createVertexArray'); return { vao: true } },
+    bindVertexArray: () => calls.push('bindVertexArray'),
+    enableVertexAttribArray: () => calls.push('enableVertexAttribArray'),
+    vertexAttribPointer: () => calls.push('vertexAttribPointer'),
+    drawArrays: () => calls.push('drawArrays'),
   }
   return { gl, calls }
 }
@@ -114,4 +131,43 @@ const count = (calls: string[], name: string) => calls.filter(c => c === name).l
   assert.ok(calls.includes('viewport:0,0,64,32'), 'an FBO uses its own size')
 }
 
-console.log('gl core: GPU toggle, headless renderer, GL info cache, glFatal, quad shader, compileProgram caching/failures, uploadBytes/uploadLUT texture caching, and bindTarget verified.')
+// acquireFBO/releaseFBO pool: create, release, reuse from the pool; an
+// incomplete framebuffer status fails and cleans up.
+{
+  const ok = { shader: true, link: true, fboOk: true }
+  const { gl, calls } = fakeGl(ok)
+  const fbo = acquireFBO(gl, 64, 32)
+  assert.ok(fbo, 'an FBO is acquired')
+  assert.strictEqual(fbo!.w, 64, 'FBO width')
+  assert.strictEqual(fbo!.h, 32, 'FBO height')
+  assert.strictEqual(fbo!.precision, 'rgba8', 'default precision')
+  assert.strictEqual(count(calls, 'createFramebuffer'), 1, 'one framebuffer is created')
+  releaseFBO(gl, fbo)
+  assert.strictEqual(acquireFBO(gl, 64, 32), fbo, 'a released FBO is reused from the pool')
+  assert.strictEqual(count(calls, 'createFramebuffer'), 1, 'pool reuse creates no framebuffer')
+  releaseFBO(gl, null)
+  ok.fboOk = false
+  assert.strictEqual(acquireFBO(gl, 128, 128), null, 'an incomplete framebuffer fails')
+  assert.ok(count(calls, 'deleteFramebuffer') >= 1, 'the failed framebuffer is deleted')
+}
+
+// drawQuad: first call builds the quad buffer + VAO and draws; a cached VAO is
+// reused; a program whose aPos location is negative draws nothing.
+{
+  const { gl, calls } = fakeGl({ shader: true, link: true, fboOk: true })
+  const program = { prog: true } as never
+  drawQuad(gl, program)
+  assert.strictEqual(count(calls, 'drawArrays'), 1, 'the quad is drawn once')
+  assert.strictEqual(count(calls, 'createBuffer'), 1, 'the quad buffer is built once')
+  drawQuad(gl, program)
+  assert.strictEqual(count(calls, 'drawArrays'), 2, 'the quad draws again')
+  assert.strictEqual(count(calls, 'createVertexArray'), 1, 'the VAO is cached per program')
+  gl.getAttribLocation = () => -1
+  drawQuad(gl, { prog: true } as never)
+  assert.strictEqual(count(calls, 'drawArrays'), 2, 'a missing aPos attribute draws nothing')
+}
+
+// cachedUniformLocation: with no GL context headlessly it resolves to null.
+assert.strictEqual(cachedUniformLocation({} as never, 'uColor'), null, 'no GL context yields a null location')
+
+console.log('gl core: GPU toggle, headless renderer, GL info cache, glFatal, quad shader, compileProgram, uploadBytes/uploadLUT, bindTarget, FBO pool, drawQuad and cachedUniformLocation verified.')
