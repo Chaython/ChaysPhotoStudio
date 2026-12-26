@@ -809,6 +809,9 @@ jobs:
       - name: Validate lib utils
         run: bun scripts/validate-lib-utils.ts
 
+      - name: Validate toast reducer
+        run: bun scripts/validate-toast-reducer.ts
+
       - name: Validate Puppet Warp geometry
         run: bun run warp:validate
 
