@@ -3,7 +3,7 @@
 // mutates a PixelImage in place; deterministic inputs pin the histogram-clip
 // remap math. Uses FloatPixelImage buffers to stay DOM-free.
 import assert from 'node:assert/strict'
-import { autoTone, autoContrast, autoColor } from '../src/editor/image-ops/auto'
+import { autoTone, autoContrast, autoColor, matchColor } from '../src/editor/image-ops/auto'
 import type { FloatPixelImage } from '../src/editor/image-ops/pixel-data'
 
 function fimg(w: number, h: number, px: number[]): FloatPixelImage {
@@ -52,4 +52,38 @@ function px(img: FloatPixelImage, i: number): number[] {
   assert.deepEqual(px(img, 1), [255, 255, 255], 'autoColor on gray: high end to 255')
 }
 
-console.log('Auto corrections: autoTone stretch + flat no-op, autoContrast stretch, autoColor gray-neutral verified.')
+// matchColor: a flat target matched to itself is unchanged (Reinhard transfer
+// with identical stats is the identity).
+{
+  const img = fimg(1, 1, [80, 90, 100, 255])
+  matchColor(img, img, { luminance: 100, fade: 0, neutralize: false, intensity: 100 })
+  assert.deepEqual(px(img, 0), [80, 90, 100], 'matchColor onto itself is a no-op')
+}
+
+// matchColor with fade 100 mixes nothing back (mix <= 0 early return).
+{
+  const img = fimg(1, 1, [50, 50, 50, 255])
+  const src = fimg(1, 1, [200, 200, 200, 255])
+  matchColor(img, src, { luminance: 100, fade: 100, neutralize: false, intensity: 100 })
+  assert.deepEqual(px(img, 0), [50, 50, 50], 'fade 100 leaves the target untouched')
+}
+
+// matchColor luminance transfer: a flat gray target matched to a brighter gray
+// source with intensity 0 shifts every channel by the luma difference only.
+{
+  const img = fimg(1, 1, [50, 50, 50, 255])
+  const src = fimg(1, 1, [150, 150, 150, 255])
+  matchColor(img, src, { luminance: 100, fade: 0, neutralize: false, intensity: 0 })
+  assert.deepEqual(px(img, 0), [150, 150, 150], 'intensity 0 transfers only the luminance (+100)')
+}
+
+// matchColor chroma transfer: a flat gray target matched to a colored source at
+// full luminance/intensity reproduces the source's per-channel mean.
+{
+  const img = fimg(1, 1, [50, 50, 50, 255])
+  const src = fimg(1, 1, [100, 50, 50, 255])
+  matchColor(img, src, { luminance: 100, fade: 0, neutralize: false, intensity: 100 })
+  assert.deepEqual(px(img, 0), [100, 50, 50], 'full-strength match reproduces the source mean')
+}
+
+console.log('Auto corrections: autoTone/Contrast/Color and matchColor (self/fade/luminance/chroma) verified.')
