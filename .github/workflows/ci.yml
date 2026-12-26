@@ -1031,6 +1031,9 @@ jobs:
       - name: Validate eraser
         run: bun scripts/validate-eraser.ts
 
+      - name: Validate fill
+        run: bun scripts/validate-fill.ts
+
       - name: Typecheck
         run: bunx tsc --noEmit
 
