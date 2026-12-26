@@ -713,6 +713,9 @@ jobs:
       - name: Validate scientific fits
         run: bun scripts/validate-scientific-fits.ts
 
+      - name: Validate metadata write
+        run: bun scripts/validate-metadata-write.ts
+
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
 
