@@ -66,4 +66,10 @@ for (let i = 0; i < 70; i++) {
 }
 assert.equal(loadMeasurementScalePresets().length, 64, 'custom preset storage must remain bounded')
 
+// Deleting an unknown id is a no-op, and the built-in scale list is fixed.
+assert.equal(deleteMeasurementScalePreset('no-such-id').length, 64, 'deleting an unknown id changes nothing')
+assert.equal(BUILTIN_MEASUREMENT_SCALE_PRESETS.length, 4, 'four built-in scale presets')
+assert.equal(BUILTIN_MEASUREMENT_SCALE_PRESETS[0].name, 'Pixels · 1:1', 'the first built-in is Pixels 1:1')
+assert.ok(BUILTIN_MEASUREMENT_SCALE_PRESETS.every(p => p.builtin), 'every built-in is flagged builtin')
+
 console.log('Measurement scale preset validation passed')
