@@ -8,7 +8,7 @@ import {
   erasePaintData, docRectToLayerRect, type PlaneSnapshot,
 } from '../src/editor/image-ops/channel-restrict'
 import {
-  resolveChannelTarget, captureCanvasPlanes, restoreCanvasPlanes,
+  resolveChannelTarget, channelRestricts, captureCanvasPlanes, restoreCanvasPlanes,
   translateEraseStrokeToColor,
 } from '../src/editor/engine/channel-target'
 import type { ChannelTarget, PsDocument, Rect } from '../src/editor/types'
@@ -296,7 +296,11 @@ function makeDoc(w = 8, h = 8, bitDepth: number = 8, channelTarget: ChannelTarge
   const composite = { channelTarget: 'composite' } as unknown as PsDocument
   assert.deepEqual(resolveChannelTarget(composite), { target: 'composite', restrict: false })
   assert.throws(() => resolveChannelTarget(doc, 'bogus'), /Unknown channel editing target/)
-  console.log('resolveChannelTarget passed')
+  // channelRestricts mirrors resolveChannelTarget().restrict for the panel state.
+  assert.strictEqual(channelRestricts(doc), true, 'a colour target restricts')
+  assert.strictEqual(channelRestricts(composite), false, 'composite does not restrict')
+  assert.strictEqual(channelRestricts({} as unknown as PsDocument), false, 'no target does not restrict')
+  console.log('resolveChannelTarget + channelRestricts passed')
 }
 
 // ---------------------------------------------------------------- captureCanvasPlanes / restoreCanvasPlanes (8-bit)
