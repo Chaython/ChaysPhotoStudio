@@ -2,7 +2,7 @@
 // src/editor/formats/pdf-source-object.ts: a recovered PDF source id must be a
 // trimmed, control-free string of at most 200 characters, else undefined.
 import assert from 'node:assert/strict'
-import { normalizePdfSourceId } from '../src/editor/formats/pdf-source-object'
+import { normalizePdfSourceId, pdfPositiveCanvasRect, pdfLooksLikePdfContentSourceObjectKey } from '../src/editor/formats/pdf-source-object'
 
 assert.strictEqual(normalizePdfSourceId('  hi  '), 'hi', 'trims surrounding whitespace')
 assert.strictEqual(normalizePdfSourceId(' a '), 'a', 'trims inner padding')
@@ -14,4 +14,18 @@ assert.strictEqual(normalizePdfSourceId('a\u007fb'), undefined, 'a DEL character
 assert.strictEqual(normalizePdfSourceId('x'.repeat(200))?.length, 200, 'exactly 200 chars is allowed')
 assert.strictEqual(normalizePdfSourceId('x'.repeat(201)), undefined, '201 chars is rejected')
 
-console.log('pdf source id: normalizePdfSourceId trim, length cap, control-char and non-string rejection verified.')
+// A source rect must be four finite numbers with a positive width and height.
+assert.deepStrictEqual(pdfPositiveCanvasRect([1, 2, 3, 4]), [1, 2, 3, 4], 'a positive rect passes through')
+assert.strictEqual(pdfPositiveCanvasRect([1, 2, 0, 4]), null, 'a zero width is rejected')
+assert.strictEqual(pdfPositiveCanvasRect([1, 2, 3]), null, 'a short array is rejected')
+assert.strictEqual(pdfPositiveCanvasRect([1, NaN, 3, 4]), null, 'a non-finite entry is rejected')
+assert.strictEqual(pdfPositiveCanvasRect('x' as never), null, 'a non-array is rejected')
+
+// The content-source key shape is an exact pdf:p<page>:<kind> prefix.
+assert.strictEqual(pdfLooksLikePdfContentSourceObjectKey('pdf:p3:text:abc'), true, 'a text key matches')
+assert.strictEqual(pdfLooksLikePdfContentSourceObjectKey('pdf:p1:image'), true, 'a bare image key matches')
+assert.strictEqual(pdfLooksLikePdfContentSourceObjectKey('pdf:p0:text'), false, 'page zero is rejected')
+assert.strictEqual(pdfLooksLikePdfContentSourceObjectKey('other'), false, 'a non-pdf key is rejected')
+assert.strictEqual(pdfLooksLikePdfContentSourceObjectKey(5 as never), false, 'a non-string is rejected')
+
+console.log('pdf source id: normalizePdfSourceId rejection, positive-canvas-rect validation, and content-source key shape verified.')
