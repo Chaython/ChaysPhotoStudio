@@ -8,7 +8,7 @@ import { PDFRef } from 'pdf-lib'
 import {
   assertPdfBytes, deletePdfPages, extractPdfPages, insertPdfPages, loadPdfDocument,
   mergePdfDocuments, applyPdfMetadata, readPdfInfo, reorderPdfPages, rotatePdfPages,
-  updatePdfMetadata,
+  updatePdfMetadata, assertPageIndices, assertPageOrder,
 } from '../src/editor/formats/pdf-pages'
 
 async function makePdf(sizes: Array<[number, number]>, title: string): Promise<Uint8Array> {
@@ -1441,4 +1441,12 @@ assert.equal(mergedLayeredConfig?.lookupMaybe(PDFName.of('ON'), PDFArray)?.size(
 assert.equal(mergedLayeredConfig?.lookupMaybe(PDFName.of('OFF'), PDFArray)?.size(), 2,
   'both hidden layers stay hidden')
 
-console.log('PDF page operations validation passed')
+// Page-index and page-order guards used by page reordering and extraction.
+assert.deepStrictEqual(assertPageIndices([0, 1], 3), [0, 1], 'valid indices pass through')
+assert.throws(() => assertPageIndices([], 3), /Select at least one PDF page/, 'empty selection is refused')
+assert.throws(() => assertPageIndices([0, 0], 3), /is selected more than once/, 'duplicate index is refused')
+assert.throws(() => assertPageIndices([5], 3), /is outside the document/, 'out-of-range index is refused')
+assert.deepStrictEqual(assertPageOrder([1, 0], 2), [1, 0], 'valid order passes through')
+assert.throws(() => assertPageOrder([0], 2), /must include every page/, 'incomplete order is refused')
+
+console.log('PDF page operations and page-index/order guards validation passed')
