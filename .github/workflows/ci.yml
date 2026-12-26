@@ -650,6 +650,9 @@ jobs:
       - name: Validate smooth mask
         run: bun scripts/validate-smooth-mask.ts
 
+      - name: Validate gradient export
+        run: bun scripts/validate-gradient-export.ts
+
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
 
