@@ -275,20 +275,23 @@ export function parseExif(buf: ArrayBuffer): ExifData | null {
   // Check for JPEG APP1 marker (0xFFE1) or raw EXIF
   let offset = 0
   if (data.getUint16(0) === 0xFFE1) {
-    offset = 4 + data.getUint16(2) - 2 // Skip APP1 marker and length
+    offset = 4 // APP1 payload ("Exif\0\0") starts after the 2-byte marker + 2-byte length
   }
 
-  // Check for "Exif\0\0"
-  if (readString(data, offset, 6) !== 'Exif\0\0') return null
+  // Check for "Exif\0\0" — raw bytes (readString strips at the first NUL)
+  if (offset + 6 > buf.byteLength) return null
+  if (data.getUint32(offset) !== 0x45786966 || data.getUint16(offset + 4) !== 0) return null
   offset += 6
 
   // TIFF header
+  if (offset + 8 > buf.byteLength) return null
   const littleEndian = readU16(data, offset, true) === 0x4949 // "II"
   offset += 2
   if (readU16(data, offset, littleEndian) !== 0x002A) return null // Magic number 42
   offset += 2
+  const tiffStart = offset - 4
   const ifd0Offset = readU32(data, offset, littleEndian)
-  offset += ifd0Offset
+  offset = tiffStart + ifd0Offset // IFD offsets are relative to the TIFF header start
 
   const result: ExifData = {}
 

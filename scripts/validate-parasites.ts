@@ -61,6 +61,39 @@ assert.strictEqual(GIMP_PARASITE_NAMES.PARASITE_LIST, 'gimp-parasite-list', 'par
 // Binary guards: too-short buffers yield null, non-PNG yields no chunks.
 assert.strictEqual(parseExif(new ArrayBuffer(4)), null, 'a too-short EXIF buffer is null')
 assert.strictEqual(parseExif(new ArrayBuffer(0)), null, 'an empty EXIF buffer is null')
+
+// parseExif navigation fixtures (fixed: raw-byte Exif\0\0 check, APP1 payload
+// offset 4, IFD0 offsets relative to the TIFF header start). One IFD0 entry:
+// orientation (tag 0x0112, SHORT) with its value at an absolute buffer offset
+// (the parser's pre-existing simplified value reading).
+function buildExif(opts: { be?: boolean; app1?: boolean; badMagic?: boolean }): ArrayBuffer {
+  const le = !opts.be
+  const body = new ArrayBuffer(34)
+  const v = new DataView(body)
+  new Uint8Array(body).set([0x45, 0x78, 0x69, 0x66, 0, 0], 0) // "Exif\0\0"
+  v.setUint16(6, le ? 0x4949 : 0x4D4D, le) // endian mark
+  v.setUint16(8, opts.badMagic ? 0x2b : 0x2a, le) // magic 42
+  v.setUint32(10, 8, le) // IFD0 offset relative to the TIFF header
+  v.setUint16(14, 1, le) // one entry
+  v.setUint16(16, 0x0112, le) // orientation
+  v.setUint16(18, 3, le) // SHORT
+  v.setUint32(20, 1, le)
+  v.setUint32(24, 28 + (opts.app1 ? 4 : 0), le) // absolute value offset
+  v.setUint16(28, 1, le) // orientation = 1
+  v.setUint32(30, 0, le) // no next IFD
+  if (!opts.app1) return body
+  const out = new ArrayBuffer(4 + 34)
+  const ov = new DataView(out)
+  ov.setUint16(0, 0xffe1, false) // APP1 marker
+  ov.setUint16(2, 2 + 34, false) // segment length
+  new Uint8Array(out).set(new Uint8Array(body), 4)
+  return out
+}
+assert.deepStrictEqual(parseExif(buildExif({})), { orientation: 1 }, 'raw little-endian EXIF parses')
+assert.deepStrictEqual(parseExif(buildExif({ app1: true })), { orientation: 1 }, 'JPEG APP1-wrapped EXIF parses')
+assert.deepStrictEqual(parseExif(buildExif({ be: true })), { orientation: 1 }, 'big-endian EXIF parses')
+assert.strictEqual(parseExif(buildExif({ badMagic: true })), null, 'a bad TIFF magic yields null')
+assert.strictEqual(parseExif(new ArrayBuffer(8)), null, 'an eight-zero buffer yields null')
 assert.deepStrictEqual(parsePngTextChunks(new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]).buffer), {}, 'a non-PNG buffer yields no text chunks')
 assert.deepStrictEqual(parsePngTextChunks(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).buffer), {}, 'a signature-only PNG yields no text chunks')
 {
