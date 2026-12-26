@@ -914,6 +914,9 @@ jobs:
       - name: Validate filter registry math
         run: bun scripts/validate-filters.ts
 
+      - name: Validate HDR-safety guards
+        run: bun scripts/validate-hdr-safe.ts
+
       - name: Typecheck
         run: bunx tsc --noEmit
 
