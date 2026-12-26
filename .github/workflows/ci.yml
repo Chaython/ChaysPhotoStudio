@@ -572,6 +572,9 @@ jobs:
       - name: Validate qoi codec
         run: bun scripts/validate-qoi.ts
 
+      - name: Validate pfm codec
+        run: bun scripts/validate-pfm.ts
+
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
 
