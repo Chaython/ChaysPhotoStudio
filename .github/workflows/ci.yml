@@ -779,6 +779,9 @@ jobs:
       - name: Validate canvas profile
         run: bun scripts/validate-canvas-profile.ts
 
+      - name: Validate PDF annotations
+        run: bun scripts/validate-pdf-annotations.ts
+
       - name: Validate Puppet Warp geometry
         run: bun run warp:validate
 
