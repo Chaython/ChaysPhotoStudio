@@ -551,6 +551,9 @@ jobs:
       - name: Validate easing
         run: bun scripts/validate-easing.ts
 
+      - name: Validate parser utils
+        run: bun scripts/validate-parser-utils.ts
+
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
 
