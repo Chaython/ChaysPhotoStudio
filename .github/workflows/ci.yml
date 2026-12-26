@@ -182,6 +182,9 @@ jobs:
       - name: Validate color-space math
         run: bun scripts/validate-color-space.ts
 
+      - name: Validate blur scalar fields
+        run: bun scripts/validate-blur-fields.ts
+
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
 
