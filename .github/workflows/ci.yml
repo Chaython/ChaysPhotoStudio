@@ -938,6 +938,9 @@ jobs:
       - name: Validate page-select guards
         run: bun scripts/validate-page-select.ts
 
+      - name: Validate PDF vector export outlines
+        run: bun scripts/validate-pdf-vector-export.ts
+
       - name: Typecheck
         run: bunx tsc --noEmit
 
