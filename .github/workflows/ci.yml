@@ -1124,6 +1124,9 @@ jobs:
       - name: Validate krita xd zip
         run: bun scripts/validate-krita-xd-zip.ts
 
+      - name: Validate openraster zip
+        run: bun scripts/validate-openraster-zip.ts
+
       - name: Typecheck
         run: bunx tsc --noEmit
 
