@@ -614,6 +614,9 @@ jobs:
       - name: Validate animation
         run: bun scripts/validate-animation.ts
 
+      - name: Validate export palette
+        run: bun scripts/validate-export-palette.ts
+
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
 
