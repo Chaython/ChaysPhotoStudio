@@ -65,4 +65,17 @@ for (const [key, warp] of Object.entries(TEXT_WARP_PRESETS)) {
   assert.ok(orientations.has(warp.orientation), key + ' orientation is valid')
 }
 
-console.log('gimp-batch-gpu-text: batch operations/presets, GPU uniform steps and text path/warp presets verified.')
+// Signature pinning: web-optimize opens with a 1920px resize; the first
+// text-on-path preset is Circle Top on a circle; the arc warp bends 50
+// and arc-lower mirrors it at -50.
+const webOptimize = BATCH_PRESETS['web-optimize']
+assert.strictEqual(webOptimize.name, 'Web Optimize', 'the web-optimize preset keeps its name')
+const firstOp = webOptimize.operations?.[0]
+assert.strictEqual(firstOp?.type, 'resize', 'web-optimize opens with a resize')
+assert.strictEqual(firstOp?.params?.width, 1920, 'web-optimize resizes to 1920 wide')
+assert.strictEqual(TEXT_ON_PATH_PRESETS[0].name, 'Circle Top', 'the first path preset is Circle Top')
+assert.strictEqual(TEXT_ON_PATH_PRESETS[0].path, 'circle', 'Circle Top runs on a circle')
+assert.strictEqual(TEXT_WARP_PRESETS['arc'].bend, 50, 'the arc warp bends 50')
+assert.strictEqual(TEXT_WARP_PRESETS['arc-lower'].bend, -50, 'arc-lower mirrors the arc bend')
+
+console.log('gimp-batch-gpu-text: batch operations/presets, GPU uniform steps, text path/warp presets and signature pinning verified.')
