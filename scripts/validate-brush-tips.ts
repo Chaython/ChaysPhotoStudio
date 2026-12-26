@@ -3,7 +3,7 @@
 // jitterPalette (6-color per-dab palette; deterministic at jitter 0). Complements
 // the canvas-drawing cursor paths, which are not headless-testable.
 import assert from 'node:assert/strict'
-import { tipExtentMul, jitterPalette, TIP_DEFS, getTip, tipIds, ERASER_TIP_IDS } from '../src/editor/tools/brush-tips'
+import { tipExtentMul, jitterPalette, TIP_DEFS, getTip, tipIds, ERASER_TIP_IDS, registerSessionTip, getSessionTipIds } from '../src/editor/tools/brush-tips'
 
 // tipExtentMul: known tips carry their tabled multiplier; unknown falls back to 1.1.
 assert.strictEqual(tipExtentMul('round-soft'), 1.02, 'round-soft extent multiplier')
@@ -44,4 +44,20 @@ assert.ok(tipIds().includes('round-soft'), 'tipIds includes round-soft')
 assert.strictEqual(ERASER_TIP_IDS.length, 6, 'eraser tip count')
 assert.ok(ERASER_TIP_IDS.includes('round-soft'), 'eraser subset includes round-soft')
 
-console.log('Brush tips: tip gallery/getTip/tipIds, eraser subset, tipExtentMul multipliers and jitterPalette palette verified.')
+// The session tip registry is a bounded, duplicate-free module-level list.
+{
+  const listed = getSessionTipIds()
+  listed.push('injected')
+  assert.ok(!getSessionTipIds().includes('injected'), 'the listing is a copy')
+  const tip = { id: 'probe-tip', drawDab: () => {}, preview: () => ({}), cursorShape: () => null } as never
+  registerSessionTip(tip)
+  assert.ok(getSessionTipIds().includes('probe-tip'), 'a registered tip is listed')
+  registerSessionTip(tip)
+  assert.strictEqual(getSessionTipIds().filter(id => id === 'probe-tip').length, 1, 're-registering does not duplicate')
+  for (let i = 0; i < 9; i++) registerSessionTip({ id: 'fill-' + i } as never)
+  assert.strictEqual(getSessionTipIds().length, 8, 'the session list is bounded at eight')
+  assert.ok(getSessionTipIds().includes('fill-8'), 'the newest tip survives eviction')
+  assert.ok(!getSessionTipIds().includes('probe-tip'), 'the oldest tip is evicted')
+}
+
+console.log('Brush tips: tip gallery/getTip/tipIds, eraser subset, tipExtentMul multipliers, jitterPalette palette and the bounded session-tip registry verified.')
