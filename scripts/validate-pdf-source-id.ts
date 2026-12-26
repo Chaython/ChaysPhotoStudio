@@ -2,7 +2,7 @@
 // src/editor/formats/pdf-source-object.ts: a recovered PDF source id must be a
 // trimmed, control-free string of at most 200 characters, else undefined.
 import assert from 'node:assert/strict'
-import { normalizePdfSourceId, pdfPositiveCanvasRect, pdfLooksLikePdfContentSourceObjectKey, pdfCanonicalSourceObjectKey } from '../src/editor/formats/pdf-source-object'
+import { normalizePdfSourceId, pdfPositiveCanvasRect, pdfLooksLikePdfContentSourceObjectKey, pdfCanonicalSourceObjectKey, pdfRecoveredSourcePageNumber, pdfSourcePageState } from '../src/editor/formats/pdf-source-object'
 
 assert.strictEqual(normalizePdfSourceId('  hi  '), 'hi', 'trims surrounding whitespace')
 assert.strictEqual(normalizePdfSourceId(' a '), 'a', 'trims inner padding')
@@ -37,5 +37,18 @@ assert.strictEqual(pdfCanonicalSourceObjectKey('pdf:p0:text:0'), null, 'page zer
 assert.strictEqual(pdfCanonicalSourceObjectKey(' pdf:p3:text:0 '), null, 'surrounding whitespace is rejected')
 assert.strictEqual(pdfCanonicalSourceObjectKey(5 as never), null, 'a non-string is rejected')
 
-console.log('pdf source id: normalizePdfSourceId rejection, positive-canvas-rect validation, content-source key shape, and canonical key parsing verified.')
+// The recovered page number comes from an explicit page or a legacy key.
+assert.strictEqual(pdfRecoveredSourcePageNumber({ sourceFormat: 'pdf', pageNumber: 3 } as never), 3, 'an explicit page is used')
+assert.strictEqual(pdfRecoveredSourcePageNumber({ sourceFormat: 'pdf', pageNumber: 0 } as never), null, 'a non-positive explicit page is rejected')
+assert.strictEqual(pdfRecoveredSourcePageNumber({ sourceFormat: 'pdf', sourceObjectKey: 'pdf:p5:text:0' } as never), 5, 'a legacy key proves its page')
+assert.strictEqual(pdfRecoveredSourcePageNumber({ sourceFormat: 'png' } as never), null, 'a non-pdf record has no page')
+assert.strictEqual(pdfRecoveredSourcePageNumber(null as never), null, 'a null record has no page')
+
+// The page state distinguishes exact, malformed and missing provenance.
+assert.strictEqual(pdfSourcePageState({ sourceFormat: 'pdf', pageNumber: 3 } as never), 'exact', 'a valid page is exact')
+assert.strictEqual(pdfSourcePageState({ sourceFormat: 'pdf', pageNumber: -1 } as never), 'malformed', 'an invalid page is malformed')
+assert.strictEqual(pdfSourcePageState({ sourceFormat: 'png' } as never), 'missing', 'a non-pdf record is missing')
+
+console.log('pdf source id: normalizePdfSourceId rejection, rect validation, key shape/parsing, recovered page number and page state verified.')
+
 
