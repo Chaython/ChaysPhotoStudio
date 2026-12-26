@@ -1061,6 +1061,9 @@ jobs:
       - name: Validate GIMP transform
         run: bun scripts/validate-gimp-transform.ts
 
+      - name: Validate shape tools
+        run: bun scripts/validate-shape-tools.ts
+
       - name: Typecheck
         run: bunx tsc --noEmit
 
