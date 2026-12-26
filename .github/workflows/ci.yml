@@ -1169,6 +1169,9 @@ jobs:
       - name: Validate gimp layer effects adjustments
         run: bun scripts/validate-gimp-layer-effects-adjustments.ts
 
+      - name: Validate gimp texture clone presets
+        run: bun scripts/validate-gimp-texture-clone-presets.ts
+
       - name: Typecheck
         run: bunx tsc --noEmit
 

@@ -3,7 +3,8 @@
 // Clone stamp tool that works in perspective using vanishing point planes
 
 import { createCanvas, ctx2d } from '../utils/canvas'
-import { VanishingPointPlane, VanishingPointManager } from './gimp-vanishing-point'
+import type { VanishingPointPlane } from './gimp-vanishing-point'
+import { VanishingPointManager } from './gimp-vanishing-point'
 
 /** Linear interpolation between two values */
 function lerp(a: number, b: number, t: number): number {
