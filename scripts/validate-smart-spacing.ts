@@ -26,4 +26,7 @@ assert.equal(inferOneSidedSpacing(rect(80, 10), [rect(10, 10)], 'x', 'before', 1
   null, 'One neighbor cannot define a repeated gap')
 assert.equal(inferOneSidedSpacing(rect(80, 10), [rect(10, 10), rect(42, 10)], 'x', 'before', 2),
   null, 'Corrections outside snap tolerance are ignored')
+// A zero correction still snaps (the layer is already on the gap).
+near(inferOneSidedSpacing(rect(74, 10), [rect(10, 10), rect(42, 10)], 'x', 'before', 20), 0, 'Already-aligned layer snaps to zero correction')
+
 console.log('Move Smart Guides: one-sided repeated spacing, both axes/sides, overlap and tolerance checks passed')
