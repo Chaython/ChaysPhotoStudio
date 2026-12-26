@@ -3,7 +3,7 @@
 // into Lut3D {size, title?, domainMin, domainMax, data:RGBA}. The image-ops
 // LUT helpers are covered by validate-lut-formats.ts / validate-lut-core.ts.
 import assert from 'node:assert/strict'
-import { parseCubeFile, parse3dlFile, parseIccProfile, parseLookFile, createIdentityLut, createLutFromAdjustments, exportLutToCube, exportLutTo3dl } from '../src/editor/plugins/gimp-lut'
+import { parseCubeFile, parse3dlFile, parseIccProfile, parseLookFile, createIdentityLut, createLutFromAdjustments, exportLutToCube, exportLutTo3dl, loadLut, CREATIVE_LUTS } from '../src/editor/plugins/gimp-lut'
 
 
 
@@ -95,6 +95,28 @@ assert.throws(() => parseIccProfile(new ArrayBuffer(8)), /not fully implemented/
   assert.throws(() => parseLookFile(new ArrayBuffer(2)), /Truncated \.look file/, 'tiny .look buffer throws')
 }
 
-console.log('gimp-lut: parseCubeFile/parse3dlFile RGB->RGBA parsing, createIdentityLut normalized grid, createLutFromAdjustments identity seed, exportLutToCube/3dl round-trips, and parseIccProfile not-implemented throw verified.')
+// loadLut reads a .cube file through a File headlessly.
+{
+  const text = ['# comment', 'TITLE "My LUT"', 'LUT_3D_SIZE 2', '0 0 0', '1 0 0', '0 1 0', '1 1 1'].join('\n')
+  const loaded = await loadLut(new File([text], 'x.cube')) as { size: number; title: string; data: Float32Array }
+  assert.strictEqual(loaded.size, 2, 'the cube size is read')
+  assert.strictEqual(loaded.title, 'My LUT', 'the title is read')
+  assert.strictEqual(loaded.data.length, 32, 'the RGBA grid is expanded')
+  assert.strictEqual(loaded.data[15], 1, 'the last entry alpha')
+}
+
+// Every creative LUT builds a finite 33-cube RGBA grid.
+{
+  const keys = Object.keys(CREATIVE_LUTS)
+  assert.ok(keys.length >= 8, 'the creative catalog is populated')
+  for (const key of keys) {
+    const lut = CREATIVE_LUTS[key]() as { size: number; data: Float32Array }
+    assert.strictEqual(lut.size, 33, key + ' grid size')
+    assert.strictEqual(lut.data.length, 33 * 33 * 33 * 4, key + ' grid length')
+    assert.ok(lut.data.every(value => Number.isFinite(value)), key + ' values are finite')
+  }
+}
+
+console.log('gimp-lut: parseCubeFile/parse3dlFile RGB->RGBA parsing, createIdentityLut normalized grid, createLutFromAdjustments identity seed, exportLutToCube/3dl round-trips, parseIccProfile not-implemented throw, loadLut File reads and the creative LUT catalog verified.')
 
 
