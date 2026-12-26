@@ -10,7 +10,7 @@ import {
   pdfRecoveryStatus,
   pdfUnsupportedAnnotationTypes, pdfUnsupportedAnnotationWarning, pdfStandardStampName, type PdfOps,
 } from '../src/editor/formats/pdf-native'
-import { pdfImagePixels, pdfImagePixelSize } from '../src/editor/formats/pdf-image-data'
+import { pdfImagePixels, pdfImagePixelSize, MAX_PDF_RECOVERED_IMAGE_EDGE, MAX_PDF_RECOVERED_IMAGE_PIXELS } from '../src/editor/formats/pdf-image-data'
 import { pdfRichTextPlainText } from '../src/editor/formats/pdf-form-source'
 
 function check(ok: unknown, message: string) {
@@ -340,7 +340,14 @@ check(pdfStandardStampName('!!!') === undefined, 'a punctuation-only value has n
 check(pdfStandardStampName('banana') === undefined, 'an unknown label has no stamp')
 
 console.log('PDF native text and vector conversions: OK')
-console.log('PDF native standard stamp name recovery: OK')
+// Recovered-image size caps bound the raster a PDF export may rebuild.
+check(MAX_PDF_RECOVERED_IMAGE_EDGE === 8192, 'recovered image edge cap')
+check(MAX_PDF_RECOVERED_IMAGE_PIXELS === 16_000_000, 'recovered image pixel cap')
+check(MAX_PDF_RECOVERED_IMAGE_PIXELS < MAX_PDF_RECOVERED_IMAGE_EDGE * MAX_PDF_RECOVERED_IMAGE_EDGE, 'the pixel cap is tighter than the edge cap squared')
+check(MAX_PDF_RECOVERED_IMAGE_EDGE > 0 && MAX_PDF_RECOVERED_IMAGE_PIXELS > 0, 'caps are positive')
+
+console.log('PDF native recovered-image size caps: OK')
+
 
 
 const textWidgets = pdfEditableTextWidgets([
