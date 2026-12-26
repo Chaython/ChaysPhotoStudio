@@ -701,6 +701,9 @@ jobs:
       - name: Validate sample plugins
         run: bun scripts/validate-sample-plugins.ts
 
+      - name: Validate text presets
+        run: bun scripts/validate-text-presets.ts
+
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
 
