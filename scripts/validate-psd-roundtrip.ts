@@ -1,7 +1,23 @@
 import assert from 'node:assert/strict'
-import { readPsdGuides, writePsdGuides } from '../src/editor/formats/psd-guides'
+import { readPsdGuides, writePsdGuides, PSD_GUIDE_RESOURCE_ID, isPsdGuideResource } from '../src/editor/formats/psd-guides'
 import { readPsdPaths, writePsdPaths } from '../src/editor/formats/psd-paths'
 import { buildPsd, decodePsd, decodePackBitsRow, restorePsdPrediction, psdBlendKeyToMode, blendModeToPsdKey, psdPixelFingerprint, psdNativeObjectKind, stripPsdNativeObjectBlocks, psdImportedSmartIsUnchanged, psdGroupPaths, psdWillReplaceSourceFx, normalizePsdTaggedBlock, parsePsdBlendIfRanges, encodePsdBlendIfRanges, psdHasAdditionalBlendIfRanges } from '../src/editor/formats/psd'
+
+// The guide resource codec keys off image resource 1032 (0x0408) with the
+// 8BIM/MeSa signature; short buffers and other ids are not guide resources.
+{
+  assert.strictEqual(PSD_GUIDE_RESOURCE_ID, 0x0408, 'guide resource id is 1032')
+  const guide = (magic: string): Uint8Array => {
+    const b = new Uint8Array(6)
+    for (let i = 0; i < 4; i++) b[i] = magic.charCodeAt(i)
+    b[4] = (PSD_GUIDE_RESOURCE_ID >> 8) & 0xff
+    b[5] = PSD_GUIDE_RESOURCE_ID & 0xff
+    return b
+  }
+  assert.strictEqual(isPsdGuideResource(guide('8BIM')), true, '8BIM guide resource')
+  assert.strictEqual(isPsdGuideResource(guide('MeSa')), true, 'MeSa guide resource')
+  assert.strictEqual(isPsdGuideResource(guide('8BIM').slice(0, 4)), false, 'short buffer is not a guide')
+}
 
 // Minimal 8-bit Canvas2D fixture; tests the real binary writer and reader
 // without requiring a graphics stack or a browser installation.

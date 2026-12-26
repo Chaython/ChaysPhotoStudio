@@ -3,7 +3,7 @@ import { decodeFits } from '../src/editor/formats/scientific-fits'
 import { decodeDicom } from '../src/editor/formats/scientific-dicom'
 import { decodeExr, decodeExrParts } from '../src/editor/formats/openexr'
 import { applyLensProfile, normalizeLensProfile } from '../src/editor/formats/lens-correction'
-import { applyRawTone, normalizeRawTone } from '../src/editor/formats/raw-tone'
+import { applyRawTone, normalizeRawTone, DEFAULT_RAW_TONE } from '../src/editor/formats/raw-tone'
 import { applyRawDetail, normalizeRawDetail, DEFAULT_RAW_DETAIL } from '../src/editor/formats/raw-detail'
 import { catalogKeywords, catalogRating, catalogFilterPhotos, catalogFingerprint } from '../src/editor/library/photo-catalog'
 import type { CatalogPhoto } from '../src/editor/library/photo-catalog'
@@ -579,6 +579,13 @@ check(DEFAULT_WB_MULTIPLIERS.join(',')==='1,1,1,1' &&
   normalizeWhiteBalance('bogus')==='camera' &&
   normalizeWhiteBalance(undefined)==='camera',
   'Default WB/matrix constants and white-balance normalisation fall back to camera')
+check(DEFAULT_RAW_TONE.contrast===0 && DEFAULT_RAW_TONE.highlights===0 &&
+  DEFAULT_RAW_TONE.shadows===0 && DEFAULT_RAW_TONE.whites===0 &&
+  DEFAULT_RAW_TONE.blacks===0 && DEFAULT_RAW_TONE.vibrance===0 &&
+  DEFAULT_RAW_TONE.saturation===0 && DEFAULT_RAW_TONE.temperature===0 &&
+  DEFAULT_RAW_TONE.tint===0,
+  'Default RAW tone settings are all neutral (zero)')
+
 
 const oldRawColor=normalizeRawSettings({...DEFAULT_RAW_SETTINGS,
   cameraMatrix:undefined,whiteBalanceMultipliers:undefined})
