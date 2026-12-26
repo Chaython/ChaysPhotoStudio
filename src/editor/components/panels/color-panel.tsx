@@ -9,7 +9,7 @@ import { Input } from '@/components/ui/input'
 import { useEditorStore } from '../../store'
 import { rgbToHex, hexToRgb, rgbToHsv, hsvToRgb, clamp } from '../../utils/canvas'
 import { cn } from '@/lib/utils'
-import { ArrowLeftRight, RotateCcw, Eraser, Upload } from 'lucide-react'
+import { ArrowLeftRight, RotateCcw, Eraser, Upload, Plus, X } from 'lucide-react'
 import { parseGimpPalette, type ParsedGimpPalette } from '../../plugins/gimp-assets'
 import { getSpotSwatches, cmykToRgb, rgbToCmyk } from '../../plugins/spot-colors'
 
@@ -21,6 +21,7 @@ const SWATCHES = [
 
 const PALETTE_KEY = 'zphoto-gimp-palettes'
 const RECENTS_KEY = 'zphoto-recent-colors'
+const CUSTOM_KEY = 'zphoto-custom-swatches'
 const RECENTS_MAX = 10
 const HEX_RE = /^#[0-9a-fA-F]{6}$/
 
@@ -85,6 +86,7 @@ export function ColorPanel() {
   const [hex, setHex] = useState(fg)
   const [lastHexValid, setLastHexValid] = useState(fg)
   const [recents, setRecents] = useState<string[]>([])
+  const [custom, setCustom] = useState<string[]>([])
   const [palette, setPalette] = useState<ParsedGimpPalette | null>(null)
   const paletteFile = useRef<HTMLInputElement>(null)
   const recentsRef = useRef<string[]>([])
@@ -97,6 +99,8 @@ export function ColorPanel() {
     try {
       const saved = localStorage.getItem(PALETTE_KEY)
       if (saved) { const val = JSON.parse(saved) as ParsedGimpPalette; if (Array.isArray(val.colors)) setPalette(val) }
+      const savedCustom = localStorage.getItem(CUSTOM_KEY)
+      if (savedCustom) { const arr = JSON.parse(savedCustom); if (Array.isArray(arr)) setCustom(arr.filter((x: unknown): x is string => typeof x === 'string' && HEX_RE.test(x))) }
     } catch { /* corrupted local palette */ }
   }, [])
 
@@ -131,6 +135,9 @@ export function ColorPanel() {
     try { localStorage.setItem(RECENTS_KEY, JSON.stringify(next)) } catch { /* ignore */ }
   }
 
+  const persistCustom = (next: string[]) => { setCustom(next); try { localStorage.setItem(CUSTOM_KEY, JSON.stringify(next)) } catch { /* ignore */ } }
+  const addCustom = () => { const val = current.toLowerCase(); if (!HEX_RE.test(val) || custom.includes(val)) return; persistCustom([...custom, val]) }
+  const removeCustom = (i: number) => persistCustom(custom.filter((_, idx) => idx !== i))
   const commit = (hr: number, sg: number, vv: number) => {
     const [nr, ng, nb] = hsvToRgb(hr, sg, vv)
     applyHex(rgbToHex(nr, ng, nb))
@@ -346,6 +353,27 @@ export function ColorPanel() {
             title={sw}
           />
         ))}
+      </div>
+
+      {/* custom swatches */}
+      <div>
+        <div className="flex items-center gap-1 mb-1">
+          <span className="text-[10px] uppercase tracking-wide text-muted-foreground flex-1">Custom</span>
+          <button className="text-muted-foreground hover:text-foreground" title="Add current color to custom swatches" aria-label="Add current color to custom swatches" onClick={addCustom}><Plus size={11} /></button>
+          {custom.length > 0 && (
+            <button className="text-muted-foreground/60 hover:text-destructive" title="Clear custom swatches" aria-label="Clear custom swatches" onClick={() => persistCustom([])}><Eraser size={11} /></button>
+          )}
+        </div>
+        {custom.length > 0 && (
+          <div className="grid grid-cols-10 gap-1">
+            {custom.map((sw, i) => (
+              <div key={`${sw}-${i}`} className="relative group">
+                <button className="w-full aspect-square rounded-sm border border-border/60 hover:scale-110 transition-transform" style={{ background: sw }} onClick={() => applyHex(sw, true)} aria-label={`Custom swatch ${sw}`} title={sw} />
+                <button className="absolute -top-1 -right-1 hidden group-hover:flex h-3.5 w-3.5 items-center justify-center rounded-full bg-destructive text-white" onClick={() => removeCustom(i)} aria-label={`Remove custom swatch ${sw}`} title="Remove"><X size={9} /></button>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
 
       {/* recent colors */}
