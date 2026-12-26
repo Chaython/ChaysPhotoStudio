@@ -710,6 +710,9 @@ jobs:
       - name: Validate photopea formats
         run: bun scripts/validate-photopea-formats.ts
 
+      - name: Validate scientific fits
+        run: bun scripts/validate-scientific-fits.ts
+
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
 
