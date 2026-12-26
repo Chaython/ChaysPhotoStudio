@@ -4,6 +4,7 @@ import { strict as assert } from 'node:assert'
 import { readFileSync } from 'node:fs'
 import {
   composeGifFrames, decodeGifFrames, parseGif, MAX_GIF_FRAMES,
+  MAX_GIF_SCREEN_PIXELS, MAX_GIF_TOTAL_PIXELS,
   type ParsedGif, type GifRawFrame,
 } from '../src/editor/formats/gif-decoder'
 import { encodeGif } from '../src/editor/animation/gif-encoder'
@@ -362,7 +363,12 @@ try {
 } finally {
   overlay = null
 }
-console.log('GIF import: frame parsing, compositing, disposal, decode routing, all-frames picker and cancel passed')
+// Decoder memory guards: a single screen and the total decode budget, in pixels.
+assert.equal(MAX_GIF_SCREEN_PIXELS, 24 * 1024 * 1024, 'screen pixel cap is 24 Mi')
+assert.equal(MAX_GIF_TOTAL_PIXELS, 48 * 1024 * 1024, 'total pixel cap is 48 Mi')
+assert.ok(MAX_GIF_TOTAL_PIXELS > MAX_GIF_SCREEN_PIXELS, 'total budget exceeds one screen')
+
+console.log('GIF import: frame parsing, compositing, disposal, decode routing, all-frames picker, cancel and memory guards passed')
 
 function check(value: unknown, message: string): asserts value {
   if (!value) throw new Error(message)
