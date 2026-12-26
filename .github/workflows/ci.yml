@@ -1130,6 +1130,9 @@ jobs:
       - name: Validate pdf family render
         run: bun scripts/validate-pdf-family-render.ts
 
+      - name: Validate gimp clouds fibers
+        run: bun scripts/validate-gimp-clouds-fibers.ts
+
       - name: Typecheck
         run: bunx tsc --noEmit
 
