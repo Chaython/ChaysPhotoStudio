@@ -656,6 +656,9 @@ jobs:
       - name: Validate gimp lut
         run: bun scripts/validate-gimp-lut.ts
 
+      - name: Validate guides grid
+        run: bun scripts/validate-guides-grid.ts
+
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
 
