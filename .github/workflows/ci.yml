@@ -911,6 +911,9 @@ jobs:
       - name: Validate Kiwi runtime
         run: bun scripts/validate-kiwi-runtime.ts
 
+      - name: Validate filter registry math
+        run: bun scripts/validate-filters.ts
+
       - name: Typecheck
         run: bunx tsc --noEmit
 
