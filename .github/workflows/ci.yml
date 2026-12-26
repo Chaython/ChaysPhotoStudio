@@ -959,6 +959,9 @@ jobs:
       - name: Validate raw develop guards
         run: bun scripts/validate-raw-develop.ts
 
+      - name: Validate ICNS guards
+        run: bun scripts/validate-icns.ts
+
       - name: Typecheck
         run: bunx tsc --noEmit
 
