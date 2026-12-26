@@ -695,6 +695,9 @@ jobs:
       - name: Validate brush presets
         run: bun scripts/validate-brush-presets.ts
 
+      - name: Validate plugin manager
+        run: bun scripts/validate-plugin-manager.ts
+
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
 
