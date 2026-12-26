@@ -2,7 +2,8 @@
 // detects the native GIMP bridge (window.chaysPhotoStudio.gimpRuntime); with no
 // window in Node it must report false, the correct headless fallback contract.
 import assert from 'node:assert/strict'
-import { gimpAvailable, listAllProcedures, getProcedureInfo } from '../src/editor/plugins/gimp-host'
+import { gimpAvailable, listAllProcedures, getProcedureInfo, runGimpProcedure } from '../src/editor/plugins/gimp-host'
+
 
 
 assert.strictEqual(typeof gimpAvailable, 'function', 'gimpAvailable is a function')
@@ -21,4 +22,18 @@ assert.strictEqual(gimpAvailable(), false, 'no native bridge headlessly -> unava
   assert.strictEqual(await getProcedureInfo('nope'), undefined, 'unknown procedure is undefined')
 }
 
-console.log('gimp-host: gimpAvailable fallback and browser-registry procedure list/info verified.')
+// runGimpProcedure's browser fallback: a GEGL op reports it needs canvas input,
+// a known procedure runs (success), and an unknown name reports unavailable.
+{
+  const gegl = await runGimpProcedure('gegl:box-blur', {})
+  assert.strictEqual(gegl.status, 'calling_error', 'gegl op needs canvas')
+  assert.ok(/requires canvas input/.test(gegl.error ?? ''), 'gegl error message')
+  const proc = await runGimpProcedure('gimp-brightness-contrast', { brightness: 10 })
+  assert.strictEqual(proc.status, 'success', 'known procedure succeeds')
+  const none = await runGimpProcedure('nope', {})
+  assert.strictEqual(none.status, 'calling_error', 'unknown procedure unavailable')
+  assert.ok(/not available in browser fallback/.test(none.error ?? ''), 'unavailable message')
+}
+
+console.log('gimp-host: gimpAvailable fallback, browser-registry procedure list/info, and runGimpProcedure fallback paths verified.')
+
