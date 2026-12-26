@@ -623,6 +623,12 @@ jobs:
       - name: Validate pattern palette
         run: bun scripts/validate-pattern-palette.ts
 
+      - name: Validate detect palette format
+        run: bun scripts/validate-detect-palette-format.ts
+
+      - name: Validate serialize xmp
+        run: bun scripts/validate-serialize-xmp.ts
+
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
 
