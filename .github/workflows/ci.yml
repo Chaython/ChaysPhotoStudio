@@ -297,6 +297,65 @@ jobs:
 
       - name: Validate workspace presets
         run: bun scripts/validate-workspace-presets.ts
+      - name: Validate LUT formats
+        run: bun scripts/validate-lut-formats.ts
+
+      - name: Validate new formats
+        run: bun scripts/validate-new-formats.ts
+
+      - name: Validate color models
+        run: bun scripts/validate-color-models.ts
+
+      - name: Validate gamut warning color
+        run: bun scripts/validate-gamut-warning-color.ts
+
+      - name: Validate float16 safety
+        run: bun scripts/validate-float16-safety.ts
+
+      - name: Validate blend-if float
+        run: bun scripts/validate-blend-if-float.ts
+
+      - name: Validate gradient mesh
+        run: bun scripts/validate-gradient-mesh.ts
+
+      - name: Validate compound paths
+        run: bun scripts/validate-compound-paths.ts
+
+      - name: Validate shape builder topology
+        run: bun scripts/validate-shape-builder-topology.ts
+
+      - name: Validate shape layer pathfinder
+        run: bun scripts/validate-shape-layer-pathfinder.ts
+
+      - name: Validate text markers
+        run: bun scripts/validate-text-markers.ts
+
+      - name: Validate page tree
+        run: bun scripts/validate-page-tree.ts
+
+      - name: Validate artboards
+        run: bun scripts/validate-artboards.ts
+
+      - name: Validate artboard layer assignment
+        run: bun scripts/validate-artboard-layer-assignment.ts
+
+      - name: Validate LensFun XML
+        run: bun scripts/validate-lensfun-xml.ts
+
+      - name: Validate design library
+        run: bun scripts/validate-design-library.ts
+
+      - name: Validate design merge
+        run: bun scripts/validate-design-merge.ts
+
+      - name: Validate linked design styles
+        run: bun scripts/validate-linked-design-styles.ts
+
+      - name: Validate web hotspot shapes
+        run: bun scripts/validate-web-hotspot-shapes.ts
+
+      - name: Validate worker cancel
+        run: bun scripts/validate-worker-cancel.ts
 
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
