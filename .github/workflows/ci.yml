@@ -1010,6 +1010,9 @@ jobs:
       - name: Validate path select
         run: bun scripts/validate-path-select.ts
 
+      - name: Validate shape builder
+        run: bun scripts/validate-shape-builder.ts
+
       - name: Typecheck
         run: bunx tsc --noEmit
 
