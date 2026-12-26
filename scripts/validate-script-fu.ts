@@ -8,7 +8,9 @@ import {
   listBuiltInScripts, getBuiltInScript,
   registerScriptFu, getScriptFu, listScriptFu,
   registerScriptFuProcedure, callScriptFuProcedure, SCHEME_LIBRARY,
+  runScriptFu, runBuiltInScript,
 } from '../src/editor/plugins/gimp-script-fu'
+
 
 
 // Built-in scripts: a fixed set of names, each resolving to its source string.
@@ -48,4 +50,20 @@ assert.strictEqual(callScriptFuProcedure('gimp-image-width', { width: 5 }), 5, '
   assert.ok(SCHEME_LIBRARY.includes('script-fu-util-selection-bounds'), 'selection-bounds utility present')
 }
 
-console.log('script-fu: built-in script registry, name-keyed script register/get/list, procedure register/call/throw, built-in image procedure, and SCHEME_LIBRARY verified.')
+// runScriptFu evaluates Scheme through the embedded interpreter; a syntax error
+// is reported as a failed run, and runBuiltInScript rejects an unknown name.
+{
+  const arithmetic = await runScriptFu('(+ 1 2)', {})
+  assert.strictEqual(arithmetic.success, true, 'arithmetic succeeds')
+  assert.strictEqual(String(arithmetic.result), '3', 'arithmetic result')
+
+  const bad = await runScriptFu('(define', {})
+  assert.strictEqual(bad.success, false, 'syntax error fails')
+  assert.ok(/Missing \)/.test(bad.error ?? ''), 'syntax error message')
+  const missing = await runBuiltInScript('nope', {})
+  assert.strictEqual(missing.success, false, 'unknown built-in fails')
+  assert.ok(/not found/.test(missing.error ?? ''), 'not-found message')
+}
+
+console.log('script-fu: built-in script registry, name-keyed script register/get/list, procedure register/call/throw, built-in image procedure, SCHEME_LIBRARY, and runScriptFu/runBuiltInScript verified.')
+
