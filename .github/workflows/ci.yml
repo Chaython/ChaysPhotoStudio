@@ -248,6 +248,9 @@ jobs:
       - name: Validate color profiles
         run: bun scripts/validate-color-profiles.ts
 
+      - name: Validate image formats
+        run: bun scripts/validate-image-formats.ts
+
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
 
