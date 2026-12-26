@@ -2,7 +2,7 @@
 // in src/editor/engine/gl/gl-core.ts. The module is import-free; with no WebGL
 // context the renderer reports unavailable even though the toggle stays enabled.
 import assert from 'node:assert/strict'
-import { glAvailable, setGlEnabled, isGlEnabled, glInfo, glFatal, QUAD_VS } from '../src/editor/engine/gl/gl-core'
+import { glAvailable, setGlEnabled, isGlEnabled, glInfo, glFatal, compileProgram, uploadBytes, uploadLUT, bindTarget, QUAD_VS } from '../src/editor/engine/gl/gl-core'
 
 // The toggle round-trips through isGlEnabled; localStorage is guarded headlessly.
 setGlEnabled(true)
@@ -26,4 +26,92 @@ assert.strictEqual(glInfo(), info, 'glInfo caches its result')
 assert.doesNotThrow(() => glFatal(), 'glFatal is a no-op without a context')
 assert.strictEqual(glAvailable(), false, 'still unavailable after glFatal')
 
-console.log('gl core: GPU toggle round-trip, unavailable headless renderer, GL info cache, glFatal no-op, and the quad vertex shader verified.')
+// ---- the GL helpers over a fake WebGL2 context ----
+function fakeGl(ok: { shader: boolean; link: boolean }) {
+  const calls: string[] = []
+  const gl: any = {
+    VERTEX_SHADER: 1, FRAGMENT_SHADER: 2, COMPILE_STATUS: 3, LINK_STATUS: 4,
+    ARRAY_BUFFER: 5, STATIC_DRAW: 6, TEXTURE_2D: 7, RGBA: 8, UNSIGNED_BYTE: 9,
+    LINEAR: 10, CLAMP_TO_EDGE: 11, FRAMEBUFFER: 12, TEXTURE0: 13,
+    UNPACK_FLIP_Y_WEBGL: 14, UNPACK_PREMULTIPLY_ALPHA_WEBGL: 15,
+    TEXTURE_MIN_FILTER: 16, TEXTURE_MAG_FILTER: 17, TEXTURE_WRAP_S: 18, TEXTURE_WRAP_T: 19,
+    drawingBufferWidth: 800, drawingBufferHeight: 600,
+    createShader: () => { calls.push('createShader'); return { shader: true } },
+    shaderSource: () => calls.push('shaderSource'),
+    compileShader: () => calls.push('compileShader'),
+    getShaderParameter: () => ok.shader,
+    getShaderInfoLog: () => '',
+    deleteShader: () => calls.push('deleteShader'),
+    createProgram: () => { calls.push('createProgram'); return { prog: true } },
+    attachShader: () => calls.push('attachShader'),
+    linkProgram: () => calls.push('linkProgram'),
+    getProgramParameter: () => ok.link,
+    getProgramInfoLog: () => '',
+    deleteProgram: () => calls.push('deleteProgram'),
+    createTexture: () => { calls.push('createTexture'); return { tex: true } },
+    createFramebuffer: () => { calls.push('createFramebuffer'); return { fb: true } },
+    bindFramebuffer: (...a: unknown[]) => calls.push('bindFramebuffer:' + String(a[1])),
+    viewport: (...a: number[]) => calls.push('viewport:' + a.join(',')),
+    pixelStorei: () => calls.push('pixelStorei'),
+    bindTexture: () => calls.push('bindTexture'),
+    texImage2D: () => calls.push('texImage2D'),
+    texSubImage2D: () => calls.push('texSubImage2D'),
+    texParameteri: () => calls.push('texParameteri'),
+  }
+  return { gl, calls }
+}
+const count = (calls: string[], name: string) => calls.filter(c => c === name).length
+
+// compileProgram: success caches; a cache hit skips GL; shader/link failure returns null.
+{
+  const ok = { shader: true, link: true }
+  const { gl, calls } = fakeGl(ok)
+  const prog = compileProgram(gl, 'cg-1', 'vs', 'fs')
+  assert.ok(prog, 'a linked program is returned')
+  assert.strictEqual(count(calls, 'createProgram'), 1, 'one program is created')
+  assert.strictEqual(compileProgram(gl, 'cg-1', 'vs', 'fs'), prog, 'the cached program is returned')
+  assert.strictEqual(count(calls, 'createProgram'), 1, 'a cache hit does not recreate')
+  ok.shader = false
+  assert.strictEqual(compileProgram(gl, 'cg-fail', 'vs', 'fs'), null, 'a shader failure returns null')
+  ok.shader = true
+  ok.link = false
+  assert.strictEqual(compileProgram(gl, 'cg-linkfail', 'vs', 'fs'), null, 'a link failure returns null')
+  assert.ok(count(calls, 'deleteProgram') >= 1, 'the failed program is deleted')
+}
+
+// uploadBytes: first upload uses texImage2D + four parameters; a cache hit reuses
+// the texture; a same-size re-upload under a new key uses texSubImage2D.
+{
+  const { gl, calls } = fakeGl({ shader: true, link: true })
+  const owner = { name: 'ub-owner' }
+  const bytes = new Uint8Array(16)
+  const tex = uploadBytes(gl, 2, 2, bytes, 'ub-1', owner)
+  assert.ok(tex, 'a texture is created')
+  assert.strictEqual(count(calls, 'texImage2D'), 1, 'the first upload uses texImage2D')
+  assert.strictEqual(count(calls, 'texParameteri'), 4, 'four tex parameters are set')
+  assert.strictEqual(uploadBytes(gl, 2, 2, bytes, 'ub-1', owner), tex, 'a cache hit returns the texture')
+  assert.strictEqual(count(calls, 'createTexture'), 1, 'a cache hit creates no texture')
+  assert.strictEqual(uploadBytes(gl, 2, 2, bytes, 'ub-2', owner), tex, 'the texture is reused for a new key')
+  assert.strictEqual(count(calls, 'texSubImage2D'), 1, 'a same-size re-upload uses texSubImage2D')
+}
+
+// uploadLUT: a wrong-size LUT is refused; a 256x1 LUT uploads.
+{
+  const { gl } = fakeGl({ shader: true, link: true })
+  assert.strictEqual(uploadLUT(gl, new Uint8Array(10), 'lut-bad'), null, 'a wrong-size LUT is refused')
+  assert.ok(uploadLUT(gl, new Uint8Array(1024), 'lut-1'), 'a 256x1 LUT uploads')
+}
+
+// bindTarget: null binds the default framebuffer at the drawing-buffer size;
+// an FBO binds its own framebuffer and size.
+{
+  const { gl, calls } = fakeGl({ shader: true, link: true })
+  bindTarget(gl, null)
+  assert.ok(calls.includes('bindFramebuffer:null'), 'null binds the default framebuffer')
+  assert.ok(calls.includes('viewport:0,0,800,600'), 'null uses the drawing-buffer size')
+  const fbo = { fb: { fb: true }, tex: { tex: true }, w: 64, h: 32, precision: 'rgba8' } as never
+  bindTarget(gl, fbo)
+  assert.ok(calls.includes('viewport:0,0,64,32'), 'an FBO uses its own size')
+}
+
+console.log('gl core: GPU toggle, headless renderer, GL info cache, glFatal, quad shader, compileProgram caching/failures, uploadBytes/uploadLUT texture caching, and bindTarget verified.')
