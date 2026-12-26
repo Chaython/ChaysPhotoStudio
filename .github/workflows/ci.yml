@@ -800,6 +800,9 @@ jobs:
       - name: Validate PDF source id
         run: bun scripts/validate-pdf-source-id.ts
 
+      - name: Validate PDF plain values
+        run: bun scripts/validate-pdf-plain-values.ts
+
       - name: Validate Puppet Warp geometry
         run: bun run warp:validate
 
