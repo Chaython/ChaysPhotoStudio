@@ -2,7 +2,7 @@
 // Pure text parsing: a JSON {manifest, code} bundle, a /*@zphoto {...}*/ header
 // manifest, or a default manifest derived from the fallback file name.
 import assert from 'node:assert/strict'
-import { parsePluginSource } from '../src/editor/plugins/plugin-manager'
+import { parsePluginSource, pluginManager } from '../src/editor/plugins/plugin-manager'
 
 // A JSON bundle supplies both the manifest and the code verbatim.
 {
@@ -28,4 +28,18 @@ import { parsePluginSource } from '../src/editor/plugins/plugin-manager'
   assert.strictEqual(parsePluginSource('code', 'Plugin').manifest.id, 'user-plugin', 'no-extension fallback id')
 }
 
-console.log('plugin-manager: parsePluginSource json/header/default manifest parsing verified.')
+// The manager surface is inert headlessly: an empty list, a subscribe that
+// unsubscribes, and no-ops for unknown plugins.
+assert.deepStrictEqual(pluginManager.list(), [], 'no plugins are installed headlessly')
+{
+  let calls = 0
+  const off = pluginManager.onChange(() => { calls++ })
+  assert.strictEqual(typeof off, 'function', 'onChange returns an unsubscribe')
+  off()
+  assert.strictEqual(calls, 0, 'an unsubscribed listener never fires')
+}
+await pluginManager.runCommand('missing-plugin', null)
+await pluginManager.setPermissions('missing-plugin', [])
+assert.deepStrictEqual(pluginManager.list(), [], 'unknown-plugin operations leave the list empty')
+
+console.log('plugin-manager: parsePluginSource json/header/default manifest parsing and the inert manager surface verified.')
