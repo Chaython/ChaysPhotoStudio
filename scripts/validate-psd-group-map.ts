@@ -116,4 +116,20 @@ assert.deepEqual(stacked[0].children, [0, 1, 2], 'siblings in stacking order')
 
 assert.deepEqual(psdNativeGroups(2, [[], []]), [], 'no folders means no native groups')
 
+// Case 3: two sibling top-level folders map independently.
+const siblings = await decodeFixture([
+  { name: '</Right>', canvas: image as unknown as HTMLCanvasElement, left: 0, top: 0, opacity: 100, blendMode: 'normal', visible: true, sectionMarker: true, additionalInfo: [sectionDivider(3)] },
+  { name: 'R1', canvas: image as unknown as HTMLCanvasElement, left: 0, top: 0, opacity: 100, blendMode: 'normal', visible: true },
+  { name: 'Right', canvas: image as unknown as HTMLCanvasElement, left: 0, top: 0, opacity: 100, blendMode: 'normal', visible: true, sectionMarker: true, additionalInfo: [sectionDivider(1)] },
+  { name: '</Left>', canvas: image as unknown as HTMLCanvasElement, left: 0, top: 0, opacity: 100, blendMode: 'normal', visible: true, sectionMarker: true, additionalInfo: [sectionDivider(3)] },
+  { name: 'L1', canvas: image as unknown as HTMLCanvasElement, left: 0, top: 0, opacity: 100, blendMode: 'normal', visible: true },
+  { name: 'Left', canvas: image as unknown as HTMLCanvasElement, left: 0, top: 0, opacity: 100, blendMode: 'normal', visible: true, sectionMarker: true, additionalInfo: [sectionDivider(1)] },
+])
+const sibGroups = siblings.psdNativeGroups
+assert.equal(sibGroups.length, 2, 'two sibling folders map to two native groups')
+assert.ok(sibGroups.every(g => g.parent === null), 'sibling folders are both top-level')
+const sibByName = new Map(sibGroups.map(g => [g.name, g]))
+assert.deepEqual(sibByName.get('Left')!.children, [1], 'left folder child in stacking order')
+assert.deepEqual(sibByName.get('Right')!.children, [0], 'right folder child in stacking order')
+
 console.log('validate-psd-group-map: nested folders map to native groups (exit 0)')
