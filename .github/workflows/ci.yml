@@ -773,6 +773,9 @@ jobs:
       - name: Validate tool presets IO
         run: bun scripts/validate-tool-presets-io.ts
 
+      - name: Validate AI providers
+        run: bun scripts/validate-ai-providers.ts
+
       - name: Validate Puppet Warp geometry
         run: bun run warp:validate
 
