@@ -608,6 +608,9 @@ jobs:
       - name: Validate color science
         run: bun scripts/validate-color-science.ts
 
+      - name: Validate gimp formats
+        run: bun scripts/validate-gimp-formats.ts
+
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
 
