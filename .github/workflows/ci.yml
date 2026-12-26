@@ -548,6 +548,9 @@ jobs:
       - name: Validate PDF vector export
         run: bun scripts/validate-pdf-vector-export.ts
 
+      - name: Validate easing
+        run: bun scripts/validate-easing.ts
+
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
 
