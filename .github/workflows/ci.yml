@@ -116,6 +116,9 @@ jobs:
       - name: Validate flat-composite cache and export flatten
         run: bun scripts/validate-flat-composite.ts
 
+      - name: Validate live-drag below/stack/above split
+        run: bun scripts/validate-live-drag.ts
+
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
 
