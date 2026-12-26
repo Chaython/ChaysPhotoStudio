@@ -260,6 +260,9 @@ jobs:
       - name: Validate align distribute
         run: bun scripts/validate-align-distribute.ts
 
+      - name: Validate spot colors
+        run: bun scripts/validate-spot-colors.ts
+
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
 
