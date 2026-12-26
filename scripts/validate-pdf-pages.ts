@@ -10,7 +10,9 @@ import {
   mergePdfDocuments, applyPdfMetadata, readPdfInfo, reorderPdfPages, rotatePdfPages,
   updatePdfMetadata, assertPageIndices, assertPageOrder, mergePdfMetadata, keywordsOf, writePdfXmpMetadata, pdfDestinationArray,
   MAX_PDF_OPERATION_PAGES, MAX_PDF_PAGE_POINTS, PDF_FORM_RESOURCE_CATEGORIES, mergePdfFormResources,
+  savePdfDocument,
 } from '../src/editor/formats/pdf-pages'
+import { writePdfThreads } from '../src/editor/formats/pdf-threads'
 
 async function makePdf(sizes: Array<[number, number]>, title: string): Promise<Uint8Array> {
   const doc = await PDFDocument.create()
@@ -1531,6 +1533,34 @@ assert.ok(MAX_PDF_OPERATION_PAGES > 0 && MAX_PDF_PAGE_POINTS > 0, 'caps are posi
   const xobject = dstForm.lookupMaybe(PDFName.of('XObject'), PDFDict)!
   assert.ok(xobject.has(PDFName.of('X1')), 'a missing category is created')
   assert.strictEqual(mergePdfFormResources(dst.context, dstForm, srcForm, copier), 0, 'existing keys are skipped on a second pass')
+}
+
+// savePdfDocument guards an empty document and saves with object streams.
+{
+  const empty = await PDFDocument.create()
+  await assert.rejects(() => savePdfDocument(empty), /at least one page/, 'an empty document is refused')
+  const doc = await PDFDocument.create()
+  await doc.addPage([120, 90])
+  const bytes = await savePdfDocument(doc)
+  assert.ok(bytes.length > 0, 'the save produces bytes')
+  assert.strictEqual(Buffer.from(bytes.slice(0, 5)).toString(), '%PDF-', 'the bytes carry a PDF header')
+  const round = await loadPdfDocument(bytes)
+  assert.strictEqual(round.getPageCount(), 1, 'the saved document round-trips')
+}
+
+// writePdfThreads appends thread refs to the catalog and raises the version.
+{
+  const out = await PDFDocument.create()
+  await out.addPage([120, 90])
+  assert.strictEqual(writePdfThreads(out, []), 0, 'no refs write nothing')
+  assert.strictEqual(out.catalog.lookupMaybe(PDFName.of('Threads'), PDFArray), undefined, 'no Threads key without refs')
+  const first = out.context.register(out.context.obj({ Type: 'Thread' }))
+  assert.strictEqual(writePdfThreads(out, [first]), 1, 'one ref writes one')
+  const second = out.context.register(out.context.obj({ Type: 'Thread' }))
+  assert.strictEqual(writePdfThreads(out, [second]), 1, 'a second write appends')
+  const threads = out.catalog.lookupMaybe(PDFName.of('Threads'), PDFArray)!
+  assert.strictEqual(threads.size(), 2, 'the catalog keeps both threads')
+  assert.strictEqual((out.catalog.get(PDFName.of('Version')) as PDFString).decodeText(), '2.0', 'the version is raised to 2.0')
 }
 
 console.log('PDF page operations, page-index/order guards and size/resource constants validation passed')
