@@ -920,6 +920,9 @@ jobs:
       - name: Validate GIMP batch constants
         run: bun scripts/validate-gimp-batch.ts
 
+      - name: Validate toolbar layout ops
+        run: bun scripts/validate-toolbar-layout-ops.ts
+
       - name: Typecheck
         run: bunx tsc --noEmit
 
