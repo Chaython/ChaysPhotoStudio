@@ -1091,6 +1091,9 @@ jobs:
       - name: Validate adjustment brush
         run: bun scripts/validate-adjustment-brush.ts
 
+      - name: Validate clone stamp
+        run: bun scripts/validate-clone-stamp.ts
+
       - name: Typecheck
         run: bunx tsc --noEmit
 
