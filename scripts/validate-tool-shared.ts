@@ -2,7 +2,7 @@
 // (combineMode, ema, symmetricPoints, brushSettingsFrom). The module's
 // store/engine imports load headlessly; these functions are pure.
 import assert from 'node:assert/strict'
-import { combineMode, ema, symmetricPoints, brushSettingsFrom, walkDabs, symmetricPointsInto, newDrag, pointerDoc, getBgColor } from '../src/editor/tools/shared'
+import { combineMode, ema, symmetricPoints, brushSettingsFrom, walkDabs, walkDabsEach, symmetricPointsInto, newDrag, pointerDoc, getBgColor } from '../src/editor/tools/shared'
 
 // combineMode maps shift/alt modifiers to a selection-combine mode.
 assert.strictEqual(combineMode({ shift: true, alt: true }), 'intersect', 'shift+alt intersects')
@@ -51,4 +51,21 @@ assert.deepStrictEqual(newDrag(), { startX: 0, startY: 0, lastX: 0, lastY: 0, ac
 assert.deepStrictEqual(pointerDoc({ docX: 3, docY: 7 } as never), { x: 3, y: 7 }, 'pointerDoc maps doc coordinates')
 assert.strictEqual(getBgColor(), '#000000', 'default background colour')
 
-console.log('tool-shared: combineMode modifier mapping, ema clamped average, symmetricPoints mirror/point/mandala, walkDabs/symmetricPointsInto geometry, drag/pointer helpers and brushSettingsFrom defaults/spacing verified.')
+// The incremental dab walker visits points and reports the capped count.
+{
+  const seen: { x: number; y: number }[] = []
+  const res = walkDabsEach(0, 0, 10, 0, 2, (x, y) => seen.push({ x, y }))
+  assert.strictEqual(res.count, 5, 'walkDabsEach visits five dabs across 10px at 2px spacing')
+  assert.deepStrictEqual(seen[seen.length - 1], { x: 10, y: 0 }, 'the last visit lands on the endpoint')
+  assert.strictEqual(res.lastX, 10, 'lastX is the endpoint')
+  const zero = walkDabsEach(4, 4, 4, 4, 2, () => { throw new Error('must not visit') })
+  assert.strictEqual(zero.count, 0, 'a zero-length stroke visits nothing')
+  assert.deepStrictEqual({ x: zero.lastX, y: zero.lastY }, { x: 4, y: 4 }, 'a zero-length stroke keeps the start')
+  let cappedCount = 0
+  const capped = walkDabsEach(0, 0, 1000, 0, 1, () => { cappedCount++ })
+  assert.strictEqual(capped.count, 256, 'the per-event dab cap is 256')
+  assert.strictEqual(cappedCount, 256, 'the cap bounds the visits')
+  assert.strictEqual(capped.lastX, 1000, 'a capped walk still ends on the endpoint')
+}
+
+console.log('tool-shared: combineMode modifier mapping, ema clamped average, symmetricPoints mirror/point/mandala, walkDabs/walkDabsEach geometry (incl. the 256-dab cap), symmetricPointsInto, drag/pointer helpers and brushSettingsFrom defaults/spacing verified.')
