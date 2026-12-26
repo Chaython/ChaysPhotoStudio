@@ -1160,6 +1160,9 @@ jobs:
       - name: Validate gimp personas pipelines
         run: bun scripts/validate-gimp-personas-pipelines.ts
 
+      - name: Validate gimp paths smartfilters xcf
+        run: bun scripts/validate-gimp-paths-smartfilters-xcf.ts
+
       - name: Typecheck
         run: bunx tsc --noEmit
 
