@@ -698,6 +698,9 @@ jobs:
       - name: Validate plugin manager
         run: bun scripts/validate-plugin-manager.ts
 
+      - name: Validate sample plugins
+        run: bun scripts/validate-sample-plugins.ts
+
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
 
