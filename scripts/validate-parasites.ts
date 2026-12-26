@@ -2,7 +2,7 @@
 // src/editor/plugins/gimp-metadata.ts (parseGimpParasites, createGimpParasite,
 // findGimpParasite). Pure; the module has no imports.
 import assert from 'node:assert/strict'
-import { parseGimpParasites, createGimpParasite, findGimpParasite, DEFAULT_METADATA_OPTIONS, GIMP_PARASITE_NAMES, parseExif, parsePngTextChunks, serializeExif } from '../src/editor/plugins/gimp-metadata'
+import { parseGimpParasites, createGimpParasite, findGimpParasite, DEFAULT_METADATA_OPTIONS, GIMP_PARASITE_NAMES, parseExif, parsePngTextChunks, serializeExif, extractMetadataFromImage } from '../src/editor/plugins/gimp-metadata'
 
 // Pack [name, flags, data] records into the wire layout the parser expects:
 // u32 nameLen, name bytes, u32 flags, u32 dataLen, data bytes.
@@ -117,4 +117,29 @@ assert.deepStrictEqual(parsePngTextChunks(new Uint8Array([0x89, 0x50, 0x4e, 0x47
 // serializeExif is a stub that emits an empty buffer.
 assert.strictEqual(serializeExif({} as never).byteLength, 0, 'serializeExif emits an empty buffer')
 
-console.log('metadata: parseGimpParasites record decoding, createGimpParasite defaults, findGimpParasite name lookup, export defaults, parasite names, and EXIF/PNG guards verified.')
+// extractMetadataFromImage runs the pure parsers over a File or buffer.
+{
+  const garbage = new ArrayBuffer(16)
+  const meta = await extractMetadataFromImage(garbage)
+  assert.strictEqual(meta.exif, undefined, 'garbage carries no exif')
+  assert.strictEqual(meta.xmp, undefined, 'garbage carries no xmp')
+  assert.deepStrictEqual(meta.pngText, {}, 'garbage carries no png text')
+}
+{
+  const off = await extractMetadataFromImage(new ArrayBuffer(16), { parseExif: false, parseXmp: false, parsePngText: false })
+  assert.deepStrictEqual(off, {}, 'disabling every parser yields an empty record')
+}
+{
+  // A PNG with a tEXt chunk flows through the File path.
+  const body = new TextEncoder().encode('Software\u0000Test')
+  const buf = new ArrayBuffer(8 + 12 + body.length)
+  const u8 = new Uint8Array(buf)
+  u8.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0)
+  new DataView(buf).setUint32(8, body.length)
+  u8.set([0x74, 0x45, 0x58, 0x74], 12)
+  u8.set(body, 16)
+  const fileMeta = await extractMetadataFromImage(new File([buf], 'x.png'))
+  assert.deepStrictEqual(fileMeta.pngText, { Software: 'Test' }, 'the tEXt chunk flows through the File path')
+}
+
+console.log('metadata: parseGimpParasites record decoding, createGimpParasite defaults, findGimpParasite name lookup, export defaults, parasite names, EXIF/PNG guards and extractMetadataFromImage File/buffer paths verified.')
