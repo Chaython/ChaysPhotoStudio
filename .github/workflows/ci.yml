@@ -770,6 +770,9 @@ jobs:
       - name: Validate Float32 HDR Smudge
         run: bun scripts/validate-hdr-smudge.ts
 
+      - name: Validate tool presets IO
+        run: bun scripts/validate-tool-presets-io.ts
+
       - name: Validate Puppet Warp geometry
         run: bun run warp:validate
 
