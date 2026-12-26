@@ -179,6 +179,9 @@ jobs:
       - name: Validate brush tip helpers
         run: bun scripts/validate-brush-tips.ts
 
+      - name: Validate color-space math
+        run: bun scripts/validate-color-space.ts
+
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
 
