@@ -632,6 +632,9 @@ jobs:
       - name: Validate parasites
         run: bun scripts/validate-parasites.ts
 
+      - name: Validate filter pipeline
+        run: bun scripts/validate-filter-pipeline.ts
+
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
 
