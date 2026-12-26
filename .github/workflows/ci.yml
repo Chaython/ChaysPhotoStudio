@@ -209,6 +209,9 @@ jobs:
       - name: Validate dab helpers
         run: bun scripts/validate-dab-utils.ts
 
+      - name: Validate ATN text helpers
+        run: bun scripts/validate-atn-text.ts
+
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
 
