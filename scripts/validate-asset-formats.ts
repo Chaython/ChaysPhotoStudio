@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { detectBrushFormat } from '../src/editor/plugins/gimp-brush-import'
 import { detectPatternFormat, detectGradientFormat } from '../src/editor/plugins/gimp-patterns'
 
-function u8(size: number): Uint8Array { return new Uint8Array(size) }
+function u8(size: number) { return new Uint8Array(size) }
 function putStr(u: Uint8Array, off: number, s: string): void { for (let i = 0; i < s.length; i++) u[off + i] = s.charCodeAt(i) }
 function putU32BE(u: Uint8Array, off: number, v: number): void { u[off] = (v >>> 24) & 0xff; u[off + 1] = (v >>> 16) & 0xff; u[off + 2] = (v >>> 8) & 0xff; u[off + 3] = v & 0xff }
 function putU32LE(u: Uint8Array, off: number, v: number): void { u[off] = v & 0xff; u[off + 1] = (v >>> 8) & 0xff; u[off + 2] = (v >>> 16) & 0xff; u[off + 3] = (v >>> 24) & 0xff }
