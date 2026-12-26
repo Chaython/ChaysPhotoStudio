@@ -65,4 +65,19 @@ for (const [key, preset] of Object.entries(MEASUREMENT_PRESETS)) {
   assert.ok(Number.isInteger(preset.decimals!) && preset.decimals! >= 0 && preset.decimals! <= 6, key + ' decimals is 0-6')
 }
 
-console.log('gimp-workspace-neural-measure: workspace panels/toolbox, neural filter shapes/params/requirements and measurement units verified.')
+// Signature pinning: essentials keeps its bolt icon; smart-portrait is a
+// portrait-category 512px model; print measures in mm at 300dpi and web
+// in px at 72dpi.
+const essentials = WORKSPACE_PRESETS.essentials
+assert.strictEqual(essentials.id, 'essentials', 'the essentials workspace keeps its id')
+assert.strictEqual(essentials.name, 'Essentials', 'the essentials workspace keeps its name')
+assert.strictEqual(essentials.icon, '⚡', 'the essentials workspace keeps its bolt icon')
+const portrait = NEURAL_FILTERS['smart-portrait']
+assert.strictEqual(portrait.category, 'portrait', 'smart-portrait is a portrait filter')
+assert.deepStrictEqual(portrait.inputShape, [1, 3, 512, 512], 'smart-portrait takes 512px inputs')
+assert.strictEqual(MEASUREMENT_PRESETS['print'].unit, 'mm', 'print measures in millimetres')
+assert.strictEqual(MEASUREMENT_PRESETS['print'].dpi, 300, 'print measures at 300dpi')
+assert.strictEqual(MEASUREMENT_PRESETS['web'].unit, 'px', 'web measures in pixels')
+assert.strictEqual(MEASUREMENT_PRESETS['web'].dpi, 72, 'web measures at 72dpi')
+
+console.log('gimp-workspace-neural-measure: workspace panels/toolbox, neural filter shapes/params/requirements, measurement units and signature pinning verified.')
