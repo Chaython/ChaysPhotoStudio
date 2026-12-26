@@ -989,6 +989,9 @@ jobs:
       - name: Validate user patterns
         run: bun scripts/validate-user-patterns.ts
 
+      - name: Validate measure guards
+        run: bun scripts/validate-measure-guards.ts
+
       - name: Typecheck
         run: bunx tsc --noEmit
 
