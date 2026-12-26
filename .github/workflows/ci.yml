@@ -1121,6 +1121,9 @@ jobs:
       - name: Validate figma sketch zip
         run: bun scripts/validate-figma-sketch-zip.ts
 
+      - name: Validate krita xd zip
+        run: bun scripts/validate-krita-xd-zip.ts
+
       - name: Typecheck
         run: bunx tsc --noEmit
 
