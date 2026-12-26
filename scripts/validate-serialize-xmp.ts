@@ -1,7 +1,8 @@
 // Headless validation of serializeXmp in src/editor/plugins/gimp-metadata.ts.
 // Pure string builder: wraps Dublin Core fields in an XMP packet scaffold.
 import assert from 'node:assert/strict'
-import { serializeXmp, type XmpData } from '../src/editor/plugins/gimp-metadata'
+import { serializeXmp, parseXmp, type XmpData } from '../src/editor/plugins/gimp-metadata'
+
 
 
 // An empty record still emits the full xpacket/xmpmeta/rdf scaffold.
@@ -37,4 +38,17 @@ import { serializeXmp, type XmpData } from '../src/editor/plugins/gimp-metadata'
 }
 
 
-console.log('metadata: serializeXmp scaffold, dc string/Bag fields, ps/crs exclusion, and single-quote &apos; escaping verified.')
+// parseXmp is the regex-based inverse: extracts dc fields into arrays and
+// photoshop: fields into ps-prefixed keys; a buffer without an x:xmpmeta
+// block yields null.
+{
+  const enc = (s: string) => new TextEncoder().encode(s).buffer
+  assert.strictEqual(parseXmp(enc('<foo>bar</foo>')), null, 'buffer without xmpmeta -> null')
+  assert.deepStrictEqual(parseXmp(enc('<x:xmpmeta><dc:creator>me</dc:creator></x:xmpmeta>')), { creator: ['me'] }, 'dc field -> array')
+  assert.deepStrictEqual(parseXmp(enc('<x:xmpmeta><dc:subject>a</dc:subject><dc:subject>b</dc:subject></x:xmpmeta>')), { subject: ['a', 'b'] }, 'repeated dc fields collect')
+  assert.deepStrictEqual(parseXmp(enc('<x:xmpmeta><photoshop:ICCProfile>abc</photoshop:ICCProfile></x:xmpmeta>')), { psICCProfile: 'abc' }, 'photoshop field -> ps key')
+  assert.deepStrictEqual(parseXmp(enc('<x:xmpmeta><dc:title>T</dc:title><photoshop:Notes>n</photoshop:Notes></x:xmpmeta>')), { title: ['T'], psNotes: 'n' }, 'dc and photoshop together')
+}
+
+console.log('metadata: serializeXmp scaffold/fields/escaping and parseXmp dc/photoshop extraction verified.')
+
