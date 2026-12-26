@@ -3,7 +3,8 @@
 // counting as zero) and canonicalPdfPageNumber (src/editor/formats/
 // pdf-page-groups.ts — a positive safe-integer page number or null).
 import assert from 'node:assert/strict'
-import { comparePdfVersions } from '../src/editor/formats/pdf-version'
+import { PDFDocument, PDFName, PDFString } from 'pdf-lib'
+import { comparePdfVersions, raisePdfVersion } from '../src/editor/formats/pdf-version'
 import { canonicalPdfPageNumber, layerHasPdfSource, layerPdfSourcePageNumber, normalizeLayerPdfSource } from '../src/editor/formats/pdf-page-groups'
 
 // comparePdfVersions: component-wise, missing components count as zero.
@@ -68,5 +69,17 @@ assert.strictEqual(normalizeLayerPdfSource({ sourceFormat: 'pdf', sourceFieldFla
 assert.strictEqual(normalizeLayerPdfSource({ sourceFormat: 'pdf', sourceFieldFlags: 68 } as never)?.sourceFieldFlags, 68, 'a valid field flag is kept')
 assert.ok(!('sourceFieldValue' in (normalizeLayerPdfSource({ sourceFormat: 'pdf', sourceFieldValue: Array(100).fill('x'.repeat(2000)) } as never) ?? {})), 'an oversized field value is dropped')
 
-console.log('PDF values: comparePdfVersions ordering, canonicalPdfPageNumber canonicalization, layer PDF-source helpers and normalizeLayerPdfSource round-trip normalization verified.')
+// raisePdfVersion: writes /Version when newer; refuses invalid, equal and older.
+{
+  const doc = await PDFDocument.create()
+  assert.strictEqual(raisePdfVersion(doc, '2.0'), true, 'a fresh document takes the version')
+  const read = () => (doc.catalog.lookupMaybe(PDFName.of('Version'), PDFString) as PDFString).decodeText()
+  assert.strictEqual(read(), '2.0', 'the version is written to the catalog')
+  assert.strictEqual(raisePdfVersion(doc, '1.7'), false, 'an older version is refused')
+  assert.strictEqual(read(), '2.0', 'the newer version is kept')
+  assert.strictEqual(raisePdfVersion(doc, 'not a version'), false, 'an invalid version is refused')
+  assert.strictEqual(raisePdfVersion(doc, '  2.0  '), false, 'an equal (trimmed) version is refused')
+}
+
+console.log('PDF values: comparePdfVersions ordering, raisePdfVersion catalog writes, canonicalPdfPageNumber canonicalization, layer PDF-source helpers and normalizeLayerPdfSource round-trip normalization verified.')
 
