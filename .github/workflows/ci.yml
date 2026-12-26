@@ -680,6 +680,9 @@ jobs:
       - name: Validate gimp psd
         run: bun scripts/validate-gimp-psd.ts
 
+      - name: Validate sky replacement
+        run: bun scripts/validate-sky-replacement.ts
+
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
 
