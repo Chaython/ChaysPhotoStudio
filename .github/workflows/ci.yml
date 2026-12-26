@@ -197,6 +197,9 @@ jobs:
       - name: Validate liquify mesh math
         run: bun scripts/validate-liquify-mesh.ts
 
+      - name: Validate vector mask helpers
+        run: bun scripts/validate-vector-mask.ts
+
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
 
