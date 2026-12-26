@@ -134,6 +134,9 @@ jobs:
       - name: Validate auto corrections
         run: bun scripts/validate-auto.ts
 
+      - name: Validate box-resample mask
+        run: bun scripts/validate-box-resample-mask.ts
+
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
 
