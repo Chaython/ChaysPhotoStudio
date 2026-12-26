@@ -1,0 +1,66 @@
+// Headless validation of the pure Lensfun helpers in
+// src/editor/formats/lensfun-xml.ts (type-only import; the DOM Element is only
+// used by the XML importer, not these functions).
+import assert from 'node:assert/strict'
+import { cameraExif, chooseLensfunCurve, lensfunDistortionScale, type LensfunCurve, type CameraExif } from '../src/editor/formats/lensfun-xml'
+import type { ImageMetadata } from '../src/editor/types'
+
+const meta = (fields: [string, string][]): ImageMetadata => ({
+  fileName: 'x.jpg', mimeType: 'image/jpeg', fileSize: 0, format: 'jpeg',
+  fields: fields.map(([label, value]) => ({ group: 'g', tag: label, label, value })),
+}) as ImageMetadata
+
+// cameraExif pulls lens/maker/model/focal/aperture/distance from EXIF fields.
+{
+  const exif = cameraExif(meta([
+    ['Lens Model', 'EF 50mm f/1.8'],
+    ['Make', 'Canon'],
+    ['Model', 'EOS R5'],
+    ['Focal Length', '50'],
+    ['F Number', '2.8'],
+    ['Subject Distance', '3'],
+  ]))
+  assert.strictEqual(exif.lens, 'EF 50mm f/1.8', 'lens')
+  assert.strictEqual(exif.maker, 'Canon', 'maker')
+  assert.strictEqual(exif.model, 'EOS R5', 'model')
+  assert.strictEqual(exif.focal, 50, 'focal')
+  assert.strictEqual(exif.aperture, 2.8, 'aperture')
+  assert.strictEqual(exif.distance, 3, 'distance')
+}
+
+// Missing EXIF yields empty strings and the zero distance sentinel.
+{
+  const exif = cameraExif(undefined)
+  assert.strictEqual(exif.lens, '', 'missing lens is empty')
+  assert.strictEqual(exif.focal, 0, 'missing focal is 0')
+  assert.strictEqual(exif.distance, 0, 'missing distance is the 0 sentinel')
+}
+
+// chooseLensfunCurve: exact focal match wins; interpolation between neighbors.
+{
+  const exact = chooseLensfunCurve([{ model: 'poly3', focal: 50, k1: 0.1 }], { maker: '', model: '', lens: '', focal: 50, aperture: 0, distance: 0 })
+  assert.ok(exact && exact.k1 === 0.1, 'exact focal match returns the curve')
+  const interp = chooseLensfunCurve([{ model: 'poly3', focal: 10, k1: 0 }, { model: 'poly3', focal: 20, k1: 0.2 }], { maker: '', model: '', lens: '', focal: 15, aperture: 0, distance: 0 })
+  assert.ok(interp && Math.abs((interp.k1 ?? 0) - 0.1) < 1e-9, 'midpoint interpolates k1 to 0.1')
+  assert.ok(interp && interp.focal === 15, 'interpolated focal')
+}
+
+// chooseLensfunCurve rejects extrapolation, duplicate focals, and empty input.
+{
+  const exif = (focal: number): CameraExif => ({ maker: '', model: '', lens: '', focal, aperture: 0, distance: 0 })
+  assert.strictEqual(chooseLensfunCurve([{ model: 'poly3', focal: 10 }], exif(5)), undefined, 'below the minimum is rejected')
+  assert.strictEqual(chooseLensfunCurve([{ model: 'poly3', focal: 10 }], exif(50)), undefined, 'above the maximum is rejected')
+  assert.strictEqual(chooseLensfunCurve([{ model: 'poly3', focal: 10 }, { model: 'poly3', focal: 10, k1: 0.5 }], exif(10)), undefined, 'duplicate focals are rejected')
+  assert.strictEqual(chooseLensfunCurve([], exif(10)), undefined, 'empty curves are rejected')
+}
+
+// lensfunDistortionScale: poly3 / poly5 / ptlens / linear formulas.
+{
+  assert.ok(Math.abs(lensfunDistortionScale({ model: 'poly3', focal: 50, k1: 0.1 }, 1) - 1) < 1e-9, 'poly3 at r=1 is 1')
+  assert.ok(Math.abs(lensfunDistortionScale({ model: 'poly3', focal: 50, k1: 0.1 }, 0) - 0.9) < 1e-9, 'poly3 at r=0 is 1-k1')
+  assert.ok(Math.abs(lensfunDistortionScale({ model: 'poly5', focal: 50, k1: 0.1, k2: 0.05 }, 1) - 1.15) < 1e-9, 'poly5 at r=1')
+  assert.strictEqual(lensfunDistortionScale({ model: 'linear', focal: 50 }, 1), 1, 'linear is identity')
+  assert.strictEqual(lensfunDistortionScale({ model: 'poly3', focal: 50, k1: 0.1 }, NaN), 1, 'non-finite radius is 1')
+}
+
+console.log('lensfun: cameraExif EXIF extraction (+ zero sentinel), chooseLensfunCurve exact/interpolate/reject, lensfunDistortionScale poly3/poly5/linear verified.')
