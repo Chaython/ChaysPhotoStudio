@@ -161,6 +161,9 @@ jobs:
       - name: Validate .cube LUT parsing
         run: bun scripts/validate-parse-cube.ts
 
+      - name: Validate core sampling helpers
+        run: bun scripts/validate-core-sampling.ts
+
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
 
