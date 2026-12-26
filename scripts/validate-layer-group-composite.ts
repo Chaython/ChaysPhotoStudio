@@ -154,4 +154,32 @@ function pixelAt(canvas: any, x: number, y: number): number {
   assert.strictEqual(pixelAt(out, 0, 0), 255, 'a hidden group leaves the background untouched')
 }
 
-console.log('Layer-group composite: group opacity blends composited children as one unit; hidden group hides children.')
+// Nested group: an inner group inside an outer group composites recursively.
+{
+  const doc = engine.newDocument({ width: 4, height: 4, fill: 'white' })
+  const child = engine.addRasterLayer('Child')!
+  fill(child, '#000000')
+  const inner = engine.createGroup('Inner')!
+  const outer = engine.createGroup('Outer')!
+  engine.moveLayersIntoGroup(inner.id, [child.id], { scope: 'global' })
+  engine.moveLayersIntoGroup(outer.id, [inner.id], { scope: 'global' })
+  const out = compositeDocument(doc)
+  assert.strictEqual(pixelAt(out, 0, 0), 0, 'a nested group at full opacity fully covers the background')
+}
+
+// Nested group with the outer group at 50% opacity blends to mid-grey.
+{
+  const doc = engine.newDocument({ width: 4, height: 4, fill: 'white' })
+  const child = engine.addRasterLayer('Child')!
+  fill(child, '#000000')
+  const inner = engine.createGroup('Inner')!
+  const outer = engine.createGroup('Outer')!
+  engine.moveLayersIntoGroup(inner.id, [child.id], { scope: 'global' })
+  engine.moveLayersIntoGroup(outer.id, [inner.id], { scope: 'global' })
+  engine.setLayerProps(outer.id, { opacity: 50 }, { scope: 'global' })
+  const out = compositeDocument(doc)
+  const px = pixelAt(out, 0, 0)
+  assert.ok(px >= 126 && px <= 129, 'nested group outer 50% opacity blends to mid-grey, got ' + px)
+}
+
+console.log('Layer-group composite: group opacity blends composited children as one unit; hidden group hides children; nested groups composite recursively.')
