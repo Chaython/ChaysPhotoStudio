@@ -1181,6 +1181,9 @@ jobs:
       - name: Validate GIMP hdr merge guards
         run: bun scripts/validate-gimp-hdr-merge-guards.ts
 
+      - name: Validate ops inpaint upscale guards
+        run: bun scripts/validate-ops-inpaint-upscale-guards.ts
+
       - name: Typecheck
         run: bunx tsc --noEmit
 
