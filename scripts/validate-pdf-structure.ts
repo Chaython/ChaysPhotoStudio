@@ -30,7 +30,7 @@ import {
   mergePdfDocuments,
   reorderPdfPages,
 } from '../src/editor/formats/pdf-pages'
-import { pdfStructureRoles, writePdfStructureTree } from '../src/editor/formats/pdf-structure'
+import { pdfStructureParents, pdfStructureRoles, writePdfStructureTree } from '../src/editor/formats/pdf-structure'
 import type { Layer, PsDocument } from '../src/editor/types'
 
 // A real 1x1 PNG: the writer validates the signature of the payload.
@@ -457,4 +457,32 @@ function valueOf(dict: PDFDict, name: string): unknown {
 }
 
 console.log('PDF document structure: OK')
-console.log('pdf-structure: pdfStructureRoles role map split and writePdfStructureTree tree, role map, ID tree, parent tree and MarkInfo verified.')
+// pdfStructureParents reads the ParentTree Nums of a StructTreeRoot:
+// only integer keys pointing at structure elements are kept.
+{
+  const empty = await PDFDocument.create()
+  assert.strictEqual(pdfStructureParents(empty).size, 0, 'a document without a structure tree has no parents')
+}
+{
+  const doc = await PDFDocument.create()
+  const elem = doc.context.register(doc.context.obj({ S: PDFName.of('P'), K: doc.context.obj([]) }))
+  const nums = doc.context.obj([
+    PDFNumber.of(5), elem,
+    PDFString.of('x'), elem,
+    PDFNumber.of(7), doc.context.obj({ NotStruct: true }),
+  ])
+  const parentTree = doc.context.register(doc.context.obj({ Nums: nums }))
+  const root = doc.context.register(doc.context.obj({ ParentTree: parentTree }))
+  doc.catalog.set(PDFName.of('StructTreeRoot'), root)
+  const parents = pdfStructureParents(doc)
+  assert.strictEqual(parents.size, 1, 'only the integer key with a structure element is kept')
+  assert.strictEqual(parents.get(5)?.toString(), elem.toString(), 'the kept entry is the element reference')
+}
+{
+  const doc = await PDFDocument.create()
+  const root = doc.context.register(doc.context.obj({}))
+  doc.catalog.set(PDFName.of('StructTreeRoot'), root)
+  assert.strictEqual(pdfStructureParents(doc).size, 0, 'a tree without a parent tree has no parents')
+}
+
+console.log('pdf-structure: pdfStructureRoles role map split, writePdfStructureTree tree/role map/ID tree/parent tree/MarkInfo and pdfStructureParents Nums filtering verified.')
