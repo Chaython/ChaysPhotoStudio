@@ -245,11 +245,13 @@ export function Toolbar({ compact = false, embedded = false, clusterWindows = fa
                 ))}
               </div>
               {group.id === 'image' && (
-                <div className="mt-1 flex items-center gap-0.5 border-t border-border/60 pt-1" role="group" aria-label="Flip and rotate">
+                <div className="mt-1 flex items-center gap-0.5 border-t border-border/60 pt-1" role="group" aria-label="Image quick actions">
                   <button type="button" title="Flip Horizontal" aria-label="Flip Horizontal" onClick={() => engine.flipCanvas('horizontal')} className="flex h-6 w-6 items-center justify-center rounded text-foreground/85 hover:bg-accent"><Icons.FlipHorizontal size={14} /></button>
                   <button type="button" title="Flip Vertical" aria-label="Flip Vertical" onClick={() => engine.flipCanvas('vertical')} className="flex h-6 w-6 items-center justify-center rounded text-foreground/85 hover:bg-accent"><Icons.FlipVertical size={14} /></button>
                   <button type="button" title="Rotate 90° Clockwise" aria-label="Rotate 90 degrees clockwise" onClick={() => engine.rotateCanvas(90)} className="flex h-6 w-6 items-center justify-center rounded text-foreground/85 hover:bg-accent"><Icons.RotateCw size={14} /></button>
                   <button type="button" title="Rotate 90° Counter Clockwise" aria-label="Rotate 90 degrees counter clockwise" onClick={() => engine.rotateCanvas(-90)} className="flex h-6 w-6 items-center justify-center rounded text-foreground/85 hover:bg-accent"><Icons.RotateCcw size={14} /></button>
+                  <span className="mx-0.5 h-4 w-px bg-border/60" aria-hidden="true" />
+                  <button type="button" title="Remove Background" aria-label="Remove Background" onClick={() => engine.removeBackground()} className="flex h-6 w-6 items-center justify-center rounded text-foreground/85 hover:bg-accent"><Icons.Eraser size={14} /></button>
                 </div>
               )}
               {group.id === 'shapes' && (

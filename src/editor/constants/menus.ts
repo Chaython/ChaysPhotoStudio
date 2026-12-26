@@ -454,6 +454,7 @@ export const MENUS: MenuItem[][] = [
     { id: 'img-rotate-180', label: 'Rotate 180°', run: () => engine.rotateCanvas(180) },
     { id: 'img-flip-h', label: 'Flip Canvas Horizontal', run: () => { void commands.execute('img-flip-h') } },
     { id: 'img-flip-v', label: 'Flip Canvas Vertical', run: () => engine.flipCanvas('vertical') },
+    { id: 'img-remove-bg', label: 'Remove Background', enabled: () => !!engine.activeDoc, run: () => engine.removeBackground() },
     S(),
     { id: 'img-crop-selection', label: 'Crop to Selection', run: () => {
       const doc = engine.activeDoc

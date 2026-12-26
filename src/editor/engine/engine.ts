@@ -6236,6 +6236,21 @@ export class Engine {
     this.ui?.toast('Subject selected (AI saliency)', 'success')
   }
 
+  /** One-click background removal: select the subject, invert to the
+   *  background, then clear those pixels from the active raster layer. */
+  removeBackground() {
+    const doc = this.activeDoc
+    if (!doc) return
+    this.selectSubject()
+    if (!doc.selection) {
+      this.ui?.toast('No subject detected - nothing to remove', 'error')
+      return
+    }
+    this.invertSelection()
+    this.deleteSelectionPixels()
+    this.ui?.toast('Background removed', 'success')
+  }
+
   objectSelect(rect: Rect) {
     const doc = this.activeDoc
     if (!doc) return
