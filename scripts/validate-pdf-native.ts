@@ -8,7 +8,7 @@ import {
   pdfEditableImages, pdfEditableOutline, pdfFieldActions, safePdfLinkUrl,
   pdfEditableFileAttachmentAnnotations, pdfEditableNamedDestinations,
   pdfRecoveryStatus,
-  pdfUnsupportedAnnotationTypes, pdfUnsupportedAnnotationWarning, pdfStandardStampName, type PdfOps,
+  pdfUnsupportedAnnotationTypes, pdfUnsupportedAnnotationWarning, pdfStandardStampName, pdfWidgetBorderInfo, type PdfOps,
 } from '../src/editor/formats/pdf-native'
 import { pdfImagePixels, pdfImagePixelSize, MAX_PDF_RECOVERED_IMAGE_EDGE, MAX_PDF_RECOVERED_IMAGE_PIXELS } from '../src/editor/formats/pdf-image-data'
 import { pdfRichTextPlainText } from '../src/editor/formats/pdf-form-source'
@@ -346,7 +346,15 @@ check(MAX_PDF_RECOVERED_IMAGE_PIXELS === 16_000_000, 'recovered image pixel cap'
 check(MAX_PDF_RECOVERED_IMAGE_PIXELS < MAX_PDF_RECOVERED_IMAGE_EDGE * MAX_PDF_RECOVERED_IMAGE_EDGE, 'the pixel cap is tighter than the edge cap squared')
 check(MAX_PDF_RECOVERED_IMAGE_EDGE > 0 && MAX_PDF_RECOVERED_IMAGE_PIXELS > 0, 'caps are positive')
 
-console.log('PDF native recovered-image size caps: OK')
+// Widget border info clamps the width, filters the dash array and keeps a 90-degree rotation.
+check(pdfWidgetBorderInfo({ borderStyle: { width: 2, style: 'solid' }, borderColor: null, backgroundColor: null, rotation: 0 } as never)?.width === 2, 'a widget width is kept')
+check(pdfWidgetBorderInfo({ borderStyle: { width: 99, style: 'solid' }, borderColor: null, backgroundColor: null, rotation: 0 } as never)?.width === 8, 'an over-wide width clamps to 8')
+check(pdfWidgetBorderInfo({ borderColor: null, backgroundColor: null, rotation: 0 } as never) === undefined, 'a widget with no border info yields undefined')
+check(JSON.stringify(pdfWidgetBorderInfo({ borderStyle: { width: 1, style: 'dashed', dashArray: [3, 2, -1, 'x' as never] }, borderColor: null, backgroundColor: null, rotation: 0 } as never)?.dashArray) === '[3,2]', 'the dash array keeps only non-negative numbers')
+check(pdfWidgetBorderInfo({ borderStyle: { width: 1, style: 'solid' }, borderColor: null, backgroundColor: null, rotation: 90 } as never)?.rotation === 90, 'a 90-degree rotation is kept')
+
+console.log('PDF native widget border info: OK')
+
 
 
 
