@@ -3,6 +3,7 @@ import {
   MAX_TEMPLATE_BYTES, normalizeHex, normalizeTemplate, normalizeBrandKit,
   parseTemplateFile, parseBrandKitFile, safeDesignFilename,
   DESIGN_DATABASE, MAX_TEMPLATES, MAX_BRAND_KITS, HEX_COLOR,
+  listTemplates, listBrandKits, deleteTemplate, deleteBrandKit, putTemplate, putBrandKit,
 } from '../src/editor/library/design-library'
 
 const project = JSON.stringify({
@@ -56,4 +57,12 @@ assert.strictEqual(MAX_BRAND_KITS, 32, 'brand kit cap')
 assert.ok(HEX_COLOR.test('#ff00aa') && HEX_COLOR.test('#FF00AA'), 'hex colour accepts 6-digit hashes, any case')
 assert.ok(!HEX_COLOR.test('ff00aa') && !HEX_COLOR.test('#ff00') && !HEX_COLOR.test('#ff00aagg'), 'hex colour rejects missing hash and wrong lengths')
 
-console.log('Validated native editable design templates, bounded imports, brand palettes, fonts, logo safety and storage bounds')
+// Every CRUD entry point goes through the IndexedDB guard headlessly.
+await assert.rejects(() => listTemplates(), /IndexedDB is not available/, 'listTemplates rejects headlessly')
+await assert.rejects(() => listBrandKits(), /IndexedDB is not available/, 'listBrandKits rejects headlessly')
+await assert.rejects(() => deleteTemplate('x'), /IndexedDB is not available/, 'deleteTemplate rejects headlessly')
+await assert.rejects(() => deleteBrandKit('x'), /IndexedDB is not available/, 'deleteBrandKit rejects headlessly')
+await assert.rejects(() => putTemplate(template), /IndexedDB is not available/, 'putTemplate rejects headlessly')
+await assert.rejects(() => putBrandKit(kit), /IndexedDB is not available/, 'putBrandKit rejects headlessly')
+
+console.log('Validated native editable design templates, bounded imports, brand palettes, fonts, logo safety, storage bounds and the headless IndexedDB guards')
