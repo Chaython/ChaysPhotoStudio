@@ -242,6 +242,9 @@ jobs:
       - name: Validate tool clusters
         run: bun scripts/validate-tool-clusters.ts
 
+      - name: Validate chunk recovery
+        run: bun scripts/validate-chunk-recovery.ts
+
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
 
