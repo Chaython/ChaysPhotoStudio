@@ -947,6 +947,9 @@ jobs:
       - name: Validate PDF threads
         run: bun scripts/validate-pdf-threads.ts
 
+      - name: Validate PDF portfolio
+        run: bun scripts/validate-pdf-portfolio.ts
+
       - name: Typecheck
         run: bunx tsc --noEmit
 
