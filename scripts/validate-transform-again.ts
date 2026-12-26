@@ -11,7 +11,7 @@
 // native canvases; the fake canvas surface mirrors validate-history.ts.
 import assert from 'node:assert/strict'
 import { Engine, engine as appEngine } from '../src/editor/engine/engine'
-import { COMMAND_MAP, findCommandByCombo } from '../src/editor/shortcuts'
+import { COMMAND_MAP, findCommandByCombo, formatCombo, comboKeyPart, eventCombo, isValidToolBinding, RESERVED_TOOL_KEYS } from '../src/editor/shortcuts'
 import { commands } from '../src/editor/commands/registry'
 import '../src/editor/commands/commands'
 import type { HistoryState, Layer, PsDocument } from '../src/editor/types'
@@ -283,4 +283,16 @@ assert.equal(commands.get('transform-again')!.category, 'Edit')
 // import meaningful without mutating app state.
 assert.equal(appEngine.activeDoc, null)
 
-console.log('Transform Again: shortcut/registry wiring, explicit targets, fresh group pivots, guard rails and History isolation passed')
+// Combo formatting, key-part extraction, event decoding and tool-binding rules.
+assert.strictEqual(formatCombo('ctrl+s'), 'Ctrl+S', 'formatCombo capitalises modifiers')
+assert.strictEqual(formatCombo(''), '—', 'formatCombo of an empty combo is an em dash')
+assert.strictEqual(formatCombo('shift+a'), 'Shift+A', 'formatCombo capitalises shift+letter')
+assert.strictEqual(comboKeyPart('ctrl+alt+s'), 's', 'comboKeyPart returns the final key')
+assert.strictEqual(eventCombo({ code: 'KeyS', key: 's', ctrlKey: true, metaKey: false, altKey: false, shiftKey: false } as never), 'ctrl+s', 'eventCombo decodes a ctrl+key event')
+assert.strictEqual(isValidToolBinding('b'), true, 'a plain letter is a valid tool binding')
+assert.strictEqual(isValidToolBinding('x'), false, 'a reserved key is not a valid tool binding')
+assert.strictEqual(isValidToolBinding('ctrl+b'), false, 'ctrl is command-only')
+assert.strictEqual(isValidToolBinding('shift+b'), true, 'shift+letter is allowed')
+assert.ok(RESERVED_TOOL_KEYS.has('x') && RESERVED_TOOL_KEYS.has('d'), 'reserved keys include x and d')
+
+console.log('Transform Again: shortcut/registry wiring, combo formatting/binding rules, explicit targets, fresh group pivots, guard rails and History isolation passed')
