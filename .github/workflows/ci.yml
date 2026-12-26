@@ -224,6 +224,9 @@ jobs:
       - name: Validate ATN binary layer
         run: bun scripts/validate-atn-binary.ts
 
+      - name: Validate ATN class/descriptor round-trips
+        run: bun scripts/validate-atn-class-desc.ts
+
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
 
