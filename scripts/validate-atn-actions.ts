@@ -2,8 +2,8 @@
 // a known event maps to a studio step, an unknown one is kept verbatim and
 // survives JSON, and a written file reads back with the same counts.
 import assert from 'node:assert/strict'
-import { atnAction, atnActionSet, atnStep, writeAtn } from '../src/editor/formats/atn'
-import { KEPT_STEP_OP, atnToStudioActions, readAtnActions } from '../src/editor/formats/atn-actions'
+import { atnAction, atnActionSet, atnStep, parseAtn, writeAtn } from '../src/editor/formats/atn'
+import { KEPT_STEP_OP, atnToStudioActions, readAtnActions, studioActionsToAtn, writeAtnActions, countExpressibleSteps } from '../src/editor/formats/atn-actions'
 
 const set = atnActionSet('MySet')
 const action = atnAction('Act')
@@ -32,4 +32,24 @@ assert.strictEqual(round.mapped, 1, 'the mapped count reads back')
 assert.strictEqual(round.kept, 1, 'the kept count reads back')
 assert.ok(Array.isArray(round.warnings), 'the warnings are a list')
 
-console.log('atn-actions: known events map, unknown events are kept and survive JSON, and a written .atn reads back with the same counts.')
+// The export direction round-trips a mixed action back through .atn bytes.
+{
+  const set = atnActionSet('MySet')
+  const action = atnAction('Act')
+  action.steps.push(atnStep({ kind: 'code', code: 'Invr' }, ''))
+  action.steps.push(atnStep({ kind: 'name', name: 'Mystery' }, 'dict'))
+  set.actions.push(action)
+  const imported = atnToStudioActions(set)
+  const exported = writeAtnActions(imported.actions, 'MySet')
+  const back = atnToStudioActions(parseAtn(exported))
+  assert.strictEqual(back.mapped, 1, 'the mapped step survives the export round-trip')
+  assert.strictEqual(back.kept, 1, 'the kept step survives the export round-trip')
+  assert.strictEqual(back.actions[0].name, 'Act', 'the action name survives')
+  assert.strictEqual(back.actions[0].steps[0].op, 'applyAdjustment', 'the mapped step keeps its op')
+  assert.strictEqual(back.actions[0].steps[1].op, KEPT_STEP_OP, 'the kept step keeps its op')
+  assert.strictEqual(countExpressibleSteps(imported.actions), 2, 'mapped and kept steps are both expressible')
+  const named = studioActionsToAtn(imported.actions, 'Named')
+  assert.strictEqual(named.actions.length, 1, 'studio actions convert to a set')
+}
+
+console.log('atn-actions: known events map, unknown events are kept and survive JSON, written .atn round-trips both directions, and mapped and kept steps both count as expressible.')
