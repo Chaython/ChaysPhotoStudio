@@ -593,6 +593,9 @@ jobs:
       - name: Validate canvas helpers
         run: bun scripts/validate-canvas-helpers.ts
 
+      - name: Validate image ops
+        run: bun scripts/validate-image-ops.ts
+
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
 
