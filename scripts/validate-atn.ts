@@ -16,10 +16,11 @@ import assert from 'node:assert/strict'
 import {
   AtnReader, AtnWriter, atnBool, atnGet, atnId, atnUnicodeNul, atnDescriptor,
   readAtnDescriptor, readAtnValue, writeAtnDescriptor, writeAtnValue,
+  ATN_MAX_DEPTH, ATN_MAX_ITEMS,
   type AtnDescriptor, type AtnValue,
 } from '../src/editor/formats/atn-descriptor'
 import {
-  ATN_VERSION, parseAtn, writeAtn,
+  ATN_VERSION, parseAtn, writeAtn, ATN_MAX_ACTIONS, ATN_MAX_STEPS,
   atnAction, atnActionSet, atnStep, atnEventId, atnEventIs, atnStepLabel,
   type AtnActionSet, type AtnStep,
 } from '../src/editor/formats/atn'
@@ -450,4 +451,12 @@ if (failed) {
   console.error(`validate-atn: ${failed} test group(s) failed`)
   process.exit(1)
 }
-console.log('validate-atn: all checks passed')
+// Size caps that bound a parsed action set.
+assert.strictEqual(ATN_MAX_DEPTH, 64, 'descriptor depth cap')
+assert.strictEqual(ATN_MAX_ITEMS, 1_000_000, 'items cap')
+assert.strictEqual(ATN_MAX_ACTIONS, 10_000, 'actions cap')
+assert.strictEqual(ATN_MAX_STEPS, 100_000, 'steps cap')
+assert.ok(ATN_MAX_ACTIONS > 0 && ATN_MAX_STEPS > 0 && ATN_MAX_DEPTH > 0 && ATN_MAX_ITEMS > 0, 'caps are positive')
+
+console.log('validate-atn: all checks passed (incl. ATN size caps)')
+
