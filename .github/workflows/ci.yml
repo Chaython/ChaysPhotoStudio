@@ -356,6 +356,65 @@ jobs:
 
       - name: Validate worker cancel
         run: bun scripts/validate-worker-cancel.ts
+      - name: Validate selection stroke
+        run: bun scripts/validate-selection-stroke.ts
+
+      - name: Validate selection transform pivot
+        run: bun scripts/validate-selection-transform-pivot.ts
+
+      - name: Validate text on path
+        run: bun scripts/validate-text-on-path.ts
+
+      - name: Validate magic wand
+        run: bun scripts/validate-magic-wand.ts
+
+      - name: Validate ATN
+        run: bun scripts/validate-atn.ts
+
+      - name: Validate ATN channel target
+        run: bun scripts/validate-atn-channel-target.ts
+
+      - name: Validate GIF import
+        run: bun scripts/validate-gif-import.ts
+
+      - name: Validate PSD group map
+        run: bun scripts/validate-psd-group-map.ts
+
+      - name: Validate PSD import groups
+        run: bun scripts/validate-psd-import-groups.ts
+
+      - name: Validate readjust
+        run: bun scripts/validate-readjust.ts
+
+      - name: Validate readjust UI
+        run: bun scripts/validate-readjust-ui.ts
+
+      - name: Validate direct select
+        run: bun scripts/validate-direct-select.ts
+
+      - name: Validate selection pixels
+        run: bun scripts/validate-selection-pixels.ts
+
+      - name: Validate selection races
+        run: bun scripts/validate-selection-races.ts
+
+      - name: Validate preview lifecycle
+        run: bun scripts/validate-preview-lifecycle.ts
+
+      - name: Validate channel editing
+        run: bun scripts/validate-channel-editing.ts
+
+      - name: Validate layer groups
+        run: bun scripts/validate-layer-groups.ts
+
+      - name: Validate layer group UI
+        run: bun scripts/validate-layer-group-ui.ts
+
+      - name: Validate paint into saved channel
+        run: bun scripts/validate-paint-into-saved-channel.ts
+
+      - name: Validate selection color
+        run: bun scripts/validate-selection-color.ts
 
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
