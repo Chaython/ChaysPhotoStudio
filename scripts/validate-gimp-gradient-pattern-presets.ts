@@ -45,4 +45,14 @@ for (const [key, preset] of Object.entries(PATTERN_PRESETS)) {
   if (preset.scaleFactor !== undefined) assert.ok(preset.scaleFactor > 0 && preset.scaleFactor <= 1, key + ' scaleFactor is 0-1')
 }
 
-console.log('gimp-gradient-pattern-presets: gradient segments and pattern option ranges verified.')
+// Signature pinning: the black-white gradient is a linear oklab ramp from
+// #000000; grid patterns are unspaced and brick-spaced uses 5px spacing.
+const bw = GRADIENT_PRESETS['black-white']
+assert.strictEqual(bw.id, 'bw', 'the black-white gradient keeps id bw')
+assert.strictEqual(bw.type, 'linear', 'the black-white gradient is linear')
+assert.strictEqual(bw.colorSpace, 'oklab', 'the black-white gradient blends in oklab')
+assert.strictEqual(bw.segments[0].leftStop.color, '#000000', 'the black-white ramp starts at #000000')
+assert.strictEqual(PATTERN_PRESETS['grid'].spacingX, 0, 'the grid pattern is unspaced')
+assert.strictEqual(PATTERN_PRESETS['brick-spaced'].spacingY, 5, 'brick-spaced uses 5px spacing')
+
+console.log('gimp-gradient-pattern-presets: gradient segments, pattern option ranges and signature pinning verified.')
