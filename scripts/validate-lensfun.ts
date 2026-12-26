@@ -2,7 +2,7 @@
 // src/editor/formats/lensfun-xml.ts (type-only import; the DOM Element is only
 // used by the XML importer, not these functions).
 import assert from 'node:assert/strict'
-import { cameraExif, chooseLensfunCurve, lensfunDistortionScale, type LensfunCurve, type CameraExif } from '../src/editor/formats/lensfun-xml'
+import { cameraExif, chooseLensfunCurve, lensfunDistortionScale, lensfunTcaScale, scoreLensfunModelMatch, selectLensfunVignettingSamples, type LensfunCurve, type CameraExif } from '../src/editor/formats/lensfun-xml'
 import type { ImageMetadata } from '../src/editor/types'
 
 const meta = (fields: [string, string][]): ImageMetadata => ({
@@ -63,4 +63,32 @@ const meta = (fields: [string, string][]): ImageMetadata => ({
   assert.strictEqual(lensfunDistortionScale({ model: 'poly3', focal: 50, k1: 0.1 }, NaN), 1, 'non-finite radius is 1')
 }
 
-console.log('lensfun: cameraExif EXIF extraction (+ zero sentinel), chooseLensfunCurve exact/interpolate/reject, lensfunDistortionScale poly3/poly5/linear verified.')
+// lensfunTcaScale: linear uses kr/kb, poly3 uses b*r^2 + c*r + v per channel.
+{
+  assert.strictEqual(lensfunTcaScale({ model: 'linear', focal: 50, kr: 0.9, kb: 1.1 }, 'red', 1), 0.9, 'linear red kr')
+  assert.strictEqual(lensfunTcaScale({ model: 'linear', focal: 50, kr: 0.9, kb: 1.1 }, 'blue', 1), 1.1, 'linear blue kb')
+  assert.ok(Math.abs(lensfunTcaScale({ model: 'poly3', focal: 50, vr: 1, cr: 0.5, br: 0.1 }, 'red', 1) - 1.6) < 1e-9, 'poly3 red at r=1')
+  assert.strictEqual(lensfunTcaScale({ model: 'poly3', focal: 50, vr: 1, cr: 0.5, br: 0.1 }, 'red', 0), 1, 'poly3 red at r=0 is vr')
+  assert.strictEqual(lensfunTcaScale({ model: 'poly5', focal: 50 }, 'red', 1), 1, 'non-linear/poly3 is 1')
+  assert.strictEqual(lensfunTcaScale({ model: 'linear', focal: 50, kr: 0.9 }, 'red', NaN), 1, 'non-finite radius is 1')
+}
+
+// scoreLensfunModelMatch: exact match wins, long contained names score, else 0.
+{
+  assert.strictEqual(scoreLensfunModelMatch('EF 50mm', 'EF 50mm'), 10000 + 'ef 50mm'.length, 'exact match scores 10000+len')
+  assert.strictEqual(scoreLensfunModelMatch('EF 50mm f/1.8 USM', 'EF 50mm f/1.8'), 1000 + 'ef 50mm f 1.8'.length, 'contained long name scores 1000+shorter')
+  assert.strictEqual(scoreLensfunModelMatch('Nikon 50mm', 'Canon 50mm'), 0, 'unrelated names score 0')
+  assert.strictEqual(scoreLensfunModelMatch('EF 5', 'EF 5'), 10000 + 'ef 5'.length, 'exact match wins even for short names')
+  assert.strictEqual(scoreLensfunModelMatch('EF 5 zoom', 'EF 5'), 0, 'short containment is never fuzzy-matched')
+}
+
+// selectLensfunVignettingSamples: aperture + distance selection, one per focal.
+{
+  const exif: CameraExif = { maker: '', model: '', lens: '', focal: 50, aperture: 2.8, distance: 5 }
+  const sel = selectLensfunVignettingSamples([{ model: 'linear', focal: 50, aperture: 2.8, distance: 5 }], exif)
+  assert.strictEqual(sel.length, 1, 'one sample per matching focal')
+  assert.strictEqual(sel[0].aperture, 2.8, 'selected aperture')
+  assert.strictEqual(selectLensfunVignettingSamples([{ model: 'linear', focal: 50, aperture: 2.8 }], { ...exif, aperture: 0 }).length, 0, 'zero aperture returns nothing')
+}
+
+console.log('lensfun: cameraExif EXIF extraction (+ zero sentinel), chooseLensfunCurve exact/interpolate/reject, lensfunDistortionScale poly3/poly5/linear, lensfunTcaScale, scoreLensfunModelMatch, selectLensfunVignettingSamples verified.')
