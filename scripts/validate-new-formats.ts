@@ -10,10 +10,10 @@ import type { CatalogPhoto } from '../src/editor/library/photo-catalog'
 import { encodeTiff, encodeTiff16 } from '../src/editor/formats/encoders'
 import { generateSrgbIccV2, embedSrgbIccJpeg } from '../src/editor/formats/srgb-icc'
 import { rawBatchOutputNames, runRawBatchExport, MAX_BATCH_RAW_FILES } from '../src/editor/formats/raw-batch-export'
-import { DEFAULT_RAW_SETTINGS, normalizeRawSettings, makeBatchSafeRawSettings } from '../src/editor/formats/raw-develop'
+import { DEFAULT_RAW_SETTINGS, normalizeRawSettings, makeBatchSafeRawSettings, rawSettingsFromSaved } from '../src/editor/formats/raw-develop'
 import { normalizeWbMultipliers, normalizeCameraMatrix, rawCameraColorOptions, DEFAULT_WB_MULTIPLIERS, DEFAULT_CAMERA_MATRIX, normalizeWhiteBalance } from '../src/editor/formats/raw-camera-color'
 import { applyRawCurves, evaluateRawCurve, normalizeRawCurves, DEFAULT_RAW_CURVES, RAW_CURVE_CHANNELS, hasRawCurves } from '../src/editor/formats/raw-curves'
-import { applyRawLocalMasks, rawMaskCoverage, normalizeRawLocalMasks, makeRawLocalMask } from '../src/editor/formats/raw-local-masks'
+import { applyRawLocalMasks, rawMaskCoverage, normalizeRawLocalMasks, makeRawLocalMask, MAX_RAW_LOCAL_MASKS } from '../src/editor/formats/raw-local-masks'
 import { rawBrushCoverage, normalizeRawBrushStrokes, MAX_RAW_BRUSH_STROKES, MAX_RAW_BRUSH_POINTS } from '../src/editor/formats/raw-local-masks'
 import { applyRawColorMix, normalizeRawColorMix, DEFAULT_RAW_COLOR_MIX, RAW_MIX_BANDS, hasRawColorMix } from '../src/editor/formats/raw-color-mix'
 import { downsampleRawPreview, rawPreviewHistogram } from '../src/editor/formats/raw-preview'
@@ -597,6 +597,10 @@ check(DEFAULT_LENS_PROFILE.edgeMode==='extend' && DEFAULT_LENS_PROFILE.k1===0 &&
   !hasLensCorrections(DEFAULT_LENS_PROFILE) &&
   hasLensCorrections({ ...DEFAULT_LENS_PROFILE, k1: 0.1 }),
   'Default lens profile is neutral and detects a non-zero coefficient')
+check(MAX_RAW_LOCAL_MASKS===8 && rawSettingsFromSaved().tone.contrast===0 &&
+  'whiteBalance' in rawSettingsFromSaved(),
+  'RAW local-mask cap is 8 and saved settings fall back to defaults headlessly')
+
 
 
 
