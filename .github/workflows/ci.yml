@@ -245,6 +245,9 @@ jobs:
       - name: Validate chunk recovery
         run: bun scripts/validate-chunk-recovery.ts
 
+      - name: Validate color profiles
+        run: bun scripts/validate-color-profiles.ts
+
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
 
