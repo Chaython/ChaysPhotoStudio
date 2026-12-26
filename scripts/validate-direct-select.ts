@@ -82,5 +82,16 @@ assert.equal(paths[1].anchors[0].inX, -35, 'a paired handle mirrors the outgoing
 assert.deepEqual(paths[0].anchors[0], anchor(0, 0),
   'editing one component leaves the other component untouched')
 
+// A non-primary button never starts a handle drag.
+const rightClick = pointer(100, 0)
+rightClick.button = 2
+directSelectTool.onPointerDown!(rightClick)
+const rightMove = pointer(120, 20)
+rightMove.button = 2
+directSelectTool.onPointerMove!(rightMove)
+directSelectTool.onPointerUp!(rightMove)
+assert.equal(paths[1].anchors[0].outX, 35, 'a right-button drag leaves the handle alone')
+assert.equal(paths[1].anchors[0].outY, 6, 'a right-button drag leaves the handle Y alone')
+
 directSelectTool.onDeactivate?.()
 console.log('Direct Selection component switching validated')
