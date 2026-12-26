@@ -212,6 +212,9 @@ jobs:
       - name: Validate ATN text helpers
         run: bun scripts/validate-atn-text.ts
 
+      - name: Validate ATN descriptor builders
+        run: bun scripts/validate-atn-descriptor.ts
+
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
 
