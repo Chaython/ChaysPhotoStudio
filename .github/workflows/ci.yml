@@ -1088,6 +1088,9 @@ jobs:
       - name: Validate selection brush
         run: bun scripts/validate-selection-brush.ts
 
+      - name: Validate adjustment brush
+        run: bun scripts/validate-adjustment-brush.ts
+
       - name: Typecheck
         run: bunx tsc --noEmit
 
