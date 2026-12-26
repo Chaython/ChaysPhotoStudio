@@ -647,6 +647,9 @@ jobs:
       - name: Validate gaussian blur
         run: bun scripts/validate-gaussian-blur.ts
 
+      - name: Validate smooth mask
+        run: bun scripts/validate-smooth-mask.ts
+
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
 
