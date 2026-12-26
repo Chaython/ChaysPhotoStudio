@@ -5,7 +5,7 @@ import { decodeExr, decodeExrParts } from '../src/editor/formats/openexr'
 import { applyLensProfile, normalizeLensProfile, DEFAULT_LENS_PROFILE, hasLensCorrections } from '../src/editor/formats/lens-correction'
 import { applyRawTone, normalizeRawTone, DEFAULT_RAW_TONE } from '../src/editor/formats/raw-tone'
 import { applyRawDetail, normalizeRawDetail, DEFAULT_RAW_DETAIL } from '../src/editor/formats/raw-detail'
-import { catalogKeywords, catalogRating, catalogFilterPhotos, catalogFingerprint } from '../src/editor/library/photo-catalog'
+import { catalogKeywords, catalogRating, catalogFilterPhotos, catalogFingerprint, MAX_CATALOG_IMPORT, MAX_CATALOG_SOURCE_BYTES } from '../src/editor/library/photo-catalog'
 import type { CatalogPhoto } from '../src/editor/library/photo-catalog'
 import { encodeTiff, encodeTiff16 } from '../src/editor/formats/encoders'
 import { generateSrgbIccV2, embedSrgbIccJpeg } from '../src/editor/formats/srgb-icc'
@@ -600,6 +600,9 @@ check(DEFAULT_LENS_PROFILE.edgeMode==='extend' && DEFAULT_LENS_PROFILE.k1===0 &&
 check(MAX_RAW_LOCAL_MASKS===8 && rawSettingsFromSaved().tone.contrast===0 &&
   'whiteBalance' in rawSettingsFromSaved(),
   'RAW local-mask cap is 8 and saved settings fall back to defaults headlessly')
+check(MAX_CATALOG_IMPORT===250 && MAX_CATALOG_SOURCE_BYTES===256*1024*1024,
+  'Catalog import caps: 250 photos, 256 Mi per source')
+
 
 
 

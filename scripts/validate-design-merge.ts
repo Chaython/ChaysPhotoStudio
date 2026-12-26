@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import {
   parseDesignCsv, mergeText, mergeFieldNames, mergeEditableLayers,
-  MAX_MERGE_ROWS, MAX_MERGE_CSV_BYTES,
+  MAX_MERGE_ROWS, MAX_MERGE_CSV_BYTES, MAX_MERGE_COLUMNS, PLACEHOLDER,
 } from '../src/editor/library/design-merge'
 
 const csv = parseDesignCsv('\uFEFFName,Job,Message\r\nAlice,Designer,"Hello, ""world"""\r\nBob,Artist,"Line 1\nLine 2"\r\n')
@@ -40,4 +40,9 @@ assert.equal(untouched[0], layers[0])
 assert.equal(mergeEditableLayers(layers, {Name:'Alice'})[1].text!.content,'Welcome Alice!')
 assert.equal(mergeText('{{Name}}',{Name:'<script>alert(1)</script>'}),'<script>alert(1)</script>',
   'CSV values must be literal text, not executed or interpreted as HTML')
-console.log('Validated CSV quotes, newlines, strict limits, placeholders, and source document non-mutation')
+// Column cap and the {{ placeholder }} regex used for template substitution.
+assert.strictEqual(MAX_MERGE_COLUMNS, 64, 'merge column cap')
+assert.deepStrictEqual('A {{ name }} B {{age}} C { x }'.match(PLACEHOLDER), ['{{ name }}', '{{age}}'], 'placeholder matches double braces only')
+assert.deepStrictEqual([... 'A {{ name }} B {{age}}'.matchAll(PLACEHOLDER)].map(m => m[1].trim()), ['name', 'age'], 'placeholder captures field names')
+
+console.log('Validated CSV quotes, newlines, strict limits, placeholders, column cap, and source document non-mutation')
