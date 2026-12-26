@@ -1139,6 +1139,9 @@ jobs:
       - name: Validate gimp lens correction
         run: bun scripts/validate-gimp-lens-correction.ts
 
+      - name: Validate gimp effects presets
+        run: bun scripts/validate-gimp-effects-presets.ts
+
       - name: Typecheck
         run: bunx tsc --noEmit
 
