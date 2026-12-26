@@ -140,6 +140,9 @@ jobs:
       - name: Validate perspective geometry
         run: bun scripts/validate-perspective.ts
 
+      - name: Validate warp mesh helpers
+        run: bun scripts/validate-warp-mesh.ts
+
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
 
