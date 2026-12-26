@@ -2,10 +2,13 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import {
   LAYER_CONTEXT_MENU_SECTIONS,
+  LAYER_CONTEXT_MENU_STORAGE_KEY,
   defaultLayerContextPreferences,
   normalizeLayerContextPreferences,
   moveLayerContextAction,
   setLayerContextActionVisible,
+  loadLayerContextPreferences,
+  saveLayerContextPreferences,
 } from '../src/editor/components/workspace/layer-context-menu-config'
 
 const defaults = defaultLayerContextPreferences()
@@ -69,5 +72,18 @@ assert.match(hook, /saveLayerContextPreferences\(snapshot\)/)
 assert.match(hook, /snapshot = normalizeLayerContextPreferences\(prefs\)/)
 assert.match(hook, /addEventListener\('storage', onStorage\)/)
 assert.match(editor, /onChange\(defaultLayerContextPreferences\(\)\)/)
+
+// Catalog structure: seven sections, non-empty labels, versioned storage key.
+assert.equal(LAYER_CONTEXT_MENU_SECTIONS.length, 7, 'seven context-menu sections')
+assert.equal(new Set(LAYER_CONTEXT_MENU_SECTIONS.map(s => s.id)).size, 7, 'section ids are unique')
+for (const section of LAYER_CONTEXT_MENU_SECTIONS) {
+  assert.ok(section.label.trim().length > 0, 'every section has a label: ' + section.id)
+  assert.ok(section.entries.length > 0, 'every section has entries: ' + section.id)
+}
+assert.equal(LAYER_CONTEXT_MENU_STORAGE_KEY, 'zphoto-layer-context-menu-v1', 'versioned storage key')
+
+// Headless load/save: no window, so load returns defaults and save is a no-op.
+assert.deepEqual(loadLayerContextPreferences(), defaults, 'headless load returns defaults')
+assert.doesNotThrow(() => saveLayerContextPreferences(defaults), 'headless save is a guarded no-op')
 
 console.log(`Validated ${all.length} editable actions in shared canvas/Layers menus, migration and reset.`)
