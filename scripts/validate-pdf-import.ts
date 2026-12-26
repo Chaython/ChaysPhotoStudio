@@ -1,5 +1,6 @@
 import { pdfRenderSize, selectedPdfPages, checkPdfPixelBudget, pdfIsEncrypted,
-  MAX_PDF_EDGE, MAX_PDF_PAGE_PIXELS, MAX_PDF_PAGES, MAX_PDF_TOTAL_PIXELS } from '../src/editor/formats/pdf-import-plan'
+  MAX_PDF_EDGE, MAX_PDF_PAGE_PIXELS, MAX_PDF_PAGES, MAX_PDF_TOTAL_PIXELS, MAX_PDF_BYTES } from '../src/editor/formats/pdf-import-plan'
+import { defaultPdfMetadata } from '../src/editor/formats/pdf-multipage-export'
 import {
   mergePdfDocumentInfo, pdfDocumentInfo, pdfDocumentInfoFields, pdfXmpPacket,
 } from '../src/editor/formats/pdf-metadata'
@@ -109,5 +110,15 @@ check(!!packet?.includes('Export Author'), 'the XMP packet carries the author of
 check(!!packet?.includes('Copyright') === false, 'the packet carries no value that is not set')
 check(pdfXmpPacket(undefined, undefined) === undefined,
   'a document without properties has no XMP packet')
-console.log('PDF page selection, dimensions and raster memory budget: OK')
+// The 100 MiB import cap, and the multipage-export metadata defaults.
+check(MAX_PDF_BYTES === 100 * 1024 * 1024, 'the import byte cap is 100 MiB')
+{
+  const m = defaultPdfMetadata({ title: 'x' })
+  check(m.creator === "Chay's Photo Studio", 'the creator default is the app name')
+  check(m.producer === "Chay's Photo Studio", 'the producer default is the app name')
+  check(m.title === 'x', 'a provided title is kept')
+  check(m.creationDate instanceof Date && m.modificationDate instanceof Date, 'dates are stamped')
+}
+
+console.log('PDF page selection, dimensions, raster memory budget, byte cap and default metadata: OK')
 console.log('PDF document information: OK')
