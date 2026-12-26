@@ -113,6 +113,9 @@ jobs:
       - name: Validate layer-group composite opacity and visibility
         run: bun scripts/validate-layer-group-composite.ts
 
+      - name: Validate flat-composite cache and export flatten
+        run: bun scripts/validate-flat-composite.ts
+
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
 
