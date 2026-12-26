@@ -3,7 +3,7 @@
 // the envelope with no presets, save returns the built item, and import counts the
 // valid entries it would persist.
 import assert from 'node:assert/strict'
-import { listToolPresets, saveToolPreset, exportToolPresets, importToolPresets } from '../src/editor/tools/tool-presets'
+import { listToolPresets, saveToolPreset, exportToolPresets, importToolPresets, deleteToolPreset, renameToolPreset } from '../src/editor/tools/tool-presets'
 
 // Storage unavailable -> empty listing, for any tool filter.
 assert.deepStrictEqual(listToolPresets(), [], 'no presets headlessly')
@@ -30,4 +30,12 @@ assert.deepStrictEqual(listToolPresets('brush' as never), [], 'a tool filter is 
 assert.strictEqual(importToolPresets(JSON.stringify({ presets: [{ name: 'A', toolId: 'brush', options: {} }, { name: 'B', toolId: 'pen', options: { x: 1 } }] })), 2, 'two valid presets import')
 assert.strictEqual(importToolPresets(JSON.stringify({ presets: [{ name: 5 }] })), 0, 'malformed presets import as zero')
 
-console.log('tool-presets: headless store listing, export envelope, save item and import counts verified.')
+// The headless store guards delete and rename: both are no-ops that do not
+// throw, and the store stays empty.
+deleteToolPreset('missing')
+renameToolPreset('missing', '  New  ')
+renameToolPreset('missing', '   ')
+assert.deepEqual(listToolPresets(), [], 'the headless store stays empty')
+assert.deepEqual(JSON.parse(exportToolPresets()).presets, [], 'the export envelope stays empty')
+
+console.log('tool-presets: headless store listing, export envelope, save item, import counts and the delete/rename no-op guards verified.')
