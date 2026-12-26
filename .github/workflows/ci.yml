@@ -239,6 +239,9 @@ jobs:
       - name: Validate pixel data helpers
         run: bun scripts/validate-pixel-data.ts
 
+      - name: Validate tool clusters
+        run: bun scripts/validate-tool-clusters.ts
+
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
 
