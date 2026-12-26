@@ -3,7 +3,7 @@
 // hexRgb (hex parsing), rgbHsl (RGB->HSL), rgbCmyk (RGB->CMYK), and readColor
 // (combined readout). Pure conversions, deterministic.
 import assert from 'node:assert/strict'
-import { hexRgb, rgbHsl, rgbCmyk, readColor } from '../src/editor/tools/color-readout'
+import { hexRgb, rgbHsl, rgbCmyk, readColor, colorReadoutLines } from '../src/editor/tools/color-readout'
 
 function near(a: number[], b: number[], eps = 1e-6): boolean {
   return a.length === b.length && a.every((v, i) => Math.abs(v - b[i]) < eps)
@@ -38,4 +38,15 @@ assert.ok(near(rgbCmyk(0, 255, 0), [100, 0, 100, 0], 1e-6), 'green is cyan + yel
   assert.strictEqual(rc.cmyk.length, 4, 'readColor exposes CMYK')
 }
 
-console.log('Color readout: hexRgb parsing, rgbHsl primaries/neutrals, rgbCmyk inks, and readColor combination verified.')
+// colorReadoutLines formats a color into per-mode readout strings.
+assert.deepStrictEqual(colorReadoutLines('#ff0000', 'hex'), ['#FF0000'], 'hex mode uppercases')
+assert.deepStrictEqual(colorReadoutLines('#ff0000', 'rgb'), ['RGB 255, 0, 0'], 'rgb mode')
+assert.deepStrictEqual(colorReadoutLines('#ff0000', 'hsl'), ['HSL 0\u00b0, 100%, 50%'], 'hsl mode')
+assert.deepStrictEqual(colorReadoutLines('#ff0000', 'cmyk'), ['CMYK 0%, 100%, 100%, 0%'], 'cmyk mode')
+{
+  const all = colorReadoutLines('#ff0000')
+  assert.strictEqual(all.length, 5, 'all mode emits five lines')
+  assert.strictEqual(all[0], '#FF0000', 'all mode leads with hex')
+}
+
+console.log('Color readout: hexRgb parsing, rgbHsl primaries/neutrals, rgbCmyk inks, readColor combination, and colorReadoutLines per-mode formatting verified.')
