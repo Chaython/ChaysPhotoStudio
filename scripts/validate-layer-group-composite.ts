@@ -62,6 +62,11 @@ class FakeCtx {
         const si = ((yy - y0) * sw + (xx - x0)) * 4
         const di = (yy * dw + xx) * 4
         const sa = src[si + 3] / 255
+        if (this.globalCompositeOperation === 'destination-in') {
+          const da0 = dst[di + 3] / 255
+          dst[di + 3] = Math.round(da0 * sa * a * 255)
+          continue
+        }
         if (sa === 0) continue
         const ra = sa * a; const da = dst[di + 3] / 255; const inv = 1 - ra
         dst[di] = Math.round(src[si] * ra + dst[di] * inv * da)
@@ -182,4 +187,23 @@ function pixelAt(canvas: any, x: number, y: number): number {
   assert.ok(px >= 126 && px <= 129, 'nested group outer 50% opacity blends to mid-grey, got ' + px)
 }
 
-console.log('Layer-group composite: group opacity blends composited children as one unit; hidden group hides children; nested groups composite recursively.')
+// Group mask clips the composited children: an opaque mask region keeps the
+// child, a transparent region reveals the background (destination-in).
+{
+  const doc = engine.newDocument({ width: 4, height: 4, fill: 'white' })
+  const child = engine.addRasterLayer('Child')!
+  fill(child, '#000000')
+  const group = engine.createGroup('G')!
+  engine.moveLayersIntoGroup(group.id, [child.id], { scope: 'global' })
+  const mask = new FakeCanvas(4, 4)
+  const mc = mask.getContext('2d')
+  mc.fillStyle = '#ffffff'
+  mc.fillRect(0, 0, 2, 4) // left half opaque, right half transparent
+  ;(group as unknown as { mask: unknown }).mask = mask
+  engine.setLayerProps(group.id, { maskEnabled: true }, { scope: 'global' })
+  const out = compositeDocument(doc)
+  assert.strictEqual(pixelAt(out, 0, 0), 0, 'opaque mask region keeps the child (black)')
+  assert.strictEqual(pixelAt(out, 3, 0), 255, 'transparent mask region reveals the background (white)')
+}
+
+console.log('Layer-group composite: group opacity blends composited children as one unit; hidden group hides children; nested groups composite recursively; group mask clips the result.')
