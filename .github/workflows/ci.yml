@@ -932,6 +932,9 @@ jobs:
       - name: Validate PDF form source
         run: bun scripts/validate-pdf-form-source.ts
 
+      - name: Validate photo catalog guards
+        run: bun scripts/validate-photo-catalog.ts
+
       - name: Typecheck
         run: bunx tsc --noEmit
 
