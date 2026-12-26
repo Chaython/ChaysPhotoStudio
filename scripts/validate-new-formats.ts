@@ -2,7 +2,7 @@ import { chooseLensfunCurve, matchLensfunRecords, lensfunDistortionScale, lensfu
 import { decodeFits } from '../src/editor/formats/scientific-fits'
 import { decodeDicom } from '../src/editor/formats/scientific-dicom'
 import { decodeExr, decodeExrParts } from '../src/editor/formats/openexr'
-import { applyLensProfile, normalizeLensProfile } from '../src/editor/formats/lens-correction'
+import { applyLensProfile, normalizeLensProfile, DEFAULT_LENS_PROFILE, hasLensCorrections } from '../src/editor/formats/lens-correction'
 import { applyRawTone, normalizeRawTone, DEFAULT_RAW_TONE } from '../src/editor/formats/raw-tone'
 import { applyRawDetail, normalizeRawDetail, DEFAULT_RAW_DETAIL } from '../src/editor/formats/raw-detail'
 import { catalogKeywords, catalogRating, catalogFilterPhotos, catalogFingerprint } from '../src/editor/library/photo-catalog'
@@ -12,10 +12,10 @@ import { generateSrgbIccV2, embedSrgbIccJpeg } from '../src/editor/formats/srgb-
 import { rawBatchOutputNames, runRawBatchExport, MAX_BATCH_RAW_FILES } from '../src/editor/formats/raw-batch-export'
 import { DEFAULT_RAW_SETTINGS, normalizeRawSettings, makeBatchSafeRawSettings } from '../src/editor/formats/raw-develop'
 import { normalizeWbMultipliers, normalizeCameraMatrix, rawCameraColorOptions, DEFAULT_WB_MULTIPLIERS, DEFAULT_CAMERA_MATRIX, normalizeWhiteBalance } from '../src/editor/formats/raw-camera-color'
-import { applyRawCurves, evaluateRawCurve, normalizeRawCurves, DEFAULT_RAW_CURVES } from '../src/editor/formats/raw-curves'
+import { applyRawCurves, evaluateRawCurve, normalizeRawCurves, DEFAULT_RAW_CURVES, RAW_CURVE_CHANNELS, hasRawCurves } from '../src/editor/formats/raw-curves'
 import { applyRawLocalMasks, rawMaskCoverage, normalizeRawLocalMasks, makeRawLocalMask } from '../src/editor/formats/raw-local-masks'
 import { rawBrushCoverage, normalizeRawBrushStrokes, MAX_RAW_BRUSH_STROKES, MAX_RAW_BRUSH_POINTS } from '../src/editor/formats/raw-local-masks'
-import { applyRawColorMix, normalizeRawColorMix, DEFAULT_RAW_COLOR_MIX } from '../src/editor/formats/raw-color-mix'
+import { applyRawColorMix, normalizeRawColorMix, DEFAULT_RAW_COLOR_MIX, RAW_MIX_BANDS, hasRawColorMix } from '../src/editor/formats/raw-color-mix'
 import { downsampleRawPreview, rawPreviewHistogram } from '../src/editor/formats/raw-preview'
 import { detectFormat, decodeTiff, tiffPageOffsets, decodePcx, dcxPageOffsets } from '../src/editor/formats/decoders'
 function check(v:unknown,description:string) { if(!v)throw new Error(description) }
@@ -585,6 +585,19 @@ check(DEFAULT_RAW_TONE.contrast===0 && DEFAULT_RAW_TONE.highlights===0 &&
   DEFAULT_RAW_TONE.saturation===0 && DEFAULT_RAW_TONE.temperature===0 &&
   DEFAULT_RAW_TONE.tint===0,
   'Default RAW tone settings are all neutral (zero)')
+check(RAW_MIX_BANDS.length===8 && RAW_MIX_BANDS[0]==='red' && RAW_MIX_BANDS[7]==='magenta' &&
+  !hasRawColorMix(DEFAULT_RAW_COLOR_MIX) &&
+  hasRawColorMix({ ...DEFAULT_RAW_COLOR_MIX, red: { hue: 10, saturation: 0, luminance: 0 } } as any),
+  'RAW color mixer has eight hue bands and detects a non-neutral band')
+check(RAW_CURVE_CHANNELS.join(',')==='rgb,red,green,blue' &&
+  !hasRawCurves(DEFAULT_RAW_CURVES) &&
+  hasRawCurves({ ...DEFAULT_RAW_CURVES, rgb: [0,25,50,75,101] } as any),
+  'RAW curves have four channels and detect a non-identity curve')
+check(DEFAULT_LENS_PROFILE.edgeMode==='extend' && DEFAULT_LENS_PROFILE.k1===0 &&
+  !hasLensCorrections(DEFAULT_LENS_PROFILE) &&
+  hasLensCorrections({ ...DEFAULT_LENS_PROFILE, k1: 0.1 }),
+  'Default lens profile is neutral and detects a non-zero coefficient')
+
 
 
 const oldRawColor=normalizeRawSettings({...DEFAULT_RAW_SETTINGS,
