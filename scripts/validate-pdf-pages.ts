@@ -9,6 +9,7 @@ import {
   assertPdfBytes, deletePdfPages, extractPdfPages, insertPdfPages, loadPdfDocument,
   mergePdfDocuments, applyPdfMetadata, readPdfInfo, reorderPdfPages, rotatePdfPages,
   updatePdfMetadata, assertPageIndices, assertPageOrder,
+  MAX_PDF_OPERATION_PAGES, MAX_PDF_PAGE_POINTS, PDF_FORM_RESOURCE_CATEGORIES,
 } from '../src/editor/formats/pdf-pages'
 
 async function makePdf(sizes: Array<[number, number]>, title: string): Promise<Uint8Array> {
@@ -1449,4 +1450,11 @@ assert.throws(() => assertPageIndices([5], 3), /is outside the document/, 'out-o
 assert.deepStrictEqual(assertPageOrder([1, 0], 2), [1, 0], 'valid order passes through')
 assert.throws(() => assertPageOrder([0], 2), /must include every page/, 'incomplete order is refused')
 
-console.log('PDF page operations and page-index/order guards validation passed')
+// Operation size caps and the default form resource categories.
+assert.strictEqual(MAX_PDF_OPERATION_PAGES, 512, 'operation page cap')
+assert.strictEqual(MAX_PDF_PAGE_POINTS, 14_400, 'page point cap')
+assert.deepStrictEqual([...PDF_FORM_RESOURCE_CATEGORIES], ['Font', 'XObject', 'ExtGState', 'ColorSpace', 'Pattern', 'Shading', 'Properties'], 'form resource categories')
+assert.ok(MAX_PDF_OPERATION_PAGES > 0 && MAX_PDF_PAGE_POINTS > 0, 'caps are positive')
+
+console.log('PDF page operations, page-index/order guards and size/resource constants validation passed')
+
