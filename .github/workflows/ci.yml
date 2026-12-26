@@ -563,6 +563,9 @@ jobs:
       - name: Validate bmp codec
         run: bun scripts/validate-bmp.ts
 
+      - name: Validate formats helpers
+        run: bun scripts/validate-formats-helpers.ts
+
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
 
