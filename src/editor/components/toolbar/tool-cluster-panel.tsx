@@ -9,6 +9,8 @@ import { useEditorStore } from '../../store'
 import { setActiveTool } from '../../tools/registry'
 import type { ToolId } from '../../types'
 import { ToolIcon } from './tool-icons'
+import { engine } from '../../engine/engine'
+import { FlipHorizontal, FlipVertical, RotateCw, RotateCcw } from 'lucide-react'
 import { cn } from '@/lib/utils'
 
 export function ToolClusterPanel({ cluster: clusterId }: { cluster: ToolClusterId }) {
@@ -54,6 +56,14 @@ export function ToolClusterPanel({ cluster: clusterId }: { cluster: ToolClusterI
           </button>
         ))}
       </div>
+      {cluster.id === 'image' && (
+        <div className="mt-1.5 flex items-center gap-1 border-t border-border/50 pt-1.5" role="group" aria-label="Flip and rotate">
+          <button type="button" title="Flip Horizontal" aria-label="Flip Horizontal" onClick={() => engine.flipCanvas('horizontal')} className="flex h-7 w-7 items-center justify-center rounded-sm text-foreground/85 hover:bg-accent"><FlipHorizontal size={15} /></button>
+          <button type="button" title="Flip Vertical" aria-label="Flip Vertical" onClick={() => engine.flipCanvas('vertical')} className="flex h-7 w-7 items-center justify-center rounded-sm text-foreground/85 hover:bg-accent"><FlipVertical size={15} /></button>
+          <button type="button" title="Rotate 90° Clockwise" aria-label="Rotate 90 degrees clockwise" onClick={() => engine.rotateCanvas(90)} className="flex h-7 w-7 items-center justify-center rounded-sm text-foreground/85 hover:bg-accent"><RotateCw size={15} /></button>
+          <button type="button" title="Rotate 90° Counter Clockwise" aria-label="Rotate 90 degrees counter clockwise" onClick={() => engine.rotateCanvas(-90)} className="flex h-7 w-7 items-center justify-center rounded-sm text-foreground/85 hover:bg-accent"><RotateCcw size={15} /></button>
+        </div>
+      )}
       <div className="mt-2 flex items-center justify-between gap-1 border-t border-border/50 pt-1 text-[9px] text-muted-foreground">
         <span className="truncate">{cluster.label}</span>
         <span className="truncate text-right">{tools.length} tool{tools.length === 1 ? '' : 's'}</span>

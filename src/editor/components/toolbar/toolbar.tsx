@@ -27,6 +27,7 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { cn } from '@/lib/utils'
 import { setActiveTool } from '../../tools/registry'
+import { engine } from '../../engine/engine'
 import { TOOL_CLUSTERS, toolClusterPanelId, type ToolClusterDef } from '../../constants/tool-clusters'
 import type { DockSide } from '../../store'
 import { beginWindowDrag } from '../panels/window-drag'
@@ -243,6 +244,14 @@ export function Toolbar({ compact = false, embedded = false, clusterWindows = fa
                   </button>
                 ))}
               </div>
+              {group.id === 'image' && (
+                <div className="mt-1 flex items-center gap-0.5 border-t border-border/60 pt-1" role="group" aria-label="Flip and rotate">
+                  <button type="button" title="Flip Horizontal" aria-label="Flip Horizontal" onClick={() => engine.flipCanvas('horizontal')} className="flex h-6 w-6 items-center justify-center rounded text-foreground/85 hover:bg-accent"><Icons.FlipHorizontal size={14} /></button>
+                  <button type="button" title="Flip Vertical" aria-label="Flip Vertical" onClick={() => engine.flipCanvas('vertical')} className="flex h-6 w-6 items-center justify-center rounded text-foreground/85 hover:bg-accent"><Icons.FlipVertical size={14} /></button>
+                  <button type="button" title="Rotate 90° Clockwise" aria-label="Rotate 90 degrees clockwise" onClick={() => engine.rotateCanvas(90)} className="flex h-6 w-6 items-center justify-center rounded text-foreground/85 hover:bg-accent"><Icons.RotateCw size={14} /></button>
+                  <button type="button" title="Rotate 90° Counter Clockwise" aria-label="Rotate 90 degrees counter clockwise" onClick={() => engine.rotateCanvas(-90)} className="flex h-6 w-6 items-center justify-center rounded text-foreground/85 hover:bg-accent"><Icons.RotateCcw size={14} /></button>
+                </div>
+              )}
               {group.id === 'shapes' && (
                 <div
                   className="mt-1 grid grid-cols-6 gap-0.5 border-t border-border/60 pt-1"
