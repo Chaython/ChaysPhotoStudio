@@ -5,6 +5,7 @@
 import assert from 'node:assert/strict'
 import {
   AtnReader, AtnWriter, readAtnUnicode, writeAtnUnicode, readAtnId, writeAtnId,
+  writeAtnReference, readAtnReference, readAtnBlob, atnUnicode, type AtnReference,
 } from '../src/editor/formats/atn-descriptor'
 
 // AtnReader primitives read big-endian; a truncated buffer throws.
@@ -50,4 +51,38 @@ import {
   assert.strictEqual(text.code, false, 'a text id stays text')
 }
 
-console.log('ATN binary: AtnReader primitives/truncation and Unicode/id write-read round-trips verified.')
+// writeAtnReference/readAtnReference round-trip every reference variant.
+{
+  const cls = { name: atnUnicode('Doc'), id: { text: 'Dcmn', code: true } }
+  const refs: AtnReference[] = [
+    { type: 'property', cls, key: { text: 'Mdmn', code: true } },
+    { type: 'class', cls },
+    { type: 'enumerated', cls, typeId: { text: 'Tmnl', code: true }, value: { text: 'Nnnn', code: true } },
+    { type: 'offset', cls, offset: -7 },
+    { type: 'identifier', cls, id: 42 },
+    { type: 'index', cls, index: 3 },
+    { type: 'name', cls, name: atnUnicode('Layer 1') },
+  ]
+  for (const ref of refs) {
+    const w = new AtnWriter()
+    writeAtnReference(w, ref)
+    const back = readAtnReference(new AtnReader(w.finish()))
+    assert.deepStrictEqual(back, ref, ref.type + ' reference round-trips')
+  }
+  // An unsupported four-char type throws.
+  assert.throws(() => readAtnReference(new AtnReader(Uint8Array.from([88, 88, 88, 88]))), /unsupported \.atn reference type/, 'an unknown reference type throws')
+}
+
+// readAtnBlob reads a length-prefixed byte run and rejects over-length blobs.
+{
+  const buf = new Uint8Array(4 + 3)
+  new DataView(buf.buffer).setUint32(0, 3)
+  buf.set([1, 2, 3], 4)
+  assert.deepStrictEqual([...readAtnBlob(new AtnReader(buf), 'blob')], [1, 2, 3], 'a blob round-trips')
+  const over = new Uint8Array(4 + 3)
+  new DataView(over.buffer).setUint32(0, 10)
+  over.set([1, 2, 3], 4)
+  assert.throws(() => readAtnBlob(new AtnReader(over), 'blob'), /longer than the file/, 'an over-length blob throws')
+}
+
+console.log('ATN binary: AtnReader primitives/truncation, Unicode/id round-trips, all seven reference variants and blob reads verified.')
