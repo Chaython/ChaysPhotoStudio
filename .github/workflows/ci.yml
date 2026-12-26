@@ -806,6 +806,9 @@ jobs:
       - name: Validate PDF form order
         run: bun scripts/validate-pdf-form-order.ts
 
+      - name: Validate lib utils
+        run: bun scripts/validate-lib-utils.ts
+
       - name: Validate Puppet Warp geometry
         run: bun run warp:validate
 
