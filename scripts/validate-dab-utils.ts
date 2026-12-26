@@ -4,7 +4,7 @@
 // (blurredCopy, frequencyHeal, growDisk) needs a canvas, so this covers the
 // pure math surface.
 import assert from 'node:assert/strict'
-import { pressureFlow, sourcePointFor, diskAverageColor, ditherGradient } from '../src/editor/tools/dab-utils'
+import { pressureFlow, sourcePointFor, diskAverageColor, ditherGradient, smoothstep } from '../src/editor/tools/dab-utils'
 
 function near(a: { x: number; y: number }, x: number, y: number, eps = 1e-9): boolean {
   return Math.abs(a.x - x) < eps && Math.abs(a.y - y) < eps
@@ -39,4 +39,11 @@ assert.ok(near(sourcePointFor(10, 20, 5, 5, 0, 0, Math.PI / 2, false, 1), 15, -5
   assert.strictEqual(flat.data[0], 128, 'zero dither amount leaves pixels unchanged')
 }
 
-console.log('dab utils: pressureFlow ramp, sourcePointFor scale/rotate/mirror, diskAverageColor and ditherGradient verified.')
+// smoothstep: the clamped cubic ramp with a degenerate-range fallback.
+assert.strictEqual(smoothstep(0, 10, -5), 0, 'below the range clamps to 0')
+assert.strictEqual(smoothstep(0, 10, 15), 1, 'above the range clamps to 1')
+assert.strictEqual(smoothstep(0, 10, 5), 0.5, 'the midpoint maps to 0.5')
+assert.strictEqual(smoothstep(5, 5, 6), 1, 'a degenerate range above hi is 1')
+assert.strictEqual(smoothstep(5, 5, 4), 0, 'a degenerate range below hi is 0')
+
+console.log('dab utils: pressureFlow ramp, sourcePointFor scale/rotate/mirror, smoothstep clamp/degenerate range, diskAverageColor and ditherGradient verified.')
