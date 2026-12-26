@@ -2,7 +2,7 @@
 // src/editor/plugins/gimp-metadata.ts (parseGimpParasites, createGimpParasite,
 // findGimpParasite). Pure; the module has no imports.
 import assert from 'node:assert/strict'
-import { parseGimpParasites, createGimpParasite, findGimpParasite } from '../src/editor/plugins/gimp-metadata'
+import { parseGimpParasites, createGimpParasite, findGimpParasite, DEFAULT_METADATA_OPTIONS, GIMP_PARASITE_NAMES, parseExif, parsePngTextChunks, serializeExif } from '../src/editor/plugins/gimp-metadata'
 
 // Pack [name, flags, data] records into the wire layout the parser expects:
 // u32 nameLen, name bytes, u32 flags, u32 dataLen, data bytes.
@@ -52,4 +52,19 @@ assert.deepStrictEqual(parseGimpParasites(new ArrayBuffer(4)), [], 'empty buffer
   assert.strictEqual(findGimpParasite(ps, 'nope'), undefined, 'missing name -> undefined')
 }
 
-console.log('metadata: parseGimpParasites record decoding, createGimpParasite defaults, and findGimpParasite name lookup verified.')
+// Export defaults and the GIMP parasite-name table.
+assert.strictEqual(DEFAULT_METADATA_OPTIONS.includeExif, true, 'exif on by default')
+assert.strictEqual(DEFAULT_METADATA_OPTIONS.includeParasites, false, 'parasites off by default')
+assert.strictEqual(GIMP_PARASITE_NAMES.LAYER_POSITION, 'gimp-layer-position', 'layer position parasite name')
+assert.strictEqual(GIMP_PARASITE_NAMES.PARASITE_LIST, 'gimp-parasite-list', 'parasite list name')
+
+// Binary guards: too-short buffers yield null, non-PNG yields no chunks.
+assert.strictEqual(parseExif(new ArrayBuffer(4)), null, 'a too-short EXIF buffer is null')
+assert.strictEqual(parseExif(new ArrayBuffer(0)), null, 'an empty EXIF buffer is null')
+assert.deepStrictEqual(parsePngTextChunks(new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]).buffer), {}, 'a non-PNG buffer yields no text chunks')
+assert.deepStrictEqual(parsePngTextChunks(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).buffer), {}, 'a signature-only PNG yields no text chunks')
+
+// serializeExif is a stub that emits an empty buffer.
+assert.strictEqual(serializeExif({} as never).byteLength, 0, 'serializeExif emits an empty buffer')
+
+console.log('metadata: parseGimpParasites record decoding, createGimpParasite defaults, findGimpParasite name lookup, export defaults, parasite names, and EXIF/PNG guards verified.')
