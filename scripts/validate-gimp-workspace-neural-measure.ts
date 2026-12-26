@@ -80,4 +80,10 @@ assert.strictEqual(MEASUREMENT_PRESETS['print'].dpi, 300, 'print measures at 300
 assert.strictEqual(MEASUREMENT_PRESETS['web'].unit, 'px', 'web measures in pixels')
 assert.strictEqual(MEASUREMENT_PRESETS['web'].dpi, 72, 'web measures at 72dpi')
 
+// The workspace registry holds six layouts; graphic_design keeps its
+// underscore key and photography is the photo-editing layout.
+assert.strictEqual(Object.keys(WORKSPACE_PRESETS).length, 6, 'six workspace layouts')
+assert.ok(WORKSPACE_PRESETS.graphic_design, 'graphic_design keeps its underscore key')
+assert.strictEqual(WORKSPACE_PRESETS.photography.name, 'Photography', 'photography keeps its name')
+
 console.log('gimp-workspace-neural-measure: workspace panels/toolbox, neural filter shapes/params/requirements, measurement units and signature pinning verified.')
