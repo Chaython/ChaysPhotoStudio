@@ -16,4 +16,11 @@ assert.equal(formatMoveDistance(12.34, 'px', true, 300, 1), '12.3 px')
 assert.equal(formatMoveDistance(150, 'in', false, 300, 150), '1 in')
 assert.equal(formatMoveDistance(10, 'invalid', true, 300, 1), '10 px')
 
+// Edge cases: zero-resolution fallback for cm/mm, negative distances and
+// sub-pixel rounding.
+assert.ok(Math.abs(pixelsPerMoveUnit('cm', true, 0, 150) - 72 / 2.54) < 1e-9, 'cm falls back to 72dpi')
+assert.ok(Math.abs(pixelsPerMoveUnit('mm', true, 0, 150) - 72 / 25.4) < 1e-9, 'mm falls back to 72dpi')
+assert.equal(formatMoveDistance(-300, 'in', true, 300, 1), '-1 in', 'negative distances keep the sign')
+assert.equal(formatMoveDistance(0.04, 'px', true, 300, 1), '0 px', 'sub-pixel distances round to 0 px')
+
 console.log('Move distance unit validation passed')
