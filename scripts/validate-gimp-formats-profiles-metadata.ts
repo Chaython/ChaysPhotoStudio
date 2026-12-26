@@ -66,4 +66,15 @@ for (const [flag, value] of Object.entries(DEFAULT_METADATA_OPTIONS)) {
   assert.strictEqual(typeof value, 'boolean', 'metadata option ' + flag + ' is a boolean')
 }
 
-console.log('gimp-formats-profiles-metadata: format matrix, save options, color profiles, parasite names and metadata defaults verified.')
+// Signature pinning: the srgb profile carries its IEC identity; the
+// metadata defaults include exif/iptc/xmp/icc and keep parasites off;
+// parasite names keep the gimp- prefix.
+const srgb = BUILT_IN_PROFILES.srgb
+assert.strictEqual(srgb.name, 'sRGB IEC61966-2.1', 'the srgb profile keeps its IEC name')
+assert.strictEqual(srgb.colorSpace, 'rgb', 'the srgb profile is an RGB space')
+assert.strictEqual(srgb.manufacturer, 'IEC', 'the srgb profile names the IEC')
+assert.strictEqual(DEFAULT_METADATA_OPTIONS.includeExif, true, 'metadata defaults include exif')
+assert.strictEqual(DEFAULT_METADATA_OPTIONS.includeParasites, false, 'metadata defaults keep parasites off')
+assert.strictEqual(GIMP_PARASITE_NAMES.LAYER_POSITION, 'gimp-layer-position', 'parasite names keep the gimp- prefix')
+
+console.log('gimp-formats-profiles-metadata: format matrix, save options, color profiles, parasite names, metadata defaults and signature pinning verified.')
