@@ -8,7 +8,7 @@ import {
   pdfEditableImages, pdfEditableOutline, pdfFieldActions, safePdfLinkUrl,
   pdfEditableFileAttachmentAnnotations, pdfEditableNamedDestinations,
   pdfRecoveryStatus,
-  pdfUnsupportedAnnotationTypes, pdfUnsupportedAnnotationWarning, type PdfOps,
+  pdfUnsupportedAnnotationTypes, pdfUnsupportedAnnotationWarning, pdfStandardStampName, type PdfOps,
 } from '../src/editor/formats/pdf-native'
 import { pdfImagePixels, pdfImagePixelSize } from '../src/editor/formats/pdf-image-data'
 import { pdfRichTextPlainText } from '../src/editor/formats/pdf-form-source'
@@ -330,7 +330,18 @@ const multiple = pdfEditableVectors({
   ])], [0, 0, 30, 30]]],
 }, ops, viewport, 400, 240, 1)
 check(multiple.length === 0, 'compound paths cannot become a mismatched single shape')
+// Standard stamp names are recovered by normalising away punctuation/case.
+check(pdfStandardStampName('Approved') === 'Approved', 'exact stamp name')
+check(pdfStandardStampName('approved') === 'Approved', 'case-insensitive match')
+check(pdfStandardStampName('top secret') === 'TopSecret', 'spaces are stripped')
+check(pdfStandardStampName('for-comment') === 'ForComment', 'dashes are stripped')
+check(pdfStandardStampName('') === undefined, 'an empty value has no stamp')
+check(pdfStandardStampName('!!!') === undefined, 'a punctuation-only value has no stamp')
+check(pdfStandardStampName('banana') === undefined, 'an unknown label has no stamp')
+
 console.log('PDF native text and vector conversions: OK')
+console.log('PDF native standard stamp name recovery: OK')
+
 
 const textWidgets = pdfEditableTextWidgets([
   { subtype: 'Widget', fieldType: 'Tx', fieldName: 'Customer', fieldValue: 'Alice',
