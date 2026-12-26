@@ -788,6 +788,9 @@ jobs:
       - name: Validate command registry
         run: bun scripts/validate-command-registry.ts
 
+      - name: Validate GIMP export personas
+        run: bun scripts/validate-gimp-export-personas.ts
+
       - name: Validate Puppet Warp geometry
         run: bun run warp:validate
 
