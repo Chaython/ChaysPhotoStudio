@@ -128,6 +128,9 @@ jobs:
       - name: Validate interpolation helpers
         run: bun scripts/validate-interp.ts
 
+      - name: Validate LUT core helpers
+        run: bun scripts/validate-lut-core.ts
+
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
 
