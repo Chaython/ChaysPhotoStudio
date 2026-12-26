@@ -929,6 +929,9 @@ jobs:
       - name: Validate window-drag bridge
         run: bun scripts/validate-window-drag.ts
 
+      - name: Validate PDF form source
+        run: bun scripts/validate-pdf-form-source.ts
+
       - name: Typecheck
         run: bunx tsc --noEmit
 
