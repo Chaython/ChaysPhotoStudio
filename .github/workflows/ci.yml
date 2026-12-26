@@ -206,6 +206,9 @@ jobs:
       - name: Validate action JS export
         run: bun scripts/validate-action-export.ts
 
+      - name: Validate dab helpers
+        run: bun scripts/validate-dab-utils.ts
+
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
 
