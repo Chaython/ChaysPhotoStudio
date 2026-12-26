@@ -2,7 +2,7 @@
 // Pure: true when any editable ImageMetadata field is meaningfully set (trimmed
 // non-empty string, a finite rating, or a non-empty list). Type-only import.
 import assert from 'node:assert/strict'
-import { hasWritableMetadata, buildWritableXmp, buildWritableIptc, buildPhotoshopMetadataResources } from '../src/editor/formats/metadata-write'
+import { hasWritableMetadata, buildWritableXmp, buildWritableIptc, buildPhotoshopMetadataResources, buildExportExif } from '../src/editor/formats/metadata-write'
 
 // No metadata, or an empty editable block, is not writable.
 assert.strictEqual(hasWritableMetadata(undefined), false, 'undefined is not writable')
@@ -46,6 +46,56 @@ assert.strictEqual(buildPhotoshopMetadataResources({ editable: {} } as never).le
   assert.ok(resources.every(r => r instanceof Uint8Array), 'every resource is a byte block')
 }
 
-console.log('metadata-write: hasWritableMetadata detection, buildWritableXmp/Iptc, and buildPhotoshopMetadataResources bundling verified.')
+// buildExportExif emits an Exif-prefixed little-endian TIFF block; parse it back.
+{
+  const meta = { editable: { description: 'A scene', author: 'Chay', copyright: '(c) 2026' } } as never
+  const exif = buildExportExif(meta, 300)
+  assert.deepStrictEqual([...exif.slice(0, 6)], [0x45, 0x78, 0x69, 0x66, 0, 0], 'Exif header prefix')
+  const tiff = exif.slice(6)
+  const view = new DataView(tiff.buffer, tiff.byteOffset, tiff.byteLength)
+  assert.strictEqual(String.fromCharCode(tiff[0], tiff[1]), 'II', 'little-endian TIFF')
+  assert.strictEqual(view.getUint16(2, true), 42, 'TIFF magic 42')
+  const ifd = view.getUint32(4, true)
+  assert.strictEqual(ifd, 8, 'IFD starts right after the header')
+  const count = view.getUint16(ifd, true)
+  assert.strictEqual(count, 7, 'seven IFD entries')
+  const entries: { tag: number; type: number; count: number; p: number }[] = []
+  for (let i = 0; i < count; i++) {
+    const p = ifd + 2 + i * 12
+    entries.push({ tag: view.getUint16(p, true), type: view.getUint16(p + 2, true), count: view.getUint32(p + 4, true), p })
+  }
+  assert.deepStrictEqual(entries.map(e => e.tag), [0x010e, 0x011a, 0x011b, 0x0128, 0x0131, 0x013b, 0x8298], 'tags sorted ascending')
+  const xr = entries.find(e => e.tag === 0x011a)!
+  const xrOff = view.getUint32(xr.p + 8, true)
+  assert.strictEqual(view.getUint32(xrOff, true), 300000, 'XResolution numerator = ppi * 1000')
+  assert.strictEqual(view.getUint32(xrOff + 4, true), 1000, 'rational denominator 1000')
+  assert.ok(xrOff >= ifd + 2 + count * 12 + 4, 'rational data lives after the IFD')
+  assert.strictEqual(view.getUint32(view.getUint32(entries.find(e => e.tag === 0x011b)!.p + 8, true), true), 300000, 'YResolution matches XResolution')
+  const ru = entries.find(e => e.tag === 0x0128)!
+  assert.strictEqual(view.getUint16(ru.p + 8, true), 2, 'resolution unit is inches')
+  const ascii = (tag: number) => {
+    const e = entries.find(x => x.tag === tag)!
+    const off = e.count > 4 ? view.getUint32(e.p + 8, true) : e.p + 8
+    return Buffer.from(tiff.slice(off, off + e.count)).toString('utf8')
+  }
+  assert.strictEqual(ascii(0x0131), "Chay's Photo Studio\u0000", 'software tag')
+  assert.strictEqual(ascii(0x010e), 'A scene\u0000', 'description tag')
+  assert.strictEqual(ascii(0x013b), 'Chay\u0000', 'author tag')
+  assert.strictEqual(ascii(0x8298), '(c) 2026\u0000', 'copyright tag')
+}
+
+// Undefined metadata keeps only the software/resolution entries; ppi 0 clamps to 72.
+{
+  const exif = buildExportExif(undefined, 0)
+  const tiff = exif.slice(6)
+  const view = new DataView(tiff.buffer, tiff.byteOffset, tiff.byteLength)
+  const count = view.getUint16(8, true)
+  assert.strictEqual(count, 4, 'software + two resolutions + unit only')
+  const p = 10
+  assert.strictEqual(view.getUint16(p, true), 0x011a, 'first entry is XResolution')
+  assert.strictEqual(view.getUint32(view.getUint32(p + 8, true), true), 72000, 'ppi 0 clamps to 72')
+}
+
+console.log('metadata-write: hasWritableMetadata detection, buildWritableXmp/Iptc, buildPhotoshopMetadataResources bundling, and buildExportExif TIFF encoding verified.')
 
 
