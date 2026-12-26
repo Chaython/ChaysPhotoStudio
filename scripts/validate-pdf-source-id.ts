@@ -2,7 +2,7 @@
 // src/editor/formats/pdf-source-object.ts: a recovered PDF source id must be a
 // trimmed, control-free string of at most 200 characters, else undefined.
 import assert from 'node:assert/strict'
-import { normalizePdfSourceId, pdfPositiveCanvasRect, pdfLooksLikePdfContentSourceObjectKey, pdfCanonicalSourceObjectKey, pdfRecoveredSourcePageNumber, pdfSourcePageState } from '../src/editor/formats/pdf-source-object'
+import { normalizePdfSourceId, pdfPositiveCanvasRect, pdfLooksLikePdfContentSourceObjectKey, pdfCanonicalSourceObjectKey, pdfRecoveredSourcePageNumber, pdfSourcePageState, pdfRecoveredSourceObjectKind, pdfSourceObjectKey } from '../src/editor/formats/pdf-source-object'
 
 assert.strictEqual(normalizePdfSourceId('  hi  '), 'hi', 'trims surrounding whitespace')
 assert.strictEqual(normalizePdfSourceId(' a '), 'a', 'trims inner padding')
@@ -49,6 +49,18 @@ assert.strictEqual(pdfSourcePageState({ sourceFormat: 'pdf', pageNumber: 3 } as 
 assert.strictEqual(pdfSourcePageState({ sourceFormat: 'pdf', pageNumber: -1 } as never), 'malformed', 'an invalid page is malformed')
 assert.strictEqual(pdfSourcePageState({ sourceFormat: 'png' } as never), 'missing', 'a non-pdf record is missing')
 
-console.log('pdf source id: normalizePdfSourceId rejection, rect validation, key shape/parsing, recovered page number and page state verified.')
+// The recovered kind is read from the discriminator; an unknown one is malformed.
+assert.strictEqual(pdfRecoveredSourceObjectKind({ sourceFormat: 'pdf', sourceObjectKind: 'text' } as never), 'text', 'an explicit text kind is kept')
+assert.strictEqual(pdfRecoveredSourceObjectKind({ sourceFormat: 'pdf', sourceObjectKind: 'bogus' } as never), 'malformed', 'an unknown kind is malformed')
+assert.strictEqual(pdfRecoveredSourceObjectKind({ sourceFormat: 'png' } as never), null, 'a non-pdf record has no kind')
+
+// The source key is only exact when the page and kind agree with the key.
+assert.strictEqual(pdfSourceObjectKey({ sourceFormat: 'pdf', sourceObjectKey: 'pdf:p3:text:0', pageNumber: 3 } as never), 'pdf:p3:text:0', 'a matching key is exact')
+assert.strictEqual(pdfSourceObjectKey({ sourceFormat: 'pdf', sourceObjectKey: 'pdf:p3:text:0', pageNumber: 5 } as never), undefined, 'a page mismatch is not exact')
+assert.strictEqual(pdfSourceObjectKey({ sourceFormat: 'pdf', sourceObjectKey: 'bad' } as never), undefined, 'a malformed key is rejected')
+assert.strictEqual(pdfSourceObjectKey({ sourceFormat: 'png' } as never), undefined, 'a non-pdf record has no key')
+
+console.log('pdf source id: normalizePdfSourceId rejection, rect validation, key shape/parsing, page number/state, and kind/key identity verified.')
+
 
 
