@@ -2,7 +2,7 @@
 // src/editor/formats/pdf-source-object.ts: a recovered PDF source id must be a
 // trimmed, control-free string of at most 200 characters, else undefined.
 import assert from 'node:assert/strict'
-import { normalizePdfSourceId, pdfPositiveCanvasRect, pdfLooksLikePdfContentSourceObjectKey } from '../src/editor/formats/pdf-source-object'
+import { normalizePdfSourceId, pdfPositiveCanvasRect, pdfLooksLikePdfContentSourceObjectKey, pdfCanonicalSourceObjectKey } from '../src/editor/formats/pdf-source-object'
 
 assert.strictEqual(normalizePdfSourceId('  hi  '), 'hi', 'trims surrounding whitespace')
 assert.strictEqual(normalizePdfSourceId(' a '), 'a', 'trims inner padding')
@@ -28,4 +28,14 @@ assert.strictEqual(pdfLooksLikePdfContentSourceObjectKey('pdf:p0:text'), false, 
 assert.strictEqual(pdfLooksLikePdfContentSourceObjectKey('other'), false, 'a non-pdf key is rejected')
 assert.strictEqual(pdfLooksLikePdfContentSourceObjectKey(5 as never), false, 'a non-string is rejected')
 
-console.log('pdf source id: normalizePdfSourceId rejection, positive-canvas-rect validation, and content-source key shape verified.')
+// The canonical key parses page, kind and a canonical index suffix.
+assert.deepStrictEqual(pdfCanonicalSourceObjectKey('pdf:p3:text:0'), { key: 'pdf:p3:text:0', pageNumber: 3, kind: 'text' }, 'a text key parses')
+assert.deepStrictEqual(pdfCanonicalSourceObjectKey('pdf:p3:image:0:5'), { key: 'pdf:p3:image:0:5', pageNumber: 3, kind: 'image' }, 'an image key carries two indices')
+assert.strictEqual(pdfCanonicalSourceObjectKey('pdf:p3:text:abc'), null, 'a non-index text suffix is rejected')
+assert.strictEqual(pdfCanonicalSourceObjectKey('pdf:p3:image:0'), null, 'an image key needs two indices')
+assert.strictEqual(pdfCanonicalSourceObjectKey('pdf:p0:text:0'), null, 'page zero is rejected')
+assert.strictEqual(pdfCanonicalSourceObjectKey(' pdf:p3:text:0 '), null, 'surrounding whitespace is rejected')
+assert.strictEqual(pdfCanonicalSourceObjectKey(5 as never), null, 'a non-string is rejected')
+
+console.log('pdf source id: normalizePdfSourceId rejection, positive-canvas-rect validation, content-source key shape, and canonical key parsing verified.')
+
