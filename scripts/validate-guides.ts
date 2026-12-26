@@ -3,7 +3,7 @@
 // guide within a screen threshold), snapToGuides (snap a doc point to nearby
 // guides), and gridStep (fixed or zoom-adaptive grid step). All pure.
 import assert from 'node:assert/strict'
-import { docToScreen, hitGuide, snapToGuides, gridStep, RULER_W } from '../src/editor/engine/guides'
+import { docToScreen, hitGuide, snapToGuides, gridStep, RULER_W, drawGuides, drawPixelGrid, drawGrid, drawRulers } from '../src/editor/engine/guides'
 import type { Guide, ViewportState } from '../src/editor/types'
 
 function view(zoom: number, panX = 0, panY = 0): ViewportState { return { zoom, panX, panY } }
@@ -59,4 +59,87 @@ function doc(guides: Guide[]): any { return { guides } }
 // The ruler strip is a fixed 18 px wide in screen space.
 assert.strictEqual(RULER_W, 18, 'ruler strip width')
 
-console.log('guides: docToScreen, hitGuide, snapToGuides, gridStep and RULER_W verified.')
+// ---- the overlay draw functions over a fake recording context ----
+type Call = { op: string; args: unknown[] }
+function fakeCtx() {
+  const calls: Call[] = []
+  const ctx: any = {
+    fillStyle: '', strokeStyle: '', lineWidth: 1, font: '', textAlign: '', textBaseline: '',
+    save: () => calls.push({ op: 'save', args: [] }),
+    restore: () => calls.push({ op: 'restore', args: [] }),
+    translate: (...a: number[]) => calls.push({ op: 'translate', args: a }),
+    rotate: (...a: number[]) => calls.push({ op: 'rotate', args: a }),
+    beginPath: () => calls.push({ op: 'beginPath', args: [] }),
+    moveTo: (x: number, y: number) => calls.push({ op: 'moveTo', args: [x, y] }),
+    lineTo: (x: number, y: number) => calls.push({ op: 'lineTo', args: [x, y] }),
+    stroke: () => calls.push({ op: 'stroke', args: [] }),
+    fillRect: (...a: number[]) => calls.push({ op: 'fillRect', args: a }),
+    rect: (...a: number[]) => calls.push({ op: 'rect', args: a }),
+    clip: () => calls.push({ op: 'clip', args: [] }),
+    setLineDash: (a: number[]) => calls.push({ op: 'setLineDash', args: [a] }),
+    fillText: (t: string, x: number, y: number) => calls.push({ op: 'fillText', args: [t, x, y] }),
+    measureText: (t: string) => ({ width: String(t).length * 5 }),
+  }
+  return { ctx, calls }
+}
+function docOf(width: number, height: number, guides: Guide[]): any {
+  return { width, height, guides }
+}
+
+// drawGuides: no guides draws nothing; one h + one v guide stroke at
+// screen coords pan + pos*zoom + 0.5.
+{
+  const empty = fakeCtx()
+  drawGuides(empty.ctx, docOf(10, 10, []), view(2), 100, 100)
+  assert.strictEqual(empty.calls.length, 0, 'no guides draws nothing')
+  const both = fakeCtx()
+  drawGuides(both.ctx, docOf(10, 10, [{ id: 'a', orientation: 'h', pos: 100 }, { id: 'b', orientation: 'v', pos: 50 }]), view(2), 100, 100)
+  const moves = both.calls.filter(c => c.op === 'moveTo')
+  assert.strictEqual(moves.length, 2, 'one moveTo per guide')
+  assert.deepStrictEqual(moves[0].args, [RULER_W, 0 + 100 * 2 + 0.5], 'horizontal guide screen y')
+  assert.deepStrictEqual(moves[1].args, [0 + 50 * 2 + 0.5, RULER_W], 'vertical guide screen x')
+  assert.strictEqual(both.calls.filter(c => c.op === 'stroke').length, 2, 'two strokes')
+}
+
+// drawPixelGrid: zoom below 4 and the 2400-px visible cap both draw nothing;
+// a 10x10 doc at zoom 4 draws 6 columns + 6 rows of hairlines.
+{
+  const low = fakeCtx()
+  drawPixelGrid(low.ctx, docOf(10, 10, []), view(2), 100, 100)
+  assert.strictEqual(low.calls.length, 0, 'zoom below 4 draws nothing')
+  const capped = fakeCtx()
+  drawPixelGrid(capped.ctx, docOf(3000, 3000, []), view(4), 10000, 10000)
+  assert.strictEqual(capped.calls.length, 0, 'the 2400-px cap draws nothing')
+  const fine = fakeCtx()
+  drawPixelGrid(fine.ctx, docOf(10, 10, []), view(4), 100, 100)
+  assert.strictEqual(fine.calls.filter(c => c.op === 'moveTo').length, 12, '6 columns + 6 rows in one path')
+  assert.strictEqual(fine.calls.filter(c => c.op === 'stroke').length, 1, 'one stroke for the whole grid')
+}
+
+// drawGrid: a doc smaller than the ruler strips draws nothing; a normal view
+// clips to the doc rect and strokes grid lines.
+{
+  const tiny = fakeCtx()
+  drawGrid(tiny.ctx, docOf(1, 1, []), view(1), 100, 100, null)
+  assert.strictEqual(tiny.calls.length, 0, 'a degenerate doc draws nothing')
+  const normal = fakeCtx()
+  drawGrid(normal.ctx, docOf(200, 200, []), view(1), 400, 400, null)
+  assert.ok(normal.calls.some(c => c.op === 'clip'), 'the grid clips to the doc rect')
+  assert.ok(normal.calls.filter(c => c.op === 'stroke').length > 0, 'grid lines are stroked')
+}
+
+// drawRulers: a too-small canvas draws nothing; a normal canvas saves first,
+// labels the corner square with the unit, and strokes tick marks.
+{
+  const tiny = fakeCtx()
+  drawRulers(tiny.ctx, docOf(10, 10, []), view(1), 20, 20, null)
+  assert.strictEqual(tiny.calls.length, 0, 'a tiny canvas draws no rulers')
+  const normal = fakeCtx()
+  drawRulers(normal.ctx, docOf(100, 100, []), view(1), 200, 200, { x: 100, y: 100 })
+  assert.deepStrictEqual(normal.calls[0], { op: 'save', args: [] }, 'rulers save first')
+  const firstText = normal.calls.find(c => c.op === 'fillText')!
+  assert.deepStrictEqual(firstText.args, ['px', RULER_W / 2, RULER_W / 2 + 1], 'corner unit symbol')
+  assert.ok(normal.calls.filter(c => c.op === 'stroke').length > 0, 'tick marks are stroked')
+}
+
+console.log('guides: docToScreen, hitGuide, snapToGuides, gridStep, RULER_W and the guide/pixel-grid/grid/ruler draw functions verified.')
