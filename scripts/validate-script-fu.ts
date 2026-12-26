@@ -7,8 +7,9 @@ import assert from 'node:assert/strict'
 import {
   listBuiltInScripts, getBuiltInScript,
   registerScriptFu, getScriptFu, listScriptFu,
-  registerScriptFuProcedure, callScriptFuProcedure,
+  registerScriptFuProcedure, callScriptFuProcedure, SCHEME_LIBRARY,
 } from '../src/editor/plugins/gimp-script-fu'
+
 
 // Built-in scripts: a fixed set of names, each resolving to its source string.
 {
@@ -39,4 +40,12 @@ import {
 // A built-in image procedure reads a field off the passed image object.
 assert.strictEqual(callScriptFuProcedure('gimp-image-width', { width: 5 }), 5, 'built-in gimp-image-width')
 
-console.log('script-fu: built-in script registry, name-keyed script register/get/list, procedure register/call/throw, and a built-in image procedure verified.')
+// SCHEME_LIBRARY ships the Script-Fu utility definitions scripts can call.
+{
+  assert.strictEqual(typeof SCHEME_LIBRARY, 'string', 'scheme library is a string')
+  assert.ok(SCHEME_LIBRARY.includes('(define'), 'library defines procedures')
+  assert.ok(SCHEME_LIBRARY.includes('script-fu-util-layer-copy'), 'layer-copy utility present')
+  assert.ok(SCHEME_LIBRARY.includes('script-fu-util-selection-bounds'), 'selection-bounds utility present')
+}
+
+console.log('script-fu: built-in script registry, name-keyed script register/get/list, procedure register/call/throw, built-in image procedure, and SCHEME_LIBRARY verified.')
