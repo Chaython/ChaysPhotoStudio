@@ -295,6 +295,9 @@ jobs:
       - name: Validate update check
         run: bun scripts/validate-update-check.ts
 
+      - name: Validate workspace presets
+        run: bun scripts/validate-workspace-presets.ts
+
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
 

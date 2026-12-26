@@ -227,10 +227,12 @@ assert.ok(toolbarSource.includes('flex-wrap') && !/data-toolbar-mode="paint-ribb
   'Paint ribbon groups must wrap instead of clipping under a fixed-height row')
 assert.match(toolbarSource, /workspacePreset === 'illustrator' && !compact && !embedded/,
   'Illustrator Fill/Stroke controls belong at the bottom of the standard vertical toolbar')
-assert.ok(toolbarSource.includes('aria-label="Fill color picker"') && toolbarSource.includes('type="color"'),
-  'Illustrator Fill swatch must open a color picker')
-assert.ok(toolbarSource.includes('aria-label="Stroke color picker"') && toolbarSource.includes('type="color"'),
-  'Illustrator Stroke swatch must open a color picker')
+assert.ok(toolbarSource.includes('aria-label="Choose Fill color"') && toolbarSource.includes('label="Fill color"'),
+  'Illustrator Fill swatch opens the HSV color picker')
+assert.ok(toolbarSource.includes('aria-label="Choose Stroke color"') && toolbarSource.includes('label="Stroke color"'),
+  'Illustrator Stroke swatch opens the HSV color picker')
+assert.ok(!toolbarSource.includes('type="color"'),
+  'the native fill/stroke color inputs are replaced by the HSV picker')
 const propertiesSource = readFileSync(new URL('../src/editor/components/panels/channels-actions-properties.tsx', import.meta.url), 'utf8')
 assert.match(propertiesSource, /workspacePreset === 'illustrator' && layer\.kind === 'shape'/,
   'Illustrator Properties must show context-sensitive vector controls only for vector objects')
