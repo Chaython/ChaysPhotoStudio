@@ -1157,6 +1157,9 @@ jobs:
       - name: Validate gimp formats profiles metadata
         run: bun scripts/validate-gimp-formats-profiles-metadata.ts
 
+      - name: Validate gimp personas pipelines
+        run: bun scripts/validate-gimp-personas-pipelines.ts
+
       - name: Typecheck
         run: bunx tsc --noEmit
 
