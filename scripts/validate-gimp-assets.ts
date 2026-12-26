@@ -3,6 +3,7 @@
 // stopsToGradientMapParams (gradient stops -> sorted hex stops).
 import assert from 'node:assert/strict'
 import { parseGimpPalette, stopsToGradientMapParams, parseGgrGradient, gradientCss } from '../src/editor/plugins/gimp-assets'
+import { exportPaletteAsGpl, exportPaletteAsAco } from '../src/editor/plugins/gimp-patterns'
 
 const NL = String.fromCharCode(10)
 
@@ -72,4 +73,39 @@ assert.throws(() => parseGgrGradient(['GIMP Gradient', 'Segments: 0'].join(NL)),
   assert.ok(css.includes('rgba(255,255,255,1.000) 100.0%'), 'the white stop renders')
 }
 
-console.log('gimp assets: parseGimpPalette, parseGgrGradient, stopsToGradientMapParams, and gradientCss verified.')
+// exportPaletteAsGpl is the inverse of parseGimpPalette: a round trip recovers
+// the name, columns, and per-color hex.
+{
+  const preset = { name: 'Test', columns: 2, source: 'custom' as const, colors: [{ name: 'Red', hex: '#ff0000' }, { name: 'Blue', hex: '#0000ff' }] }
+  const gpl = exportPaletteAsGpl(preset)
+  assert.ok(gpl.startsWith('GIMP Palette'), 'the .gpl header')
+  assert.ok(gpl.includes('Name: Test'), 'the Name line')
+  assert.ok(gpl.includes('255 0 0 Red'), 'the red row')
+  assert.ok(gpl.includes('0 0 255 Blue'), 'the blue row')
+  const back = parseGimpPalette(gpl)
+  assert.strictEqual(back.name, 'Test', 'round-trip name')
+  assert.strictEqual(back.columns, 2, 'round-trip columns')
+  assert.strictEqual(back.colors[0].hex, '#ff0000', 'round-trip red hex')
+  assert.strictEqual(back.colors[1].hex, '#0000ff', 'round-trip blue hex')
+}
+
+// exportPaletteAsAco writes version 1, the color count, then per-color 16-bit BE
+// RGB with a zero color space and padding (10 bytes per color).
+{
+  const preset = { name: 'Test', columns: 1, source: 'aco' as const, colors: [{ name: 'Red', hex: '#ff0000' }, { name: 'Blue', hex: '#0000ff' }] }
+  const buf = exportPaletteAsAco(preset)
+  const view = new DataView(buf)
+  assert.strictEqual(buf.byteLength, 24, '4-byte header + 2 * 10-byte colors')
+  assert.strictEqual(view.getUint16(0, false), 1, 'version 1')
+  assert.strictEqual(view.getUint16(2, false), 2, 'two colors')
+  assert.strictEqual(view.getUint16(4, false), 0, 'first color space is RGB (0)')
+  assert.strictEqual(view.getUint16(6, false), 65535, 'red 16-bit is max')
+  assert.strictEqual(view.getUint16(8, false), 0, 'red green is 0')
+  assert.strictEqual(view.getUint16(10, false), 0, 'red blue is 0')
+  assert.strictEqual(view.getUint16(14, false), 0, 'second color space is RGB (0)')
+  assert.strictEqual(view.getUint16(16, false), 0, 'blue red is 0')
+  assert.strictEqual(view.getUint16(18, false), 0, 'blue green is 0')
+  assert.strictEqual(view.getUint16(20, false), 65535, 'blue blue is max')
+}
+
+console.log('gimp assets: parseGimpPalette, parseGgrGradient, stopsToGradientMapParams, gradientCss, exportPaletteAsGpl round-trip, and exportPaletteAsAco bytes verified.')
