@@ -1115,6 +1115,9 @@ jobs:
       - name: Validate perspective crop
         run: bun scripts/validate-perspective-crop.ts
 
+      - name: Validate scripting API
+        run: bun scripts/validate-scripting-api.ts
+
       - name: Typecheck
         run: bunx tsc --noEmit
 
