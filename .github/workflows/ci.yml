@@ -200,6 +200,9 @@ jobs:
       - name: Validate vector mask helpers
         run: bun scripts/validate-vector-mask.ts
 
+      - name: Validate UXP compatibility analysis
+        run: bun scripts/validate-uxp-compat.ts
+
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
 
