@@ -190,6 +190,13 @@ assert.deepEqual(mid.psdGroupPath!, ['Outer'], 'Mid psdGroupPath provenance kept
 assert.deepEqual(deep.psdGroupPath!, ['Outer', 'Inner'], 'Deep nested psdGroupPath provenance kept')
 assert.deepEqual(top.psdGroupPath!, ['Outer'], 'Top psdGroupPath provenance kept')
 assert.ok(doc.activeLayerId !== null, 'active layer id set after import')
+assert.strictEqual(doc.layers.length, 6, 'imported layer count is stable (nested children nested out of the top level)')
+assert.strictEqual(base.opacity, 100, 'Base keeps its PSD opacity')
+assert.strictEqual(base.blendMode, 'normal', 'Base keeps its PSD blend mode')
+assert.strictEqual(base.visible, true, 'Base stays visible')
+assert.strictEqual(mid.opacity, 100, 'Mid keeps its PSD opacity')
+assert.strictEqual(deep.visible, true, 'Deep stays visible')
+assert.strictEqual(top.blendMode, 'normal', 'Top keeps its PSD blend mode')
 
 // --- 2. Groups render via compositing (membership respected, no crash) ---
 const out = compositeDocument(doc, undefined, { layers: doc.layers, applyChannelTarget: false }) as unknown as FakeCanvas
