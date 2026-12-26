@@ -1043,6 +1043,9 @@ jobs:
       - name: Validate select tools
         run: bun scripts/validate-select-tools.ts
 
+      - name: Validate magic eraser
+        run: bun scripts/validate-magic-eraser.ts
+
       - name: Typecheck
         run: bunx tsc --noEmit
 
