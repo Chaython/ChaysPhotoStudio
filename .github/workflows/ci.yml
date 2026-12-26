@@ -785,6 +785,9 @@ jobs:
       - name: Validate PDF fonts
         run: bun scripts/validate-pdf-fonts.ts
 
+      - name: Validate command registry
+        run: bun scripts/validate-command-registry.ts
+
       - name: Validate Puppet Warp geometry
         run: bun run warp:validate
 
