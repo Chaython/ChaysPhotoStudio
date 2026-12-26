@@ -55,4 +55,10 @@ assert.ok(SCHEME_LIBRARY.includes('(define (script-fu-util-layer-copy layer)'), 
 assert.ok(SCHEME_LIBRARY.includes('(gimp-layer-copy'), 'the library calls gimp-layer-copy')
 assert.ok(SCHEME_LIBRARY.includes('(define (script-fu-util-gaussian-blur'), 'the library defines gaussian-blur')
 
-console.log('gimp-personas-pipelines: export personas, filter pipelines, categories and the script-fu library verified.')
+// Signature pinning: web-standard ships webp at quality 85.
+const webStandard = BUILT_IN_EXPORT_PERSONAS.find(p => p.id === 'web-standard')
+assert.ok(webStandard, 'the web-standard persona exists')
+assert.strictEqual(webStandard?.format, 'webp', 'web-standard exports webp')
+assert.strictEqual(webStandard?.quality, 85, 'web-standard ships quality 85')
+
+console.log('gimp-personas-pipelines: export personas, filter pipelines, categories, the script-fu library and signature pinning verified.')

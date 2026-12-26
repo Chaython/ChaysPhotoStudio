@@ -36,4 +36,12 @@ assert.strictEqual(ADJUSTMENT_DEFAULTS['levels']!.gamma, 1.0, 'levels gamma defa
 assert.strictEqual(ADJUSTMENT_DEFAULTS['levels']!.inputLow, 0, 'levels input low defaults to 0')
 assert.strictEqual(ADJUSTMENT_DEFAULTS['levels']!.inputHigh, 255, 'levels input high defaults to 255')
 
-console.log('gimp-layer-effects-adjustments: style presets, adjustment default coverage and levels defaults verified.')
+// Signature pinning: chrome layers bevel-emboss then gradient-overlay;
+// drop-shadow uses a multiply blend.
+const chrome = LAYER_STYLE_PRESETS.chrome
+assert.ok(chrome.effects.length === 2, 'chrome layers exactly two effects')
+assert.strictEqual(chrome.effects[0].type, 'bevel-emboss', 'chrome opens with bevel-emboss')
+assert.strictEqual(chrome.effects[1].type, 'gradient-overlay', 'chrome closes with gradient-overlay')
+assert.strictEqual(LAYER_STYLE_PRESETS['drop-shadow'].effects[0].params.blendMode, 'multiply', 'drop-shadow uses a multiply blend')
+
+console.log('gimp-layer-effects-adjustments: style presets, adjustment default coverage, levels defaults and signature pinning verified.')
