@@ -596,6 +596,9 @@ jobs:
       - name: Validate image ops
         run: bun scripts/validate-image-ops.ts
 
+      - name: Validate version compare
+        run: bun scripts/validate-version-compare.ts
+
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
 
