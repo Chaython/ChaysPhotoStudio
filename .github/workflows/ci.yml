@@ -998,6 +998,9 @@ jobs:
       - name: Validate embedded interpreters
         run: bun scripts/validate-embedded-interpreters.ts
 
+      - name: Validate shortcuts
+        run: bun scripts/validate-shortcuts.ts
+
       - name: Typecheck
         run: bunx tsc --noEmit
 
