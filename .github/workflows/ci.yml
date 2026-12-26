@@ -215,6 +215,9 @@ jobs:
       - name: Validate ATN descriptor builders
         run: bun scripts/validate-atn-descriptor.ts
 
+      - name: Validate ATN JSON round-trip
+        run: bun scripts/validate-atn-json.ts
+
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
 
