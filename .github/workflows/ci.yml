@@ -1100,6 +1100,9 @@ jobs:
       - name: Validate pattern stamp
         run: bun scripts/validate-pattern-stamp.ts
 
+      - name: Validate red-eye remove
+        run: bun scripts/validate-red-eye-remove.ts
+
       - name: Typecheck
         run: bunx tsc --noEmit
 
