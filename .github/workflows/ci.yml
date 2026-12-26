@@ -1070,6 +1070,9 @@ jobs:
       - name: Validate text shapes
         run: bun scripts/validate-text-shapes.ts
 
+      - name: Validate crop
+        run: bun scripts/validate-crop.ts
+
       - name: Typecheck
         run: bunx tsc --noEmit
 
