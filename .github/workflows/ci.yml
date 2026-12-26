@@ -917,6 +917,9 @@ jobs:
       - name: Validate HDR-safety guards
         run: bun scripts/validate-hdr-safe.ts
 
+      - name: Validate GIMP batch constants
+        run: bun scripts/validate-gimp-batch.ts
+
       - name: Typecheck
         run: bunx tsc --noEmit
 
