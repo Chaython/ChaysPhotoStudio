@@ -188,6 +188,9 @@ jobs:
       - name: Validate guides geometry
         run: bun scripts/validate-guides.ts
 
+      - name: Validate gaussian sampler
+        run: bun scripts/validate-gaussian.ts
+
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
 
