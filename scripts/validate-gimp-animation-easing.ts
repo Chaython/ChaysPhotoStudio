@@ -41,4 +41,13 @@ assert.ok(Number.isInteger(DEFAULT_ANIMATION_SETTINGS.loopCount) && DEFAULT_ANIM
 assert.match(DEFAULT_ANIMATION_SETTINGS.backgroundColor, /^#[0-9a-f]{6}$/i, 'default background is a hex triplet')
 assert.ok(DEFAULT_ANIMATION_SETTINGS.defaultFrameDuration > 0, 'default frame duration is positive')
 
-console.log('gimp-animation-easing: easing endpoints, monotonic families, midpoints and default settings verified.')
+// Signature pinning: linear is the identity, quad easings mirror at 0.5,
+// and the default animation document is a 512x512 12fps white canvas.
+assert.strictEqual(EASING.linear(0.5), 0.5, 'linear is the identity at 0.5')
+assert.strictEqual(EASING.easeInQuad(0.5), 0.25, 'easeInQuad is 0.25 at 0.5')
+assert.strictEqual(EASING.easeOutQuad(0.5), 0.75, 'easeOutQuad is 0.75 at 0.5')
+assert.strictEqual(DEFAULT_ANIMATION_SETTINGS.width, 512, 'the default canvas is 512 wide')
+assert.strictEqual(DEFAULT_ANIMATION_SETTINGS.fps, 12, 'the default frame rate is 12fps')
+assert.strictEqual(DEFAULT_ANIMATION_SETTINGS.backgroundColor, '#ffffff', 'the default background is white')
+
+console.log('gimp-animation-easing: easing endpoints, monotonic families, midpoints, default settings and signature pinning verified.')
