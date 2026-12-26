@@ -1166,6 +1166,9 @@ jobs:
       - name: Validate gimp camera raw
         run: bun scripts/validate-gimp-camera-raw.ts
 
+      - name: Validate gimp layer effects adjustments
+        run: bun scripts/validate-gimp-layer-effects-adjustments.ts
+
       - name: Typecheck
         run: bunx tsc --noEmit
 
