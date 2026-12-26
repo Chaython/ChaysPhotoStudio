@@ -26,6 +26,8 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { cn } from '@/lib/utils'
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { HsvColorPicker } from './hsv-color-picker'
 import { setActiveTool } from '../../tools/registry'
 import { engine } from '../../engine/engine'
 import { TOOL_CLUSTERS, toolClusterPanelId, type ToolClusterDef } from '../../constants/tool-clusters'
@@ -436,36 +438,34 @@ export function Toolbar({ compact = false, embedded = false, clusterWindows = fa
         {illustratorColors && (
           <div className="mt-auto border-t border-border/60 px-1.5 py-2 flex flex-col items-center gap-1.5" aria-label="Fill and Stroke colors">
             <div className="relative w-9 h-9" aria-label="Fill and Stroke swatches">
-              <label
-                className={cn('absolute left-0 top-0 z-10 h-6 w-6 rounded-sm border-2 shadow-sm cursor-pointer', activeColorTarget === 'fg' ? 'border-primary' : 'border-foreground/60')}
-                title="Fill color — click to choose"
-                aria-label="Choose Fill color"
-                style={{ backgroundColor: fgColor }}
-              >
-                <input
-                  type="color"
-                  value={fgColor}
-                  onFocus={() => setActiveColorTarget('fg')}
-                  onChange={e => { setActiveColorTarget('fg'); setFgColor(e.target.value) }}
-                  className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
-                  aria-label="Fill color picker"
-                />
-              </label>
-              <label
-                className={cn('absolute right-0 bottom-0 h-6 w-6 rounded-sm border-2 shadow-sm cursor-pointer', activeColorTarget === 'bg' ? 'border-primary' : 'border-foreground/60')}
-                title="Stroke color — click to choose"
-                aria-label="Choose Stroke color"
-                style={{ backgroundColor: bgColor }}
-              >
-                <input
-                  type="color"
-                  value={bgColor}
-                  onFocus={() => setActiveColorTarget('bg')}
-                  onChange={e => { setActiveColorTarget('bg'); setBgColor(e.target.value) }}
-                  className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
-                  aria-label="Stroke color picker"
-                />
-              </label>
+              <Popover>
+                <PopoverTrigger asChild>
+                  <button
+                    className={cn('absolute left-0 top-0 z-10 h-6 w-6 rounded-sm border-2 shadow-sm cursor-pointer', activeColorTarget === 'fg' ? 'border-primary' : 'border-foreground/60')}
+                    title="Fill color — click to choose"
+                    aria-label="Choose Fill color"
+                    style={{ backgroundColor: fgColor }}
+                    onClick={() => setActiveColorTarget('fg')}
+                  />
+                </PopoverTrigger>
+                <PopoverContent className="w-auto p-2">
+                  <HsvColorPicker value={fgColor} onChange={hex => { setActiveColorTarget('fg'); setFgColor(hex) }} label="Fill color" />
+                </PopoverContent>
+              </Popover>
+              <Popover>
+                <PopoverTrigger asChild>
+                  <button
+                    className={cn('absolute right-0 bottom-0 h-6 w-6 rounded-sm border-2 shadow-sm cursor-pointer', activeColorTarget === 'bg' ? 'border-primary' : 'border-foreground/60')}
+                    title="Stroke color — click to choose"
+                    aria-label="Choose Stroke color"
+                    style={{ backgroundColor: bgColor }}
+                    onClick={() => setActiveColorTarget('bg')}
+                  />
+                </PopoverTrigger>
+                <PopoverContent className="w-auto p-2">
+                  <HsvColorPicker value={bgColor} onChange={hex => { setActiveColorTarget('bg'); setBgColor(hex) }} label="Stroke color" />
+                </PopoverContent>
+              </Popover>
             </div>
             <div className="flex items-center gap-1">
               <button type="button" onClick={() => { setFgColor('#000000'); setBgColor('#ffffff') }}
@@ -592,36 +592,34 @@ export function Toolbar({ compact = false, embedded = false, clusterWindows = fa
       {illustratorColors && (
         <div className="mt-auto border-t border-border/60 px-1.5 py-2 flex flex-col items-center gap-1.5" aria-label="Fill and Stroke colors">
           <div className="relative w-9 h-9" aria-label="Fill and Stroke swatches">
-            <label
-              className={cn('absolute left-0 top-0 z-10 h-6 w-6 rounded-sm border-2 shadow-sm cursor-pointer', activeColorTarget === 'fg' ? 'border-primary' : 'border-foreground/60')}
-              title="Fill color — click to choose"
-              aria-label="Choose Fill color"
-              style={{ backgroundColor: fgColor }}
-            >
-              <input
-                type="color"
-                value={fgColor}
-                onFocus={() => setActiveColorTarget('fg')}
-                onChange={e => { setActiveColorTarget('fg'); setFgColor(e.target.value) }}
-                className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
-                aria-label="Fill color picker"
-              />
-            </label>
-            <label
-              className={cn('absolute right-0 bottom-0 h-6 w-6 rounded-sm border-2 shadow-sm cursor-pointer', activeColorTarget === 'bg' ? 'border-primary' : 'border-foreground/60')}
-              title="Stroke color — click to choose"
-              aria-label="Choose Stroke color"
-              style={{ backgroundColor: bgColor }}
-            >
-              <input
-                type="color"
-                value={bgColor}
-                onFocus={() => setActiveColorTarget('bg')}
-                onChange={e => { setActiveColorTarget('bg'); setBgColor(e.target.value) }}
-                className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
-                aria-label="Stroke color picker"
-              />
-            </label>
+            <Popover>
+              <PopoverTrigger asChild>
+                <button
+                  className={cn('absolute left-0 top-0 z-10 h-6 w-6 rounded-sm border-2 shadow-sm cursor-pointer', activeColorTarget === 'fg' ? 'border-primary' : 'border-foreground/60')}
+                  title="Fill color — click to choose"
+                  aria-label="Choose Fill color"
+                  style={{ backgroundColor: fgColor }}
+                  onClick={() => setActiveColorTarget('fg')}
+                />
+              </PopoverTrigger>
+              <PopoverContent className="w-auto p-2">
+                <HsvColorPicker value={fgColor} onChange={hex => { setActiveColorTarget('fg'); setFgColor(hex) }} label="Fill color" />
+              </PopoverContent>
+            </Popover>
+            <Popover>
+              <PopoverTrigger asChild>
+                <button
+                  className={cn('absolute right-0 bottom-0 h-6 w-6 rounded-sm border-2 shadow-sm cursor-pointer', activeColorTarget === 'bg' ? 'border-primary' : 'border-foreground/60')}
+                  title="Stroke color — click to choose"
+                  aria-label="Choose Stroke color"
+                  style={{ backgroundColor: bgColor }}
+                  onClick={() => setActiveColorTarget('bg')}
+                />
+              </PopoverTrigger>
+              <PopoverContent className="w-auto p-2">
+                <HsvColorPicker value={bgColor} onChange={hex => { setActiveColorTarget('bg'); setBgColor(hex) }} label="Stroke color" />
+              </PopoverContent>
+            </Popover>
           </div>
           <div className="flex items-center gap-1">
             <button type="button" onClick={() => { setFgColor('#000000'); setBgColor('#ffffff') }}
