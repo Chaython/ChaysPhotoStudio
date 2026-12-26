@@ -908,6 +908,9 @@ jobs:
       - name: Validate bounded Fill coverage
         run: bun run fill-coverage:validate
 
+      - name: Validate Kiwi runtime
+        run: bun scripts/validate-kiwi-runtime.ts
+
       - name: Typecheck
         run: bunx tsc --noEmit
 
