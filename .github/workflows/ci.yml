@@ -560,6 +560,9 @@ jobs:
       - name: Validate tga codec
         run: bun scripts/validate-tga.ts
 
+      - name: Validate bmp codec
+        run: bun scripts/validate-bmp.ts
+
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
 
