@@ -3,7 +3,7 @@
 // jitterPalette (6-color per-dab palette; deterministic at jitter 0). Complements
 // the canvas-drawing cursor paths, which are not headless-testable.
 import assert from 'node:assert/strict'
-import { tipExtentMul, jitterPalette } from '../src/editor/tools/brush-tips'
+import { tipExtentMul, jitterPalette, TIP_DEFS, getTip, tipIds, ERASER_TIP_IDS } from '../src/editor/tools/brush-tips'
 
 // tipExtentMul: known tips carry their tabled multiplier; unknown falls back to 1.1.
 assert.strictEqual(tipExtentMul('round-soft'), 1.02, 'round-soft extent multiplier')
@@ -34,4 +34,14 @@ assert.strictEqual(tipExtentMul('not-a-tip'), 1.1, 'an unknown tip falls back to
   assert.strictEqual(pal[0].toLowerCase(), '#00ff00', 'entry 0 stays the exact base color')
 }
 
-console.log('Brush tips: tipExtentMul tabled/fallback multipliers and jitterPalette six-entry palette (deterministic at jitter 0) verified.')
+// The built-in tip gallery, its id lookup, and the eraser subset.
+assert.ok(TIP_DEFS.length > 0, 'tip gallery is not empty')
+assert.strictEqual(TIP_DEFS[0].id, 'round-soft', 'first tip is round-soft')
+assert.strictEqual(getTip('round-soft')?.label, 'Soft Round', 'getTip resolves a known tip')
+assert.strictEqual(getTip('nope'), undefined, 'getTip returns undefined for unknown')
+assert.strictEqual(tipIds().length, TIP_DEFS.length, 'tipIds matches the gallery')
+assert.ok(tipIds().includes('round-soft'), 'tipIds includes round-soft')
+assert.strictEqual(ERASER_TIP_IDS.length, 6, 'eraser tip count')
+assert.ok(ERASER_TIP_IDS.includes('round-soft'), 'eraser subset includes round-soft')
+
+console.log('Brush tips: tip gallery/getTip/tipIds, eraser subset, tipExtentMul multipliers and jitterPalette palette verified.')
