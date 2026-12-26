@@ -164,6 +164,9 @@ jobs:
       - name: Validate core sampling helpers
         run: bun scripts/validate-core-sampling.ts
 
+      - name: Validate rect-to-quad mapping
+        run: bun scripts/validate-rect-to-quad.ts
+
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
 
