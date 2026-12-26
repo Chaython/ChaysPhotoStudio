@@ -1007,6 +1007,9 @@ jobs:
       - name: Validate slice select
         run: bun scripts/validate-slice-select.ts
 
+      - name: Validate path select
+        run: bun scripts/validate-path-select.ts
+
       - name: Typecheck
         run: bunx tsc --noEmit
 
