@@ -3,7 +3,7 @@
 // (transform every anchor), and normalizeVectorMask (coerce raw/project data
 // into a clean mask). All pure; the bounds/render paths need a canvas.
 import assert from 'node:assert/strict'
-import { cloneVectorMask, mapVectorMask, normalizeVectorMask } from '../src/editor/engine/vector-mask'
+import { cloneVectorMask, mapVectorMask, normalizeVectorMask, vectorMaskComponents } from '../src/editor/engine/vector-mask'
 
 function anchor(x: number, y: number, pair = true): any {
   return { x, y, inX: 0, inY: 0, outX: 0, outY: 0, pair }
@@ -57,4 +57,44 @@ function sampleMask(): any {
   assert.strictEqual(off.anchors[0].pair, false, 'pair:false is preserved')
 }
 
-console.log('vector mask: cloneVectorMask, mapVectorMask, and normalizeVectorMask verified.')
+// vectorMaskComponents: paths with >= 2 anchors become components (op defaults
+// to 'add', closed is coerced to boolean); paths with < 2 anchors are dropped; with
+// no usable paths it falls back to the top-level anchors (>= 2 -> one 'add' comp).
+{
+  const withPaths = vectorMaskComponents({
+    enabled: true,
+    closed: true,
+    anchors: [anchor(1, 2)],
+    paths: [
+      { op: 'subtract', closed: true, anchors: [anchor(3, 4), anchor(5, 6)] },
+      { op: 'add', closed: false, anchors: [anchor(7, 8)] },
+    ],
+  } as any)
+  assert.strictEqual(withPaths.length, 1, 'only the 2-anchor path becomes a component')
+  assert.strictEqual(withPaths[0].op, 'subtract', 'the subtract path keeps its op')
+  assert.strictEqual(withPaths[0].closed, true, 'the closed flag is coerced to boolean')
+  assert.strictEqual(withPaths[0].anchors.length, 2, 'the path anchors are kept')
+  const defaulted = vectorMaskComponents({
+    enabled: true,
+    closed: false,
+    anchors: [],
+    paths: [{ anchors: [anchor(1, 1), anchor(2, 2)] }],
+  } as any)
+  assert.strictEqual(defaulted[0].op, 'add', 'a missing op defaults to add')
+  assert.strictEqual(defaulted[0].closed, false, 'a false closed stays false')
+  const fallback = vectorMaskComponents({
+    enabled: true,
+    closed: true,
+    anchors: [anchor(1, 2), anchor(3, 4)],
+  } as any)
+  assert.strictEqual(fallback.length, 1, 'top-level anchors form one component')
+  assert.strictEqual(fallback[0].op, 'add', 'fallback op is add')
+  assert.strictEqual(fallback[0].closed, true, 'fallback closed comes from the mask')
+  assert.deepStrictEqual(
+    vectorMaskComponents({ enabled: true, closed: false, anchors: [anchor(1, 2)] } as any),
+    [],
+    'fewer than two anchors yields no components',
+  )
+}
+
+console.log('vector mask: cloneVectorMask, mapVectorMask, normalizeVectorMask, and vectorMaskComponents verified.')
