@@ -4,6 +4,7 @@
 // deterministic apply() math on tiny crafted images (no DOM, no RNG filters).
 import assert from 'node:assert/strict'
 import { FILTERS } from '../src/editor/image-ops/filters'
+import { FILTERS2 } from '../src/editor/image-ops/filters2'
 
 function mkImage(w: number, h: number, fill: (x: number, y: number) => [number, number, number, number]): ImageData {
   const data = new Uint8ClampedArray(w * h * 4)
@@ -103,4 +104,34 @@ for (const id of ['gaussian-blur', 'box-blur'] as const) {
   assert.strictEqual(px(img, 3, 3)[0], 140, 'vignette amount 0 is a no-op')
 }
 
-console.log('filters: deterministic apply() math verified for blur/median/find-edges/custom-kernel/minimum/maximum/mosaic/high-pass/vignette.')
+// ---------------------------------------------------------------- FILTERS2
+// Average fills every pixel with the mean color (PS Average).
+{
+  const img = mkImage(2, 2, (x, y) => (x === 0 && y === 0 ? [0, 0, 0, 255] : x === 1 && y === 0 ? [255, 0, 0, 255] : x === 0 && y === 1 ? [0, 255, 0, 255] : [255, 255, 0, 255]))
+  FILTERS2['average']!.apply(img, {})
+  assert.deepStrictEqual(px(img, 0, 0), [128, 128, 0, 255], 'average fills with the mean color')
+  assert.deepStrictEqual(px(img, 1, 1), [128, 128, 0, 255], 'average fills every pixel')
+}
+// Offset wraps content: a +1 horizontal shift moves a corner spike one pixel right.
+{
+  const img = mkImage(4, 4, (x, y) => (x === 0 && y === 0 ? [255, 255, 255, 255] : [0, 0, 0, 255]))
+  FILTERS2['offset']!.apply(img, { horizontal: 1, vertical: 0, edgeMode: 'wrap' })
+  assert.strictEqual(px(img, 1, 0)[0], 255, 'offset wrap moves the spike right')
+  assert.strictEqual(px(img, 0, 0)[0], 0, 'offset wrap empties the source cell')
+}
+// Distort/offset wrappers keep a uniform image uniform; lens-correction no-ops at defaults.
+for (const [id, params] of [
+  ['zigzag', { amount: 20, ridges: 8, style: 'pond' }],
+  ['shear', { topShear: 0, bottomShear: 30 }],
+  ['offset', { horizontal: 2, vertical: 1, edgeMode: 'wrap' }],
+  ['lens-correction', { distortion: 0, vignette: 0, chromatic: 0, scale: 100 }],
+] as const) {
+  const img = uniform(100)
+  FILTERS2[id]!.apply(img, params as Record<string, any>)
+  for (let y = 0; y < 6; y++) for (let x = 0; x < 6; x++) {
+    const [r, g, b] = px(img, x, y)
+    assert.ok(Math.abs(r - 100) <= 1 && Math.abs(g - 100) <= 1 && Math.abs(b - 100) <= 1, id + ' keeps a uniform image')
+  }
+}
+
+console.log('filters: deterministic apply() math verified for blur/median/find-edges/custom-kernel/minimum/maximum/mosaic/high-pass/vignette and FILTERS2 average/offset/distort wrappers.')
