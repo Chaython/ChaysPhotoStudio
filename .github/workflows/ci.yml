@@ -776,6 +776,9 @@ jobs:
       - name: Validate AI providers
         run: bun scripts/validate-ai-providers.ts
 
+      - name: Validate canvas profile
+        run: bun scripts/validate-canvas-profile.ts
+
       - name: Validate Puppet Warp geometry
         run: bun run warp:validate
 
