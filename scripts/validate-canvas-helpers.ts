@@ -1,7 +1,7 @@
 // Headless validation of the pure geometry/color/format helpers in
 // src/editor/utils/canvas.ts (the module import is headless-safe).
 import assert from 'node:assert/strict'
-import { lerp, rectFromPoints, rectsIntersect, inflateRect, clampRectToSize, unionRect, rgbToHex, linearToSrgb, formatBytes, uid } from '../src/editor/utils/canvas'
+import { lerp, rectFromPoints, rectsIntersect, inflateRect, clampRectToSize, unionRect, rgbToHex, linearToSrgb, srgbToLinear, luminance, radialFalloff, formatBytes, uid } from '../src/editor/utils/canvas'
 
 // lerp interpolates linearly between a and b.
 assert.strictEqual(lerp(0, 10, 0.5), 5, 'lerp midpoint')
@@ -46,4 +46,20 @@ assert.strictEqual(typeof uid(), 'string', 'uid is a string')
 assert.ok(uid().length > 0, 'uid is non-empty')
 assert.notStrictEqual(uid(), uid(), 'uid varies')
 
-console.log('canvas-helpers: lerp, rectFromPoints, rectsIntersect, inflateRect, clampRectToSize, unionRect, rgbToHex, linearToSrgb, formatBytes, uid verified.')
+// srgbToLinear is the inverse of linearToSrgb (0..255 -> 0..1 linear).
+assert.strictEqual(srgbToLinear(0), 0, 'srgbToLinear(0)')
+assert.ok(Math.abs(srgbToLinear(255) - 1) < 1e-6, 'srgbToLinear(255) is 1 (within float tolerance)')
+
+// luminance is the Rec.709-weighted sum of linear channels.
+assert.strictEqual(luminance(0, 0, 0), 0, 'luminance black')
+assert.ok(Math.abs(luminance(255, 255, 255) - 1) < 1e-6, 'luminance white is 1 (within float tolerance)')
+
+// radialFalloff builds a soft radial mask: 1 at the centre, 0 at the rim.
+{
+  const f = radialFalloff(10)
+  assert.strictEqual(f.length, 21 * 21, 'radialFalloff size is (ceil(2r)+1)^2')
+  assert.strictEqual(f[10 * 21 + 10], 1, 'centre is fully opaque')
+  assert.ok(f[10 * 21 + 20] < 1e-9, 'rim is fully faded (within float tolerance)')
+}
+
+console.log('canvas-helpers: lerp, rectFromPoints, rectsIntersect, inflateRect, clampRectToSize, unionRect, rgbToHex, linearToSrgb, srgbToLinear, luminance, radialFalloff, formatBytes, uid verified.')
