@@ -641,6 +641,9 @@ jobs:
       - name: Validate mask morphology
         run: bun scripts/validate-mask-morphology.ts
 
+      - name: Validate flood fill
+        run: bun scripts/validate-flood-fill.ts
+
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
 
