@@ -152,6 +152,9 @@ jobs:
       - name: Validate remove matte
         run: bun scripts/validate-remove-matte.ts
 
+      - name: Validate defringe
+        run: bun scripts/validate-defringe.ts
+
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
 
