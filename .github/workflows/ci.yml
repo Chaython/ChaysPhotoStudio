@@ -926,6 +926,9 @@ jobs:
       - name: Validate shape-path geometry
         run: bun scripts/validate-shape-path.ts
 
+      - name: Validate window-drag bridge
+        run: bun scripts/validate-window-drag.ts
+
       - name: Typecheck
         run: bunx tsc --noEmit
 
