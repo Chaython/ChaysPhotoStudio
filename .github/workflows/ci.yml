@@ -578,6 +578,9 @@ jobs:
       - name: Validate dds codec
         run: bun scripts/validate-dds.ts
 
+      - name: Validate iff codec
+        run: bun scripts/validate-iff.ts
+
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
 
