@@ -965,6 +965,9 @@ jobs:
       - name: Validate PDF page picker guards
         run: bun scripts/validate-pdf-page-picker.ts
 
+      - name: Validate plugin worker
+        run: bun scripts/validate-plugin-worker.ts
+
       - name: Typecheck
         run: bunx tsc --noEmit
 
