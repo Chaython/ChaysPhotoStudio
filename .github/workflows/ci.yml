@@ -146,6 +146,9 @@ jobs:
       - name: Validate warp presets and split/remove
         run: bun scripts/validate-warp-presets.ts
 
+      - name: Validate compose prompt
+        run: bun scripts/validate-compose-prompt.ts
+
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
 
