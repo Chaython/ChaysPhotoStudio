@@ -23,4 +23,13 @@ import { FILTER_GALLERY_PRESETS } from '../src/editor/plugins/gimp-filter-galler
   assert.ok(FILTER_GALLERY_PRESETS['vintage-photo'].filters.every(f => typeof f.id === 'string'), 'vintage filters carry ids')
 }
 
-console.log('gimp export personas and filter gallery: unique described personas and named filter stacks verified.')
+// Signature pinning: print-standard is a 300 DPI TIFF print; the
+// ink-sketch gallery preset is a named filter stack.
+const printStandard = BUILT_IN_EXPORT_PERSONAS.find(p => p.id === 'print-standard')
+assert.ok(printStandard, 'the print-standard persona exists')
+assert.strictEqual(printStandard?.category, 'print', 'print-standard is a print persona')
+assert.strictEqual(printStandard?.format, 'tiff', 'print-standard exports TIFF')
+assert.strictEqual(printStandard?.quality, 100, 'print-standard ships quality 100')
+assert.ok(FILTER_GALLERY_PRESETS['ink-sketch'].name, 'the ink-sketch gallery preset is named')
+
+console.log('gimp export personas and filter gallery: unique described personas, named filter stacks and signature pinning verified.')
