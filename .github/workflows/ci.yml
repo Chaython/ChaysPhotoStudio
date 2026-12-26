@@ -474,6 +474,53 @@ jobs:
 
       - name: Validate layer mask
         run: bun scripts/validate-layer-mask.ts
+      - name: Validate layer matting
+        run: bun scripts/validate-layer-matting.ts
+
+      - name: Validate history
+        run: bun scripts/validate-history.ts
+
+      - name: Validate recovery backup
+        run: bun scripts/validate-recovery-backup.ts
+
+      - name: Validate autosave
+        run: bun scripts/validate-autosave.ts
+
+      - name: Validate canvas anchor
+        run: bun scripts/validate-canvas-anchor.ts
+
+      - name: Validate convert assign profile
+        run: bun scripts/validate-convert-assign-profile.ts
+
+      - name: Validate export icc
+        run: bun scripts/validate-export-icc.ts
+
+      - name: Validate icc clut
+        run: bun scripts/validate-icc-clut.ts
+
+      - name: Validate icc export2
+        run: bun scripts/validate-icc-export2.ts
+
+      - name: Validate icc proof
+        run: bun scripts/validate-icc-proof.ts
+
+      - name: Validate hdr composite
+        run: bun scripts/validate-hdr-composite.ts
+
+      - name: Validate hdr fill
+        run: bun scripts/validate-hdr-fill.ts
+
+      - name: Validate hdr object layer
+        run: bun scripts/validate-hdr-object-layer.ts
+
+      - name: Validate hdr toning
+        run: bun scripts/validate-hdr-toning.ts
+
+      - name: Validate foreground benchmark
+        run: bun scripts/validate-foreground-benchmark.ts
+
+      - name: Validate foreground graphcut
+        run: bun scripts/validate-foreground-graphcut.ts
 
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
