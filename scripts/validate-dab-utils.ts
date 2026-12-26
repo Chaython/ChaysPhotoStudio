@@ -4,7 +4,7 @@
 // (blurredCopy, frequencyHeal, growDisk) needs a canvas, so this covers the
 // pure math surface.
 import assert from 'node:assert/strict'
-import { pressureFlow, sourcePointFor } from '../src/editor/tools/dab-utils'
+import { pressureFlow, sourcePointFor, diskAverageColor, ditherGradient } from '../src/editor/tools/dab-utils'
 
 function near(a: { x: number; y: number }, x: number, y: number, eps = 1e-9): boolean {
   return Math.abs(a.x - x) < eps && Math.abs(a.y - y) < eps
@@ -24,4 +24,19 @@ assert.ok(near(sourcePointFor(10, 20, 5, 5, 0, 0, 0, false, 2), 2.5, 7.5), 'scal
 assert.ok(near(sourcePointFor(10, 20, 5, 5, 0, 0, 0, true, 1), -5, 15), 'mirroring negates dx')
 assert.ok(near(sourcePointFor(10, 20, 5, 5, 0, 0, Math.PI / 2, false, 1), 15, -5), 'a 90-degree rotation swaps and negates')
 
-console.log('dab utils: pressureFlow ramp and sourcePointFor scale/rotate/mirror verified.')
+// Disk colour averaging and Bayer dithering operate on a plain pixel buffer.
+{
+  const solid = { width: 4, height: 4, data: new Uint8ClampedArray(64) } as any
+  for (let i = 0; i < 16; i++) { solid.data[i * 4] = 100; solid.data[i * 4 + 1] = 150; solid.data[i * 4 + 2] = 200; solid.data[i * 4 + 3] = 255 }
+  assert.deepStrictEqual(diskAverageColor(solid, 2, 2, 1), [100, 150, 200], 'disk average of a solid colour')
+  const clear = { width: 4, height: 4, data: new Uint8ClampedArray(64) } as any
+  assert.strictEqual(diskAverageColor(clear, 2, 2, 1), null, 'a fully transparent disk averages to null')
+  const gray = { width: 4, height: 4, data: new Uint8ClampedArray(64).fill(128) } as any
+  ditherGradient(gray, 16)
+  assert.notStrictEqual(gray.data[0], 128, 'dithering perturbs a flat gradient')
+  const flat = { width: 4, height: 4, data: new Uint8ClampedArray(64).fill(128) } as any
+  ditherGradient(flat, 0)
+  assert.strictEqual(flat.data[0], 128, 'zero dither amount leaves pixels unchanged')
+}
+
+console.log('dab utils: pressureFlow ramp, sourcePointFor scale/rotate/mirror, diskAverageColor and ditherGradient verified.')
