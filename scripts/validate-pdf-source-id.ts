@@ -2,7 +2,7 @@
 // src/editor/formats/pdf-source-object.ts: a recovered PDF source id must be a
 // trimmed, control-free string of at most 200 characters, else undefined.
 import assert from 'node:assert/strict'
-import { normalizePdfSourceId, pdfPositiveCanvasRect, pdfLooksLikePdfContentSourceObjectKey, pdfCanonicalSourceObjectKey, pdfRecoveredSourcePageNumber, pdfSourcePageState, pdfRecoveredSourceObjectKind, pdfSourceObjectKey, pdfLayerCanvasRect, pdfSourceContainerState } from '../src/editor/formats/pdf-source-object'
+import { normalizePdfSourceId, pdfPositiveCanvasRect, pdfLooksLikePdfContentSourceObjectKey, pdfCanonicalSourceObjectKey, pdfRecoveredSourcePageNumber, pdfSourcePageState, pdfRecoveredSourceObjectKind, pdfSourceObjectKey, pdfLayerCanvasRect, pdfSourceContainerState, pdfSourceAnnotationIdentityState } from '../src/editor/formats/pdf-source-object'
 
 assert.strictEqual(normalizePdfSourceId('  hi  '), 'hi', 'trims surrounding whitespace')
 assert.strictEqual(normalizePdfSourceId(' a '), 'a', 'trims inner padding')
@@ -72,7 +72,24 @@ assert.strictEqual(pdfSourceContainerState({ sourceFormat: 'pdf', sourcePdfId: '
 assert.strictEqual(pdfSourceContainerState({ sourceFormat: 'pdf' } as never), 'missing', 'a missing source id is missing')
 assert.strictEqual(pdfSourceContainerState({ sourceFormat: 'png' } as never), 'missing', 'a non-pdf record is missing')
 
-console.log('pdf source id: normalizePdfSourceId rejection, rect validation, key shape/parsing, page number/state, kind/key identity, layer rect and container state verified.')
+// pdfSourceAnnotationIdentityState: annotation identity classification.
+assert.strictEqual(pdfSourceAnnotationIdentityState({ sourceFormat: 'png' } as never), 'missing', 'a non-pdf record is missing')
+assert.strictEqual(pdfSourceAnnotationIdentityState({} as never), 'missing', 'a record without a pdf format is missing')
+assert.strictEqual(pdfSourceAnnotationIdentityState({ sourceFormat: 'pdf', sourceAnnotationIdentityState: 'bogus' } as never), 'malformed', 'an unknown declared state is malformed')
+assert.strictEqual(pdfSourceAnnotationIdentityState({ sourceFormat: 'pdf', sourceAnnotationIdentityState: 'malformed' } as never), 'malformed', 'a declared malformed state stays malformed')
+assert.strictEqual(pdfSourceAnnotationIdentityState({ sourceFormat: 'pdf', sourceObjectKind: 'text' } as never), 'missing', 'recovered content without annotation identity is missing, not malformed')
+assert.strictEqual(pdfSourceAnnotationIdentityState({ sourceFormat: 'pdf', sourceObjectKind: 'text', sourceAnnotationIdentityState: 'exact' } as never), 'malformed', 'a declared identity on recovered content is contradictory')
+assert.strictEqual(pdfSourceAnnotationIdentityState({ sourceFormat: 'pdf', sourceObjectClass: 'annotation', sourceAnnotationId: '5R' } as never), 'exact', 'a canonical annotation id is exact')
+assert.strictEqual(pdfSourceAnnotationIdentityState({ sourceFormat: 'pdf', sourceObjectClass: 'annotation', sourceAnnotationOrdinal: 3 } as never), 'exact', 'a valid annotation ordinal is exact')
+assert.strictEqual(pdfSourceAnnotationIdentityState({ sourceFormat: 'pdf', sourceObjectClass: 'annotation', sourcePdfRect: [0, 0, 10, 10] } as never), 'legacy-geometry', 'a valid rect alone is legacy geometry')
+assert.strictEqual(pdfSourceAnnotationIdentityState({ sourceFormat: 'pdf', sourceObjectClass: 'annotation', sourceAnnotationId: 'not-an-id' } as never), 'malformed', 'a non-canonical annotation id is malformed')
+assert.strictEqual(pdfSourceAnnotationIdentityState({ sourceFormat: 'pdf', sourceObjectClass: 'annotation', sourceAnnotationOrdinal: -1 } as never), 'malformed', 'a negative ordinal is malformed')
+assert.strictEqual(pdfSourceAnnotationIdentityState({ sourceFormat: 'pdf', sourceObjectClass: 'annotation', sourcePdfRect: [0, 0, 0, 0] } as never), 'malformed', 'a zero-area rect is malformed')
+assert.strictEqual(pdfSourceAnnotationIdentityState({ sourceFormat: 'pdf', sourceObjectClass: 'annotation', sourceAnnotationId: '5R', sourceAnnotationIdentityState: 'missing' } as never), 'malformed', 'a declared state contradicting the derived state is malformed')
+assert.strictEqual(pdfSourceAnnotationIdentityState({ sourceFormat: 'pdf', sourceObjectClass: 'annotation', sourceAnnotationId: '5R', sourceAnnotationIdentityState: 'exact' } as never), 'exact', 'a matching declared state is kept')
+assert.strictEqual(pdfSourceAnnotationIdentityState({ sourceFormat: 'pdf', editableObject: 'raster', sourceAnnotationIdentityState: 'exact' } as never), 'exact', 'a non-annotation record keeps its declared state')
+
+console.log('pdf source id: normalizePdfSourceId rejection, rect validation, key shape/parsing, page number/state, kind/key identity, layer rect, container state and annotation identity state verified.')
 
 
 
