@@ -1,7 +1,7 @@
 // Headless validation of the pure geometry/color/format helpers in
 // src/editor/utils/canvas.ts (the module import is headless-safe).
 import assert from 'node:assert/strict'
-import { lerp, rectFromPoints, rectsIntersect, inflateRect, clampRectToSize, unionRect, rgbToHex, linearToSrgb, srgbToLinear, luminance, radialFalloff, formatBytes, uid } from '../src/editor/utils/canvas'
+import { lerp, rectFromPoints, rectsIntersect, inflateRect, clampRectToSize, unionRect, rgbToHex, hexToRgb, rgbToHsv, hsvToRgb, linearToSrgb, srgbToLinear, luminance, radialFalloff, formatBytes, uid } from '../src/editor/utils/canvas'
 
 // lerp interpolates linearly between a and b.
 assert.strictEqual(lerp(0, 10, 0.5), 5, 'lerp midpoint')
@@ -62,4 +62,24 @@ assert.ok(Math.abs(luminance(255, 255, 255) - 1) < 1e-6, 'luminance white is 1 (
   assert.ok(f[10 * 21 + 20] < 1e-9, 'rim is fully faded (within float tolerance)')
 }
 
-console.log('canvas-helpers: lerp, rectFromPoints, rectsIntersect, inflateRect, clampRectToSize, unionRect, rgbToHex, linearToSrgb, srgbToLinear, luminance, radialFalloff, formatBytes, uid verified.')
+// hexToRgb parses #rgb / #rrggbb and falls back to white on invalid input.
+assert.deepStrictEqual(hexToRgb('#ff0000'), [255, 0, 0], 'hexToRgb full form')
+assert.deepStrictEqual(hexToRgb('#f00'), [255, 0, 0], 'hexToRgb shorthand')
+assert.deepStrictEqual(hexToRgb('not-a-color'), [255, 255, 255], 'hexToRgb invalid falls back to white')
+
+// rgbToHsv returns hue 0-360, saturation/value 0-100.
+assert.deepStrictEqual(rgbToHsv(255, 0, 0).map(v => Math.round(v)), [0, 100, 100], 'red is hue 0')
+assert.deepStrictEqual(rgbToHsv(0, 255, 0).map(v => Math.round(v)), [120, 100, 100], 'green is hue 120')
+assert.deepStrictEqual(rgbToHsv(255, 255, 255).map(v => Math.round(v)), [0, 0, 100], 'white is unsaturated')
+assert.deepStrictEqual(rgbToHsv(0, 0, 0).map(v => Math.round(v)), [0, 0, 0], 'black is value 0')
+
+// hsvToRgb is the inverse; a round-trip recovers the source colour.
+assert.deepStrictEqual(hsvToRgb(0, 100, 100).map(v => Math.round(v)), [255, 0, 0], 'hsvToRgb red')
+assert.deepStrictEqual(hsvToRgb(120, 100, 100).map(v => Math.round(v)), [0, 255, 0], 'hsvToRgb green')
+{
+  const [h, s, v] = rgbToHsv(200, 100, 50)
+  const back = hsvToRgb(h, s, v).map(x => Math.round(x))
+  assert.deepStrictEqual(back, [200, 100, 50], 'HSV round-trip recovers the colour')
+}
+
+console.log('canvas-helpers: lerp, rectFromPoints, rectsIntersect, inflateRect, clampRectToSize, unionRect, rgbToHex, hexToRgb, rgbToHsv, hsvToRgb, linearToSrgb, srgbToLinear, luminance, radialFalloff, formatBytes, uid verified.')
