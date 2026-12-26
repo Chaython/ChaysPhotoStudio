@@ -566,6 +566,9 @@ jobs:
       - name: Validate formats helpers
         run: bun scripts/validate-formats-helpers.ts
 
+      - name: Validate radiance hdr
+        run: bun scripts/validate-radiance-hdr.ts
+
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
 
