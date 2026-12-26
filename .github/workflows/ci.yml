@@ -167,6 +167,9 @@ jobs:
       - name: Validate rect-to-quad mapping
         run: bun scripts/validate-rect-to-quad.ts
 
+      - name: Validate apply-LUT blending
+        run: bun scripts/validate-apply-lut.ts
+
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
 
