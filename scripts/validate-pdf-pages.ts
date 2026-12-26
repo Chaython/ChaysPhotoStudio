@@ -8,7 +8,7 @@ import { PDFRef } from 'pdf-lib'
 import {
   assertPdfBytes, deletePdfPages, extractPdfPages, insertPdfPages, loadPdfDocument,
   mergePdfDocuments, applyPdfMetadata, readPdfInfo, reorderPdfPages, rotatePdfPages,
-  updatePdfMetadata, assertPageIndices, assertPageOrder, mergePdfMetadata, keywordsOf, writePdfXmpMetadata,
+  updatePdfMetadata, assertPageIndices, assertPageOrder, mergePdfMetadata, keywordsOf, writePdfXmpMetadata, pdfDestinationArray,
   MAX_PDF_OPERATION_PAGES, MAX_PDF_PAGE_POINTS, PDF_FORM_RESOURCE_CATEGORIES,
 } from '../src/editor/formats/pdf-pages'
 
@@ -1481,6 +1481,35 @@ assert.ok(MAX_PDF_OPERATION_PAGES > 0 && MAX_PDF_PAGE_POINTS > 0, 'caps are posi
   const doc = await PDFDocument.create()
   writePdfXmpMetadata(doc, '<x:xmpmeta/>')
   assert.ok(doc.catalog.lookup(PDFName.of('Metadata')), 'the catalog carries Metadata')
+}
+
+// pdfDestinationArray resolves arrays, nested dicts and named destinations.
+{
+  const pdf = await PDFDocument.create()
+  const page = await pdf.addPage([100, 100])
+  const destArr = pdf.context.obj([page.ref, PDFName.of('XYZ'), 0, 0, null])
+  pdf.catalog.set(PDFName.of('Dests'), pdf.context.obj({ top: pdf.context.register(destArr) }))
+  assert.strictEqual(pdfDestinationArray(pdf, undefined), null, 'no value resolves to null')
+  assert.strictEqual(pdfDestinationArray(pdf, PDFNumber.of(5)), null, 'a non-name, non-array resolves to null')
+  assert.strictEqual(pdfDestinationArray(pdf, destArr), destArr, 'an explicit array resolves to itself')
+  assert.strictEqual(pdfDestinationArray(pdf, PDFName.of('top')), destArr, 'a name resolves through the Dests dict')
+  assert.strictEqual(pdfDestinationArray(pdf, PDFHexString.fromText('top')), destArr, 'a hex name resolves too')
+  assert.strictEqual(pdfDestinationArray(pdf, pdf.context.obj({ D: PDFName.of('top') })), destArr, 'a dict nests into D')
+  assert.strictEqual(pdfDestinationArray(pdf, pdf.context.obj({})), null, 'a dict without D resolves to null')
+  assert.strictEqual(pdfDestinationArray(pdf, PDFName.of('missing')), null, 'an unknown name resolves to null')
+  // The Names/Dests name tree branch.
+  const tree = pdf.context.obj({
+    Names: pdf.context.obj([PDFHexString.fromText('named'), pdf.context.obj([page.ref, PDFName.of('Fit')])]),
+  })
+  pdf.catalog.set(PDFName.of('Names'), pdf.context.register(pdf.context.obj({ Dests: pdf.context.register(tree) })))
+  const treeArr = pdfDestinationArray(pdf, PDFName.of('named'))
+  assert.ok(treeArr instanceof PDFArray, 'a name resolves through the name tree')
+  assert.strictEqual(treeArr!.size(), 2, 'the tree destination array')
+  // A cycle hits the depth guard.
+  const cycle = pdf.context.obj({})
+  const cycleRef = pdf.context.register(cycle)
+  cycle.set(PDFName.of('D'), cycleRef)
+  assert.strictEqual(pdfDestinationArray(pdf, cycleRef), null, 'the depth guard stops a cycle')
 }
 
 console.log('PDF page operations, page-index/order guards and size/resource constants validation passed')
