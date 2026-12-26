@@ -1148,6 +1148,9 @@ jobs:
       - name: Validate gimp workspace neural measure
         run: bun scripts/validate-gimp-workspace-neural-measure.ts
 
+      - name: Validate gimp animation easing
+        run: bun scripts/validate-gimp-animation-easing.ts
+
       - name: Typecheck
         run: bunx tsc --noEmit
 
