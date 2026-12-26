@@ -1,10 +1,15 @@
 // Headless History regression test. Fake pixel canvases let us test snapshot
 // ownership without a GUI, native canvas dependency or browser automation.
 import assert from 'node:assert/strict'
-import { Engine } from '../src/editor/engine/engine'
+import { Engine, MAX_HISTORY, MAX_HISTORY_BYTES } from '../src/editor/engine/engine'
 import { invertMaskAlpha } from '../src/editor/engine/selection'
 import { layerContentForRasterization } from '../src/editor/engine/rasterize-layer'
 import type { HistoryState, Layer, PsDocument } from '../src/editor/types'
+
+// Rolling-history caps: a hard state count and a soft pixel-byte budget.
+assert.strictEqual(MAX_HISTORY, 50, 'history state cap')
+assert.strictEqual(MAX_HISTORY_BYTES, 256 * 1024 * 1024, 'history pixel byte budget')
+assert.ok(MAX_HISTORY_BYTES > 0, 'byte budget is positive')
 
 class TestCanvas {
   width = 2
