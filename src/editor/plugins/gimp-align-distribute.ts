@@ -222,7 +222,6 @@ function calculateDistributionPositions(
   const endY = lastBounds.bottom
 
   return sortedTargets.map((target, index) => {
-    const bounds = getObjectBounds(target)
     let x = target.x
     let y = target.y
 

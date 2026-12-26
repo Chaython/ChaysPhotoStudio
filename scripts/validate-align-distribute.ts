@@ -4,7 +4,7 @@
 // relativeTo), so alignment deltas are exact coordinate math. The module's
 // utils/canvas import is headless-safe.
 import assert from 'node:assert/strict'
-import { alignLeft, alignRight, alignCenter, alignTop, alignMiddle, alignBottom } from '../src/editor/plugins/gimp-align-distribute'
+import { alignLeft, alignRight, alignCenter, alignTop, alignMiddle, alignBottom, distributeHorizontal, distributeVertical } from '../src/editor/plugins/gimp-align-distribute'
 
 interface T { id: string; x: number; y: number; width: number; height: number; selected: boolean }
 const t = (id: string, x: number, y: number, w: number, h: number): T => ({ id, x, y, width: w, height: h, selected: true })
@@ -57,4 +57,24 @@ const pos = (r: { targets: T[] }, id: string) => { const x = r.targets.find(v =>
   assert.strictEqual(r.targets[0].x, 10, 'the lone unselected box is unchanged')
 }
 
-console.log('align: left/right/center/top/middle/bottom selection-relative alignment, transform deltas, and empty-selection no-op verified.')
+// Distribution spaces boxes with equal gaps between adjacent edges (a regression
+// guard: a shadowed local once made bounds[index] undefined and threw).
+{
+  const r = distributeHorizontal([t('a', 10, 0, 10, 10), t('b', 30, 0, 10, 10), t('c', 110, 0, 10, 10)])
+  const a = r.targets.find(v => v.id === 'a')!, b = r.targets.find(v => v.id === 'b')!, c = r.targets.find(v => v.id === 'c')!
+  const gapAB = b.x - (a.x + a.width)
+  const gapBC = c.x - (b.x + b.width)
+  assert.ok(Math.abs(gapAB - gapBC) < 1e-9, 'horizontal distribution yields equal gaps')
+  assert.ok(Math.abs(gapAB - 40) < 1e-9, 'the horizontal gap is 40 for this fixture')
+  assert.strictEqual(a.y, 0, 'y is untouched by horizontal distribution')
+}
+{
+  const r = distributeVertical([t('a', 0, 10, 10, 10), t('b', 0, 30, 10, 10), t('c', 0, 110, 10, 10)])
+  const a = r.targets.find(v => v.id === 'a')!, b = r.targets.find(v => v.id === 'b')!, c = r.targets.find(v => v.id === 'c')!
+  const gapAB = b.y - (a.y + a.height)
+  const gapBC = c.y - (b.y + b.height)
+  assert.ok(Math.abs(gapAB - gapBC) < 1e-9, 'vertical distribution yields equal gaps')
+  assert.strictEqual(a.x, 0, 'x is untouched by vertical distribution')
+}
+
+console.log('align: left/right/center/top/middle/bottom selection-relative alignment, transform deltas, empty-selection no-op, and horizontal/vertical distribution gaps verified.')
