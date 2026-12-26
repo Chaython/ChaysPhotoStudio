@@ -3,7 +3,8 @@
 // into Lut3D {size, title?, domainMin, domainMax, data:RGBA}. The image-ops
 // LUT helpers are covered by validate-lut-formats.ts / validate-lut-core.ts.
 import assert from 'node:assert/strict'
-import { parseCubeFile, parse3dlFile, createIdentityLut, createLutFromAdjustments, exportLutToCube, exportLutTo3dl } from '../src/editor/plugins/gimp-lut'
+import { parseCubeFile, parse3dlFile, parseIccProfile, createIdentityLut, createLutFromAdjustments, exportLutToCube, exportLutTo3dl } from '../src/editor/plugins/gimp-lut'
+
 
 
 
@@ -72,5 +73,9 @@ import { parseCubeFile, parse3dlFile, createIdentityLut, createLutFromAdjustment
   assert.ok(Array.from(lut.data).every((v, i) => v === id.data[i]), 'adjustment LUT matches identity data')
 }
 
-console.log('gimp-lut: parseCubeFile/parse3dlFile RGB->RGBA parsing, createIdentityLut normalized grid, createLutFromAdjustments identity seed, and exportLutToCube/3dl round-trips verified.')
+// parseIccProfile is explicitly unimplemented and throws, documenting the gap.
+assert.throws(() => parseIccProfile(new ArrayBuffer(8)), /not fully implemented/, 'parseIccProfile throws')
+
+console.log('gimp-lut: parseCubeFile/parse3dlFile RGB->RGBA parsing, createIdentityLut normalized grid, createLutFromAdjustments identity seed, exportLutToCube/3dl round-trips, and parseIccProfile not-implemented throw verified.')
+
 
