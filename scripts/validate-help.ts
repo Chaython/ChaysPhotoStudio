@@ -20,6 +20,7 @@ assert.ok(searchHelpTopics('STROKE selection').some(t=>t.id === 'stroke-selectio
   'search finds Stroke Selection even when other relevant results also match')
 assert.ok(searchHelpTopics('wrap around', 'Filters').some(t=>t.id === 'offset'))
 assert.equal(searchHelpTopics('offset', 'Selections').length, 0)
-assert.equal(readFileSync(new URL('../docs/USER_GUIDE.md',import.meta.url),'utf8'),renderUserGuideMarkdown(),
+const normEol = (s: string) => s.replace(/\r\n/g, '\n')
+assert.equal(normEol(readFileSync(new URL('../docs/USER_GUIDE.md',import.meta.url),'utf8')),normEol(renderUserGuideMarkdown()),
   'User guide is out of date; run bun run help:generate')
 console.log(`Validated ${HELP_TOPICS.length} Help topics, searching and generated Markdown`)
