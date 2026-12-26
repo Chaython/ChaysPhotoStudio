@@ -257,6 +257,9 @@ jobs:
       - name: Validate asset formats
         run: bun scripts/validate-asset-formats.ts
 
+      - name: Validate align distribute
+        run: bun scripts/validate-align-distribute.ts
+
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
 
