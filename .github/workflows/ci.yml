@@ -554,6 +554,9 @@ jobs:
       - name: Validate parser utils
         run: bun scripts/validate-parser-utils.ts
 
+      - name: Validate ppm codec
+        run: bun scripts/validate-ppm.ts
+
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
 
