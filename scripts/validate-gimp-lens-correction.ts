@@ -29,4 +29,12 @@ assert.ok(LENS_PROFILE_DATABASE['generic-wide']!.focalLength <= LENS_PROFILE_DAT
 assert.ok(LENS_PROFILE_DATABASE['generic-fisheye']!.distortion.k1 < -0.1, 'the fisheye profile has the strongest barrel distortion')
 assert.ok(LENS_PROFILE_DATABASE['generic-fisheye']!.focalLength < LENS_PROFILE_DATABASE['generic-wide']!.focalLength, 'the fisheye is the shortest generic focal length')
 
-console.log('gimp-lens-correction: lens profile database keys, ids and distortion/vignetting/aberration shapes verified.')
+// Signature pinning: the Canon 24-70 profile keeps its identity and
+// barrel k1; the 70-200 anchors the longer focal of the pair.
+const canon2470 = LENS_PROFILE_DATABASE['canon-ef-24-70mm-f2.8l-ii']
+assert.strictEqual(canon2470!.manufacturer, 'Canon', 'the canon profile names Canon')
+assert.strictEqual(canon2470!.focalLength, 24, 'the 24-70 profile anchors at 24mm')
+assert.strictEqual(canon2470!.distortion.k1, -0.025, 'the 24-70 profile carries barrel k1')
+assert.ok(LENS_PROFILE_DATABASE['canon-ef-70-200mm-f2.8l-iii']!.focalLength > canon2470!.focalLength, 'the 70-200 anchors longer than the 24-70')
+
+console.log('gimp-lens-correction: lens profile database keys, ids, shapes and signature pinning verified.')
