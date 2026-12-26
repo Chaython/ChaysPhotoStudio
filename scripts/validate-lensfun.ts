@@ -2,7 +2,7 @@
 // src/editor/formats/lensfun-xml.ts (type-only import; the DOM Element is only
 // used by the XML importer, not these functions).
 import assert from 'node:assert/strict'
-import { cameraExif, chooseLensfunCurve, lensfunDistortionScale, lensfunTcaScale, scoreLensfunModelMatch, selectLensfunVignettingSamples, type LensfunCurve, type CameraExif } from '../src/editor/formats/lensfun-xml'
+import { cameraExif, chooseLensfunCurve, lensfunDistortionScale, lensfunTcaScale, scoreLensfunModelMatch, selectLensfunVignettingSamples, importLensfunXml, loadedLensfunCount, type LensfunCurve, type CameraExif } from '../src/editor/formats/lensfun-xml'
 import type { ImageMetadata } from '../src/editor/types'
 
 const meta = (fields: [string, string][]): ImageMetadata => ({
@@ -91,4 +91,9 @@ const meta = (fields: [string, string][]): ImageMetadata => ({
   assert.strictEqual(selectLensfunVignettingSamples([{ model: 'linear', focal: 50, aperture: 2.8 }], { ...exif, aperture: 0 }).length, 0, 'zero aperture returns nothing')
 }
 
-console.log('lensfun: cameraExif EXIF extraction (+ zero sentinel), chooseLensfunCurve exact/interpolate/reject, lensfunDistortionScale poly3/poly5/linear, lensfunTcaScale, scoreLensfunModelMatch, selectLensfunVignettingSamples verified.')
+// importLensfunXml guards fire before any DOM use; headlessly the database stays empty.
+assert.throws(() => importLensfunXml('x'.repeat(3 * 1024 * 1024 + 1)), /exceeds 3 MiB/, 'an oversized XML is rejected before parsing')
+assert.throws(() => importLensfunXml('<lensdatabase/>'), /requires a browser DOMParser/, 'headless import is refused')
+assert.strictEqual(loadedLensfunCount(), 0, 'no profiles loaded headlessly')
+
+console.log('lensfun: cameraExif EXIF extraction (+ zero sentinel), chooseLensfunCurve exact/interpolate/reject, lensfunDistortionScale poly3/poly5/linear, lensfunTcaScale, scoreLensfunModelMatch, selectLensfunVignettingSamples, import guards and loadedLensfunCount verified.')
