@@ -43,4 +43,17 @@ for (const [key, sky] of Object.entries(SKY_LIBRARY)) {
   assert.ok(timesOfDay.has(sky.timeOfDay), key + ' has a valid time of day')
 }
 
-console.log('gimp-package-gallery-sky: package types/paper sizes, gallery filter steps and sky tags/times verified.')
+// Signature pinning: the standard package is a single 4x6 print; the
+// vintage gallery opens with a curves filter; the clear-blue sky tags
+// 'clear' and golden-hour tags 'sunset'.
+const std = PICTURE_PACKAGE_PRESETS['standard-4x6']
+assert.strictEqual(std.name, 'Standard 4x6', 'the standard package keeps its name')
+assert.strictEqual(std.paperSize, '4x6', 'the standard package uses 4x6 paper')
+assert.strictEqual(std.copies, 1, 'the standard package prints one copy')
+const vintage = FILTER_GALLERY_PRESETS['vintage-photo']
+assert.strictEqual(vintage.name, 'Vintage Photo', 'the vintage gallery keeps its name')
+assert.strictEqual(vintage.filters[0].id, 'curves', 'the vintage gallery opens with curves')
+assert.ok(SKY_LIBRARY['clear-blue'].tags.includes('clear'), 'the clear-blue sky tags clear')
+assert.ok(SKY_LIBRARY['golden-hour'].tags.includes('sunset'), 'the golden-hour sky tags sunset')
+
+console.log('gimp-package-gallery-sky: package types/paper sizes, gallery filter steps, sky tags/times and signature pinning verified.')
