@@ -521,6 +521,32 @@ jobs:
 
       - name: Validate foreground graphcut
         run: bun scripts/validate-foreground-graphcut.ts
+      - name: Validate artboards offcanvas
+        run: bun scripts/validate-artboards-offcanvas.ts
+
+      - name: Validate GIMP compatibility
+        run: bun scripts/validate-gimp-compatibility.ts
+
+      - name: Validate PDF export
+        run: bun scripts/validate-pdf-export.ts
+
+      - name: Validate PDF import
+        run: bun scripts/validate-pdf-import.ts
+
+      - name: Validate PDF native
+        run: bun scripts/validate-pdf-native.ts
+
+      - name: Validate PDF pages
+        run: bun scripts/validate-pdf-pages.ts
+
+      - name: Validate PDF source index
+        run: bun scripts/validate-pdf-source-index.ts
+
+      - name: Validate PDF structure
+        run: bun scripts/validate-pdf-structure.ts
+
+      - name: Validate PDF vector export
+        run: bun scripts/validate-pdf-vector-export.ts
 
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
