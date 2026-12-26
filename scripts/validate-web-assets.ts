@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { buildImageMapHtml, normalizeWebRegions, webSafeHref, fileStem } from '../src/editor/web-assets'
+import { buildImageMapHtml, normalizeWebRegions, webSafeHref, fileStem, escapeWebHtml } from '../src/editor/web-assets'
 
 const sample = [
   { id: 's1', kind: 'slice', name: 'Logo', x: 3, y: 4, width: 12, height: 10 },
@@ -30,4 +30,10 @@ assert.doesNotMatch(html, /coords="3,4,15,14"/)
 const unsafe = buildImageMapHtml('full.png', 100, 60, [{ ...sample[1], href: 'javascript:alert(1)' }])
 assert.doesNotMatch(unsafe, /<area/)
 assert.doesNotMatch(unsafe, /usemap/)
-console.log('Web slice/hotspot geometry, safe URL rules, HTML escaping and image-map output verified')
+// escapeWebHtml escapes the five HTML-significant characters.
+assert.strictEqual(escapeWebHtml('<b>Hi & "bye"</b>'), '&lt;b&gt;Hi &amp; &quot;bye&quot;&lt;/b&gt;', 'escapeWebHtml tags/quotes/ampersand')
+assert.strictEqual(escapeWebHtml("it's"), 'it&#39;s', 'escapeWebHtml single quote')
+assert.strictEqual(escapeWebHtml('plain'), 'plain', 'escapeWebHtml leaves plain text')
+assert.strictEqual(escapeWebHtml('&'), '&amp;', 'escapeWebHtml bare ampersand')
+
+console.log('Web slice/hotspot geometry, safe URL rules, HTML escaping (escapeWebHtml) and image-map output verified')
