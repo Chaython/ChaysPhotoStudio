@@ -143,6 +143,9 @@ jobs:
       - name: Validate warp mesh helpers
         run: bun scripts/validate-warp-mesh.ts
 
+      - name: Validate warp presets and split/remove
+        run: bun scripts/validate-warp-presets.ts
+
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
 
