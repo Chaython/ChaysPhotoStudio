@@ -1055,6 +1055,9 @@ jobs:
       - name: Validate type mask
         run: bun scripts/validate-type-mask.ts
 
+      - name: Validate GIMP selection
+        run: bun scripts/validate-gimp-selection.ts
+
       - name: Typecheck
         run: bunx tsc --noEmit
 
