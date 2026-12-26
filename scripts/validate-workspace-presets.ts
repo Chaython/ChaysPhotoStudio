@@ -9,6 +9,7 @@ import {
   FIREWORKS_INSPECTOR_UPPER_TABS, FIREWORKS_INSPECTOR_LOWER_TABS,
   defaultWorkspaceShortcutProfile,
   DOCK_WIDTH_DEFAULT,
+  DEFAULT_GIMP_TOOLBOX_COLUMNS, defaultToolbarLayoutForPreset, normalizeToolbarForPreset,
 } from '../src/editor/store'
 import type { ToolbarSection, ToolId } from '../src/editor/types'
 import { TOOL_DEFS } from '../src/editor/constants/tools'
@@ -438,4 +439,21 @@ assert.equal(fireworks.dockHeights.bottom, 210, 'fireworks applies the default h
 assert.ok(!('properties' in presetPanelState('illustrator', { ...basePanels } as any).dockSide),
   'other templates do not move Properties to the bottom')
 
-console.log('Workspace templates: six presets, complete toolbars, per-template inspector stacks, Paint ribbon and Fireworks bottom Properties dock verified')
+// GIMP multi-column toolbox default and the layout migration guard.
+assert.strictEqual(DEFAULT_GIMP_TOOLBOX_COLUMNS, 2, 'GIMP toolbox columns')
+{
+  const gimp = defaultToolbarLayoutForPreset('gimp' as never)
+  assert.strictEqual(gimp.mode, 'grid', 'GIMP uses a grid toolbox')
+  assert.strictEqual(gimp.gridColumns, 2, 'GIMP grid has two columns')
+  const classic = defaultToolbarLayoutForPreset('classic' as never)
+  assert.strictEqual(classic.mode, 'rail', 'classic uses a single-column rail')
+  assert.strictEqual(classic.gridColumns, undefined, 'classic has no grid columns')
+  assert.strictEqual(normalizeToolbarForPreset(null, 'gimp' as never), null, 'a null layout stays null')
+  const migrated = normalizeToolbarForPreset({ mode: 'rail', sections: [] } as never, 'gimp' as never)
+  assert.strictEqual(migrated?.mode, 'grid', 'a legacy GIMP rail migrates to grid')
+  assert.strictEqual(migrated?.gridColumns, 2, 'the migrated grid gets two columns')
+  const kept = normalizeToolbarForPreset({ mode: 'rail', sections: [] } as never, 'classic' as never)
+  assert.strictEqual(kept?.mode, 'rail', 'a classic rail is kept as-is')
+}
+
+console.log('Workspace templates: six presets, complete toolbars, per-template inspector stacks, Paint ribbon, Fireworks bottom Properties dock and GIMP toolbox migration verified')
