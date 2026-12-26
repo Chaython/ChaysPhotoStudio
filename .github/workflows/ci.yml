@@ -584,6 +584,9 @@ jobs:
       - name: Validate lensfun
         run: bun scripts/validate-lensfun.ts
 
+      - name: Validate atn
+        run: bun scripts/validate-atn.ts
+
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
 
