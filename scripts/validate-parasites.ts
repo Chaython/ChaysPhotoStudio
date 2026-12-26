@@ -63,6 +63,23 @@ assert.strictEqual(parseExif(new ArrayBuffer(4)), null, 'a too-short EXIF buffer
 assert.strictEqual(parseExif(new ArrayBuffer(0)), null, 'an empty EXIF buffer is null')
 assert.deepStrictEqual(parsePngTextChunks(new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]).buffer), {}, 'a non-PNG buffer yields no text chunks')
 assert.deepStrictEqual(parsePngTextChunks(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).buffer), {}, 'a signature-only PNG yields no text chunks')
+{
+  // A minimal PNG carrying one tEXt chunk: keyword NUL text, CRC unchecked.
+  const enc = new TextEncoder()
+  const kw = enc.encode('Software')
+  const tx = enc.encode('Test')
+  const body = new Uint8Array(kw.length + 1 + tx.length)
+  body.set(kw, 0)
+  body[kw.length] = 0
+  body.set(tx, kw.length + 1)
+  const buf = new ArrayBuffer(8 + 12 + body.length + 4)
+  const u8 = new Uint8Array(buf)
+  u8.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0)
+  new DataView(buf).setUint32(8, body.length)
+  u8.set([0x74, 0x45, 0x58, 0x74], 12) // 'tEXt'
+  u8.set(body, 16)
+  assert.deepStrictEqual(parsePngTextChunks(buf), { Software: 'Test' }, 'a tEXt chunk decodes keyword and text')
+}
 
 // serializeExif is a stub that emits an empty buffer.
 assert.strictEqual(serializeExif({} as never).byteLength, 0, 'serializeExif emits an empty buffer')
