@@ -1037,6 +1037,9 @@ jobs:
       - name: Validate retouch
         run: bun scripts/validate-retouch.ts
 
+      - name: Validate healing
+        run: bun scripts/validate-healing.ts
+
       - name: Typecheck
         run: bunx tsc --noEmit
 
