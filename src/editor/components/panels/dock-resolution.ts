@@ -1,6 +1,6 @@
 // Centralized panel placement routing. Every horizontal destination is
 // EXCLUSIVE to its own strip, including the four corners. A missing side means
-// the panel's built-in home or the default right rail.
+// the panel's built-in home, its per-panel default dock, or the right rail.
 import type { DockSide, WorkspacePreset } from '../../store'
 import { isToolClusterPanelId } from '../../constants/tool-clusters'
 
@@ -13,10 +13,12 @@ export function resolvePanelDockSide(
   id: string,
   dockSide: Record<string, string>,
   hasHome: boolean,
+  defaultSide?: DockSide,
 ): DockSide | null {
   const explicit = dockSide[id]
   if (VALID_DOCK_SIDES.includes(explicit as DockSide)) return explicit as DockSide
-  return hasHome ? null : 'right'
+  if (hasHome) return null
+  return defaultSide ?? 'right'
 }
 
 export interface HomeDropRect {

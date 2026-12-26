@@ -94,7 +94,7 @@ export function AddPanelMenu({ side, mobile }: { side: DockTabSide; mobile: bool
 }
 
 function resolvedDockSide(id: string, dockSide: Record<string, string>) {
-  return resolvePanelDockSide(id, dockSide, !!PANEL_MAP[id]?.home)
+  return resolvePanelDockSide(id, dockSide, !!PANEL_MAP[id]?.home, PANEL_MAP[id]?.defaultDock)
 }
 
 function dockedPanels(side: 'left' | 'right', floating: Record<string, unknown>, dockSide: Record<string, string>) {

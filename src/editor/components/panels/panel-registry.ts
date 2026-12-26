@@ -65,6 +65,8 @@ export interface PanelDef {
   minFloat: { w: number; h: number }
   /** built-in shell location; absent = normal panel that defaults right */
   home?: 'tools' | 'tool-options' | 'documents' | 'cluster'
+  /** default dock side for a normal panel (absent = right rail) */
+  defaultDock?: 'left' | 'right'
   /** preferred width when explicitly docked into the top strip */
   topWidth?: number
 }
@@ -87,6 +89,7 @@ const CLUSTER_ICONS: Record<ToolClusterId, LucideIcon> = {
 export const PANELS: PanelDef[] = [
   {
     id: 'color', label: 'Color', icon: Palette, render: ColorPanel,
+    defaultDock: 'left',
     defaultFloat: { w: 252, h: 420 }, minFloat: { w: 200, h: 240 },
   },
   {
