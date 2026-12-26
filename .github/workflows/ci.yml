@@ -1040,6 +1040,9 @@ jobs:
       - name: Validate healing
         run: bun scripts/validate-healing.ts
 
+      - name: Validate select tools
+        run: bun scripts/validate-select-tools.ts
+
       - name: Typecheck
         run: bunx tsc --noEmit
 
