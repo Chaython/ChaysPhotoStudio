@@ -110,6 +110,9 @@ jobs:
       - name: Validate editable canvas context menu
         run: bun scripts/validate-layer-context-menu.ts
 
+      - name: Validate layer-group composite opacity and visibility
+        run: bun scripts/validate-layer-group-composite.ts
+
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
 
