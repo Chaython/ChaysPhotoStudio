@@ -158,6 +158,9 @@ jobs:
       - name: Validate color range luminance bands
         run: bun scripts/validate-color-range.ts
 
+      - name: Validate .cube LUT parsing
+        run: bun scripts/validate-parse-cube.ts
+
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
 
