@@ -950,6 +950,9 @@ jobs:
       - name: Validate PDF portfolio
         run: bun scripts/validate-pdf-portfolio.ts
 
+      - name: Validate PDF structure
+        run: bun scripts/validate-pdf-structure.ts
+
       - name: Typecheck
         run: bunx tsc --noEmit
 
