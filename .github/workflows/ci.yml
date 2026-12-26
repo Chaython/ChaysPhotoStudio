@@ -995,6 +995,9 @@ jobs:
       - name: Validate frame tool
         run: bun scripts/validate-frame-tool.ts
 
+      - name: Validate embedded interpreters
+        run: bun scripts/validate-embedded-interpreters.ts
+
       - name: Typecheck
         run: bunx tsc --noEmit
 
