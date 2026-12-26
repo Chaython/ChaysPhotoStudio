@@ -674,6 +674,9 @@ jobs:
       - name: Validate paint dynamics
         run: bun scripts/validate-paint-dynamics.ts
 
+      - name: Validate vanishing point
+        run: bun scripts/validate-vanishing-point.ts
+
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
 
