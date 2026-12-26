@@ -11,7 +11,7 @@ import { encodeTiff, encodeTiff16 } from '../src/editor/formats/encoders'
 import { generateSrgbIccV2, embedSrgbIccJpeg } from '../src/editor/formats/srgb-icc'
 import { rawBatchOutputNames, runRawBatchExport, MAX_BATCH_RAW_FILES } from '../src/editor/formats/raw-batch-export'
 import { DEFAULT_RAW_SETTINGS, normalizeRawSettings, makeBatchSafeRawSettings } from '../src/editor/formats/raw-develop'
-import { normalizeWbMultipliers, normalizeCameraMatrix, rawCameraColorOptions } from '../src/editor/formats/raw-camera-color'
+import { normalizeWbMultipliers, normalizeCameraMatrix, rawCameraColorOptions, DEFAULT_WB_MULTIPLIERS, DEFAULT_CAMERA_MATRIX, normalizeWhiteBalance } from '../src/editor/formats/raw-camera-color'
 import { applyRawCurves, evaluateRawCurve, normalizeRawCurves, DEFAULT_RAW_CURVES } from '../src/editor/formats/raw-curves'
 import { applyRawLocalMasks, rawMaskCoverage, normalizeRawLocalMasks, makeRawLocalMask } from '../src/editor/formats/raw-local-masks'
 import { rawBrushCoverage, normalizeRawBrushStrokes, MAX_RAW_BRUSH_STROKES, MAX_RAW_BRUSH_POINTS } from '../src/editor/formats/raw-local-masks'
@@ -571,6 +571,15 @@ check(normalizeWbMultipliers([0,Infinity,20,3]).join(',')==='0.1,1,16,3' &&
   normalizeWbMultipliers([2,1]).join(',')==='1,1,1,1' &&
   normalizeCameraMatrix('invalid')==='embedded',
   'Malformed custom sensor WB and camera profile settings are bounded and neutral')
+check(DEFAULT_WB_MULTIPLIERS.join(',')==='1,1,1,1' &&
+  DEFAULT_CAMERA_MATRIX==='embedded' &&
+  normalizeWhiteBalance('auto')==='auto' &&
+  normalizeWhiteBalance('daylight')==='daylight' &&
+  normalizeWhiteBalance('custom')==='custom' &&
+  normalizeWhiteBalance('bogus')==='camera' &&
+  normalizeWhiteBalance(undefined)==='camera',
+  'Default WB/matrix constants and white-balance normalisation fall back to camera')
+
 const oldRawColor=normalizeRawSettings({...DEFAULT_RAW_SETTINGS,
   cameraMatrix:undefined,whiteBalanceMultipliers:undefined})
 check(oldRawColor.cameraMatrix==='embedded' &&
