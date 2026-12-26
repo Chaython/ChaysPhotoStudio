@@ -1163,6 +1163,9 @@ jobs:
       - name: Validate gimp paths smartfilters xcf
         run: bun scripts/validate-gimp-paths-smartfilters-xcf.ts
 
+      - name: Validate gimp camera raw
+        run: bun scripts/validate-gimp-camera-raw.ts
+
       - name: Typecheck
         run: bunx tsc --noEmit
 
