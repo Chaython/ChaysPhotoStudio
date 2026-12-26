@@ -617,6 +617,9 @@ jobs:
       - name: Validate export palette
         run: bun scripts/validate-export-palette.ts
 
+      - name: Validate color space info
+        run: bun scripts/validate-color-space-info.ts
+
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
 
