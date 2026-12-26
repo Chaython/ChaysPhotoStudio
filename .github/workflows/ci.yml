@@ -1154,6 +1154,9 @@ jobs:
       - name: Validate gimp batch gpu text
         run: bun scripts/validate-gimp-batch-gpu-text.ts
 
+      - name: Validate gimp formats profiles metadata
+        run: bun scripts/validate-gimp-formats-profiles-metadata.ts
+
       - name: Typecheck
         run: bunx tsc --noEmit
 
