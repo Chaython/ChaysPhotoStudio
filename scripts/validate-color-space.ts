@@ -1,0 +1,86 @@
+// Headless validation of the image-ops color-space math in
+// src/editor/image-ops/color.ts: Rec.601 luma, HSV/HSL/Lab conversions (with
+// round-trips), hexToRgbTriple, hue-family membership, and rgbDist2. These are
+// fundamental and were not covered by validate-color-models.ts (which tests
+// OKLab/OKLCH/GIMP converters). Pure functions writing into caller arrays.
+import assert from 'node:assert/strict'
+import {
+  luma, rgbToHsv, hsvToRgb, rgbToHsl, hslToRgb, rgbToLab, labToRgb,
+  hexToRgbTriple, HUE_CENTERS, hueFamilyWeight, rgbDist2,
+} from '../src/editor/image-ops/color'
+
+function near(a: number[], b: number[], eps: number): boolean {
+  return a.length === b.length && a.every((v, i) => Math.abs(v - b[i]) < eps)
+}
+
+// Rec.601 luma anchors.
+assert.ok(Math.abs(luma(255, 255, 255) - 255) < 1e-9, 'luma of white is 255')
+assert.strictEqual(luma(0, 0, 0), 0, 'luma of black is 0')
+assert.ok(Math.abs(luma(255, 0, 0) - 76.245) < 1e-6, 'luma weights red at 0.299')
+
+// HSV round-trip on the primaries and a neutral (exact in range).
+{
+  const hsv: number[] = [0, 0, 0]
+  rgbToHsv(255, 0, 0, hsv)
+  assert.ok(near(hsv, [0, 1, 1], 1e-9), 'red is hue 0, full saturation/value')
+  const back: number[] = [0, 0, 0]
+  hsvToRgb(hsv[0], hsv[1], hsv[2], back)
+  assert.ok(near(back, [255, 0, 0], 1e-6), 'red HSV round-trips')
+  rgbToHsv(0, 255, 0, hsv)
+  assert.ok(near(hsv, [120, 1, 1], 1e-9), 'green is hue 120')
+  rgbToHsv(128, 128, 128, hsv)
+  assert.ok(near(hsv, [0, 0, 128 / 255], 1e-9), 'a neutral has zero saturation')
+}
+
+// HSL round-trip on the primaries and neutrals (exact in range).
+{
+  const hsl: number[] = [0, 0, 0]
+  rgbToHsl(255, 0, 0, hsl)
+  assert.ok(near(hsl, [0, 1, 0.5], 1e-9), 'red is hue 0, full saturation, mid lightness')
+  const back: number[] = [0, 0, 0]
+  hslToRgb(hsl[0], hsl[1], hsl[2], back)
+  assert.ok(near(back, [255, 0, 0], 1e-6), 'red HSL round-trips')
+  rgbToHsl(255, 255, 255, hsl)
+  assert.ok(near(hsl, [0, 0, 1], 1e-9), 'white is full lightness, no saturation')
+  rgbToHsl(0, 0, 0, hsl)
+  assert.ok(near(hsl, [0, 0, 0], 1e-9), 'black is zero lightness')
+}
+
+// Lab anchors: white is L=100, black is L=0; an in-gamut color round-trips.
+{
+  const lab: number[] = [0, 0, 0]
+  rgbToLab(255, 255, 255, lab)
+  assert.ok(near(lab, [100, 0, 0], 1e-3), 'white Lab is L=100, a=b=0')
+  rgbToLab(0, 0, 0, lab)
+  assert.ok(near(lab, [0, 0, 0], 1e-6), 'black Lab is L=0')
+  rgbToLab(255, 0, 0, lab)
+  const back: number[] = [0, 0, 0]
+  labToRgb(lab[0], lab[1], lab[2], back)
+  assert.ok(near(back, [255, 0, 0], 1.5), 'red Lab round-trips within tolerance')
+}
+
+// hexToRgbTriple: 6-digit, 3-digit expansion, and empty fallback.
+assert.ok(near(hexToRgbTriple('#FF8000'), [255, 128, 0], 1e-9), '6-digit hex triple')
+assert.ok(near(hexToRgbTriple('#F80'), [255, 136, 0], 1e-9), '3-digit hex expands')
+assert.ok(near(hexToRgbTriple(''), [0, 0, 0], 1e-9), 'an empty hex falls back to black')
+
+// HUE_CENTERS are the six family centers.
+assert.deepStrictEqual(HUE_CENTERS, [0, 60, 120, 180, 240, 300], 'hue centers')
+
+// hueFamilyWeight: full within +/-16 degrees, zero at +/-44, linear between, wrap-aware.
+assert.strictEqual(hueFamilyWeight(0, 0), 1, 'at the center the weight is 1')
+assert.strictEqual(hueFamilyWeight(16, 0), 1, 'at +16 the weight is still 1')
+assert.strictEqual(hueFamilyWeight(44, 0), 0, 'at +44 the weight is 0')
+assert.ok(Math.abs(hueFamilyWeight(30, 0) - 0.5) < 1e-9, 'at +30 the weight is halfway')
+assert.strictEqual(hueFamilyWeight(350, 0), 1, 'a hue 10 degrees below 0 wraps to weight 1')
+
+// rgbDist2: zero for identical pixels, symmetric, positive for different pixels.
+assert.strictEqual(rgbDist2(10, 20, 30, 10, 20, 30), 0, 'identical pixels have zero distance')
+assert.ok(rgbDist2(255, 0, 0, 0, 255, 0) > 0, 'different pixels have positive distance')
+assert.strictEqual(
+  rgbDist2(255, 0, 0, 0, 255, 0),
+  rgbDist2(0, 255, 0, 255, 0, 0),
+  'rgbDist2 is symmetric',
+)
+
+console.log('Color space: luma, HSV/HSL/Lab conversions + round-trips, hexToRgbTriple, hue centers/weight, and rgbDist2 verified.')
