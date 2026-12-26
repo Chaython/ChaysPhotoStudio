@@ -185,6 +185,9 @@ jobs:
       - name: Validate blur scalar fields
         run: bun scripts/validate-blur-fields.ts
 
+      - name: Validate guides geometry
+        run: bun scripts/validate-guides.ts
+
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
 
