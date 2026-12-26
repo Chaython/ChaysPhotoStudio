@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { autoSideDockWidth, horizontalDockPanelWidth } from '../src/editor/components/panels/auto-dock-sizing'
 import type { PanelDef } from '../src/editor/components/panels/panel-registry'
-import { useEditorStore, restoreDockHeightOverrides, restoreManualDockWidth } from '../src/editor/store'
+import { useEditorStore, restoreDockHeightOverrides, restoreManualDockWidth, DOCK_WIDTH_MIN, DOCK_WIDTH_MAX, TOP_HEIGHT_DEFAULT, TOP_HEIGHT_MIN, TOP_HEIGHT_MAX, HORIZONTAL_DOCKS, NATIVE_PANEL_IDS, isNativePanelId } from '../src/editor/store'
 
 function panel(id: PanelDef['id'], minWidth: number): PanelDef {
   return { id, label: id, minFloat: { w: minWidth, h: 110 }, defaultFloat: { w: 720, h: 420 } } as PanelDef
@@ -21,6 +21,18 @@ assert.deepEqual(horizontalDockPanelWidth('tool-options', 760), {
   width: 'max-content', minWidth: 260, maxWidth: 'min(72vw, 940px)',
 })
 assert.deepEqual(horizontalDockPanelWidth('layers', 290), { width: 290 })
+// Dock/top strip size bounds and the native panel id guard.
+assert.strictEqual(DOCK_WIDTH_MIN, 220, 'dock width min')
+assert.strictEqual(DOCK_WIDTH_MAX, 460, 'dock width max')
+assert.ok(DOCK_WIDTH_MIN < DOCK_WIDTH_MAX, 'dock bounds are ordered')
+assert.strictEqual(TOP_HEIGHT_DEFAULT, 232, 'top height default')
+assert.strictEqual(TOP_HEIGHT_MIN, 44, 'top height min')
+assert.strictEqual(TOP_HEIGHT_MAX, 480, 'top height max')
+assert.strictEqual(HORIZONTAL_DOCKS.length, 6, 'six horizontal dock sides')
+assert.deepStrictEqual([...NATIVE_PANEL_IDS], ['tools', 'tool-options', 'documents'], 'native panel ids')
+assert.strictEqual(isNativePanelId('tools'), true, 'tools is a native panel')
+assert.strictEqual(isNativePanelId('nope'), false, 'an unknown id is not native')
+
 console.log('Dock widths fit compact modules and keep complex content usable and bounded')
 
 // Manual height must only affect the chosen strip, not other corners.
