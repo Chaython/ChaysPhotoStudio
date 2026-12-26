@@ -164,4 +164,13 @@ const growOff = requireSel(modifySelection(borderSel, 'grow', RADIUS))
 const growOn = requireSel(modifySelection(borderSel, 'grow', RADIUS, { borderContinuation: true }))
 assert.deepEqual(readMask(growOff), readMask(growOn), 'grow ignores borderContinuation')
 
-console.log('Feather border-continuation: off clamps at the border, on feathers outward, interior and grow unchanged')
+// --- 5. Contract and smooth also ignore borderContinuation ----------------
+const withBorder = { borderContinuation: true }
+const borderOff = requireSel(modifySelection(borderSel, 'border', RADIUS))
+const borderOn = requireSel(modifySelection(borderSel, 'border', RADIUS, withBorder))
+assert.deepEqual(readMask(borderOff), readMask(borderOn), 'border ignores borderContinuation')
+const smoothOff = requireSel(modifySelection(borderSel, 'smooth', RADIUS))
+const smoothOn = requireSel(modifySelection(borderSel, 'smooth', RADIUS, withBorder))
+assert.deepEqual(readMask(smoothOff), readMask(smoothOn), 'smooth ignores borderContinuation')
+
+console.log('Feather border-continuation: off clamps at the border, on feathers outward, interior and grow/border/smooth unchanged')
