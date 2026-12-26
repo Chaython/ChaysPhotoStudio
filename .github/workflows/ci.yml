@@ -725,6 +725,9 @@ jobs:
       - name: Validate tool presets
         run: bun scripts/validate-tool-presets.ts
 
+      - name: Validate gen config
+        run: bun scripts/validate-gen-config.ts
+
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
 
