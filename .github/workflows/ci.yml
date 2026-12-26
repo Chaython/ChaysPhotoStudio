@@ -992,6 +992,9 @@ jobs:
       - name: Validate measure guards
         run: bun scripts/validate-measure-guards.ts
 
+      - name: Validate frame tool
+        run: bun scripts/validate-frame-tool.ts
+
       - name: Typecheck
         run: bunx tsc --noEmit
 
