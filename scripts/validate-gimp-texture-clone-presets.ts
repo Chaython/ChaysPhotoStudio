@@ -32,4 +32,13 @@ for (const [key, preset] of Object.entries(PERSPECTIVE_CLONE_PRESETS)) {
   if (preset.healing !== undefined) assert.strictEqual(typeof preset.healing, 'boolean', key + ' healing is a boolean')
 }
 
-console.log('gimp-texture-clone-presets: texture option ranges and perspective-clone preset shapes verified.')
+// Signature pinning: push-process is a strong film grain; newsprint uses
+// the newsprint paper type; the clone presets split plane/free alignment.
+assert.strictEqual(TEXTURE_PRESETS['push-process'].amount, 80, 'push-process pushes grain to 80')
+assert.strictEqual(TEXTURE_PRESETS['push-process'].scale, 200, 'push-process scales grain to 200')
+assert.strictEqual(TEXTURE_PRESETS['newsprint'].paperType, 'newsprint', 'newsprint uses the newsprint paper type')
+assert.strictEqual(PERSPECTIVE_CLONE_PRESETS['floor-clone'].alignment, 'plane', 'floor-clone aligns to a plane')
+assert.strictEqual(PERSPECTIVE_CLONE_PRESETS['free-clone'].alignment, 'free', 'free-clone aligns freely')
+assert.strictEqual(PERSPECTIVE_CLONE_PRESETS['healing-plane'].healing, true, 'healing-plane enables healing')
+
+console.log('gimp-texture-clone-presets: texture option ranges, perspective-clone preset shapes and signature pinning verified.')
