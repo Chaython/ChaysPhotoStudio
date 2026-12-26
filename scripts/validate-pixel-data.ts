@@ -3,7 +3,7 @@
 // interpolation across a 256-entry LUT) and histBin (round-and-clamp a
 // fractional 0..255 sample to a histogram bin).
 import assert from 'node:assert/strict'
-import { sampleLut256, histBin } from '../src/editor/image-ops/pixel-data'
+import { sampleLut256, histBin, createPixelImage, createPixelImageLike, clonePixelImage, isFloatPixelImage } from '../src/editor/image-ops/pixel-data'
 
 // sampleLut256: an identity LUT reproduces the input at integers and
 // interpolates between entries for fractional inputs.
@@ -26,4 +26,20 @@ assert.strictEqual(histBin(300), 255, 'an over-range sample clamps to 255')
 assert.strictEqual(histBin(12.6), 13, 'a fractional sample rounds up')
 assert.strictEqual(histBin(12.4), 12, 'a fractional sample rounds down')
 
-console.log('pixel data: sampleLut256 clamped interpolation and histBin rounding/clamping verified.')
+// Float32 pixel-image construction, same-shape recreation and deep cloning.
+{
+  const f = createPixelImage(2, 3, true)
+  assert.strictEqual(f.width, 2, 'float width')
+  assert.strictEqual(f.height, 3, 'float height')
+  assert.ok(f.data instanceof Float32Array && f.data.length === 24, 'float data is a 2x3x4 Float32Array')
+  assert.strictEqual((f as { precision: string }).precision, 'float32', 'float precision tag')
+  assert.ok(isFloatPixelImage(f), 'the new image is float')
+  const c = clonePixelImage(f)
+  assert.notStrictEqual(c.data, f.data, 'clone allocates a new buffer')
+  assert.strictEqual(c.data[0], f.data[0], 'clone preserves values')
+  const like = createPixelImageLike(f)
+  assert.strictEqual(like.width, 2, 'like keeps width')
+  assert.ok(isFloatPixelImage(like), 'like preserves the float format')
+}
+
+console.log('pixel data: sampleLut256 clamped interpolation, histBin rounding/clamping, and float pixel-image create/clone verified.')
