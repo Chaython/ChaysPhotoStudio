@@ -233,6 +233,9 @@ jobs:
       - name: Validate PDF annotation identity
         run: bun scripts/validate-pdf-annotation-id.ts
 
+      - name: Validate metadata resolution
+        run: bun scripts/validate-metadata-resolution.ts
+
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
 
