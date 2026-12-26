@@ -716,6 +716,9 @@ jobs:
       - name: Validate metadata write
         run: bun scripts/validate-metadata-write.ts
 
+      - name: Validate measurement presets
+        run: bun scripts/validate-measurement-presets.ts
+
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
 
