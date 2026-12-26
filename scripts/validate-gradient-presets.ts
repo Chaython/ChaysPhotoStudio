@@ -3,7 +3,7 @@
 // guarded (localStorage quota / SSR store), so the full add/remove lifecycle runs
 // headlessly. addGradient ids use Date.now()+random, so assert by structure.
 import assert from 'node:assert/strict'
-import { getVersion, list, getById, addGradient, removeGradient, gradientMapParams, onChange } from '../src/editor/plugins/gradient-presets'
+import { getVersion, list, getById, addGradient, removeGradient, gradientMapParams, onChange, importGimpGradientFile } from '../src/editor/plugins/gradient-presets'
 
 {
   let notified = 0
@@ -34,4 +34,7 @@ import { getVersion, list, getById, addGradient, removeGradient, gradientMapPara
   off()
 }
 
-console.log('gradient-presets: add/getById/list/gradientMapParams/remove lifecycle and version bump verified.')
+// The file-picker import needs a document; headlessly it rejects.
+await assert.rejects(() => importGimpGradientFile(), /document is not defined/, 'the file picker needs a browser document')
+
+console.log('gradient-presets: add/getById/list/gradientMapParams/remove lifecycle, version bump and the document-guarded file-picker import verified.')
