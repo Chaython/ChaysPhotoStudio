@@ -151,9 +151,11 @@ class PushRelabelGraph {
   readonly to: Int32Array
   readonly next: Int32Array
   readonly capacity: Float32Array
+  readonly nodeCount: number
   edgeCount = 0
 
-  constructor(readonly nodeCount: number, maxEdges: number) {
+  constructor(nodeCount: number, maxEdges: number) {
+    this.nodeCount = nodeCount
     this.head = new Int32Array(nodeCount)
     this.head.fill(-1)
     this.to = new Int32Array(maxEdges)
