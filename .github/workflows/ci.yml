@@ -262,6 +262,38 @@ jobs:
 
       - name: Validate spot colors
         run: bun scripts/validate-spot-colors.ts
+      - name: Validate measure scale presets
+        run: bun scripts/validate-measure-scale-presets.ts
+
+      - name: Validate move distance units
+        run: bun scripts/validate-move-distance-units.ts
+
+      - name: Validate help
+        run: bun scripts/validate-help.ts
+
+      - name: Validate dock routing
+        run: bun scripts/validate-dock-routing.ts
+
+      - name: Validate panel pinning
+        run: bun scripts/validate-panel-pinning.ts
+
+      - name: Validate transform again
+        run: bun scripts/validate-transform-again.ts
+
+      - name: Validate selection nudge
+        run: bun scripts/validate-selection-nudge.ts
+
+      - name: Validate move nudge
+        run: bun scripts/validate-move-nudge.ts
+
+      - name: Validate smart spacing
+        run: bun scripts/validate-smart-spacing.ts
+
+      - name: Validate dock sizing
+        run: bun scripts/validate-dock-sizing.ts
+
+      - name: Validate update check
+        run: bun scripts/validate-update-check.ts
 
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
