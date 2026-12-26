@@ -2,7 +2,7 @@
 // src/editor/plugins/gimp-assets.ts: parseGimpPalette (.gpl text format) and
 // stopsToGradientMapParams (gradient stops -> sorted hex stops).
 import assert from 'node:assert/strict'
-import { parseGimpPalette, stopsToGradientMapParams, parseGgrGradient, gradientCss, parseGimpPattern, parseVbrBrush } from '../src/editor/plugins/gimp-assets'
+import { parseGimpPalette, stopsToGradientMapParams, parseGgrGradient, gradientCss, parseGimpPattern, parseVbrBrush, exportGgrGradient, exportGplPalette } from '../src/editor/plugins/gimp-assets'
 import { exportPaletteAsGpl, exportPaletteAsAco } from '../src/editor/plugins/gimp-patterns'
 
 const NL = String.fromCharCode(10)
@@ -131,4 +131,31 @@ assert.throws(() => parseGgrGradient(['GIMP Gradient', 'Segments: 0'].join(NL)),
   assert.throws(() => parseVbrBrush(v.buffer), /Unsupported GIMP \.vbr version 1/, 'a wrong .vbr version throws')
 }
 
-console.log('gimp assets: parseGimpPalette, parseGgrGradient, stopsToGradientMapParams, gradientCss, exportPaletteAsGpl/Aco, and parseGimpPattern/parseVbrBrush input guards verified.')
+// exportGgrGradient is the .ggr serializer; parseGgrGradient reads it back.
+{
+  const stops = [{ pos: 0, r: 0, g: 0, b: 0, a: 1 }, { pos: 1, r: 1, g: 1, b: 1, a: 1 }]
+  const ggr = exportGgrGradient(stops, 'MyGradient')
+  assert.ok(ggr.startsWith('GIMP Gradient MyGradient'), 'the .ggr header carries the name')
+  assert.ok(ggr.includes('Segments: 1'), 'two stops give one segment')
+  const back = parseGgrGradient(ggr)
+  assert.strictEqual(back.stops.length, 3, 'a single segment parses to left/middle/right stops')
+  assert.strictEqual(back.stops[0].pos, 0, 'first stop at 0')
+  assert.ok(Math.abs(back.stops[1].pos - 0.5) < 1e-6, 'middle stop at 0.5')
+  assert.strictEqual(back.stops[2].pos, 1, 'last stop at 1')
+  assert.ok(exportGgrGradient([stops[0], { pos: 0.5, r: 0.5, g: 0.5, b: 0.5, a: 1 }, stops[1]]).includes('Segments: 2'), 'three stops give two segments')
+}
+
+// exportGplPalette writes a .gpl that parseGimpPalette reads back.
+{
+  const gpl = exportGplPalette([{ name: 'Red', hex: '#ff0000' }, { name: 'Blue', hex: '#0000ff' }], 'MyPalette', 4)
+  assert.ok(gpl.startsWith('GIMP Palette'), 'the .gpl header')
+  assert.ok(gpl.includes('Name: MyPalette'), 'the Name line')
+  assert.ok(gpl.includes('Columns: 4'), 'the Columns line')
+  const back = parseGimpPalette(gpl)
+  assert.strictEqual(back.name, 'MyPalette', 'round-trip name')
+  assert.strictEqual(back.columns, 4, 'round-trip columns')
+  assert.strictEqual(back.colors[0].hex, '#ff0000', 'round-trip red')
+  assert.strictEqual(back.colors[1].hex, '#0000ff', 'round-trip blue')
+}
+
+console.log('gimp assets: parseGimpPalette, parseGgrGradient, stopsToGradientMapParams, gradientCss, exportPaletteAsGpl/Aco, exportGgrGradient/exportGplPalette round-trips, and parseGimpPattern/parseVbrBrush input guards verified.')
