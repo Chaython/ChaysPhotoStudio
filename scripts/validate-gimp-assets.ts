@@ -2,7 +2,7 @@
 // src/editor/plugins/gimp-assets.ts: parseGimpPalette (.gpl text format) and
 // stopsToGradientMapParams (gradient stops -> sorted hex stops).
 import assert from 'node:assert/strict'
-import { parseGimpPalette, stopsToGradientMapParams, parseGgrGradient, gradientCss } from '../src/editor/plugins/gimp-assets'
+import { parseGimpPalette, stopsToGradientMapParams, parseGgrGradient, gradientCss, parseGimpPattern, parseVbrBrush } from '../src/editor/plugins/gimp-assets'
 import { exportPaletteAsGpl, exportPaletteAsAco } from '../src/editor/plugins/gimp-patterns'
 
 const NL = String.fromCharCode(10)
@@ -108,4 +108,27 @@ assert.throws(() => parseGgrGradient(['GIMP Gradient', 'Segments: 0'].join(NL)),
   assert.strictEqual(view.getUint16(20, false), 65535, 'blue blue is max')
 }
 
-console.log('gimp assets: parseGimpPalette, parseGgrGradient, stopsToGradientMapParams, gradientCss, exportPaletteAsGpl round-trip, and exportPaletteAsAco bytes verified.')
+// parseGimpPattern / parseVbrBrush input-safety guards. The pixel/canvas render
+// needs a DOM, so only the pre-render validation paths are headless-testable.
+{
+  const be = (u, off, val) => { u[off] = (val >>> 24) & 255; u[off + 1] = (val >>> 16) & 255; u[off + 2] = (val >>> 8) & 255; u[off + 3] = val & 255 }
+  const le = (u, off, val) => { u[off] = val & 255; u[off + 1] = (val >>> 8) & 255; u[off + 2] = (val >>> 16) & 255; u[off + 3] = (val >>> 24) & 255 }
+  const pat = (o = {}) => {
+    const u = new Uint8Array(32)
+    be(u, 0, o.headerSize ?? 25); be(u, 4, o.version ?? 1); be(u, 8, o.width ?? 2)
+    be(u, 12, o.height ?? 2); be(u, 16, o.bpp ?? 4)
+    const magic = o.magic ?? 'GPAT'
+    for (let i = 0; i < 4; i++) u[20 + i] = magic.charCodeAt(i)
+    return u.buffer
+  }
+  assert.throws(() => parseGimpPattern(new Uint8Array(10).buffer), /Truncated GIMP pattern/, 'a truncated .pat throws')
+  assert.throws(() => parseGimpPattern(pat({ magic: 'XXXX' })), /Not a supported GIMP \.pat pattern/, 'a bad magic throws')
+  assert.throws(() => parseGimpPattern(pat({ version: 2 })), /Not a supported GIMP \.pat pattern/, 'a wrong version throws')
+  assert.throws(() => parseGimpPattern(pat({ width: 0 })), /dimensions exceed safety limits/, 'a zero width throws')
+  assert.throws(() => parseGimpPattern(pat({ bpp: 5 })), /Unsupported GIMP pattern color depth/, 'an unsupported bpp throws')
+  assert.throws(() => parseVbrBrush(new Uint8Array(10).buffer), /Truncated GIMP vector brush/, 'a truncated .vbr throws')
+  const v = new Uint8Array(32); le(v, 0, 1)
+  assert.throws(() => parseVbrBrush(v.buffer), /Unsupported GIMP \.vbr version 1/, 'a wrong .vbr version throws')
+}
+
+console.log('gimp assets: parseGimpPalette, parseGgrGradient, stopsToGradientMapParams, gradientCss, exportPaletteAsGpl/Aco, and parseGimpPattern/parseVbrBrush input guards verified.')
