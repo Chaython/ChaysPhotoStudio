@@ -2,7 +2,7 @@
 // src/editor/formats/pdf-fonts.ts: pick the primary family, map it to a bundled
 // font role (mono/serif/sans), and pick the bold/italic style.
 import assert from 'node:assert/strict'
-import { primaryFontFamily, pdfFontRoleFor, pdfFontStyleFor } from '../src/editor/formats/pdf-fonts'
+import { primaryFontFamily, pdfFontRoleFor, pdfFontStyleFor, pdfFontFileName, pdfFontUrl } from '../src/editor/formats/pdf-fonts'
 
 // primaryFontFamily takes the first comma-separated family, unquotes and lowercases.
 assert.strictEqual(primaryFontFamily('"Times New Roman", serif'), 'times new roman', 'first family, unquoted, lowercased')
@@ -20,4 +20,11 @@ assert.strictEqual(pdfFontStyleFor(true, false), 'bold', 'bold only')
 assert.strictEqual(pdfFontStyleFor(false, true), 'italic', 'italic only')
 assert.strictEqual(pdfFontStyleFor(false, false), 'regular', 'neither')
 
-console.log('pdf fonts: primary family, font role mapping and bold/italic style verified.')
+// Font-file lookup by role + style, and the base-URI resolution guard.
+assert.strictEqual(pdfFontFileName('sans', 'regular'), 'LiberationSans-Regular.ttf', 'sans regular file')
+assert.strictEqual(pdfFontFileName('mono', 'bold'), 'Cousine-Bold.ttf', 'mono bold file')
+assert.strictEqual(pdfFontFileName('serif', 'italic'), 'Tinos-Italic.ttf', 'serif italic file')
+// With no document there is no base URI, so resolution yields null.
+assert.strictEqual(pdfFontUrl('x.ttf'), null, 'no base URI headlessly')
+
+console.log('pdf fonts: primary family, font role mapping, bold/italic style, font-file lookup and base-URI guard verified.')
