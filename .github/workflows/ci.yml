@@ -1022,6 +1022,9 @@ jobs:
       - name: Validate color sampler
         run: bun scripts/validate-color-sampler.ts
 
+      - name: Validate lasso
+        run: bun scripts/validate-lasso.ts
+
       - name: Typecheck
         run: bunx tsc --noEmit
 
