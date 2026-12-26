@@ -783,4 +783,21 @@ assert.ok(cappedPhotoRampMask[softRampPixel] > 0 && cappedPhotoRampMask[softRamp
   }
 }
 
+// A uniform image selects entirely at tolerance 0, and a 1x1 image
+// selects its only pixel.
+{
+  const steady = () => [10, 20, 30, 255]
+  const uniform = makeImage(4, 4, steady)
+  const uniformMask = perceptualWandMask(uniform, 0, 0, {
+    tolerance: 0, contiguous: false, sampleRadius: 0, edgeDetection: 'none',
+  })
+  for (const value of uniformMask) assert.equal(value, 255, 'a uniform image selects entirely at tolerance 0')
+  const violet = () => [7, 8, 9, 255]
+  const single = makeImage(1, 1, violet)
+  const singleMask = perceptualWandMask(single, 0, 0, {
+    tolerance: 0, contiguous: false, sampleRadius: 0, edgeDetection: 'none',
+  })
+  assert.equal(singleMask[0], 255, 'a 1x1 image selects its only pixel')
+}
+
 console.log('Magic Wand: sampling, split tolerance, guided detail, enclosed-hole background mode and cached Lab analysis passed')
