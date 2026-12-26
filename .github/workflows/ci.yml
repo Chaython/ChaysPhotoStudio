@@ -635,6 +635,9 @@ jobs:
       - name: Validate filter pipeline
         run: bun scripts/validate-filter-pipeline.ts
 
+      - name: Validate alpha bounds
+        run: bun scripts/validate-alpha-bounds.ts
+
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
 
