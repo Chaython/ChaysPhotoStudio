@@ -1085,6 +1085,9 @@ jobs:
       - name: Validate art history brush
         run: bun scripts/validate-art-history-brush.ts
 
+      - name: Validate selection brush
+        run: bun scripts/validate-selection-brush.ts
+
       - name: Typecheck
         run: bunx tsc --noEmit
 
