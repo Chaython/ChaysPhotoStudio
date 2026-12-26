@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict'
 import { otsuThreshold, convolve3x3, computeHistogram } from '../src/editor/image-ops/core'
 import type { PixelImage } from '../src/editor/image-ops/pixel-data'
+import { histBin, isFloatPixelImage, isSceneLinearHdr, pixelChannelCeiling } from '../src/editor/image-ops/pixel-data'
 
 const mk = (width: number, height: number, data: Uint8ClampedArray): PixelImage => ({ width, height, data }) as unknown as PixelImage
 
@@ -43,4 +44,25 @@ assert.strictEqual(otsuThreshold(new Uint32Array(256), 0), 128, 'otsu on an empt
   assert.strictEqual(h.g[255], 2, 'green and white both hit the g=255 bin')
 }
 
-console.log('image-ops: otsuThreshold (bimodal + empty default), convolve3x3 (box blur spread, identity no-op), computeHistogram (channel bins + total) verified.')
+// histBin clamps a fractional 0..255 sample to an integer bin.
+assert.strictEqual(histBin(0), 0, 'histBin(0)')
+assert.strictEqual(histBin(255), 255, 'histBin(255)')
+assert.strictEqual(histBin(-5), 0, 'histBin clamps low')
+assert.strictEqual(histBin(300), 255, 'histBin clamps high')
+assert.strictEqual(histBin(127.6), 128, 'histBin rounds')
+
+// Precision predicates distinguish float buffers and scene-linear HDR.
+assert.strictEqual(isFloatPixelImage(mk(1, 1, new Uint8ClampedArray(4))), false, 'byte buffer is not float')
+assert.strictEqual(isFloatPixelImage({ width: 1, height: 1, data: new Float32Array(4), precision: 'float32' } as PixelImage), true, 'float buffer is float')
+const sceneLinear = { width: 1, height: 1, data: new Float32Array(4), precision: 'float32', dynamicRange: 'scene-linear' } as PixelImage
+const sdr = { width: 1, height: 1, data: new Float32Array(4), precision: 'float32', dynamicRange: 'sdr' } as PixelImage
+assert.strictEqual(isSceneLinearHdr(sceneLinear), true, 'scene-linear float is HDR')
+assert.strictEqual(isSceneLinearHdr(sdr), false, 'sdr float is not HDR')
+assert.strictEqual(isSceneLinearHdr(mk(1, 1, new Uint8ClampedArray(4))), false, 'byte buffer is not HDR')
+
+// pixelChannelCeiling lifts the bound above SDR white only for scene-linear HDR.
+assert.strictEqual(pixelChannelCeiling(sceneLinear), Number.POSITIVE_INFINITY, 'scene-linear ceiling is infinite')
+assert.strictEqual(pixelChannelCeiling(sdr), 255, 'sdr ceiling is 255')
+assert.strictEqual(pixelChannelCeiling(mk(1, 1, new Uint8ClampedArray(4))), 255, 'byte ceiling is 255')
+
+console.log('image-ops: otsuThreshold (bimodal + empty default), convolve3x3 (box blur spread, identity no-op), computeHistogram (channel bins + total), histBin, isFloatPixelImage, isSceneLinearHdr, pixelChannelCeiling verified.')
