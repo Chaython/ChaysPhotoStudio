@@ -1142,6 +1142,9 @@ jobs:
       - name: Validate gimp effects presets
         run: bun scripts/validate-gimp-effects-presets.ts
 
+      - name: Validate gimp package gallery sky
+        run: bun scripts/validate-gimp-package-gallery-sky.ts
+
       - name: Typecheck
         run: bunx tsc --noEmit
 
