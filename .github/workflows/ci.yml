@@ -644,6 +644,9 @@ jobs:
       - name: Validate flood fill
         run: bun scripts/validate-flood-fill.ts
 
+      - name: Validate gaussian blur
+        run: bun scripts/validate-gaussian-blur.ts
+
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
 
