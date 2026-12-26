@@ -11,7 +11,7 @@
 // native canvases; the fake canvas surface mirrors validate-history.ts.
 import assert from 'node:assert/strict'
 import { Engine, engine as appEngine } from '../src/editor/engine/engine'
-import { COMMAND_MAP, findCommandByCombo, formatCombo, comboKeyPart, eventCombo, isValidToolBinding, RESERVED_TOOL_KEYS } from '../src/editor/shortcuts'
+import { COMMAND_MAP, findCommandByCombo, formatCombo, comboKeyPart, eventCombo, isValidToolBinding, RESERVED_TOOL_KEYS, commandCombo, toolKey, resolvedToolKeyMap, findComboConflicts } from '../src/editor/shortcuts'
 import { commands } from '../src/editor/commands/registry'
 import '../src/editor/commands/commands'
 import type { HistoryState, Layer, PsDocument } from '../src/editor/types'
@@ -295,4 +295,17 @@ assert.strictEqual(isValidToolBinding('ctrl+b'), false, 'ctrl is command-only')
 assert.strictEqual(isValidToolBinding('shift+b'), true, 'shift+letter is allowed')
 assert.ok(RESERVED_TOOL_KEYS.has('x') && RESERVED_TOOL_KEYS.has('d'), 'reserved keys include x and d')
 
-console.log('Transform Again: shortcut/registry wiring, combo formatting/binding rules, explicit targets, fresh group pivots, guard rails and History isolation passed')
+// Store-backed resolution: command combos, tool keys, the resolved keymap and conflicts.
+{
+  const first = Object.keys(COMMAND_MAP)[0]
+  assert.strictEqual(commandCombo(first as never), COMMAND_MAP[first].defaultCombo, 'commandCombo falls back to the default combo')
+  assert.strictEqual(toolKey('brush' as never), 'b', 'brush tool key')
+  assert.strictEqual(toolKey('move' as never), 'v', 'move tool key')
+  const map = resolvedToolKeyMap()
+  assert.ok(Object.keys(map).length > 0, 'resolved keymap is not empty')
+  assert.deepStrictEqual(map[toolKey('brush' as never)], ['brush', 'pencil', 'mixer-brush', 'color-replacement'], 'the brush key cycles its tools')
+  const conflicts = findComboConflicts(toolKey('brush' as never), {})
+  assert.deepStrictEqual(conflicts.tools, ['brush', 'pencil', 'mixer-brush', 'color-replacement'], 'conflicts list the tools on the key')
+}
+
+console.log('Transform Again: shortcut/registry wiring, combo formatting/binding rules, command/tool key resolution, explicit targets, fresh group pivots, guard rails and History isolation passed')
