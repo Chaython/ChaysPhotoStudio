@@ -131,6 +131,9 @@ jobs:
       - name: Validate LUT core helpers
         run: bun scripts/validate-lut-core.ts
 
+      - name: Validate auto corrections
+        run: bun scripts/validate-auto.ts
+
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
 
