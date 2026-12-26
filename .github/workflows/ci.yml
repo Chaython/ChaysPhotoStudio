@@ -1034,6 +1034,9 @@ jobs:
       - name: Validate fill
         run: bun scripts/validate-fill.ts
 
+      - name: Validate retouch
+        run: bun scripts/validate-retouch.ts
+
       - name: Typecheck
         run: bunx tsc --noEmit
 
