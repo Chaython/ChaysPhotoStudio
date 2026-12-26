@@ -23,6 +23,9 @@ assert.deepEqual(scaleRectAroundPivot(start, 'e', { x: 130, y: 40 }, center), { 
 assert.deepEqual(scaleRectAroundPivot(start, 'se', { x: 130, y: 60 }, center, true), { x: -30, y: 0, w: 160, h: 80 })
 const offCenter = scaleRectAroundPivot(start, 'se', { x: 170, y: 100 }, { x: 10, y: 20 })
 assert.deepEqual(offCenter, { x: 10, y: 20, w: 160, h: 80 })
+// The ne handle mirrors the se case about the horizontal axis.
+assert.deepEqual(scaleRectAroundPivot(start, 'ne', { x: 130, y: 0 }, center), { x: -30, y: 0, w: 160, h: 80 })
+
 // A handle coincident with the pivot cannot change that axis and must not explode in size.
 assert.deepEqual(scaleRectAroundPivot(start, 'nw', { x: -100, y: -100 }, { x: 10, y: 20 }), start)
 console.log('Marquee transform pivot validation passed')
