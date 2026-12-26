@@ -40,4 +40,15 @@ for (const [key, preset] of Object.entries(CAMERA_RAW_PRESETS)) {
   walk(preset, key)
 }
 
-console.log('gimp-camera-raw: default settings, point curve and preset finiteness verified.')
+// Preset signatures: each preset carries its defining values.
+assert.strictEqual(CAMERA_RAW_PRESETS.bw.basic?.saturation, -100, 'the bw preset fully desaturates')
+assert.strictEqual(CAMERA_RAW_PRESETS.portrait.basic?.exposure, 0.2, 'the portrait preset lifts exposure')
+assert.strictEqual(CAMERA_RAW_PRESETS.landscape.basic?.contrast, 15, 'the landscape preset raises contrast')
+const vintageCurve = CAMERA_RAW_PRESETS.vintage.toneCurve?.pointCurve
+assert.ok(vintageCurve && vintageCurve.length === 5, 'the vintage preset has a five-point curve')
+assert.deepStrictEqual(vintageCurve?.[0], [0, 15], 'the vintage curve lifts the black point')
+assert.strictEqual(CAMERA_RAW_PRESETS.cinematic.colorGrading?.shadows?.hue, 210, 'the cinematic preset tints shadows toward hue 210')
+const xpCurve = CAMERA_RAW_PRESETS['cross-process'].toneCurve?.pointCurve
+assert.deepStrictEqual(xpCurve?.[0], [0, 20], 'the cross-process curve opens at [0, 20]')
+
+console.log('gimp-camera-raw: defaults, point curve, preset finiteness and preset signatures verified.')
