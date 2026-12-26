@@ -1133,6 +1133,9 @@ jobs:
       - name: Validate gimp clouds fibers
         run: bun scripts/validate-gimp-clouds-fibers.ts
 
+      - name: Validate gimp gradient pattern presets
+        run: bun scripts/validate-gimp-gradient-pattern-presets.ts
+
       - name: Typecheck
         run: bunx tsc --noEmit
 
