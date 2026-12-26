@@ -953,6 +953,9 @@ jobs:
       - name: Validate PDF structure
         run: bun scripts/validate-pdf-structure.ts
 
+      - name: Validate ATN actions
+        run: bun scripts/validate-atn-actions.ts
+
       - name: Typecheck
         run: bunx tsc --noEmit
 
