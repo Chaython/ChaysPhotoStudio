@@ -2,7 +2,7 @@
 // src/editor/plugins/gimp-assets.ts: parseGimpPalette (.gpl text format) and
 // stopsToGradientMapParams (gradient stops -> sorted hex stops).
 import assert from 'node:assert/strict'
-import { parseGimpPalette, stopsToGradientMapParams } from '../src/editor/plugins/gimp-assets'
+import { parseGimpPalette, stopsToGradientMapParams, parseGgrGradient, gradientCss } from '../src/editor/plugins/gimp-assets'
 
 const NL = String.fromCharCode(10)
 
@@ -50,4 +50,26 @@ assert.throws(() => parseGimpPalette(['GIMP Palette', 'Columns: abc', '1 2 3'].j
   assert.strictEqual(out.stops[1].color, '#ffffff', 'white stop hex')
 }
 
-console.log('gimp assets: parseGimpPalette header/name/columns/colors and error cases, plus stopsToGradientMapParams verified.')
+// parseGgrGradient: a single linear segment with a midpoint interpolates the
+// middle stop and keeps the endpoint stops.
+{
+  const g = parseGgrGradient(['GIMP Gradient', 'Segments: 1', '0 0.5 1 0 0 0 1 1 1 1 1 0 0'].join(NL))
+  assert.strictEqual(g.stops.length, 3, 'left, interpolated middle, and right stops')
+  assert.strictEqual(g.stops[0].pos, 0, 'first stop at 0')
+  assert.ok(Math.abs(g.stops[1].pos - 0.5) < 1e-9, 'middle stop at 0.5')
+  assert.ok(Math.abs(g.stops[1].r - 0.5) < 1e-9, 'middle red interpolates to 0.5')
+  assert.strictEqual(g.stops[2].pos, 1, 'last stop at 1')
+}
+
+// A gradient with too few usable segments throws.
+assert.throws(() => parseGgrGradient(['GIMP Gradient', 'Segments: 0'].join(NL)), /no usable segments/, 'no segments throws')
+
+// gradientCss renders a CSS linear-gradient from the stops.
+{
+  const css = gradientCss([{ pos: 0, r: 0, g: 0, b: 0, a: 1 }, { pos: 1, r: 1, g: 1, b: 1, a: 1 }])
+  assert.ok(css.startsWith('linear-gradient(to right,'), 'a right-facing linear gradient')
+  assert.ok(css.includes('rgba(0,0,0,1.000) 0.0%'), 'the black stop renders')
+  assert.ok(css.includes('rgba(255,255,255,1.000) 100.0%'), 'the white stop renders')
+}
+
+console.log('gimp assets: parseGimpPalette, parseGgrGradient, stopsToGradientMapParams, and gradientCss verified.')
