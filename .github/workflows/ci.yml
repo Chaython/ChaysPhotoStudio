@@ -191,6 +191,9 @@ jobs:
       - name: Validate gaussian sampler
         run: bun scripts/validate-gaussian.ts
 
+      - name: Validate layer FX predicates
+        run: bun scripts/validate-layer-fx-predicates.ts
+
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
 
