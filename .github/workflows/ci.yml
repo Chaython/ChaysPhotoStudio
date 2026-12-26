@@ -1028,6 +1028,9 @@ jobs:
       - name: Validate marquee
         run: bun scripts/validate-marquee.ts
 
+      - name: Validate eraser
+        run: bun scripts/validate-eraser.ts
+
       - name: Typecheck
         run: bunx tsc --noEmit
 
