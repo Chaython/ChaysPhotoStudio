@@ -956,6 +956,9 @@ jobs:
       - name: Validate ATN actions
         run: bun scripts/validate-atn-actions.ts
 
+      - name: Validate raw develop guards
+        run: bun scripts/validate-raw-develop.ts
+
       - name: Typecheck
         run: bunx tsc --noEmit
 
