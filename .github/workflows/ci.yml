@@ -173,6 +173,9 @@ jobs:
       - name: Validate sRGB transfer functions
         run: bun scripts/validate-srgb-transfer.ts
 
+      - name: Validate color readout math
+        run: bun scripts/validate-color-readout.ts
+
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
 
