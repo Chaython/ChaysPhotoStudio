@@ -48,4 +48,12 @@ await assert.rejects(parseXcf(new ArrayBuffer(4)), /Truncated XCF file/)
   await assert.rejects(parseXcf(buf), /Unsupported XCF version 12/)
 }
 
-console.log('gimp-paths-smartfilters-xcf: path anchors, smart-filter presets and XCF rejections verified.')
+// Signature pinning: the rectangle preset is a four-corner 100..300 box;
+// gaussian-blur ships radius 10 and smart-sharpen amount 100.
+const rectangle = PATH_PRESETS.rectangle
+assert.strictEqual(rectangle.length, 4, 'the rectangle preset has four corners')
+assert.deepStrictEqual(rectangle[0], { x: 100, y: 100, type: 'corner' }, 'the rectangle starts at 100,100')
+assert.strictEqual(SMART_FILTER_PRESETS['gaussian-blur'].params.radius, 10, 'gaussian-blur ships radius 10')
+assert.strictEqual(SMART_FILTER_PRESETS['smart-sharpen'].params.amount, 100, 'smart-sharpen ships amount 100')
+
+console.log('gimp-paths-smartfilters-xcf: path anchors, smart-filter presets, XCF rejections and signature pinning verified.')
