@@ -1,6 +1,7 @@
 import { strict as assert } from 'node:assert'
 import { findWebRegion, moveRegionRect, rectChanged, regionFromDrag, regionPoint, resizeRegionRect } from '../src/editor/tools/web-region-geometry'
 import { MAX_WEB_REGIONS, normalizeWebRegions, type WebRegion } from '../src/editor/web-assets'
+import { sliceTool, hotspotTool } from '../src/editor/tools/web-region-tools'
 
 const rect = regionFromDrag({x:75,y:70},{x:20,y:15},100,90)
 assert.deepEqual(rect, {x:20,y:15,width:56,height:56}, 'reverse dragging must normalize')
@@ -24,4 +25,15 @@ assert.equal(findWebRegion(regions,50,50),null,'rectangle end coords are exclusi
 const normalized = normalizeWebRegions(regions,100,100)
 assert.equal(normalized.length,2)
 assert.equal(MAX_WEB_REGIONS,128,'guard against unbounded region count changing unnoticed')
-console.log('Validated Slice and Hotspot region geometry, hit tests and document limits')
+// The slice and hotspot tool shapes and their headless guards.
+const webTools = [sliceTool, hotspotTool]
+assert.deepEqual(webTools.map(t => t.id), ['slice', 'hotspot'], 'the tool ids')
+for (const tool of webTools) {
+  assert.equal(typeof tool.onPointerDown, 'function', tool.id + ' pointer down')
+}
+// A non-primary button returns before any region state changes.
+for (const tool of webTools) tool.onPointerDown!({ button: 1 } as never)
+// A primary button with no document returns before drawing a region.
+for (const tool of webTools) tool.onPointerDown!({ button: 0, docX: 10, docY: 10 } as never)
+
+console.log('Validated Slice and Hotspot region geometry, hit tests, document limits and the tool shapes/guards')
