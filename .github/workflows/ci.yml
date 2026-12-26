@@ -149,6 +149,9 @@ jobs:
       - name: Validate compose prompt
         run: bun scripts/validate-compose-prompt.ts
 
+      - name: Validate remove matte
+        run: bun scripts/validate-remove-matte.ts
+
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
 
