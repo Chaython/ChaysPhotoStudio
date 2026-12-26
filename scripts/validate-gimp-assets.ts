@@ -2,7 +2,7 @@
 // src/editor/plugins/gimp-assets.ts: parseGimpPalette (.gpl text format) and
 // stopsToGradientMapParams (gradient stops -> sorted hex stops).
 import assert from 'node:assert/strict'
-import { parseGimpPalette, stopsToGradientMapParams, parseGgrGradient, gradientCss, parseGimpPattern, parseVbrBrush, exportGgrGradient, exportGplPalette } from '../src/editor/plugins/gimp-assets'
+import { parseGimpPalette, stopsToGradientMapParams, parseGgrGradient, gradientCss, parseGimpPattern, parseVbrBrush, parseGbr, exportGgrGradient, exportGplPalette } from '../src/editor/plugins/gimp-assets'
 import { exportPaletteAsGpl, exportPaletteAsAco } from '../src/editor/plugins/gimp-patterns'
 
 const NL = String.fromCharCode(10)
@@ -158,4 +158,24 @@ assert.throws(() => parseGgrGradient(['GIMP Gradient', 'Segments: 0'].join(NL)),
   assert.strictEqual(back.colors[1].hex, '#0000ff', 'round-trip blue')
 }
 
-console.log('gimp assets: parseGimpPalette, parseGgrGradient, stopsToGradientMapParams, gradientCss, exportPaletteAsGpl/Aco, exportGgrGradient/exportGplPalette round-trips, and parseGimpPattern/parseVbrBrush input guards verified.')
+// parseGbr input-safety guards (the pixel render needs a DOM, so only the
+// pre-render validation paths are headless-testable).
+{
+  const be = (u, off, val) => { u[off] = (val >>> 24) & 255; u[off + 1] = (val >>> 16) & 255; u[off + 2] = (val >>> 8) & 255; u[off + 3] = val & 255 }
+  const gbr = (o: { headerSize?: number; version?: number; width?: number; height?: number; depth?: number; magic?: string } = {}) => {
+    const u = new Uint8Array(32)
+    be(u, 0, o.headerSize ?? 29); be(u, 4, o.version ?? 2); be(u, 8, o.width ?? 2)
+    be(u, 12, o.height ?? 2); be(u, 16, o.depth ?? 1)
+    const magic = o.magic ?? 'GIMP'
+    for (let i = 0; i < 4; i++) u[20 + i] = magic.charCodeAt(i)
+    return u.buffer
+  }
+  assert.throws(() => parseGbr(new Uint8Array(10).buffer), /Truncated GIMP brush header/, 'a truncated .gbr throws')
+  assert.throws(() => parseGbr(gbr({ magic: 'XXXX' })), /Unsupported GIMP brush header\/version/, 'a bad magic throws')
+  assert.throws(() => parseGbr(gbr({ version: 1 })), /Unsupported GIMP brush header\/version/, 'a wrong version throws')
+  assert.throws(() => parseGbr(gbr({ headerSize: 10 })), /Invalid GIMP brush header size/, 'a too-small header size throws')
+  assert.throws(() => parseGbr(gbr({ width: 0 })), /dimensions exceed safety limits/, 'a zero width throws')
+  assert.throws(() => parseGbr(gbr({ depth: 3 })), /Unsupported GIMP brush pixel format 3/, 'an unsupported pixel format throws')
+}
+
+console.log('gimp assets: parseGimpPalette, parseGgrGradient, stopsToGradientMapParams, gradientCss, exportPaletteAsGpl/Aco, exportGgrGradient/exportGplPalette round-trips, and parseGimpPattern/parseVbrBrush/parseGbr input guards verified.')
