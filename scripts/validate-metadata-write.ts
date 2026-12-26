@@ -2,7 +2,7 @@
 // Pure: true when any editable ImageMetadata field is meaningfully set (trimmed
 // non-empty string, a finite rating, or a non-empty list). Type-only import.
 import assert from 'node:assert/strict'
-import { hasWritableMetadata, buildWritableXmp } from '../src/editor/formats/metadata-write'
+import { hasWritableMetadata, buildWritableXmp, buildWritableIptc } from '../src/editor/formats/metadata-write'
 
 // No metadata, or an empty editable block, is not writable.
 assert.strictEqual(hasWritableMetadata(undefined), false, 'undefined is not writable')
@@ -28,4 +28,14 @@ assert.strictEqual(buildWritableXmp({ editable: {} } as never), undefined, 'empt
   assert.ok(xmp && xmp.includes('dc:creator') && xmp.includes('dc:subject') && xmp.includes('k1') && xmp.includes('k2'), 'author and keywords become creator/subject')
 }
 
-console.log('metadata-write: hasWritableMetadata editable-field detection and buildWritableXmp packet emission verified.')
+// buildWritableIptc emits an IPTC binary block only when editable metadata is present.
+assert.strictEqual(buildWritableIptc(undefined), undefined, 'no metadata yields no IPTC block')
+assert.strictEqual(buildWritableIptc({ editable: {} } as never), undefined, 'empty editable yields no IPTC block')
+{
+  const iptc = buildWritableIptc({ editable: { title: 'T' } } as never)
+  assert.ok(iptc instanceof Uint8Array && iptc.byteLength === 14, 'a title yields a 14-byte IPTC block')
+  assert.strictEqual(iptc[0], 0x1c, 'the block starts with the IPTC record marker')
+}
+
+console.log('metadata-write: hasWritableMetadata detection, buildWritableXmp packet, and buildWritableIptc block verified.')
+
