@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { MAX_ARTBOARDS, artboardCrop, buildArtboardRolloverHtml, gridArtboards, layersForArtboard, normalizeArtboardLayerIds, normalizeArtboardRollover, normalizeArtboards, scaleArtboards, translateArtboards } from '../src/editor/artboards'
+import { MAX_ARTBOARDS, artboardCrop, buildArtboardRolloverHtml, gridArtboards, layersForArtboard, normalizeArtboardLayerIds, normalizeArtboardRollover, normalizeArtboards, normalizeLayerArtboardId, scaleArtboards, translateArtboards } from '../src/editor/artboards'
 
 const first = { id: 'a', name: ' Page A ', x: 1, y: 2, width: 20, height: 10 }
 assert.deepEqual(normalizeArtboards([first], 100, 80), [{ ...first, name: 'Page A' }])
@@ -86,4 +86,12 @@ assert.doesNotMatch(injected, /<\/style><script/i)
 assert.doesNotMatch(injected, /\.rollover:hover/)
 assert.throws(() => buildArtboardRolloverHtml('bad', 0, 3, { normal: 'a.png' }), /Invalid artboard dimensions/)
 
-console.log('Artboard geometry, independent layers, rollover HTML safety and crop bounds validated')
+// normalizeLayerArtboardId keeps a 1..100 char string id and rejects everything else.
+assert.equal(normalizeLayerArtboardId('art-1'), 'art-1', 'a valid id passes through')
+assert.equal(normalizeLayerArtboardId(''), undefined, 'an empty id is rejected')
+assert.equal(normalizeLayerArtboardId(123), undefined, 'a non-string id is rejected')
+assert.equal(normalizeLayerArtboardId(null), undefined, 'null is rejected')
+assert.equal(normalizeLayerArtboardId('a'.repeat(100))?.length, 100, 'a 100-char id is kept')
+assert.equal(normalizeLayerArtboardId('a'.repeat(101)), undefined, 'a 101-char id is rejected')
+
+console.log('Artboard geometry, independent layers, rollover HTML safety, crop bounds and layer artboard id validation')
