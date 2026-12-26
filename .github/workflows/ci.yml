@@ -689,6 +689,9 @@ jobs:
       - name: Validate gimp host
         run: bun scripts/validate-gimp-host.ts
 
+      - name: Validate gradient presets
+        run: bun scripts/validate-gradient-presets.ts
+
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
 
