@@ -2,7 +2,7 @@
 // src/editor/formats/pdf-source-object.ts: a recovered PDF source id must be a
 // trimmed, control-free string of at most 200 characters, else undefined.
 import assert from 'node:assert/strict'
-import { normalizePdfSourceId, pdfPositiveCanvasRect, pdfLooksLikePdfContentSourceObjectKey, pdfCanonicalSourceObjectKey, pdfRecoveredSourcePageNumber, pdfSourcePageState, pdfRecoveredSourceObjectKind, pdfSourceObjectKey } from '../src/editor/formats/pdf-source-object'
+import { normalizePdfSourceId, pdfPositiveCanvasRect, pdfLooksLikePdfContentSourceObjectKey, pdfCanonicalSourceObjectKey, pdfRecoveredSourcePageNumber, pdfSourcePageState, pdfRecoveredSourceObjectKind, pdfSourceObjectKey, pdfLayerCanvasRect, pdfSourceContainerState } from '../src/editor/formats/pdf-source-object'
 
 assert.strictEqual(normalizePdfSourceId('  hi  '), 'hi', 'trims surrounding whitespace')
 assert.strictEqual(normalizePdfSourceId(' a '), 'a', 'trims inner padding')
@@ -60,7 +60,20 @@ assert.strictEqual(pdfSourceObjectKey({ sourceFormat: 'pdf', sourceObjectKey: 'p
 assert.strictEqual(pdfSourceObjectKey({ sourceFormat: 'pdf', sourceObjectKey: 'bad' } as never), undefined, 'a malformed key is rejected')
 assert.strictEqual(pdfSourceObjectKey({ sourceFormat: 'png' } as never), undefined, 'a non-pdf record has no key')
 
-console.log('pdf source id: normalizePdfSourceId rejection, rect validation, key shape/parsing, page number/state, and kind/key identity verified.')
+// The layer rect prefers a positive widget/annotation rect on a pdf source.
+assert.deepStrictEqual(pdfLayerCanvasRect({ pdfSource: { sourceFormat: 'pdf', sourceWidgetRect: [0, 0, 5, 5] } } as never), [0, 0, 5, 5], 'a positive widget rect is used')
+assert.strictEqual(pdfLayerCanvasRect({ pdfSource: { sourceFormat: 'png' } } as never), null, 'a non-pdf source has no rect')
+assert.strictEqual(pdfLayerCanvasRect({ pdfSource: { sourceFormat: 'pdf' } } as never), null, 'a pdf source without a rect has none')
+assert.strictEqual(pdfLayerCanvasRect({ pdfSource: { sourceFormat: 'pdf', sourceWidgetRect: [0, 0, 0, 5] } } as never), null, 'a zero-width rect is rejected')
+
+// The container state reads the source-pdf identity.
+assert.strictEqual(pdfSourceContainerState({ sourceFormat: 'pdf', sourcePdfId: 'x' } as never), 'exact', 'a valid source id is exact')
+assert.strictEqual(pdfSourceContainerState({ sourceFormat: 'pdf', sourcePdfId: '' } as never), 'malformed', 'an empty source id is malformed')
+assert.strictEqual(pdfSourceContainerState({ sourceFormat: 'pdf' } as never), 'missing', 'a missing source id is missing')
+assert.strictEqual(pdfSourceContainerState({ sourceFormat: 'png' } as never), 'missing', 'a non-pdf record is missing')
+
+console.log('pdf source id: normalizePdfSourceId rejection, rect validation, key shape/parsing, page number/state, kind/key identity, layer rect and container state verified.')
+
 
 
 
