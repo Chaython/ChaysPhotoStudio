@@ -1046,6 +1046,9 @@ jobs:
       - name: Validate magic eraser
         run: bun scripts/validate-magic-eraser.ts
 
+      - name: Validate quick mask
+        run: bun scripts/validate-quick-mask.ts
+
       - name: Typecheck
         run: bunx tsc --noEmit
 
