@@ -794,6 +794,9 @@ jobs:
       - name: Validate GIMP GPU pipelines
         run: bun scripts/validate-gimp-gpu.ts
 
+      - name: Validate GL core
+        run: bun scripts/validate-gl-core.ts
+
       - name: Validate Puppet Warp geometry
         run: bun run warp:validate
 
