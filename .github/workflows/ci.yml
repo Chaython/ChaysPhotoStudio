@@ -629,6 +629,9 @@ jobs:
       - name: Validate serialize xmp
         run: bun scripts/validate-serialize-xmp.ts
 
+      - name: Validate parasites
+        run: bun scripts/validate-parasites.ts
+
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
 
