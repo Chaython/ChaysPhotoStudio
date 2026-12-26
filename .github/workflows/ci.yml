@@ -170,6 +170,9 @@ jobs:
       - name: Validate apply-LUT blending
         run: bun scripts/validate-apply-lut.ts
 
+      - name: Validate sRGB transfer functions
+        run: bun scripts/validate-srgb-transfer.ts
+
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
 
