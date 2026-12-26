@@ -1175,6 +1175,9 @@ jobs:
       - name: Validate animation frames apng
         run: bun scripts/validate-animation-frames-apng.ts
 
+      - name: Validate native host
+        run: bun scripts/validate-native-host.ts
+
       - name: Typecheck
         run: bunx tsc --noEmit
 
