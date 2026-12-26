@@ -1016,6 +1016,9 @@ jobs:
       - name: Validate live paint bucket
         run: bun scripts/validate-live-paint-bucket.ts
 
+      - name: Validate polygon lasso
+        run: bun scripts/validate-polygon-lasso.ts
+
       - name: Typecheck
         run: bunx tsc --noEmit
 
