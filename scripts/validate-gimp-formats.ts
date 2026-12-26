@@ -47,4 +47,22 @@ assert.ok(listSupportedFormats().some(f => f.id === 'png'), 'png is listed')
   assert.ok(cats.web.some(f => f.id === 'png'), 'png is in the web category')
 }
 
-console.log('gimp-formats: capabilities table lookup, feature flags, use-case recommendations, target-size selection, and category grouping verified.')
+// Signature pinning: web recommends webp, print/archive tiff, hdr exr,
+// transparent png and vector svg; png carries transparency/animation,
+// jpg has neither.
+assert.strictEqual(getRecommendedFormat('web'), 'webp', 'web recommends webp')
+assert.strictEqual(getRecommendedFormat('print'), 'tiff', 'print recommends tiff')
+assert.strictEqual(getRecommendedFormat('hdr'), 'exr', 'hdr recommends exr')
+assert.strictEqual(getRecommendedFormat('transparent'), 'png', 'transparent recommends png')
+assert.strictEqual(getRecommendedFormat('vector'), 'svg', 'vector recommends svg')
+assert.strictEqual(getFormatCapabilities('png')!.supports.transparency, true, 'png supports transparency')
+assert.strictEqual(getFormatCapabilities('png')!.supports.animation, true, 'png supports animation (apng)')
+assert.strictEqual(getFormatCapabilities('jpg')!.supports.transparency, false, 'jpg has no transparency')
+assert.ok(formatSupports('png', 'transparency'), 'formatSupports confirms png transparency')
+assert.ok(!formatSupports('jpg', 'layers'), 'formatSupports denies jpg layers')
+assert.ok(formatSupports('exr', 'hdr'), 'formatSupports confirms exr hdr')
+assert.ok(!formatSupports('jpg', 'hdr'), 'formatSupports denies jpg hdr')
+assert.strictEqual(getFormatCapabilities('png')!.name, 'Portable Network Graphics', 'png keeps its name')
+assert.ok(getFormatCapabilities('jpg')!.extensions.includes('.jpeg'), 'jpg lists the .jpeg extension')
+
+console.log('gimp-formats: capabilities table lookup, feature flags, use-case recommendations, target-size selection, category grouping and signature pinning verified.')
