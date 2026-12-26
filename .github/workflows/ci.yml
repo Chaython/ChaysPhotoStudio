@@ -944,6 +944,9 @@ jobs:
       - name: Validate PDF beads
         run: bun scripts/validate-pdf-beads.ts
 
+      - name: Validate PDF threads
+        run: bun scripts/validate-pdf-threads.ts
+
       - name: Typecheck
         run: bunx tsc --noEmit
 
