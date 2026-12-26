@@ -1118,6 +1118,9 @@ jobs:
       - name: Validate scripting API
         run: bun scripts/validate-scripting-api.ts
 
+      - name: Validate figma sketch zip
+        run: bun scripts/validate-figma-sketch-zip.ts
+
       - name: Typecheck
         run: bunx tsc --noEmit
 
