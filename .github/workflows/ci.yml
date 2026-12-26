@@ -941,6 +941,9 @@ jobs:
       - name: Validate PDF vector export outlines
         run: bun scripts/validate-pdf-vector-export.ts
 
+      - name: Validate PDF beads
+        run: bun scripts/validate-pdf-beads.ts
+
       - name: Typecheck
         run: bunx tsc --noEmit
 
