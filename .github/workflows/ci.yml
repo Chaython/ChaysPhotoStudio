@@ -677,6 +677,9 @@ jobs:
       - name: Validate vanishing point
         run: bun scripts/validate-vanishing-point.ts
 
+      - name: Validate gimp psd
+        run: bun scripts/validate-gimp-psd.ts
+
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
 
