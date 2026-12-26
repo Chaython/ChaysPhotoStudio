@@ -254,6 +254,9 @@ jobs:
       - name: Validate GIMP assets
         run: bun scripts/validate-gimp-assets.ts
 
+      - name: Validate asset formats
+        run: bun scripts/validate-asset-formats.ts
+
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
 
