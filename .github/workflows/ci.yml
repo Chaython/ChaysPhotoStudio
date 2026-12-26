@@ -1025,6 +1025,9 @@ jobs:
       - name: Validate lasso
         run: bun scripts/validate-lasso.ts
 
+      - name: Validate marquee
+        run: bun scripts/validate-marquee.ts
+
       - name: Typecheck
         run: bunx tsc --noEmit
 
