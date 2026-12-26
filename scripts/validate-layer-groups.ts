@@ -317,6 +317,9 @@ stubDocument()
   const outer = newLayer('group', 'Outer', 4, 4)
   outer.children = [blue.id, childGroup.id]
 
+  // Group styling: opacity and blend mode must survive the round trip.
+  outer.opacity = 60
+  outer.blendMode = 'multiply'
   const doc = makeDoc([outer, blue, red, childGroup])
   // Harness note: raster pixel serialization needs a real PNG decoder (Image);
   // this test asserts group-structure round trip only, so raster canvases are
@@ -347,6 +350,8 @@ stubDocument()
   const restoredRed = restored.layers.find((l: Layer) => l.id === red.id)
   assert.ok(restoredRed, 'leaf layer survives round trip')
   assert.strictEqual(restoredRed!.children, undefined, 'leaf layer has no children')
+  assert.strictEqual(restoredOuter!.opacity, 60, 'group opacity survives round trip')
+  assert.strictEqual(restoredOuter!.blendMode, 'multiply', 'group blend mode survives round trip')
 }
 
 // 6. Orphan-clipped-child policy unchanged.
