@@ -2,7 +2,7 @@
 // Pure: true when any editable ImageMetadata field is meaningfully set (trimmed
 // non-empty string, a finite rating, or a non-empty list). Type-only import.
 import assert from 'node:assert/strict'
-import { hasWritableMetadata, buildWritableXmp, buildWritableIptc } from '../src/editor/formats/metadata-write'
+import { hasWritableMetadata, buildWritableXmp, buildWritableIptc, buildPhotoshopMetadataResources } from '../src/editor/formats/metadata-write'
 
 // No metadata, or an empty editable block, is not writable.
 assert.strictEqual(hasWritableMetadata(undefined), false, 'undefined is not writable')
@@ -37,5 +37,15 @@ assert.strictEqual(buildWritableIptc({ editable: {} } as never), undefined, 'emp
   assert.strictEqual(iptc[0], 0x1c, 'the block starts with the IPTC record marker')
 }
 
-console.log('metadata-write: hasWritableMetadata detection, buildWritableXmp packet, and buildWritableIptc block verified.')
+// buildPhotoshopMetadataResources bundles the IPTC + XMP blocks as Photoshop resources.
+assert.strictEqual(buildPhotoshopMetadataResources(undefined).length, 0, 'no metadata yields no resources')
+assert.strictEqual(buildPhotoshopMetadataResources({ editable: {} } as never).length, 0, 'empty editable yields no resources')
+{
+  const resources = buildPhotoshopMetadataResources({ editable: { title: 'T' } } as never)
+  assert.strictEqual(resources.length, 2, 'a title yields an IPTC and an XMP resource')
+  assert.ok(resources.every(r => r instanceof Uint8Array), 'every resource is a byte block')
+}
+
+console.log('metadata-write: hasWritableMetadata detection, buildWritableXmp/Iptc, and buildPhotoshopMetadataResources bundling verified.')
+
 
