@@ -974,6 +974,9 @@ jobs:
       - name: Validate ICO decoder
         run: bun scripts/validate-ico.ts
 
+      - name: Validate GIMP image hose
+        run: bun scripts/validate-gimp-gih.ts
+
       - name: Typecheck
         run: bunx tsc --noEmit
 
