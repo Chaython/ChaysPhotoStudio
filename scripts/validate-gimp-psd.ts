@@ -3,7 +3,7 @@
 // recursion). The formats/psd.ts writers/readers are covered by the other
 // validate-psd-*.ts scripts.
 import assert from 'node:assert/strict'
-import { layersToPsd } from '../src/editor/plugins/gimp-psd'
+import { layersToPsd, parsePsd } from '../src/editor/plugins/gimp-psd'
 
 // Opacity is scaled to 0-255 and rounded; a mask and children map through.
 {
@@ -26,4 +26,7 @@ import { layersToPsd } from '../src/editor/plugins/gimp-psd'
   assert.strictEqual(out[0].width, 1, 'default width')
 }
 
-console.log('gimp-psd: layersToPsd opacity scaling, mask, children recursion, and defaults verified.')
+// A foreign signature is rejected before any header parsing.
+await assert.rejects(parsePsd(new ArrayBuffer(30)), /Not a valid PSD file/)
+
+console.log('gimp-psd: layersToPsd opacity scaling, mask, children recursion, defaults and the parsePsd signature rejection verified.')
