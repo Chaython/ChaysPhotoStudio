@@ -2,7 +2,7 @@
 // detects the native GIMP bridge (window.chaysPhotoStudio.gimpRuntime); with no
 // window in Node it must report false, the correct headless fallback contract.
 import assert from 'node:assert/strict'
-import { gimpAvailable, listAllProcedures, getProcedureInfo, runGimpProcedure, runGimpPipeline } from '../src/editor/plugins/gimp-host'
+import { gimpAvailable, gimpInfo, gimpListProcedures, gimpInspectProcedure, gimpRunProcedure, gimpRunSource, listAllProcedures, getProcedureInfo, runGimpProcedure, runGimpPipeline } from '../src/editor/plugins/gimp-host'
 
 
 
@@ -46,6 +46,14 @@ assert.strictEqual(gimpAvailable(), false, 'no native bridge headlessly -> unava
   assert.strictEqual(stopped[1].status, 'calling_error', 'failing step status')
 }
 
-console.log('gimp-host: gimpAvailable fallback, browser-registry procedure list/info, runGimpProcedure fallback, and runGimpPipeline break-on-error verified.')
+// Native bridge calls refuse headlessly: nativeBridge throws before any
+// bridge access when window is undefined.
+await assert.rejects(gimpInfo(), /GIMP runtime is available in Electron only/)
+await assert.rejects(gimpListProcedures(), /GIMP runtime is available in Electron only/)
+await assert.rejects(gimpInspectProcedure('gimp-brightness-contrast'), /GIMP runtime is available in Electron only/)
+await assert.rejects(gimpRunProcedure('img.png', 'gimp-brightness-contrast', {}), /GIMP runtime is available in Electron only/)
+await assert.rejects(gimpRunSource('img.png', 'scheme', '(gimp-message "x")'), /GIMP runtime is available in Electron only/)
+
+console.log('gimp-host: gimpAvailable fallback, browser-registry procedure list/info, runGimpProcedure fallback, runGimpPipeline break-on-error and native-bridge refusals verified.')
 
 
