@@ -923,6 +923,9 @@ jobs:
       - name: Validate toolbar layout ops
         run: bun scripts/validate-toolbar-layout-ops.ts
 
+      - name: Validate shape-path geometry
+        run: bun scripts/validate-shape-path.ts
+
       - name: Typecheck
         run: bunx tsc --noEmit
 
