@@ -971,6 +971,9 @@ jobs:
       - name: Validate image metadata
         run: bun scripts/validate-image-metadata.ts
 
+      - name: Validate ICO decoder
+        run: bun scripts/validate-ico.ts
+
       - name: Typecheck
         run: bunx tsc --noEmit
 
