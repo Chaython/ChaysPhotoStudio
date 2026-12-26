@@ -2,7 +2,7 @@
 // (combineMode, ema, symmetricPoints, brushSettingsFrom). The module's
 // store/engine imports load headlessly; these functions are pure.
 import assert from 'node:assert/strict'
-import { combineMode, ema, symmetricPoints, brushSettingsFrom } from '../src/editor/tools/shared'
+import { combineMode, ema, symmetricPoints, brushSettingsFrom, walkDabs, symmetricPointsInto } from '../src/editor/tools/shared'
 
 // combineMode maps shift/alt modifiers to a selection-combine mode.
 assert.strictEqual(combineMode({ shift: true, alt: true }), 'intersect', 'shift+alt intersects')
@@ -32,4 +32,18 @@ assert.deepStrictEqual(brushSettingsFrom({ size: 40, hardness: 80, opacity: 100,
   assert.strictEqual(d.color, undefined, 'no color without one')
 }
 
-console.log('tool-shared: combineMode modifier mapping, ema clamped average, symmetricPoints mirror/point/mandala, and brushSettingsFrom defaults/spacing verified.')
+// Dab spacing along a stroke and the incremental symmetry-point writer.
+{
+  const pts = walkDabs(0, 0, 10, 0, 2)
+  assert.strictEqual(pts.length, 5, 'walkDabs spaces five dabs across 10px at 2px spacing')
+  assert.deepStrictEqual(pts[0], { x: 2, y: 0 }, 'first dab is one step along')
+  assert.deepStrictEqual(pts[pts.length - 1], { x: 10, y: 0 }, 'last dab lands on the endpoint')
+  assert.deepStrictEqual(walkDabs(0, 0, 0, 0, 2), [], 'a zero-length stroke produces no dabs')
+  const mirror: { x: number; y: number }[] = []
+  assert.strictEqual(symmetricPointsInto(5, 5, { mode: 'mirror-x', w: 20, h: 20 } as never, mirror), 2, 'mirror-x writes two points')
+  assert.deepStrictEqual(mirror, [{ x: 5, y: 5 }, { x: 15, y: 5 }], 'mirror-x reflects across the centre')
+  const off: { x: number; y: number }[] = []
+  assert.strictEqual(symmetricPointsInto(5, 5, { mode: 'off' } as never, off), 1, 'off writes only the source point')
+}
+
+console.log('tool-shared: combineMode modifier mapping, ema clamped average, symmetricPoints mirror/point/mandala, walkDabs/symmetricPointsInto geometry, and brushSettingsFrom defaults/spacing verified.')
