@@ -80,4 +80,20 @@ for (const [key, preset] of Object.entries(LENS_FLARE_PRESETS)) {
   }
 }
 
-console.log('gimp-effects-presets: expressionist brushes, light sources, materials and lens flare elements verified.')
+// Signature pinning: oil-thick is a 40px oil brush; the studio rig opens
+// with a spot key; the default material is shininess 30 / non-metallic;
+// the 50mm prime flare uses an 8-blade aperture.
+const oil = EXPRESSIONIST_PRESETS['oil-thick']
+assert.strictEqual(oil.name, 'Oil Paint - Thick', 'oil-thick keeps its name')
+assert.strictEqual(oil.type, 'oil', 'oil-thick is an oil brush')
+assert.strictEqual(oil.settings.size, 40, 'oil-thick brushes at 40px')
+const studio = LIGHT_PRESETS['studio-three-point']
+assert.strictEqual(studio[0].id, 'key', 'the studio rig opens with the key light')
+assert.strictEqual(studio[0].type, 'spot', 'the key light is a spot')
+assert.strictEqual(MATERIAL_PRESETS['default'].shininess, 30, 'the default material is shininess 30')
+assert.strictEqual(MATERIAL_PRESETS['default'].metallic, 0, 'the default material is non-metallic')
+const prime = LENS_FLARE_PRESETS['50mm-prime']
+assert.strictEqual(prime.lensType, 'prime', 'the 50mm preset is a prime lens')
+assert.strictEqual(prime.apertureBlades, 8, 'the 50mm flare uses 8 blades')
+
+console.log('gimp-effects-presets: expressionist brushes, light sources, materials, lens flare elements and signature pinning verified.')
