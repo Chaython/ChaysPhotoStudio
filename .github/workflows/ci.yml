@@ -1112,6 +1112,9 @@ jobs:
       - name: Validate color replacement
         run: bun scripts/validate-color-replacement.ts
 
+      - name: Validate perspective crop
+        run: bun scripts/validate-perspective-crop.ts
+
       - name: Typecheck
         run: bunx tsc --noEmit
 
