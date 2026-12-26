@@ -1013,6 +1013,9 @@ jobs:
       - name: Validate shape builder
         run: bun scripts/validate-shape-builder.ts
 
+      - name: Validate live paint bucket
+        run: bun scripts/validate-live-paint-bucket.ts
+
       - name: Typecheck
         run: bunx tsc --noEmit
 
