@@ -122,6 +122,9 @@ jobs:
       - name: Validate sampling composite modes
         run: bun scripts/validate-sampling-composite.ts
 
+      - name: Validate adjustment-layer math
+        run: bun scripts/validate-adjustments.ts
+
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
 
