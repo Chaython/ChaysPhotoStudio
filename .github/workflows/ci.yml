@@ -1109,6 +1109,9 @@ jobs:
       - name: Validate magnetic lasso
         run: bun scripts/validate-magnetic-lasso.ts
 
+      - name: Validate color replacement
+        run: bun scripts/validate-color-replacement.ts
+
       - name: Typecheck
         run: bunx tsc --noEmit
 
