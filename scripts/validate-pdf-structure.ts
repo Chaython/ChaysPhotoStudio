@@ -30,7 +30,7 @@ import {
   mergePdfDocuments,
   reorderPdfPages,
 } from '../src/editor/formats/pdf-pages'
-import { pdfStructureParents, pdfStructureRoles, writePdfStructureTree } from '../src/editor/formats/pdf-structure'
+import { copyPdfStructureTree, pdfStructureParents, pdfStructureRoles, writePdfStructureTree } from '../src/editor/formats/pdf-structure'
 import type { Layer, PsDocument } from '../src/editor/types'
 
 // A real 1x1 PNG: the writer validates the signature of the payload.
@@ -485,4 +485,37 @@ console.log('PDF document structure: OK')
   assert.strictEqual(pdfStructureParents(doc).size, 0, 'a tree without a parent tree has no parents')
 }
 
-console.log('pdf-structure: pdfStructureRoles role map split, writePdfStructureTree tree/role map/ID tree/parent tree/MarkInfo and pdfStructureParents Nums filtering verified.')
+// copyPdfStructureTree copies a structure tree from a source into an output:
+// elements, children, page remapping, MCIDs and the role map all travel.
+{
+  const source = await PDFDocument.create()
+  const sourcePage = source.addPage([200, 100])
+  const child = source.context.register(source.context.obj({ S: PDFName.of('Span'), T: PDFString.of('inner') }))
+  const elem = source.context.register(source.context.obj({
+    S: PDFName.of('P'),
+    Pg: sourcePage.ref,
+    K: source.context.obj([PDFNumber.of(3), child]),
+  }))
+  const rootDict = source.context.obj({ K: source.context.obj([elem]) })
+  const rootRef = source.context.register(rootDict)
+  source.catalog.set(PDFName.of('StructTreeRoot'), rootRef)
+
+  const out = await PDFDocument.create()
+  const outPage = out.addPage([200, 100])
+  const result = copyPdfStructureTree(out, source, rootDict, {
+    pages: new Map([[1, outPage]]),
+    content: () => out.context.register(out.context.obj({})),
+    role: (role) => (role === 'P' ? 'Paragraph' : role),
+  })
+  assert.strictEqual(result.count, 2, 'the element and its child are copied')
+  assert.strictEqual(result.elements.length, 1, 'one top-level element')
+  assert.strictEqual(result.overflow, false, 'no MCID overflow')
+  assert.ok(result.pages.has(1), 'the page is marked as structured')
+  const copiedRef = result.refs.get(elem.toString())!
+  const copied = out.context.lookup(copiedRef, PDFDict)!
+  assert.strictEqual((valueOf(copied, '/S') as PDFName).decodeText(), 'Paragraph', 'the role is remapped')
+  assert.strictEqual((valueOf(copied, '/Pg') as PDFRef).toString(), outPage.ref.toString(), 'the page is remapped to the output page')
+  assert.strictEqual(result.parentTree.get(1)?.get(3)?.toString(), copiedRef.toString(), 'the MCID maps to the copied element')
+}
+
+console.log('pdf-structure: pdfStructureRoles role map split, writePdfStructureTree tree/role map/ID tree/parent tree/MarkInfo, pdfStructureParents Nums filtering and copyPdfStructureTree element/child/page/MCID/role copy verified.')
