@@ -1127,6 +1127,9 @@ jobs:
       - name: Validate openraster zip
         run: bun scripts/validate-openraster-zip.ts
 
+      - name: Validate pdf family render
+        run: bun scripts/validate-pdf-family-render.ts
+
       - name: Typecheck
         run: bunx tsc --noEmit
 
