@@ -557,6 +557,9 @@ jobs:
       - name: Validate ppm codec
         run: bun scripts/validate-ppm.ts
 
+      - name: Validate tga codec
+        run: bun scripts/validate-tga.ts
+
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
 
