@@ -668,6 +668,9 @@ jobs:
       - name: Validate script-fu
         run: bun scripts/validate-script-fu.ts
 
+      - name: Validate gimp procedural
+        run: bun scripts/validate-gimp-procedural.ts
+
       - name: Validate content-sized docks
         run: bun run dock-sizing:validate
 
