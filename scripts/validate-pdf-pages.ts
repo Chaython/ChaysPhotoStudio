@@ -8,7 +8,7 @@ import { PDFRef } from 'pdf-lib'
 import {
   assertPdfBytes, deletePdfPages, extractPdfPages, insertPdfPages, loadPdfDocument,
   mergePdfDocuments, applyPdfMetadata, readPdfInfo, reorderPdfPages, rotatePdfPages,
-  updatePdfMetadata, assertPageIndices, assertPageOrder,
+  updatePdfMetadata, assertPageIndices, assertPageOrder, mergePdfMetadata, keywordsOf, writePdfXmpMetadata,
   MAX_PDF_OPERATION_PAGES, MAX_PDF_PAGE_POINTS, PDF_FORM_RESOURCE_CATEGORIES,
 } from '../src/editor/formats/pdf-pages'
 
@@ -1455,6 +1455,33 @@ assert.strictEqual(MAX_PDF_OPERATION_PAGES, 512, 'operation page cap')
 assert.strictEqual(MAX_PDF_PAGE_POINTS, 14_400, 'page point cap')
 assert.deepStrictEqual([...PDF_FORM_RESOURCE_CATEGORIES], ['Font', 'XObject', 'ExtGState', 'ColorSpace', 'Pattern', 'Shading', 'Properties'], 'form resource categories')
 assert.ok(MAX_PDF_OPERATION_PAGES > 0 && MAX_PDF_PAGE_POINTS > 0, 'caps are positive')
+
+// mergePdfMetadata: export fields win; undefined keeps the source value.
+{
+  const source = { title: 'Src', author: 'A', keywords: ['k1'] }
+  const merged = mergePdfMetadata(source, { title: 'Exp' })
+  assert.equal(merged.title, 'Exp', 'export title wins')
+  assert.equal(merged.author, 'A', 'source author kept')
+  assert.deepEqual(merged.keywords, ['k1'], 'source keywords kept')
+  assert.deepEqual(mergePdfMetadata(source, undefined), source, 'no export info copies the source')
+  assert.deepEqual(mergePdfMetadata(undefined, { title: 'Only' }), { title: 'Only' }, 'export-only metadata')
+}
+
+// keywordsOf splits the Info Keywords value on commas/semicolons and trims.
+{
+  const doc = await PDFDocument.create()
+  const info = (doc as unknown as { getInfoDict(): PDFDict }).getInfoDict()
+  info.set(PDFName.of('Keywords'), PDFHexString.fromText(' alpha , beta;gamma,  delta '))
+  assert.deepEqual(keywordsOf(doc), ['alpha', 'beta', 'gamma', 'delta'], 'keywords split and trim')
+  assert.deepEqual(keywordsOf(await PDFDocument.create()), [], 'no keywords yields an empty list')
+}
+
+// writePdfXmpMetadata puts a Metadata stream in the catalog.
+{
+  const doc = await PDFDocument.create()
+  writePdfXmpMetadata(doc, '<x:xmpmeta/>')
+  assert.ok(doc.catalog.lookup(PDFName.of('Metadata')), 'the catalog carries Metadata')
+}
 
 console.log('PDF page operations, page-index/order guards and size/resource constants validation passed')
 
