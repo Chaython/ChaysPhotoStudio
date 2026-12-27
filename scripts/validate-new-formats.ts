@@ -285,6 +285,11 @@ check(rawToneSample.rgba16.every((v,i)=>v===originalToneBytes[i]),'RAW source sa
 check(colorTone.rgba16![3]===65535 && colorTone.rgba16![7]===65535,'RAW alpha must not receive tonal changes')
 check(normalizeRawTone({contrast:Number.POSITIVE_INFINITY, saturation:400}).contrast===0,'Invalid RAW tone input must normalize')
 check(normalizeRawTone({saturation:400}).saturation===100,'RAW tone must enforce control range')
+// limit() coerces a numeric string, clamps negatives to -100, and maps undefined to 0.
+check(normalizeRawTone({contrast:'50' as never}).contrast===50 &&
+  normalizeRawTone({contrast:-400}).contrast===-100 &&
+  normalizeRawTone({}).contrast===0 && normalizeRawTone(undefined).shadows===0,
+  'RAW tone limit coerces strings, clamps negatives, and defaults undefined')
 
 // RAW Detail remains reversible, channel-aware and 16-bit. Synthetic fixtures
 // verify tonal edge handling without relying on display/browser image APIs.
@@ -345,6 +350,13 @@ const fringeChromaAfter=Math.min(defringed.rgba16![fringeIndex],defringed.rgba16
 check(fringeChromaAfter<fringeChromaBefore,'RAW defringe suppresses isolated purple chroma at a luminance edge')
 check(normalizeRawDetail({defringe:Infinity}).defringe===0&&normalizeRawDetail({defringe:150}).defringe===100,
   'RAW defringe settings clamp malformed values')
+// sharpenRadius rounds within [1,3], sharpenAmount clamps to 200, and a non-number falls back.
+check(normalizeRawDetail({sharpenRadius:2.7}).sharpenRadius===3 &&
+  normalizeRawDetail({sharpenRadius:0.5}).sharpenRadius===1 &&
+  normalizeRawDetail({sharpenRadius:2.4}).sharpenRadius===2 &&
+  normalizeRawDetail({sharpenAmount:300}).sharpenAmount===200 &&
+  normalizeRawDetail({defringe:'50' as never}).defringe===0,
+  'RAW detail rounds the radius, clamps amount, and rejects non-numbers')
 const sharpenedDetail=applyRawDetail({width:detailW,height:detailH,
   rgba:detail8 as Uint8ClampedArray<ArrayBuffer>,rgba16:detail16,sourceBitDepth:16},{
   sharpenAmount:120,sharpenRadius:1,sharpenThreshold:0,
