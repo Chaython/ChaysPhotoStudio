@@ -384,6 +384,19 @@ const flatSuggestion = suggestPerceptualWandTolerances(makeImage(5, 5, () => [12
 assert.ok(flatSuggestion.colorTolerance >= 2 && flatSuggestion.colorTolerance <= 100)
 assert.ok(flatSuggestion.luminanceTolerance >= 2 && flatSuggestion.luminanceTolerance <= 100)
 assert.equal(flatSuggestion.confidence, 'high', 'a fully sampled neighbourhood reports high confidence')
+// A zero-sized image falls back to a conservative default suggestion.
+assert.deepEqual(suggestPerceptualWandTolerances({ width: 0, height: 0, data: new Uint8ClampedArray(0) } as ImageData, 0, 0),
+  { colorTolerance: 24, luminanceTolerance: 24, confidence: 'low' }, 'a zero-sized image returns the default suggestion')
+// A small fully-opaque neighbourhood lands in the medium-confidence band.
+assert.equal(suggestPerceptualWandTolerances(makeImage(3, 3, () => [120, 120, 120]), 1, 1, 2).confidence, 'medium', 'a small neighbourhood reports medium confidence')
+// An opaque click surrounded only by transparent pixels has no visible
+// comparison samples, so the percentile falls back to 0 (conservative).
+{
+  const surrounded = makeImage(3, 3, (x, y) => x === 1 && y === 1 ? [120, 120, 120, 255] : [0, 0, 0, 0])
+  const suggestion = suggestPerceptualWandTolerances(surrounded, 1, 1, 2)
+  assert.equal(suggestion.colorTolerance, 2, 'transparent neighbours fall back to the minimum colour tolerance')
+  assert.equal(suggestion.confidence, 'low', 'no visible comparison samples report low confidence')
+}
 
 // A transparent click has no visible colour of its own. Hidden matte RGB and
 // nearby opaque pixels must not fabricate a broad high-confidence tolerance
