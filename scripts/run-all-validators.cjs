@@ -10,8 +10,9 @@ const files = fs.readdirSync('scripts')
   .filter(f => f.startsWith('validate-') && (f.endsWith('.ts') || f.endsWith('.mjs')))
   .sort()
 // camera-raw-corpus is opt-in (needs user RAW files); sw-precache needs a
-// build-dir argument that CI supplies in its own step, so it runs argless-free here.
-const SKIP = new Set(['validate-camera-raw-corpus.ts', 'validate-sw-precache.mjs'])
+// build-dir argument and webview-static-offline needs the built frontend, both of
+// which CI supplies in post-build steps rather than this pre-build aggregate.
+const SKIP = new Set(['validate-camera-raw-corpus.ts', 'validate-sw-precache.mjs', 'validate-webview-static-offline.mjs'])
 const queue = files.filter(f => !SKIP.has(f))
 const WORKERS = Math.min(8, queue.length)
 const failures = []
