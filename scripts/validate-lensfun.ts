@@ -61,6 +61,9 @@ const meta = (fields: [string, string][]): ImageMetadata => ({
   assert.ok(Math.abs(lensfunDistortionScale({ model: 'poly5', focal: 50, k1: 0.1, k2: 0.05 }, 1) - 1.15) < 1e-9, 'poly5 at r=1')
   assert.strictEqual(lensfunDistortionScale({ model: 'linear', focal: 50 }, 1), 1, 'linear is identity')
   assert.strictEqual(lensfunDistortionScale({ model: 'poly3', focal: 50, k1: 0.1 }, NaN), 1, 'non-finite radius is 1')
+  assert.ok(Math.abs(lensfunDistortionScale({ model: 'ptlens', focal: 50, a: 0.1, b: 0.2, c: 0.3 }, 0) - 0.4) < 1e-9, 'ptlens at r=0 is 1-a-b-c')
+  assert.ok(Math.abs(lensfunDistortionScale({ model: 'ptlens', focal: 50, a: 0.1, b: 0.2, c: 0.3 }, 1) - 1) < 1e-9, 'ptlens at r=1 returns to unity')
+  assert.ok(Math.abs(lensfunDistortionScale({ model: 'poly3', focal: 50, k1: 0.1 }, 5) - 1.3) < 1e-9, 'radius above 2 clamps to r=2')
 }
 
 // lensfunTcaScale: linear uses kr/kb, poly3 uses b*r^2 + c*r + v per channel.
@@ -71,6 +74,8 @@ const meta = (fields: [string, string][]): ImageMetadata => ({
   assert.strictEqual(lensfunTcaScale({ model: 'poly3', focal: 50, vr: 1, cr: 0.5, br: 0.1 }, 'red', 0), 1, 'poly3 red at r=0 is vr')
   assert.strictEqual(lensfunTcaScale({ model: 'poly5', focal: 50 }, 'red', 1), 1, 'non-linear/poly3 is 1')
   assert.strictEqual(lensfunTcaScale({ model: 'linear', focal: 50, kr: 0.9 }, 'red', NaN), 1, 'non-finite radius is 1')
+  assert.ok(Math.abs(lensfunTcaScale({ model: 'poly3', focal: 50, vb: 1, cb: 0.2, bb: 0.1 }, 'blue', 1) - 1.3) < 1e-9, 'poly3 blue at r=1')
+  assert.ok(Math.abs(lensfunTcaScale({ model: 'poly3', focal: 50, vb: 1, cb: 0.2, bb: 0.1 }, 'blue', 5) - 1.8) < 1e-9, 'poly3 blue clamps radius above 2')
 }
 
 // scoreLensfunModelMatch: exact match wins, long contained names score, else 0.
@@ -80,6 +85,8 @@ const meta = (fields: [string, string][]): ImageMetadata => ({
   assert.strictEqual(scoreLensfunModelMatch('Nikon 50mm', 'Canon 50mm'), 0, 'unrelated names score 0')
   assert.strictEqual(scoreLensfunModelMatch('EF 5', 'EF 5'), 10000 + 'ef 5'.length, 'exact match wins even for short names')
   assert.strictEqual(scoreLensfunModelMatch('EF 5 zoom', 'EF 5'), 0, 'short containment is never fuzzy-matched')
+  assert.strictEqual(scoreLensfunModelMatch('', 'EF 50mm'), 0, 'an empty model scores 0')
+  assert.strictEqual(scoreLensfunModelMatch('EF 50mm', ''), 0, 'an empty target scores 0')
 }
 
 // selectLensfunVignettingSamples: aperture + distance selection, one per focal.
