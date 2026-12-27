@@ -24,15 +24,16 @@ const mft2 = (() => {
   return d
 })()
 
-const buildProfile = (tagData: Uint8Array): Uint8Array => {
+const buildProfileNamed = (name: string, tagData: Uint8Array): Uint8Array => {
   const tagOff = aligned(128 + 4 + 12)
   const out = new Uint8Array(tagOff + tagData.length)
   ascii(out, 16, 'RGB '); ascii(out, 36, 'acsp')
   u32(out, 128, 1)
-  ascii(out, 132, 'mft2'); u32(out, 136, tagOff); u32(out, 140, tagData.length)
+  ascii(out, 132, name); u32(out, 136, tagOff); u32(out, 140, tagData.length)
   out.set(tagData, tagOff)
   return out
 }
+const buildProfile = (tagData: Uint8Array): Uint8Array => buildProfileNamed('mft2', tagData)
 
 const clut = iccProfileClutFromBytes(buildProfile(mft2))
 assert.notEqual(clut, null, 'synthetic mft2 CLUT parses')
@@ -40,6 +41,45 @@ assert.equal(clut!.inCh, 3, 'inCh')
 assert.equal(clut!.outCh, 3, 'outCh')
 assert.deepEqual(clut!.grid, [2, 2, 2], 'grid')
 assert.equal(clut!.dataType, 0, 'dataType')
+
+// Real-world tag naming regression: profiles name their CLUT tag 'A2B0' (the
+// 'mft2' type signature lives in the data, not the tag table) — this exact case
+// returned null before the tag-lookup fix (found via an on-machine profile whose
+// tag table carries A2B0/A2B1/B2A0 entries).
+const named = iccProfileClutFromBytes(buildProfileNamed('A2B0', mft2))
+assert.notEqual(named, null, 'A2B0-named mft2 tag parses (real-world tag naming)')
+assert.deepEqual(named!.grid, [2, 2, 2], 'A2B0-named grid')
+const namedSample = clutSample(named!, [0.3, 0.6, 0.9])
+assert.ok(namedSample.every((v, i) => Math.abs(v - [0.3, 0.6, 0.9][i]) < 1e-3), 'A2B0-named sample blends correctly')
+
+// Byte-offset cross-check: independent reads of the same bytes the parser saw.
+{
+  const prof = buildProfileNamed('A2B1', mft2)
+  const view = new DataView(prof.buffer, prof.byteOffset, prof.byteLength)
+  const tagCount = view.getUint32(128, false)
+  let found: { off: number; size: number } | null = null
+  for (let i = 0; i < tagCount; i++) {
+    const p = 132 + i * 12
+    if (String.fromCharCode(prof[p], prof[p + 1], prof[p + 2], prof[p + 3]) === 'A2B1') {
+      found = { off: view.getUint32(p + 4, false), size: view.getUint32(p + 8, false) }
+    }
+  }
+  assert.notEqual(found, null, 'tag table carries the A2B1 entry')
+  const { off, size } = found!
+  assert.equal(String.fromCharCode(prof[off], prof[off + 1], prof[off + 2], prof[off + 3]), 'mft2', 'data signature at offset')
+  assert.equal(prof[off + 4], 3, 'inCh at off+4')
+  assert.equal(prof[off + 5], 3, 'outCh at off+5')
+  assert.deepEqual([prof[off + 7], prof[off + 8], prof[off + 9]], [2, 2, 2], 'grid bytes at off+7..9')
+  assert.equal(view.getUint16(off + 10, false), 0, 'dataType at off+10')
+  assert.equal(size, mft2.length, 'tag size matches data length')
+  const parsed = iccProfileClutFromBytes(prof)!
+  const rawAt = (pt: number, ch: number) => view.getUint16(off + 14 + (pt * 3 + ch) * 2, false) / 65535
+  assert.ok(Math.abs(parsed.data[0 * 3 + 0] - rawAt(0, 0)) < 1e-9, 'sample (0,0) matches raw')
+  assert.ok(Math.abs(parsed.data[7 * 3 + 2] - rawAt(7, 2)) < 1e-9, 'sample (7,2) matches raw')
+  let min = Infinity, max = -Infinity
+  for (let s = 0; s < 8 * 3; s++) { const v = rawAt(Math.floor(s / 3), s % 3); if (v < min) min = v; if (v > max) max = v }
+  assert.ok(Math.abs(parsed.bounds[0] - min) < 1e-9 && Math.abs(parsed.bounds[1] - max) < 1e-9, 'bounds match raw min/max')
+}
 
 // Identity CLUT: sampling reproduces the input exactly at grid corners and
 // off-grid points (trilinear interpolation is exact for the linear identity).
@@ -87,4 +127,4 @@ assert.equal(fclut!.dataType, 1, 'float dataType recorded')
 near(clutSample(fclut!, [0.25, 0.5, 0.75]), [0.25, 0.5, 0.75])
 near(clutInverseSample(fclut!, [0.3, 0.6, 0.9]), [0.3, 0.6, 0.9])
 
-console.log('ICC CLUT: mft2 parse (int + float), trilinear forward/inverse sampling, and proofRgbIcc wiring passed')
+console.log('ICC CLUT: mft2 parse (int + float, A2B0 real-world tag naming), byte-offset cross-check, trilinear forward/inverse sampling, and proofRgbIcc wiring passed')

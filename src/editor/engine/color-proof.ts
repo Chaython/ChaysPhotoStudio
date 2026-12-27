@@ -462,7 +462,9 @@ export interface IccClut {
 
 /** Read the 'mft2' CLUT tag from ICC profile bytes; null when absent/invalid.
  *  Tag layout: 'mft2' sig, inCh u8, outCh u8, pad u8, grid[3] u8, dataType u16,
- *  pad u16, then outCh * grid[0]*grid[1]*grid[2] samples (u16 or f32). */
+ *  pad u16, then outCh * grid[0]*grid[1]*grid[2] samples (u16 or f32).
+ *  Any tag whose data begins with 'mft2' qualifies, regardless of its tag-table
+ *  name — real profiles name their CLUT tags A2B0/A2B1/B2A0, never mft2. */
 export function iccProfileClutFromBytes(bytes: Uint8Array): IccClut | null {
   if (bytes.length < 132) return null
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
@@ -470,7 +472,9 @@ export function iccProfileClutFromBytes(bytes: Uint8Array): IccClut | null {
   for (let i = 0; i < count; i++) {
     const p = 132 + i * 12
     if (p + 12 > bytes.length) break
-    if (sig(bytes, p) !== 'mft2') continue
+    // The tag table stores the tag NAME (e.g. 'A2B0'), not the type signature;
+    // 'mft2' lives at the start of the tag data. Match on the data signature at
+    // the offset — checking the table entry name missed real profiles.
     const off = view.getUint32(p + 4, false)
     const size = view.getUint32(p + 8, false)
     if (off < 0 || size < 14 || off + size > bytes.length) continue
