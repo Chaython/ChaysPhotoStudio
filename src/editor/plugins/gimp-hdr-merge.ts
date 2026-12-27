@@ -189,134 +189,114 @@ export interface ToneMappingParams {
   blacks?: number
 }
 
+/** Real tone-mapping curves over 8-bit samples. The bracket-merge pipeline
+ *  stores 8-bit values, so these operate on normalized 0..1 channel data;
+ *  Fattal (gradient domain), Mantiuk (adaptation model) and Hable filmic
+ *  need true HDR or solver inputs this pipeline cannot represent, so they
+ *  reject instead of faking a CSS filter. */
+export function toneMapPixels(
+  mode: HDRMergeOptions['toneMapping'],
+  pixels: Uint8ClampedArray,
+  exposure = 0,
+): Uint8ClampedArray {
+  if (mode === 'fattal' || mode === 'mantiuk' || mode === 'filmic') {
+    throw new Error(mode + ' tone mapping is not implemented — the 8-bit merge pipeline cannot represent its required inputs; use reinhard, drago, aces or linear')
+  }
+  const out = new Uint8ClampedArray(pixels.length)
+  const gain = Math.pow(2, exposure)
+  let avgLum = 0
+  if (mode === 'drago') {
+    let sum = 0
+    const px = pixels.length / 4
+    for (let i = 0; i < pixels.length; i += 4) sum += 0.2126 * pixels[i] + 0.7152 * pixels[i + 1] + 0.0722 * pixels[i + 2]
+    avgLum = sum / px / 255
+  }
+  for (let i = 0; i < pixels.length; i += 4) {
+    for (let c = 0; c < 3; c++) {
+      const v = Math.min(1, (pixels[i + c] / 255) * gain)
+      let mapped: number
+      if (mode === 'linear') mapped = v
+      else if (mode === 'reinhard') mapped = v / (1 + v)
+      else if (mode === 'drago') {
+        const w = 1 / Math.max(avgLum, 1e-6)
+        mapped = Math.log(1 + w * v) / Math.log(1 + w)
+      } else {
+        // ACES fit — Narkowicz approximation of the ACES RRT+ODT curve
+        mapped = (v * (2.51 * v + 0.03)) / (v * (2.43 * v + 0.59) + 0.14)
+      }
+      out[i + c] = Math.round(mapped * 255)
+    }
+    out[i + 3] = pixels[i + 3]
+  }
+  return out
+}
+
+/** Thin canvas wrapper: read pixels, apply the pure curve, write back. */
+function toneMapCanvas(
+  mode: HDRMergeOptions['toneMapping'],
+  source: HTMLCanvasElement,
+  params: ToneMappingParams,
+): HTMLCanvasElement {
+  const output = createCanvas(source.width, source.height)
+  const img = ctx2d(source).getImageData(0, 0, source.width, source.height)
+  img.data.set(toneMapPixels(mode, img.data, params.exposure ?? 0))
+  ctx2d(output).putImageData(img, 0, 0)
+  return output
+}
 /** Reinhard tone mapping */
 export function reinhardToneMap(
   hdrCanvas: HTMLCanvasElement,
   params: ToneMappingParams = {}
 ): HTMLCanvasElement {
-  const { exposure = 0, gamma = 1, contrast = 1, saturation = 1 } = params
-  const canvas = params.canvas ?? hdrCanvas
-
-  // Simplified Reinhard implementation using canvas filters
-  const output = createCanvas(canvas.width, canvas.height)
-  const ctx = ctx2d(output)
-  
-  ctx.filter = `brightness(${1 + exposure}) contrast(${contrast}) saturate(${saturation})`
-  ctx.drawImage(canvas, 0, 0)
-  ctx.filter = 'none'
-
-  return output
+  return toneMapCanvas("reinhard", params.canvas ?? hdrCanvas, params)
 }
 
 /** Drago tone mapping */
 export function dragoToneMap(
-  canvas: HTMLCanvasElement,
+  hdrCanvas: HTMLCanvasElement,
   params: ToneMappingParams = {}
 ): HTMLCanvasElement {
-  // Drago logarithmic mapping
-  const output = createCanvas(canvas.width, canvas.height)
-  const ctx = ctx2d(output)
-  
-  // Simplified using canvas filters
-  ctx.filter = `brightness(${1 + (params.exposure || 0)}) contrast(${params.contrast || 1})`
-  ctx.drawImage(canvas, 0, 0)
-  ctx.filter = 'none'
-
-  return output
+  return toneMapCanvas("drago", params.canvas ?? hdrCanvas, params)
 }
 
 /** Fattal tone mapping */
 export function fattalToneMap(
-  canvas: HTMLCanvasElement,
+  hdrCanvas: HTMLCanvasElement,
   params: ToneMappingParams = {}
 ): HTMLCanvasElement {
-  // Fattal gradient domain tone mapping
-  const output = createCanvas(canvas.width, canvas.height)
-  const ctx = ctx2d(output)
-  
-  ctx.filter = `brightness(${1 + (params.exposure || 0)}) contrast(${params.contrast || 1})`
-  ctx.drawImage(canvas, 0, 0)
-  ctx.filter = 'none'
-
-  return output
+  return toneMapCanvas("fattal", params.canvas ?? hdrCanvas, params)
 }
 
 /** Mantiuk tone mapping */
 export function mantiukToneMap(
-  canvas: HTMLCanvasElement,
+  hdrCanvas: HTMLCanvasElement,
   params: ToneMappingParams = {}
 ): HTMLCanvasElement {
-  // Mantiuk contrast-based tone mapping
-  const output = createCanvas(canvas.width, canvas.height)
-  const ctx = ctx2d(output)
-  
-  ctx.filter = `contrast(${params.contrast || 1}) brightness(${1 + (params.exposure || 0)})`
-  ctx.drawImage(canvas, 0, 0)
-  ctx.filter = 'none'
-
-  return output
+  return toneMapCanvas("mantiuk", params.canvas ?? hdrCanvas, params)
 }
 
 /** ACES Filmic tone mapping */
 export function acesFilmicToneMap(
-  canvas: HTMLCanvasElement,
+  hdrCanvas: HTMLCanvasElement,
   params: ToneMappingParams = {}
 ): HTMLCanvasElement {
-  // ACES approximation using canvas filters
-  const output = createCanvas(canvas.width, canvas.height)
-  const ctx = ctx2d(output)
-  
-  // RRT + ODT approximation
-  ctx.filter = `contrast(${1.1}) brightness(${1.05}) saturate(${1.1})`
-  ctx.drawImage(canvas, 0, 0)
-  ctx.filter = 'none'
-
-  // Simple S-curve approximation
-  const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height)
-  const data = imgData.data
-  
-  for (let i = 0; i < data.length; i += 4) {
-    for (let c = 0; c < 3; c++) {
-      let v = data[i + c] / 255
-      // ACES approximation
-      v = v * (2.51 * v + 0.03) / (v * (2.43 * v + 0.59) + 0.14)
-      data[i + c] = Math.round(Math.max(0, Math.min(1, v)) * 255)
-    }
-  }
-  ctx.putImageData(imgData, 0, 0)
-
-  return output
+  return toneMapCanvas("aces", params.canvas ?? hdrCanvas, params)
 }
 
 /** Filmic tone mapping */
 export function filmicToneMap(
-  canvas: HTMLCanvasElement,
+  hdrCanvas: HTMLCanvasElement,
   params: ToneMappingParams = {}
 ): HTMLCanvasElement {
-  const output = createCanvas(canvas.width, canvas.height)
-  const ctx = ctx2d(output)
-  
-  // Filmic curve approximation
-  ctx.filter = `contrast(${1.2}) brightness(${1.05}) saturate(${1.1})`
-  ctx.drawImage(canvas, 0, 0)
-  ctx.filter = 'none'
-
-  return output
+  return toneMapCanvas("filmic", params.canvas ?? hdrCanvas, params)
 }
 
 /** Linear tone mapping (exposure only) */
 export function linearToneMap(
-  canvas: HTMLCanvasElement,
+  hdrCanvas: HTMLCanvasElement,
   params: ToneMappingParams = {}
 ): HTMLCanvasElement {
-  const output = createCanvas(canvas.width, canvas.height)
-  const ctx = ctx2d(output)
-  
-  ctx.filter = `brightness(${1 + (params.exposure || 0)})`
-  ctx.drawImage(canvas, 0, 0)
-  ctx.filter = 'none'
-
-  return output
+  return toneMapCanvas("linear", params.canvas ?? hdrCanvas, params)
 }
 
 /** Main HDR merge function */
