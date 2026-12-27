@@ -157,6 +157,15 @@ const PROPHOTO_TO_XYZ_D50 = [
   [0.0000000, 0.0000000, 0.8252100],
 ]
 
+// XYZ (D50) to ProPhoto RGB linear — the verified inverse of PROPHOTO_TO_XYZ_D50
+// (inv*fwd is the identity; D50 white maps to [1,1,1]). The source XYZ stage is
+// D65, so the destination Bradford-adapts D65 -> D50 before this inverse.
+const XYZ_TO_PROPHOTO = [
+  [1.3459434, -0.2556075, -0.0511118],
+  [-0.5445988, 1.5081673, 0.0205351],
+  [0.0000000, 0.0000000, 1.2118128],
+]
+
 // Bradford white-point adaptation, precomposed as direct XYZ->XYZ matrices
 // (identical constants to color-proof.ts): D50<->D65.
 const BRADFORD_D50_TO_D65 = [
@@ -207,7 +216,11 @@ function proPhotoToLinear(c: number): number {
 }
 
 function linearToProPhoto(c: number): number {
-  const E = 16 / 512
+  // Exact inverse of proPhotoToLinear. The decode threshold 16/512 applies to
+  // the CODE value, so the linear-domain threshold is (16/512)^1.8 = 1/512;
+  // thresholding the linear value at 16/512 was 16x too large and made the
+  // curve discontinuous (dark tones in (1/512, 16/512] encoded wrong).
+  const E = 1 / 512
   return c <= E ? 16 * c : Math.pow(c, 1 / 1.8)
 }
 
@@ -290,8 +303,9 @@ export function convertColorSpace(
       destLinear = multiplyMatrixVector(XYZ_TO_ADOBERGB, xyz)
       break
     case 'ProPhotoRGB':
-      // Would need inverse of PROPHOTO_TO_XYZ_D50
-      destLinear = multiplyMatrixVector(XYZ_TO_SRGB, xyz) // Approximation
+      // True colorimetric destination: adapt the D65 source XYZ to D50, then the
+      // verified inverse of PROPHOTO_TO_XYZ_D50.
+      destLinear = multiplyMatrixVector(XYZ_TO_PROPHOTO, adaptXYZ(xyz, false, true))
       break
     default:
       destLinear = multiplyMatrixVector(XYZ_TO_SRGB, xyz)

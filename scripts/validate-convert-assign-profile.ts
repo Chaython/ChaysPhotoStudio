@@ -91,6 +91,22 @@ assert.deepEqual(convertColorSpace(255, 255, 255, 'sRGB', 'AdobeRGB'), [255, 255
 const adobeRed = convertColorSpace(255, 0, 0, 'sRGB', 'AdobeRGB')
 nearRGB(convertColorSpace(adobeRed[0], adobeRed[1], adobeRed[2], 'AdobeRGB', 'sRGB'), [255, 0, 0], 2, 'sRGB red -> AdobeRGB -> sRGB round-trip')
 
+// --- 2f. ProPhoto true colorimetric destination + encode-curve fix ------------
+// The ProPhoto destination now uses the verified inverse of PROPHOTO_TO_XYZ_D50
+// (D65->D50 Bradford adapt, then inverse), not the sRGB-inverse approximation.
+// linearToProPhoto's encode threshold was also wrong (16/512 on the linear value
+// instead of the exact inverse 1/512 = (16/512)^1.8), mis-encoding dark tones;
+// the dark-band guards below fail under the old threshold.
+nearRGB(convertColorSpace(255, 0, 0, 'sRGB', 'ProPhotoRGB'), [179, 70, 26], 2, 'sRGB red -> ProPhoto colorimetric')
+nearRGB(convertColorSpace(0, 255, 0, 'sRGB', 'ProPhotoRGB'), [138, 237, 78], 2, 'sRGB green -> ProPhoto colorimetric')
+nearRGB(convertColorSpace(0, 0, 255, 'sRGB', 'ProPhotoRGB'), [86, 35, 235], 2, 'sRGB blue -> ProPhoto colorimetric')
+assert.deepEqual(convertColorSpace(255, 255, 255, 'sRGB', 'ProPhotoRGB'), [255, 255, 255], 'white -> ProPhoto neutral')
+assert.deepEqual(convertColorSpace(128, 128, 128, 'sRGB', 'ProPhotoRGB'), [109, 109, 109], 'gray 128 -> ProPhoto')
+assert.deepEqual(convertColorSpace(8, 8, 8, 'sRGB', 'ProPhotoRGB'), [9, 9, 9], 'sRGB 8 -> ProPhoto dark-band encode')
+assert.deepEqual(convertColorSpace(20, 20, 20, 'sRGB', 'ProPhotoRGB'), [16, 16, 16], 'sRGB 20 -> ProPhoto dark-band encode')
+assert.deepEqual(convertColorSpace(9, 9, 9, 'ProPhotoRGB', 'sRGB'), [8, 8, 8], 'ProPhoto 9 dark-band decode -> sRGB 8')
+assert.deepEqual(convertColorSpace(16, 16, 16, 'ProPhotoRGB', 'sRGB'), [20, 20, 20], 'ProPhoto 16 dark-band decode -> sRGB 20')
+
 // --- 3. HDR refusal logic ---------------------------------------------------
 assert.equal(hdrConversionAllowed(8).allowed, true, '8-bit conversion allowed')
 assert.equal(hdrConversionAllowed(16).allowed, true, '16-bit conversion allowed')
@@ -111,4 +127,4 @@ assignProfileToDocument(docB, SRGB_PROFILE)
 assert.equal(getAssignedProfile(docB)?.name, 'sRGB IEC61966-2.1', 'missing metadata is initialized on assign')
 assert.equal(getAssignedProfile(null), null, 'null document yields no profile')
 
-console.log('Convert/Assign profile wiring: assign-does-not-alter-pixels, convert-changes-pixels, ProPhoto D50 adaptation, Gray Gamma 2.2 encoding, encoding-curve self-consistency, AdobeRGB colorimetric conversion, HDR refusal and document metadata bridge passed')
+console.log('Convert/Assign profile wiring: assign-does-not-alter-pixels, convert-changes-pixels, ProPhoto D50 adaptation, Gray Gamma 2.2 encoding, encoding-curve self-consistency, AdobeRGB + ProPhoto colorimetric conversion, ProPhoto dark-band encode curve, HDR refusal and document metadata bridge passed')
