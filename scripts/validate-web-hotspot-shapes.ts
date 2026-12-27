@@ -122,4 +122,21 @@ const triangle = buildImageMapHtml('map.png', W, H, [{
 }])
 assert.match(triangle, /<area shape="poly" coords="1,1,5,1,5,5"/, 'valid triangle hotspots export as polygon areas')
 
+// --- Guard branches (degenerate / non-polygon inputs) -------------------------
+const guardRect: WebRegion = { id: 'gr', kind: 'slice', name: 'gr', x: 0, y: 0, width: 10, height: 10 }
+const guardPoly: WebRegion = { id: 'gp', kind: 'hotspot', name: 'gp', x: 0, y: 0, width: 10, height: 10, shape: 'poly', points: [0, 0, 10, 0, 10, 10, 0, 10] }
+// pointInPolygon rejects a polygon with fewer than three vertices or an odd count.
+assert.ok(!pointInPolygon([1, 2, 3, 4], 0, 0), 'a two-vertex polygon is never inside')
+assert.ok(!pointInPolygon([1, 2, 3, 4, 5], 0, 0), 'an odd-length point list is never inside')
+// regionBounds of an empty or unpaired point list is a zero rect.
+assert.deepEqual(regionBounds([]), { x: 0, y: 0, width: 0, height: 0 }, 'empty points give a zero rect')
+assert.deepEqual(regionBounds([5]), { x: 0, y: 0, width: 0, height: 0 }, 'an unpaired point gives a zero rect')
+// regionChanged is true when the shape kind differs even if the rect matches.
+assert.ok(regionChanged(guardRect, guardPoly), 'a shape-kind change is always a change')
+// scaleRegionPoints, moveRegionVertex and findRegionVertex no-op on non-polygons / bad indices.
+assert.strictEqual(scaleRegionPoints(guardRect, { x: 0, y: 0, width: 20, height: 20 }, 100, 100), guardRect, 'scaling a rect returns it unchanged')
+assert.strictEqual(moveRegionVertex(guardPoly, 99, { x: 5, y: 5 }, 100, 100), guardPoly, 'an out-of-range vertex index returns the region unchanged')
+assert.strictEqual(moveRegionVertex(guardPoly, -1, { x: 5, y: 5 }, 100, 100), guardPoly, 'a negative vertex index returns the region unchanged')
+assert.strictEqual(findRegionVertex(guardRect, 5, 5, 3), -1, 'vertex snapping on a rect finds nothing')
+
 console.log('Circle/polygon hotspot shapes, geometry editing and image-map export verified')
