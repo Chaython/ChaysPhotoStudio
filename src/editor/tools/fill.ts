@@ -197,6 +197,33 @@ export function interpolateGradientStop(
   ]
 }
 
+/**
+ * Parametric gradient coordinate t for a pixel offset (rx, ry) from the gradient
+ * start, for each fill mode. Pure so the radial/angle/reflected/diamond transforms
+ * can be fixture-tested independently of the canvas paint loop.
+ */
+export function gradientParametricT(
+  mode: string,
+  rx: number, ry: number,
+  dx: number, dy: number,
+  dist: number, dist2: number,
+  ca: number, sa: number,
+  baseAngle: number,
+): number {
+  if (mode === 'radial') return Math.hypot(rx, ry) / dist
+  if (mode === 'angle') {
+    const a = Math.atan2(ry, rx)
+    return ((a - baseAngle) / (Math.PI * 2) + 1) % 1
+  }
+  if (mode === 'reflected') return Math.abs((rx * dx + ry * dy) / dist2)
+  if (mode === 'diamond') {
+    const u = (rx * ca + ry * sa) / dist
+    const v = (-rx * sa + ry * ca) / dist
+    return Math.abs(u) + Math.abs(v)
+  }
+  return (rx * dx + ry * dy) / dist2
+}
+
 function paintManualGradient(
   c: CanvasRenderingContext2D,
   w: number, h: number,
@@ -218,20 +245,7 @@ function paintManualGradient(
   for (let yy = 0; yy < h; yy++) {
     for (let xx = 0; xx < w; xx++) {
       const rx = xx - x0, ry = yy - y0
-      let t: number
-      if (mode === 'radial') t = Math.hypot(rx, ry) / dist
-      else if (mode === 'angle') {
-        const a = Math.atan2(ry, rx)
-        t = ((a - baseAngle) / (Math.PI * 2) + 1) % 1
-      } else if (mode === 'reflected') {
-        t = Math.abs((rx * dx + ry * dy) / dist2)
-      } else if (mode === 'diamond') {
-        const u = (rx * ca + ry * sa) / dist
-        const v = (-rx * sa + ry * ca) / dist
-        t = Math.abs(u) + Math.abs(v)
-      } else {
-        t = (rx * dx + ry * dy) / dist2
-      }
+      const t = gradientParametricT(mode, rx, ry, dx, dy, dist, dist2, ca, sa, baseAngle)
       const [r0, g0, b0, a] = interpolateGradientStop(parsed, t, space, smoothness)
       const j = (yy * w + xx) * 4
       const noise = clamp(noiseAmount, 0, 100) / 100
