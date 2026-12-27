@@ -55,4 +55,21 @@ function near(a: number[], b: number[]): boolean {
   assert.ok(near(rgb(img, 0), [177.5, 202.5, 227.5]), 'a zero selection weight skips the pixel')
 }
 
+// A partial selection weight blends the correction toward the recovered color.
+{
+  const img = fimg(1, 1, [177.5, 202.5, 227.5, 127.5])
+  removeMatte(img, 'white', new Uint8ClampedArray([128]))
+  assert.ok(Math.abs(rgb(img, 0)[0] - 138.598) < 1e-3, 'a partial selection weight blends the correction')
+}
+
+// clamp255 caps the recovered color at both ends.
+{
+  const high = fimg(1, 1, [100, 100, 100, 51])
+  removeMatte(high, 'black')
+  assert.ok(near(rgb(high, 0), [255, 255, 255]), 'an over-bright recovery clamps to 255')
+  const low = fimg(1, 1, [10, 10, 10, 51])
+  removeMatte(low, 'white')
+  assert.ok(near(rgb(low, 0), [0, 0, 0]), 'an over-dark recovery clamps to 0')
+}
+
 console.log('removeMatte: white/black un-premultiply recovery, opaque/transparent skip, and selection exclusion verified.')
