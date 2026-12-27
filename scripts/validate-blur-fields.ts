@@ -67,4 +67,16 @@ function near(a: number, b: number, eps = 1e-6): boolean { return Math.abs(a - b
   assert.strictEqual(s.gx[1 * 3 + 1], 0, 'the horizontal edge centre has gx 0')
 }
 
+// sobel corner clamp: a left-column vertical edge sampled at the (0,0) corner
+// exercises the xl/ym edge clamps (the earlier cases sampled the centre).
+{
+  const vedge = new Float32Array([0, 100, 100, 0, 100, 100, 0, 100, 100])
+  const s = sobel(vedge, 3, 3)
+  assert.strictEqual(s.gx[0], 400, 'the clamped corner keeps the full vertical-edge gx')
+  assert.strictEqual(s.gy[0], 0, 'the clamped corner has zero gy')
+}
+
+// bilinearSample on a 1x1 field has no neighbours, so it returns the single sample.
+assert.ok(near(bilinearSample(new Float32Array([42]), 1, 1, 0.5, 0.5), 42), 'a 1x1 field samples its only value')
+
 console.log('blur fields: bilinearSample clamping/interp, resampleMask identity/upscale/downscale, maskToFloat, and sobel gradients verified.')
