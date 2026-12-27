@@ -37,4 +37,8 @@ assert.strictEqual(deltaE2000([50, 0, 0], [50, 10, 0]), deltaE94([50, 0, 0], [50
   assert.ok(out.every(v => Number.isFinite(v)), 'adaptation output is finite')
 }
 
+// deltaE94 chroma-only difference: da=db=0 makes dh2 negative, so the hue term
+// collapses to 0 and only the chroma weight contributes (10 / 1.9 = 5.263...).
+assert.ok(Math.abs(deltaE94([50, 20, 0], [50, 30, 0]) - 10 / (1 + 0.045 * 20)) < 1e-9, 'a chroma-only difference collapses the hue term to 0')
+
 console.log('color-science: deltaE94 (identical 0, a/L axis 10, reference-chroma asymmetry), deltaE2000 delegation, and bradfordAdaptation identity + finite output verified.')
