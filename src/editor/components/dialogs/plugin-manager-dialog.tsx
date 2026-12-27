@@ -58,7 +58,7 @@ import { listProcedures, getProcedure, runProcedure } from '../../plugins/gimp-p
 import { convertColorSpace, convertCanvasColorSpace, SRGB_PROFILE, listColorSpaces } from '../../plugins/gimp-color-management'
 import { extractMetadataFromImage, parseExif, parseXmp, ImageMetadata } from '../../plugins/gimp-metadata'
 import { getAllPipelines, executePipeline, createPipelineFromSteps, type FilterPipeline, type FilterStep, savePipeline } from '../../plugins/gimp-filter-pipeline'
-import { createFrame, exportGif, exportAnimatedWebP, composeFrames, generateSpriteSheet, type AnimationFrame, type AnimationSettings, EASING, DEFAULT_ANIMATION_SETTINGS, duplicateFrame } from '../../plugins/gimp-animation'
+import { createFrame, exportGif, exportAnimatedWebP, exportApng, composeFrames, generateSpriteSheet, type AnimationFrame, type AnimationSettings, EASING, DEFAULT_ANIMATION_SETTINGS, duplicateFrame } from '../../plugins/gimp-animation'
 
 // ---- the honest "what can/can't import" note ----
 function CompatibilityNote() {
@@ -1051,7 +1051,7 @@ function GimpAnimationTab() {
   const [frames, setFrames] = useState<AnimationFrame[]>([] as AnimationFrame[])
   const [settings, setSettings] = useState<AnimationSettings>(DEFAULT_ANIMATION_SETTINGS)
   const [onionSkinSettings, setOnionSkinSettings] = useState({ prevFrames: 2, nextFrames: 1, opacity: 0.4, colorPrev: 'red', colorNext: 'blue' })
-  const [exportFormat, setExportFormat] = useState<'gif' | 'webp' | 'apng' | 'spritesheet'>('gif')
+  const [exportFormat, setExportFormat] = useState<'gif' | 'webp' | 'apng' | 'spritesheet'>('apng')
   const [running, setRunning] = useState(false)
   const pushToast = useEditorStore(s => s.pushToast)
 
@@ -1094,7 +1094,7 @@ function GimpAnimationTab() {
       } else if (exportFormat === 'webp') {
         blob = await exportAnimatedWebP(frames, settings)
       } else if (exportFormat === 'apng') {
-        blob = await exportAnimatedWebP(frames, settings) // fallback
+        blob = await exportApng(frames, settings)
       } else {
         // Sprite sheet
         const canvas = generateSpriteSheet(frames, Math.ceil(Math.sqrt(frames.length)))

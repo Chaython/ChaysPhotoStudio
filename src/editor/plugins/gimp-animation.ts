@@ -3,6 +3,7 @@
 // Frame management, onion skinning, GIF/APNG/WebP export, timeline
 
 import { createCanvas, ctx2d } from '../utils/canvas'
+import { encodeApng } from '../animation/apng-encoder'
 
 export interface AnimationFrame {
   id: string
@@ -175,58 +176,40 @@ export function composeFrames(frames: AnimationFrame[], backgroundColor: string)
   return composed
 }
 
-// GIF Export using browser canvas (simplified - would use gif.js or similar in production)
+// GIF export: a real multi-frame GIF89a encoder (LZW + palette quantization)
+// is not implemented. Reject loudly instead of silently emitting a
+// single-frame file under a .gif name (loss rule: reject, never flatten
+// silently).
 export async function exportGif(
-  frames: AnimationFrame[],
-  settings: AnimationSettings,
-  options: GifExportOptions = {}
+  _frames: AnimationFrame[],
+  _settings: AnimationSettings,
+  _options: GifExportOptions = {}
 ): Promise<Blob> {
-  // This is a placeholder - real implementation would use gif.js or similar
-  // For now, return a data URL that can be saved
-  const composed = composeFrames(frames, settings.backgroundColor)
-  const delay = settings.defaultFrameDuration / 10 // GIF delay in centiseconds
-
-  // Create a simple multi-frame representation
-  // In production, use: const gif = new GIF({ workers: 2, quality: options.quality || 10, ... })
-  // For now, return first frame as PNG with metadata
-  const firstFrame = composed[0]
-  const dataUrl = firstFrame.toDataURL('image/png')
-
-  // Return blob with animation metadata in custom chunk
-  return new Blob([dataUrlToBlob(dataUrl)], { type: 'image/png' })
+  throw new Error('Animated GIF encoding is not implemented — export APNG or a sprite sheet instead')
 }
 
-// WebP Export (animated)
+// Animated WebP export: the ANMF container encoder is not implemented.
+// Reject loudly instead of silently emitting a single-frame WebP.
 export async function exportAnimatedWebP(
-  frames: AnimationFrame[],
-  settings: AnimationSettings,
-  options: WebPExportOptions = {}
+  _frames: AnimationFrame[],
+  _settings: AnimationSettings,
+  _options: WebPExportOptions = {}
 ): Promise<Blob> {
-  const composed = composeFrames(frames, settings.backgroundColor)
-
-  // Use canvas.toBlob with WebP (limited browser support for animated WebP)
-  return new Promise((resolve) => {
-    composed[0].toBlob((blob) => {
-      resolve(blob || new Blob())
-    }, 'image/webp', options.quality || 0.8)
-  })
+  throw new Error('Animated WebP encoding is not implemented — export APNG or a sprite sheet instead')
 }
 
-// APNG Export
+// APNG export: delegates to the dedicated APNG encoder (acTL/fcTL/fdAT
+// chunks). Visible frames carry their own duration as the delay;
+// loopCount 0 loops forever.
 export async function exportApng(
   frames: AnimationFrame[],
   settings: AnimationSettings,
-  options: ApngExportOptions = {}
+  _options: ApngExportOptions = {}
 ): Promise<Blob> {
-  const composed = composeFrames(frames, settings.backgroundColor)
-  // APNG not directly supported by canvas.toBlob
-  // Would need apng-js or similar
-  return new Promise<Blob>((resolve, reject) => {
-    composed[0].toBlob(
-      (blob) => blob ? resolve(blob) : reject(new Error('Failed to encode APNG frame')),
-      'image/png'
-    )
-  })
+  const visible = frames.filter(f => f.visible)
+  if (!visible.length) throw new Error('No visible frames to export')
+  return encodeApng(visible.map(f => ({ canvas: f.canvas, delayMs: f.duration })),
+    { loopForever: settings.loopCount === 0 })
 }
 
 // Sprite sheet generation
@@ -361,14 +344,4 @@ export const EASING = {
     return 7.5625 * (t -= 2.625 / 2.75) * t + 0.984375
   },
   easeInOutBounce: (t: number) => t < 0.5 ? 0.5 * EASING.easeInBounce(t * 2) : 0.5 * EASING.easeOutBounce(t * 2 - 1) + 0.5,
-}
-
-// Helper
-function dataUrlToBlob(dataUrl: string): Blob {
-  const parts = dataUrl.split(',')
-  const mime = parts[0].match(/:(.*?);/)?.[1] || 'image/png'
-  const binary = atob(parts[1])
-  const array = new Uint8Array(binary.length)
-  for (let i = 0; i < binary.length; i++) array[i] = binary.charCodeAt(i)
-  return new Blob([array], { type: mime })
 }
