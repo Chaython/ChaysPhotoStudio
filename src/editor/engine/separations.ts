@@ -2,7 +2,7 @@
 // (parity rows 55/110/224). Converts an RGBA buffer into per-channel CMYK
 // plates (0-255 ink coverage) using the shared rgbToCmyk conversion from the
 // spot-color plugin. Pure data; no canvas.
-import { rgbToCmyk } from '../plugins/spot-colors'
+import { rgbToCmyk, cmykToRgb } from '../plugins/spot-colors'
 
 export interface CmykPlates { c: Uint8Array; m: Uint8Array; y: Uint8Array; k: Uint8Array }
 
@@ -22,4 +22,21 @@ export function extractCmykPlates(rgba: Uint8ClampedArray, pixelCount: number): 
     k[i] = Math.round(ink.k * 2.55)
   }
   return { c, m, y, k }
+}
+
+/** Composite C/M/Y/K plates (0-255 ink coverage) back into RGBA — the inverse
+ *  of extractCmykPlates, for separations preview. Naive display conversion;
+ *  output alpha is opaque. Non-positive pixel count yields an empty buffer. */
+export function compositeCmykPlates(plates: CmykPlates, pixelCount: number): Uint8ClampedArray {
+  const n = pixelCount > 0 ? pixelCount : 0
+  const out = new Uint8ClampedArray(n * 4)
+  for (let i = 0; i < n; i++) {
+    const { r, g, b } = cmykToRgb(plates.c[i] / 2.55, plates.m[i] / 2.55, plates.y[i] / 2.55, plates.k[i] / 2.55)
+    const j = i * 4
+    out[j] = r
+    out[j + 1] = g
+    out[j + 2] = b
+    out[j + 3] = 255
+  }
+  return out
 }
