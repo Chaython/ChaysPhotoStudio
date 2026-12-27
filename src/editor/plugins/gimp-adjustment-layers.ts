@@ -202,9 +202,62 @@ export class AdjustmentLayerManager {
   private layerOrder: string[] = []
   private listeners: Set<() => void> = new Set()
   private canvasSize: { width: number; height: number } = { width: 0, height: 0 }
+  private history: Array<{ order: string[]; layers: Array<{ id: string; state: AdjustmentLayer }> }> = []
+  private historyIndex = -1
+  private maxHistory = 50
+  private suppressHistory = false
+
+  constructor() {
+    this.recordHistory()
+  }
 
   setCanvasSize(width: number, height: number): void {
     this.canvasSize = { width, height }
+  }
+
+  /** Snapshot the current stack state so mutators are undoable/redoable. */
+  private recordHistory(): void {
+    if (this.suppressHistory) return
+    const layers = this.layerOrder.map(id => {
+      const l = this.layers.get(id)!
+      return { id, state: { ...l, params: { ...l.params } } }
+    })
+    this.history = this.history.slice(0, this.historyIndex + 1)
+    this.history.push({ order: [...this.layerOrder], layers })
+    this.historyIndex = this.history.length - 1
+    if (this.history.length > this.maxHistory) {
+      this.history.shift()
+      this.historyIndex--
+    }
+  }
+
+  private restoreHistory(entry: { order: string[]; layers: Array<{ id: string; state: AdjustmentLayer }> }): void {
+    this.layers = new Map()
+    for (const { id, state } of entry.layers) this.layers.set(id, { ...state })
+    this.layerOrder = [...entry.order]
+    this.notify()
+  }
+
+  undo(): boolean {
+    if (this.historyIndex <= 0) return false
+    this.historyIndex--
+    this.restoreHistory(this.history[this.historyIndex])
+    return true
+  }
+
+  redo(): boolean {
+    if (this.historyIndex >= this.history.length - 1) return false
+    this.historyIndex++
+    this.restoreHistory(this.history[this.historyIndex])
+    return true
+  }
+
+  canUndo(): boolean {
+    return this.historyIndex > 0
+  }
+
+  canRedo(): boolean {
+    return this.historyIndex < this.history.length - 1
   }
 
   createLayer(type: AdjustmentLayerType, name?: string): AdjustmentLayer {
@@ -223,6 +276,7 @@ export class AdjustmentLayerManager {
     }
     this.layers.set(id, layer)
     this.layerOrder.push(id)
+    this.recordHistory()
     this.notify()
     return layer
   }
@@ -261,6 +315,7 @@ export class AdjustmentLayerManager {
     const layer = this.layers.get(id)
     if (!layer) return false
     layer.params = { ...layer.params, ...params }
+    this.recordHistory()
     this.notify()
     return true
   }
@@ -269,6 +324,7 @@ export class AdjustmentLayerManager {
     const layer = this.layers.get(id)
     if (!layer) return false
     layer.enabled = enabled
+    this.recordHistory()
     this.notify()
     return true
   }
@@ -277,6 +333,7 @@ export class AdjustmentLayerManager {
     const layer = this.layers.get(id)
     if (!layer) return false
     layer.visible = visible
+    this.recordHistory()
     this.notify()
     return true
   }
@@ -285,6 +342,7 @@ export class AdjustmentLayerManager {
     const layer = this.layers.get(id)
     if (!layer) return false
     layer.opacity = Math.max(0, Math.min(100, opacity))
+    this.recordHistory()
     this.notify()
     return true
   }
@@ -293,6 +351,7 @@ export class AdjustmentLayerManager {
     const layer = this.layers.get(id)
     if (!layer) return false
     layer.blendMode = blendMode
+    this.recordHistory()
     this.notify()
     return true
   }
@@ -301,6 +360,7 @@ export class AdjustmentLayerManager {
     const layer = this.layers.get(id)
     if (!layer) return false
     layer.clipped = clipped
+    this.recordHistory()
     this.notify()
     return true
   }
@@ -310,6 +370,7 @@ export class AdjustmentLayerManager {
     if (idx < 0) return false
     this.layerOrder.splice(idx, 1)
     this.layerOrder.splice(Math.max(0, Math.min(newIndex, this.layerOrder.length)), 0, id)
+    this.recordHistory()
     this.notify()
     return true
   }
@@ -318,6 +379,7 @@ export class AdjustmentLayerManager {
     const result = this.layers.delete(id)
     if (result) {
       this.layerOrder = this.layerOrder.filter(o => o !== id)
+      this.recordHistory()
       this.notify()
     }
     return result
@@ -327,7 +389,9 @@ export class AdjustmentLayerManager {
     const layer = this.layers.get(id)
     if (!layer) return null
 
+    this.suppressHistory = true
     const newLayer = this.createLayer(layer.type, layer.name + ' copy')
+    this.suppressHistory = false
     newLayer.enabled = layer.enabled
     newLayer.visible = layer.visible
     newLayer.opacity = layer.opacity
@@ -344,6 +408,8 @@ export class AdjustmentLayerManager {
       newLayer.mask = { ...layer.mask, id: 'mask-' + Date.now(), canvas: maskCanvas }
     }
 
+    this.recordHistory()
+    this.notify()
     return newLayer
   }
 
