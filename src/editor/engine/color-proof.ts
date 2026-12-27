@@ -444,16 +444,15 @@ export function iccProfileTrtFromBytes(bytes: Uint8Array): { r: Trc; g: Trc; b: 
 }
 
 /** A parsed ICC 'mft2' CLUT: grid dimensions, channel counts and the raw table.
- *  Foundation for real-ICC proofing — forward (device->PCS) sampling is provided
- *  here; inverse/proof wiring and real-profile byte-offset cross-check are the
- *  documented follow-up. */
+ *  Foundation for real-ICC proofing. */
 export interface IccClut {
   inCh: number
   outCh: number
-  /** grid points per input axis */
+  /** grid points per input axis (mft2 stores one count shared by all axes) */
   grid: [number, number, number]
-  /** 0 = 16-bit int, 1 = 32-bit float */
-  dataType: number
+  /** embedded 3x3 s15Fixed16 matrix (9 values, row-major); applied at sample
+   *  time only when inCh === 3 and it is not the identity (lcms semantics) */
+  matrix: number[] | null
   /** outCh values per grid point, row-major over grid[0]xgrid[1]xgrid[2] */
   data: Float64Array
   /** per-output-channel [min,max] over the whole table, for gamut testing */
@@ -461,8 +460,13 @@ export interface IccClut {
 }
 
 /** Read the 'mft2' CLUT tag from ICC profile bytes; null when absent/invalid.
- *  Tag layout: 'mft2' sig, inCh u8, outCh u8, pad u8, grid[3] u8, dataType u16,
- *  pad u16, then outCh * grid[0]*grid[1]*grid[2] samples (u16 or f32).
+ *  Spec layout (matches Little-CMS Type_LUT16_Read, verified against real
+ *  profiles): sig 'mft2' (4B) + reserved (4B) + inCh u8 + outCh u8 + CLUTpoints
+ *  u8 + pad u8 + 3x3 s15Fixed16 matrix (36B) + InputEntries u16 + OutputEntries
+ *  u16 + input curves (inCh*InputEntries u16) + CLUT (outCh*CLUTpoints^inCh u16)
+ *  + output curves (outCh*OutputEntries u16). A tag whose byte total does not
+ *  equal its declared size is skipped — truncated or exotic payloads (e.g. an
+ *  mft1 8-bit B2A0 sharing the same offset shape) must not parse as mft2.
  *  Any tag whose data begins with 'mft2' qualifies, regardless of its tag-table
  *  name — real profiles name their CLUT tags A2B0/A2B1/B2A0, never mft2. */
 export function iccProfileClutFromBytes(bytes: Uint8Array): IccClut | null {
@@ -477,39 +481,62 @@ export function iccProfileClutFromBytes(bytes: Uint8Array): IccClut | null {
     // the offset — checking the table entry name missed real profiles.
     const off = view.getUint32(p + 4, false)
     const size = view.getUint32(p + 8, false)
-    if (off < 0 || size < 14 || off + size > bytes.length) continue
+    if (off < 0 || size < 52 || off + size > bytes.length) continue
     if (sig(bytes, off) !== 'mft2') continue
-    const inCh = bytes[off + 4]
-    const outCh = bytes[off + 5]
-    const grid: [number, number, number] = [bytes[off + 7], bytes[off + 8], bytes[off + 9]]
-    const dataType = view.getUint16(off + 10, false)
+    const inCh = bytes[off + 8]
+    const outCh = bytes[off + 9]
+    const pts = bytes[off + 10]
     if (inCh < 1 || inCh > 4 || outCh < 1 || outCh > 4) continue
-    if (grid[0] < 2 || grid[1] < 2 || grid[2] < 2) continue
-    const points = grid[0] * grid[1] * grid[2]
-    const sampleBytes = dataType === 1 ? 4 : 2
-    if (off + 14 + points * outCh * sampleBytes > bytes.length) continue
-    const data = new Float64Array(points * outCh)
+    if (pts === 0 || pts === 1) continue // 0 = no CLUT; 1 is invalid (spec/lcms)
+    const inE = view.getUint16(off + 48, false)
+    const outE = view.getUint16(off + 50, false)
+    if (inE > 0x7FFF || outE > 0x7FFF) continue
+    const clutCount = outCh * Math.pow(pts, inCh)
+    const total = 52 + inCh * inE * 2 + clutCount * 2 + outCh * outE * 2
+    if (total !== size) continue // layout arithmetic must close on the declared size
+    const dataStart = off + 52 + inCh * inE * 2
+    if (dataStart + clutCount * 2 > off + size) continue
+    const matrix: number[] = []
+    for (let m = 0; m < 9; m++) matrix.push(view.getInt32(off + 12 + m * 4, false) / 65536)
+    const data = new Float64Array(clutCount)
     const bounds: [number, number, number, number, number, number] = [Infinity, -Infinity, Infinity, -Infinity, Infinity, -Infinity]
-    for (let s = 0; s < points * outCh; s++) {
-      const o = off + 14 + s * sampleBytes
-      const v = dataType === 1 ? view.getFloat32(o, false) : view.getUint16(o, false) / 65535
+    for (let s = 0; s < clutCount; s++) {
+      const v = view.getUint16(dataStart + s * 2, false) / 65535
       data[s] = v
       const c = s % outCh
       if (v < bounds[c * 2]) bounds[c * 2] = v
       if (v > bounds[c * 2 + 1]) bounds[c * 2 + 1] = v
     }
-    return { inCh, outCh, grid, dataType, data, bounds }
+    return { inCh, outCh, grid: [pts, pts, pts], matrix, data, bounds }
   }
   return null
 }
 
 /** Trilinear forward sample of an mft2 CLUT. `rgb01` is normalised device input
- *  in [0,1]; returns `outCh` interpolated values (for an RGB->PCS CLUT, XYZ). */
+ *  in [0,1]; returns `outCh` interpolated values (for an RGB->PCS CLUT, XYZ).
+ *  The embedded 3x3 matrix is applied first when inCh === 3 and it is not the
+ *  identity (lcms Type_LUT16 semantics); clamped to [0,1] like the grid lookup. */
 export function clutSample(clut: IccClut, rgb01: [number, number, number]): number[] {
   const [g0, g1, g2] = clut.grid
-  const fx = clamp01(rgb01[0]) * (g0 - 1)
-  const fy = clamp01(rgb01[1]) * (g1 - 1)
-  const fz = clamp01(rgb01[2]) * (g2 - 1)
+  let ix = clamp01(rgb01[0])
+  let iy = clamp01(rgb01[1])
+  let iz = clamp01(rgb01[2])
+  if (clut.inCh === 3 && clut.matrix) {
+    const [m0, m1, m2, m3, m4, m5, m6, m7, m8] = clut.matrix
+    const ident = Math.abs(m0 - 1) < 1e-6 && Math.abs(m4 - 1) < 1e-6 && Math.abs(m8 - 1) < 1e-6 &&
+      Math.abs(m1) < 1e-6 && Math.abs(m2) < 1e-6 && Math.abs(m3) < 1e-6 && Math.abs(m5) < 1e-6 && Math.abs(m6) < 1e-6 && Math.abs(m7) < 1e-6
+    if (!ident) {
+      const nx = m0 * ix + m1 * iy + m2 * iz
+      const ny = m3 * ix + m4 * iy + m5 * iz
+      const nz = m6 * ix + m7 * iy + m8 * iz
+      ix = clamp01(nx)
+      iy = clamp01(ny)
+      iz = clamp01(nz)
+    }
+  }
+  const fx = ix * (g0 - 1)
+  const fy = iy * (g1 - 1)
+  const fz = iz * (g2 - 1)
   const x0 = Math.min(Math.floor(fx), g0 - 1)
   const y0 = Math.min(Math.floor(fy), g1 - 1)
   const z0 = Math.min(Math.floor(fz), g2 - 1)
