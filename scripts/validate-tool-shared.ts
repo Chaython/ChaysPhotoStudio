@@ -68,4 +68,21 @@ assert.strictEqual(getBgColor(), '#000000', 'default background colour')
   assert.strictEqual(capped.lastX, 1000, 'a capped walk still ends on the endpoint')
 }
 
+// walkDabsEach: a stroke shorter than one spacing step (ideal <= 0) visits nothing and keeps the start.
+{
+  const short = walkDabsEach(0, 0, 1, 0, 2, () => { throw new Error('must not visit') })
+  assert.strictEqual(short.count, 0, 'a sub-step stroke visits nothing')
+  assert.deepStrictEqual({ x: short.lastX, y: short.lastY }, { x: 0, y: 0 }, 'a sub-step stroke keeps the start')
+}
+
+// symmetricPointsInto mirror-y and point modes mirror symmetricPoints exactly.
+{
+  const my: { x: number; y: number }[] = []
+  assert.strictEqual(symmetricPointsInto(5, 5, { mode: 'mirror-y', w: 20, h: 20 } as never, my), 2, 'mirror-y writes two points')
+  assert.deepStrictEqual(my, [{ x: 5, y: 5 }, { x: 5, y: 15 }], 'mirror-y reflects across the horizontal centre')
+  const pt: { x: number; y: number }[] = []
+  assert.strictEqual(symmetricPointsInto(5, 5, { mode: 'point', w: 20, h: 20 } as never, pt), 4, 'point writes four points')
+  assert.deepStrictEqual(pt, [{ x: 5, y: 5 }, { x: 15, y: 5 }, { x: 5, y: 15 }, { x: 15, y: 15 }], 'point reflects both axes')
+}
+
 console.log('tool-shared: combineMode modifier mapping, ema clamped average, symmetricPoints mirror/point/mandala, walkDabs/walkDabsEach geometry (incl. the 256-dab cap), symmetricPointsInto, drag/pointer helpers and brushSettingsFrom defaults/spacing verified.')
