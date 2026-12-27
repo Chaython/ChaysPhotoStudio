@@ -1,7 +1,7 @@
 // Headless validation of the pure geometry/color/format helpers in
 // src/editor/utils/canvas.ts (the module import is headless-safe).
 import assert from 'node:assert/strict'
-import { lerp, rectFromPoints, rectsIntersect, inflateRect, clampRectToSize, unionRect, rgbToHex, hexToRgb, rgbToHsv, hsvToRgb, linearToSrgb, srgbToLinear, luminance, radialFalloff, formatBytes, uid } from '../src/editor/utils/canvas'
+import { lerp, rectFromPoints, rectsIntersect, inflateRect, clampRectToSize, unionRect, rgbToHex, hexToRgb, rgbToHsv, hsvToRgb, linearToSrgb, srgbToLinear, luminance, radialFalloff, formatBytes, uid, combineMaskAlpha } from '../src/editor/utils/canvas'
 
 // lerp interpolates linearly between a and b.
 assert.strictEqual(lerp(0, 10, 0.5), 5, 'lerp midpoint')
@@ -82,4 +82,15 @@ assert.deepStrictEqual(hsvToRgb(120, 100, 100).map(v => Math.round(v)), [0, 255,
   assert.deepStrictEqual(back, [200, 100, 50], 'HSV round-trip recovers the colour')
 }
 
-console.log('canvas-helpers: lerp, rectFromPoints, rectsIntersect, inflateRect, clampRectToSize, unionRect, rgbToHex, hexToRgb, rgbToHsv, hsvToRgb, linearToSrgb, srgbToLinear, luminance, radialFalloff, formatBytes, uid verified.')
+// combineMaskAlpha combines two alpha buffers per mode (add=max, subtract=max(0,a-b), intersect=min).
+{
+  const a = new Uint8ClampedArray([255, 100, 0, 50])
+  const b = new Uint8ClampedArray([100, 200, 255, 50])
+  assert.deepStrictEqual(Array.from(combineMaskAlpha(a, b, 'add')), [255, 200, 255, 50], 'add takes the max')
+  assert.deepStrictEqual(Array.from(combineMaskAlpha(a, b, 'subtract')), [155, 0, 0, 0], 'subtract clamps at 0')
+  assert.deepStrictEqual(Array.from(combineMaskAlpha(a, b, 'intersect')), [100, 100, 0, 50], 'intersect takes the min')
+  assert.deepStrictEqual(Array.from(combineMaskAlpha(new Uint8ClampedArray([10, 0]), new Uint8ClampedArray([50, 5]), 'subtract')), [0, 0], 'subtract never goes negative')
+  assert.strictEqual(combineMaskAlpha(a, b, 'add').length, 4, 'output length matches input')
+}
+
+console.log('canvas-helpers: lerp, rectFromPoints, rectsIntersect, inflateRect, clampRectToSize, unionRect, rgbToHex, hexToRgb, rgbToHsv, hsvToRgb, linearToSrgb, srgbToLinear, luminance, radialFalloff, formatBytes, uid, combineMaskAlpha verified.')
