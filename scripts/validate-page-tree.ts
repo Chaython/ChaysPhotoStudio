@@ -155,6 +155,26 @@ assert.deepEqual(
   selectLayerInOrder({ activeLayerId: 'a', selectedLayerIds: ['outside', 'a'] }, 'a', ['a', 'b'], { metaKey: true }),
   { activeLayerId: 'outside', selectedLayerIds: ['outside'] },
 )
+assert.deepEqual(
+  selectLayerInOrder({ activeLayerId: 'a' }, 'b', ['a', 'b']),
+  { activeLayerId: 'b', selectedLayerIds: ['b'] },
+  'an undefined selection set falls back to the active layer',
+)
+assert.deepEqual(
+  selectLayerInOrder({ selectedLayerIds: null }, 'b', ['a', 'b'], { ctrlKey: true }),
+  { activeLayerId: 'b', selectedLayerIds: ['b'] },
+  'a null selection set starts empty',
+)
+assert.deepEqual(
+  selectLayerInOrder({ activeLayerId: 'a' }, 'zz', ['a', 'b'], { shiftKey: true }),
+  { activeLayerId: 'zz', selectedLayerIds: ['zz'] },
+  'a shift target outside the view selects only itself',
+)
+assert.deepEqual(
+  selectLayerInOrder({ activeLayerId: 'a', selectedLayerIds: ['a'] }, 'a', ['a', 'b'], { ctrlKey: true }),
+  { activeLayerId: 'a', selectedLayerIds: ['a'] },
+  'ctrl-clicking the only selected layer keeps it selected',
+)
 
 // ------------------------------------------- project/History page metadata
 
