@@ -445,6 +445,17 @@ check(names[0]==='DSC_0001-developed.tif'&&names[1]==='dsc_0001-developed-2.tif'
 check(names[2].startsWith('RAW-003'),'Windows device filenames cannot escape sanitization')
 check(rawBatchOutputNames([{name:'my.NEF'}],'jpeg')[0]==='my-developed.jpg',
   'JPEG batch extension and RAW suffix are correct')
+// rawBatchOutputNames sanitization: leading dots are stripped, the base is capped
+// at 100 chars, other Windows reserved names fall back to RAW-NNN, and the
+// suffix is sanitized for illegal characters too.
+check(rawBatchOutputNames([{name:'..foo.dng'}],'tiff16')[0]==='foo-developed.tif',
+  'Leading dots are stripped from the base name')
+check(rawBatchOutputNames([{name:'A'.repeat(150)+'.dng'}],'tiff16')[0].length===114,
+  'The base name is capped at 100 characters')
+check(rawBatchOutputNames([{name:'COM1.dng'}],'tiff16')[0]==='RAW-001-developed.tif',
+  'Other Windows reserved names fall back to RAW-NNN')
+check(rawBatchOutputNames([{name:'x.dng'}],'tiff16','a<b>c')[0]==='xa-b-c.tif',
+  'The suffix is sanitized for illegal characters')
 const batchInputs=[{name:'a.nef'},{name:'broken.cr2'},{name:'b.dng'}]
 const seenBatch:string[]=[]
 const progressBatch:number[]=[]
