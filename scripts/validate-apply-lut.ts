@@ -59,4 +59,15 @@ assert.strictEqual(getLut('definitely-not-a-lut'), undefined, 'getLut returns un
   assert.ok(luts.some(l => l.id === white.id), 'the registered custom LUT is listed')
 }
 
+// strength is clamped to 0..100 before blending: above 100 applies fully,
+// below 0 is a no-op (the earlier cases only used 0/50/100).
+{
+  const img = fimg([100, 100, 100, 255])
+  applyLUT(img, white.id, 150)
+  assert.ok(near(rgb(img), [255, 255, 255]), 'a strength above 100 clamps to a full apply')
+  const img2 = fimg([100, 100, 100, 255])
+  applyLUT(img2, white.id, -50)
+  assert.ok(near(rgb(img2), [100, 100, 100]), 'a strength below 0 clamps to a no-op')
+}
+
 console.log('applyLUT: strength 0/50/100 blending, unknown-id no-op, and listLuts/getLut registry accessors verified.')
