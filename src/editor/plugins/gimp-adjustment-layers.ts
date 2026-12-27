@@ -220,7 +220,9 @@ export class AdjustmentLayerManager {
     if (this.suppressHistory) return
     const layers = this.layerOrder.map(id => {
       const l = this.layers.get(id)!
-      return { id, state: { ...l, params: { ...l.params } } }
+      // Copy mask scalars (not the canvas) so mask property edits are undoable;
+      // mask pixel content is intentionally not reverted.
+      return { id, state: { ...l, params: { ...l.params }, mask: l.mask ? { ...l.mask } : undefined } }
     })
     this.history = this.history.slice(0, this.historyIndex + 1)
     this.history.push({ order: [...this.layerOrder], layers })
@@ -360,6 +362,36 @@ export class AdjustmentLayerManager {
     const layer = this.layers.get(id)
     if (!layer) return false
     layer.clipped = clipped
+    this.recordHistory()
+    this.notify()
+    return true
+  }
+
+  /** Set the mask fill density (0-100). Mask scalar edits are undoable. */
+  setMaskDensity(id: string, density: number): boolean {
+    const layer = this.layers.get(id)
+    if (!layer?.mask) return false
+    layer.mask = { ...layer.mask, density: Math.max(0, Math.min(100, density)) }
+    this.recordHistory()
+    this.notify()
+    return true
+  }
+
+  /** Set the mask feather in pixels (>= 0). */
+  setMaskFeather(id: string, feather: number): boolean {
+    const layer = this.layers.get(id)
+    if (!layer?.mask) return false
+    layer.mask = { ...layer.mask, feather: Math.max(0, feather) }
+    this.recordHistory()
+    this.notify()
+    return true
+  }
+
+  /** Invert the mask. */
+  setMaskInvert(id: string, invert: boolean): boolean {
+    const layer = this.layers.get(id)
+    if (!layer?.mask) return false
+    layer.mask = { ...layer.mask, invert }
     this.recordHistory()
     this.notify()
     return true
