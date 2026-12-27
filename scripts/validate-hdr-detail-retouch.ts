@@ -85,6 +85,34 @@ assert.equal(apply(onlyVisible), false,
   'Premultiplied blur must not dilute visible pixels with transparent neighbors')
 assert.equal(onlyVisible[center], edgeBefore)
 
+// protectEdges reduces the blur on a step edge: the edge pixel stays closer to
+// its original value than an unprotected blur would take it.
+{
+  const scene = () => {
+    const data = new Float32Array(n * n * 4)
+    for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+      const i = (y * n + x) * 4
+      const v = x < 3 ? .1 : 2
+      data[i] = v; data[i + 1] = v; data[i + 2] = v; data[i + 3] = 1
+    }
+    return data
+  }
+  const dab = (pixels: Float32Array, protectEdges?: boolean) => applyFloat32DetailDab({
+    pixels, width: n, height: n, x: cx, y: cy, offsetX: 0, offsetY: 0,
+    radius: 2, kernelRadius: 1, strength: .8, mode: 'blur', alpha: () => 1, protectEdges,
+  })
+  const plain = scene()
+  assert.equal(dab(plain), true, 'an unprotected step-edge blur runs')
+  const prot = scene()
+  assert.equal(dab(prot, true), true, 'a protectEdges step-edge blur runs')
+  const i33 = (cy * n + cx) * 4
+  assert.ok(Math.abs(prot[i33] - 2) < Math.abs(plain[i33] - 2), 'protectEdges keeps a step edge closer to its original value')
+}
+
+// kernelRadius guards: below 1 is a no-op; a large value is clamped and still runs.
+assert.equal(apply(makeScene(), { kernelRadius: .5 }), false, 'a kernel radius below 1 is a no-op')
+assert.equal(apply(makeScene(), { kernelRadius: 100 }), true, 'a large kernel radius is clamped and still processes')
+
 const retouch = readFileSync(new URL('../src/editor/tools/retouch.ts', import.meta.url), 'utf8')
 assert.match(retouch, /applyFloat32DetailDab\(/)
 assert.match(retouch, /float32DetailDab\('blur'/)
