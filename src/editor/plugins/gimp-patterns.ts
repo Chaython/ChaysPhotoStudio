@@ -310,9 +310,12 @@ export function exportGradientAsGgr(preset: GradientPreset): string {
     const L = preset.stops[i]
     const R = preset.stops[i + 1]
     const mid = (L.pos + R.pos) / 2
+    // .ggr segment colors are 0..1 floats (GIMP's own serialization);
+    // writing 0..255 bytes here made exported files unreadable by the
+    // matching parser.
     lines.push(`${L.pos.toFixed(6)} ${mid.toFixed(6)} ${R.pos.toFixed(6)} ` +
-      `${Math.round(L.r * 255)} ${Math.round(L.g * 255)} ${Math.round(L.b * 255)} ${Math.round(L.a * 255)} ` +
-      `${Math.round(R.r * 255)} ${Math.round(R.g * 255)} ${Math.round(R.b * 255)} ${Math.round(R.a * 255)} ` +
+      `${L.r.toFixed(6)} ${L.g.toFixed(6)} ${L.b.toFixed(6)} ${L.a.toFixed(6)} ` +
+      `${R.r.toFixed(6)} ${R.g.toFixed(6)} ${R.b.toFixed(6)} ${R.a.toFixed(6)} ` +
       `0 0`)
   }
   return lines.join('\n') + '\n'

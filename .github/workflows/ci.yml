@@ -257,6 +257,9 @@ jobs:
       - name: Validate GIMP asset guards
         run: bun scripts/validate-gimp-asset-guards.ts
 
+      - name: Validate gradient and palette parsers
+        run: bun scripts/validate-gimp-gradients-palettes.ts
+
       - name: Validate asset formats
         run: bun scripts/validate-asset-formats.ts
 
