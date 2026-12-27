@@ -73,4 +73,13 @@ const full2 = blendIfFactor(
 );
 assert.equal(full2, 1, "no cut anywhere -> factor 1");
 
+// ---------- 5. lo soft-edge ramp, hard cut, and the max(1, soft) denominator ----------
+pass(90, { lo: 100, loSoft: 20, hi: 255, hiSoft: 0 }, 0.5, "lo soft-edge ramp midpoint -> 0.5");
+pass(80, { lo: 100, loSoft: 20, hi: 255, hiSoft: 0 }, 0, "lo soft-edge lower boundary -> 0");
+pass(70, { lo: 100, loSoft: 20, hi: 255, hiSoft: 0 }, 0, "below lo-loSoft is cut to 0");
+pass(95, { lo: 100, loSoft: 0, hi: 255, hiSoft: 0 }, 0, "no soft zone below lo -> 0");
+pass(100, { lo: 100, loSoft: 0, hi: 255, hiSoft: 0 }, 1, "no soft zone at lo -> 1");
+pass(250, { lo: 0, loSoft: 0, hi: 200, hiSoft: 0 }, 0, "above hi with no soft zone -> 0");
+pass(150, { lo: 100, loSoft: 20, hi: 200, hiSoft: 20 }, 1, "inside both soft ranges -> 1");
+
 console.log("blend-if float: float alpha survives, 8-bit unchanged, range-test clamp matches policy");
