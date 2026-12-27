@@ -23,4 +23,10 @@ assert.ok(Math.abs(pixelsPerMoveUnit('mm', true, 0, 150) - 72 / 25.4) < 1e-9, 'm
 assert.equal(formatMoveDistance(-300, 'in', true, 300, 1), '-1 in', 'negative distances keep the sign')
 assert.equal(formatMoveDistance(0.04, 'px', true, 300, 1), '0 px', 'sub-pixel distances round to 0 px')
 
+// Guard branches: an unrecognised unit under document resolution hits the
+// default (1), and a non-finite manual pixels-per-unit falls back to 1.
+assert.equal(pixelsPerMoveUnit('xyz', true, 300, 150), 1, 'an unknown unit under document resolution defaults to 1')
+assert.equal(pixelsPerMoveUnit('in', false, 300, Number.NaN), 1, 'a NaN manual pixels-per-unit falls back to 1')
+assert.equal(formatMoveDistance(300, 'xyz', true, 300, 150), '300 px', 'an unknown unit formats as pixels')
+
 console.log('Move distance unit validation passed')
