@@ -23,4 +23,13 @@ assert.equal(paintHdrRasterFill(offset, 3, 1, 0, 0, 3, 1, new Uint8ClampedArray(
 assert.deepEqual(offset, snapshot)
 assert.throws(() => paintHdrRasterFill(offset, 3, 1, 0, 0, 3, 1, null, 'red'), /hexadecimal/)
 assert.throws(() => paintHdrRasterFill(offset, 2, 1, 0, 0, 3, 1, null, '#fff'), /dimensions/)
+// a Fill positioned entirely off the layer has no coverage
+assert.equal(hasHdrFillCoverage(3, 1, 5, 0, 3, 1, null), false, 'a Fill to the right of the layer does not cover it')
+assert.equal(hasHdrFillCoverage(3, 1, -5, 0, 3, 1, null), false, 'a Fill to the left of the layer does not cover it')
+// a mask whose only opaque cell lies outside the overlap yields no coverage
+assert.equal(hasHdrFillCoverage(3, 1, 1, 0, 3, 1, new Uint8ClampedArray([255, 0, 0])), false, 'mask opacity outside the overlap does not cover')
+// invalid geometry is rejected
+assert.throws(() => hasHdrFillCoverage(3, 1, 0, 0, 3, 1, new Uint8ClampedArray(2)), /Invalid HDR Fill geometry/, 'a mask of the wrong length is rejected')
+assert.throws(() => hasHdrFillCoverage(3, 1, NaN, 0, 3, 1, null), /Invalid HDR Fill geometry/, 'a non-finite offset is rejected')
+assert.throws(() => hasHdrFillCoverage(0, 1, 0, 0, 3, 1, null), /Invalid HDR Fill geometry/, 'a zero dimension is rejected')
 console.log('Scene-linear HDR Fill: highlights, feathered alpha, offsets and no-op preserve precision')
