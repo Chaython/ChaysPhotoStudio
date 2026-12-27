@@ -196,6 +196,20 @@ export const WEB_EXPORT_PRESETS: WebExportPreset[] = [
   { id: 'jpeg-medium', label: 'JPEG Medium', format: 'jpeg', quality: 75 },
 ]
 
+/** Link validation for the exported web package: every img src in the
+ *  generated HTML must resolve to a file the export actually writes (HTML
+ *  escaping included). Returns the unresolved references; empty means the
+ *  package is clean. */
+export function validateWebExportLinks(html: string, exportedFiles: string[]): string[] {
+  const srcs = [...html.matchAll(/<img[^>]*\bsrc="([^"]*)"/g)].map(m => m[1])
+  const allowed = exportedFiles.map(escapeWebHtml)
+  const missing: string[] = []
+  for (const s of srcs) {
+    if (!allowed.includes(s)) missing.push(s)
+  }
+  return missing
+}
+
 /** Loss reporting for web export: hotspots without a safe link are omitted
  *  from the image map, so surface them instead of failing silently (parity
  *  loss reporting). Pure so it is headless-testable. */

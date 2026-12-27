@@ -11,7 +11,7 @@ import { encodeCanvas } from '../../formats'
 import { createCanvas, ctx2d, downloadBlob, uid } from '../../utils/canvas'
 import { useEditorStore } from '../../store'
 import {
-  MAX_WEB_REGIONS, MAX_WEB_REGION_POINTS, buildImageMapHtml, buildWebExportPlan, buildWebLayoutHtml, normalizeWebRegions, webExportWarnings, WEB_EXPORT_PRESETS,
+  MAX_WEB_REGIONS, MAX_WEB_REGION_POINTS, buildImageMapHtml, buildWebExportPlan, buildWebLayoutHtml, normalizeWebRegions, validateWebExportLinks, webExportWarnings, WEB_EXPORT_PRESETS,
   regionShape, type WebRegion, type WebRegionKind, type WebRegionShape,
 } from '../../web-assets'
 import {
@@ -204,7 +204,9 @@ export function WebAssetsDialog({ inst, onClose }: DialogProps) {
         try { directory = await picker({ mode: 'readwrite' }) }
         catch (error: any) { if (error?.name === 'AbortError') return }
       }
+      const written: string[] = []
       const save = async (blob: Blob, name: string) => {
+        written.push(name)
         if (directory) {
           const handle = await directory.getFileHandle(name, { create: true })
           const writable = await handle.createWritable()
@@ -253,8 +255,17 @@ export function WebAssetsDialog({ inst, onClose }: DialogProps) {
           await save(await encodeCanvas(retinaCrop, sp.format, { quality: sp.quality, background: '#ffffff', includeMetadata: false }), sp.retinaFilename)
         }
       }
-      await save(new Blob([buildImageMapHtml(plan.fullName, doc.width, doc.height, regions)], { type: 'text/html;charset=utf-8' }), plan.htmlName)
-      await save(new Blob([buildWebLayoutHtml(plan, regions, doc.width, doc.height)], { type: 'text/html;charset=utf-8' }), plan.layoutName)
+      const mapHtml = buildImageMapHtml(plan.fullName, doc.width, doc.height, regions)
+      const layoutHtml = buildWebLayoutHtml(plan, regions, doc.width, doc.height)
+      await save(new Blob([mapHtml], { type: 'text/html;charset=utf-8' }), plan.htmlName)
+      await save(new Blob([layoutHtml], { type: 'text/html;charset=utf-8' }), plan.layoutName)
+      // Link validation: every img src in the generated HTML must resolve to a
+      // file this export actually wrote (clean-package acceptance).
+      const broken = [...validateWebExportLinks(mapHtml, written), ...validateWebExportLinks(layoutHtml, written)]
+      if (broken.length) {
+        store.pushToast('Web export link validation failed: ' + broken.join(', '), 'error')
+        return
+      }
       const omittedHotspots = webExportWarnings(regions, doc.width, doc.height).length
       store.pushToast('Exported image, ' + slices.length + ' slice(s)' + (retina ? ' and @2x variants' : '') + ', HTML image map and layout'
         + (omittedHotspots ? '; ' + omittedHotspots + ' hotspot(s) omitted (no valid link)' : ''), 'success')

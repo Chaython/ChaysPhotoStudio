@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { buildImageMapHtml, buildWebExportPlan, buildWebLayoutHtml, normalizeWebRegions, webSafeHref, fileStem, escapeWebHtml, regionShape, circleMetrics, webExportWarnings, WEB_EXPORT_PRESETS, MAX_WEB_REGION_POINTS } from '../src/editor/web-assets'
+import { buildImageMapHtml, buildWebExportPlan, buildWebLayoutHtml, normalizeWebRegions, webSafeHref, fileStem, escapeWebHtml, regionShape, circleMetrics, validateWebExportLinks, webExportWarnings, WEB_EXPORT_PRESETS, MAX_WEB_REGION_POINTS } from '../src/editor/web-assets'
 
 const sample = [
   { id: 's1', kind: 'slice', name: 'Logo', x: 3, y: 4, width: 12, height: 10 },
@@ -147,6 +147,17 @@ assert.equal(fileStem('   '), '-', 'whitespace collapses to a dash')
   assert.equal((lh.match(/<img /g) || []).length, 3, 'full image plus one img per slice')
 }
 
+// Link validation: every img src must resolve to a file the export wrote.
+{
+  const regions = [{ id: 'a', kind: 'slice', name: 'Hero', x: 0, y: 0, width: 10, height: 10 }]
+  const p = buildWebExportPlan('art.zproj.json', regions, 50, 40, 'png', 90)
+  const files = [p.fullName, p.htmlName, p.layoutName, ...p.slices.map(s => s.filename)]
+  assert.deepStrictEqual(validateWebExportLinks(buildImageMapHtml(p.fullName, 50, 40, regions), files), [], 'the generated image map validates against the package')
+  assert.deepStrictEqual(validateWebExportLinks(buildWebLayoutHtml(p, regions, 50, 40), files), [], 'the generated layout validates against the package')
+  assert.deepStrictEqual(validateWebExportLinks('<img src="missing.png">', ['other.png']), ['missing.png'], 'an unresolved src is reported')
+  assert.deepStrictEqual(validateWebExportLinks('<img src="art&amp;full.png">', ['art&full.png']), [], 'escaped srcs match their escaped filenames')
+}
+
 // Named export presets: unique ids, valid formats, bounded quality.
 {
   const ids = new Set(WEB_EXPORT_PRESETS.map(p => p.id))
@@ -178,4 +189,4 @@ assert.equal(fileStem('   '), '-', 'whitespace collapses to a dash')
   assert.equal(jpg.slices[0].retinaFilename, 'art-slice-001-Btn@2x.jpg', 'the retina variant keeps the slice extension')
 }
 
-console.log('Web slice/hotspot geometry, safe URL rules, HTML escaping (escapeWebHtml), image-map output, per-slice export overrides, the deterministic export plan, hotspot loss reporting, the responsive layout export, retina slice variants and export presets verified')
+console.log('Web slice/hotspot geometry, safe URL rules, HTML escaping (escapeWebHtml), image-map output, per-slice export overrides, the deterministic export plan, hotspot loss reporting, the responsive layout export, retina slice variants, export presets and package link validation verified')
