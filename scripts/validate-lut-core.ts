@@ -65,4 +65,28 @@ assert.strictEqual(sampleShaper(new Float32Array([-1.0]), 0.1), 0, 'single-sampl
   assert.strictEqual(LUT_REGISTRY.size, sizeBefore + 1, 'differing table grows the registry')
 }
 
+// sampleShaper clamps the interpolated result when the samples themselves are
+// outside 0..1 (the earlier 2-sample case used in-range endpoints).
+assert.strictEqual(sampleShaper(new Float32Array([-1, 2]), 0), 0, 'an out-of-range low sample clamps to 0')
+assert.strictEqual(sampleShaper(new Float32Array([-1, 2]), 1), 1, 'an out-of-range high sample clamps to 1')
+
+// registerCustomLut dedup considers the optional shaper: the same table with the
+// same shaper dedupes, a different shaper is a new entry, and a shaper-less entry
+// never matches one with a shaper.
+{
+  const t = new Float32Array([0, 0.5, 1])
+  const s = new Float32Array([0, 1])
+  const a = registerCustomLut(t, 1, 'ShapedDedup', 'lut', s)
+  const sizeBefore = LUT_REGISTRY.size
+  const b = registerCustomLut(t, 1, 'ShapedDedup', 'lut', new Float32Array([0, 1]))
+  assert.strictEqual(b.id, a.id, 'the same table and shaper dedupe')
+  assert.strictEqual(LUT_REGISTRY.size, sizeBefore, 'a shaper match does not grow the registry')
+  const c = registerCustomLut(t, 1, 'ShapedDedup', 'lut', new Float32Array([0.2, 0.8]))
+  assert.notStrictEqual(c.id, a.id, 'a different shaper is a new entry')
+  assert.strictEqual(LUT_REGISTRY.size, sizeBefore + 1, 'a shaper mismatch grows the registry')
+  const d = registerCustomLut(t, 1, 'ShapedNoMatch', 'lut')
+  const e = registerCustomLut(t, 1, 'ShapedNoMatch', 'lut', new Float32Array([0, 1]))
+  assert.notStrictEqual(e.id, d.id, 'a shaper never matches a shaper-less entry')
+}
+
 console.log('LUT core: sampleShaper interpolation/clamp and registerCustomLut dedup verified.')
