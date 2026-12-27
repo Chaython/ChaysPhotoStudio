@@ -66,4 +66,23 @@ const near = (a: number, b: number, tol = 0.02) => assert.ok(Math.abs(a - b) <= 
   assert.ok(info.xyz === `xyz(${(x*100).toFixed(2)}, ${(y*100).toFixed(2)}, ${(z*100).toFixed(2)})`, 'green xyz matches shared: ' + info.xyz)
 }
 
+// 7. OKLab anchors: black is [0,0,0] and white is L~1 with near-zero a/b.
+{
+  const [L, a, b] = rgbToOklab(0, 0, 0)
+  near(L, 0, 1e-9); near(a, 0, 1e-9); near(b, 0, 1e-9)
+  const [L2, a2, b2] = rgbToOklab(255, 255, 255)
+  near(L2, 1, 1e-6); near(a2, 0, 1e-6); near(b2, 0, 1e-6)
+}
+
+// 8. The negative-hue wrap (h < 0 -> +360) in oklabToLch and labToLch.
+//    A negative b makes atan2 negative, so the wrap must fire.
+{
+  const [, C, h] = oklabToLch(0.5, 0.1, -0.1)
+  near(C, Math.hypot(0.1, -0.1), 1e-9)
+  near(h, 315, 1e-9)
+  const [, C2, h2] = labToLch(50, 80, -67)
+  near(C2, Math.hypot(80, -67), 1e-6)
+  near(h2, ((Math.atan2(-67, 80) * 180 / Math.PI) + 360), 1e-6)
+}
+
 console.log('Color model validation passes: OKLab/OKLCH/LCH geometry, bit-depth precision, colorimetric converter reuse.')
