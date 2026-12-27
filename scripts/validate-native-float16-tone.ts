@@ -108,6 +108,23 @@ assert.throws(() => applyNativeFloat16ToneDab({ ...options, canvas: failWrite.ca
   /writeback failed/)
 assert.deepEqual(Array.from(failWrite.pixels), Array.from(failWrite.source))
 
+// Guard branches: a non-positive radius and a non-finite coordinate are no-ops
+// before any canvas readback.
+{
+  const guard = fakeCanvas()
+  assert.equal(applyNativeFloat16ToneDab({ ...options, radius: 0, canvas: guard.canvas }), false, 'a non-positive radius is a no-op')
+  assert.equal(applyNativeFloat16ToneDab({ ...options, x: NaN, canvas: guard.canvas }), false, 'a non-finite coordinate is a no-op')
+  assert.equal(guard.calls.reads, 0, 'guarded dabs never trigger readback')
+}
+
+// A non-finite readback component is rejected before any pixel is committed.
+{
+  const corrupt = fakeCanvas()
+  corrupt.pixels[idx(2, 2)] = NaN
+  assert.throws(() => applyNativeFloat16ToneDab({ ...options, canvas: corrupt.canvas }),
+    /Invalid Float16 pixel component/, 'a non-finite Float16 component is rejected')
+}
+
 const src = readFileSync(new URL('../src/editor/tools/retouch.ts', import.meta.url), 'utf8')
 assert.match(src, /const native16Tone = doc\.workingBitDepth === 16/)
 assert.match(src, /supportsNativeFloat16ToneCanvas\(layer\.canvas\)/)
