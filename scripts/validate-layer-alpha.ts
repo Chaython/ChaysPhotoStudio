@@ -21,4 +21,9 @@ assert.deepEqual(Array.from(clipped),[0,255,0])
 assert.deepEqual(Array.from(rasterTransparencyAlpha(rgba,3,2,3,2,5,5)),[0,0,0,0,0,0])
 assert.throws(() => rasterTransparencyAlpha(new Float32Array(7),3,1,2,2,0,0),/Invalid layer/)
 assert.throws(() => rasterTransparencyAlpha(rgba,3,2,0,2,0,0),/Invalid layer/)
+// a layer shifted right so only its first column lands in the document
+assert.deepEqual(Array.from(rasterTransparencyAlpha(new Uint8ClampedArray([0,0,0,10, 0,0,0,20, 0,0,0,30]), 3, 1, 2, 1, 1, 0)), [0, 10], 'a right-shifted layer maps only its first column')
+// non-integer offsets and dimensions are rejected
+assert.throws(() => rasterTransparencyAlpha(rgba, 3, 2, 3, 2, 1.5, 0), /Invalid layer/, 'a fractional offset is rejected')
+assert.throws(() => rasterTransparencyAlpha(rgba, 3, 2, 3, 1.5, 0, 0), /Invalid layer/, 'a fractional document dimension is rejected')
 console.log('Layer transparency: off-canvas alignment, Float32 HDR, fractional alpha, clamping and guards passed')
