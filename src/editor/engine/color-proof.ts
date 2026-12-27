@@ -442,6 +442,8 @@ export function parseIccProfileBytes(bytes: Uint8Array, fileName = 'Custom ICC')
   matrix: Mat3 | null
   trc: { r: Trc; g: Trc; b: Trc } | null
   clut: IccClut | null
+  /** PCS->device CLUT from the B2A0/B2A1/B2A2 tags (mft1 8-bit or mft2) */
+  invClut: IccClut | null
 } | null {
   if (bytes.length < 132 || sig(bytes, 36) !== 'acsp') return null
   const deviceClass = sig(bytes, 16)
@@ -474,7 +476,7 @@ export function parseIccProfileBytes(bytes: Uint8Array, fileName = 'Custom ICC')
     ? [xyz.rXYZ[0], xyz.gXYZ[0], xyz.bXYZ[0], xyz.rXYZ[1], xyz.gXYZ[1], xyz.bXYZ[1], xyz.rXYZ[2], xyz.gXYZ[2], xyz.bXYZ[2]] as Mat3
     : null
   const trcOut = trc.rTRC && trc.gTRC && trc.bTRC ? { r: trc.rTRC, g: trc.gTRC, b: trc.bTRC } : null
-  return { name: profileName, deviceClass, matrix, trc: trcOut, clut: iccProfileClutFromBytes(bytes) }
+  return { name: profileName, deviceClass, matrix, trc: trcOut, clut: iccProfileClutFromBytes(bytes), invClut: iccProfileClutFromBytes(bytes, 'bToA') }
 }
 
 /** Read the RGB PCS matrix (rXYZ/gXYZ/bXYZ, row-major) from ICC profile bytes. */
@@ -505,55 +507,87 @@ export interface IccClut {
   bounds: [number, number, number, number, number, number]
 }
 
-/** Read the 'mft2' CLUT tag from ICC profile bytes; null when absent/invalid.
- *  Spec layout (matches Little-CMS Type_LUT16_Read, verified against real
- *  profiles): sig 'mft2' (4B) + reserved (4B) + inCh u8 + outCh u8 + CLUTpoints
- *  u8 + pad u8 + 3x3 s15Fixed16 matrix (36B) + InputEntries u16 + OutputEntries
- *  u16 + input curves (inCh*InputEntries u16) + CLUT (outCh*CLUTpoints^inCh u16)
- *  + output curves (outCh*OutputEntries u16). A tag whose byte total does not
- *  equal its declared size is skipped — truncated or exotic payloads (e.g. an
- *  mft1 8-bit B2A0 sharing the same offset shape) must not parse as mft2.
- *  Any tag whose data begins with 'mft2' qualifies, regardless of its tag-table
- *  name — real profiles name their CLUT tags A2B0/A2B1/B2A0, never mft2. */
-export function iccProfileClutFromBytes(bytes: Uint8Array): IccClut | null {
+/** Parse one mft1/mft2 CLUT tag body; null when the layout arithmetic does not
+ *  close on the declared tag size (truncated/exotic payloads are rejected).
+ *  mft2 (16-bit, Little-CMS Type_LUT16_Read): 8-byte base (sig+reserved) +
+ *  inCh/outCh/CLUTpoints/pad + 3x3 s15Fixed16 matrix + InputEntries/OutputEntries
+ *  u16 + inCh*InputEntries u16 curves + outCh*CLUTpoints^inCh u16 CLUT +
+ *  outCh*OutputEntries u16 curves (52-byte header).
+ *  mft1 (8-bit, Type_LUT8_Read): same base/channels/matrix, then fixed 256-entry
+ *  u8 curves per channel (no entry-count fields) + u8 CLUT samples (48-byte header).
+ *  Verified against real profiles: GRACoL2006/RSWOP/SWOP/test1 A2B0 mft2 tags and
+ *  SWOP/test1 B2A0 mft1 tags all close exactly on their declared sizes. */
+function parseClutTagBody(bytes: Uint8Array, off: number, size: number): IccClut | null {
+  const type = sig(bytes, off)
+  if (type !== 'mft1' && type !== 'mft2') return null
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  const inCh = bytes[off + 8]
+  const outCh = bytes[off + 9]
+  const pts = bytes[off + 10]
+  if (inCh < 1 || inCh > 4 || outCh < 1 || outCh > 4) return null
+  if (pts === 0 || pts === 1) return null // 0 = no CLUT; 1 is invalid (spec/lcms)
+  const matrix: number[] = []
+  for (let m = 0; m < 9; m++) matrix.push(view.getInt32(off + 12 + m * 4, false) / 65536)
+  const clutCount = outCh * Math.pow(pts, inCh)
+  let header: number
+  let inCurves: number
+  let outCurves: number
+  let sampleBytes: number
+  let scale: number
+  if (type === 'mft2') {
+    const inE = view.getUint16(off + 48, false)
+    const outE = view.getUint16(off + 50, false)
+    if (inE > 0x7FFF || outE > 0x7FFF) return null
+    header = 52
+    inCurves = inCh * inE * 2
+    outCurves = outCh * outE * 2
+    sampleBytes = 2
+    scale = 65535
+  } else {
+    header = 48
+    inCurves = inCh * 256
+    outCurves = outCh * 256
+    sampleBytes = 1
+    scale = 255
+  }
+  if (header + inCurves + clutCount * sampleBytes + outCurves !== size) return null
+  const dataStart = off + header + inCurves
+  if (dataStart + clutCount * sampleBytes > off + size) return null
+  const data = new Float64Array(clutCount)
+  const bounds: [number, number, number, number, number, number] = [Infinity, -Infinity, Infinity, -Infinity, Infinity, -Infinity]
+  for (let s = 0; s < clutCount; s++) {
+    const v = sampleBytes === 2 ? view.getUint16(dataStart + s * 2, false) / scale : bytes[dataStart + s] / scale
+    data[s] = v
+    const c = s % outCh
+    if (v < bounds[c * 2]) bounds[c * 2] = v
+    if (v > bounds[c * 2 + 1]) bounds[c * 2 + 1] = v
+  }
+  return { inCh, outCh, grid: [pts, pts, pts], matrix, data, bounds }
+}
+
+/** Read a CLUT from ICC profile bytes; null when absent/invalid.
+ *  direction 'aToB' (default): device->PCS — any tag whose data starts with 'mft2'
+ *  qualifies regardless of its tag-table name (real profiles name these tags
+ *  A2B0/A2B1/A2B2; the data signature identifies the type).
+ *  direction 'bToA': PCS->device — the spec names these tags B2A0/B2A1/B2A2 in the
+ *  tag table; both mft1 (8-bit, common for B2A in SWOP-family profiles) and mft2
+ *  encodings are accepted. */
+export function iccProfileClutFromBytes(bytes: Uint8Array, direction: 'aToB' | 'bToA' = 'aToB'): IccClut | null {
   if (bytes.length < 132) return null
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
   const count = Math.min(2048, view.getUint32(128, false))
   for (let i = 0; i < count; i++) {
     const p = 132 + i * 12
     if (p + 12 > bytes.length) break
-    // The tag table stores the tag NAME (e.g. 'A2B0'), not the type signature;
-    // 'mft2' lives at the start of the tag data. Match on the data signature at
-    // the offset — checking the table entry name missed real profiles.
     const off = view.getUint32(p + 4, false)
     const size = view.getUint32(p + 8, false)
-    if (off < 0 || size < 52 || off + size > bytes.length) continue
-    if (sig(bytes, off) !== 'mft2') continue
-    const inCh = bytes[off + 8]
-    const outCh = bytes[off + 9]
-    const pts = bytes[off + 10]
-    if (inCh < 1 || inCh > 4 || outCh < 1 || outCh > 4) continue
-    if (pts === 0 || pts === 1) continue // 0 = no CLUT; 1 is invalid (spec/lcms)
-    const inE = view.getUint16(off + 48, false)
-    const outE = view.getUint16(off + 50, false)
-    if (inE > 0x7FFF || outE > 0x7FFF) continue
-    const clutCount = outCh * Math.pow(pts, inCh)
-    const total = 52 + inCh * inE * 2 + clutCount * 2 + outCh * outE * 2
-    if (total !== size) continue // layout arithmetic must close on the declared size
-    const dataStart = off + 52 + inCh * inE * 2
-    if (dataStart + clutCount * 2 > off + size) continue
-    const matrix: number[] = []
-    for (let m = 0; m < 9; m++) matrix.push(view.getInt32(off + 12 + m * 4, false) / 65536)
-    const data = new Float64Array(clutCount)
-    const bounds: [number, number, number, number, number, number] = [Infinity, -Infinity, Infinity, -Infinity, Infinity, -Infinity]
-    for (let s = 0; s < clutCount; s++) {
-      const v = view.getUint16(dataStart + s * 2, false) / 65535
-      data[s] = v
-      const c = s % outCh
-      if (v < bounds[c * 2]) bounds[c * 2] = v
-      if (v > bounds[c * 2 + 1]) bounds[c * 2 + 1] = v
-    }
-    return { inCh, outCh, grid: [pts, pts, pts], matrix, data, bounds }
+    if (off < 0 || size < 48 || off + size > bytes.length) continue
+    if (direction === 'bToA') {
+      const tagName = sig(bytes, p)
+      if (tagName !== 'B2A0' && tagName !== 'B2A1' && tagName !== 'B2A2') continue
+    } else if (sig(bytes, off) !== 'mft2') continue
+    const parsed = parseClutTagBody(bytes, off, size)
+    if (parsed) return parsed
   }
   return null
 }
