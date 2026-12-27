@@ -61,4 +61,33 @@ function rampMesh(): LiquifyMesh {
   assert.strictEqual(b.h, 21, 'one cell of margin each side gives h=21')
 }
 
+// createMesh on a non-square doc and with a large targetCells (the 8px floor / 224 cap dominate).
+{
+  const ns = createMesh(200, 100, 96)
+  assert.strictEqual(ns.cols, 26, 'a 200px wide doc gives 26 columns')
+  assert.strictEqual(ns.rows, 14, 'a 100px tall doc gives 14 rows')
+  assert.strictEqual(ns.cellW, 8, 'spacing is floored at 8px')
+  const big = createMesh(1000, 1000, 500)
+  assert.strictEqual(big.cols, 126, 'a huge doc at a high targetCells caps the node count')
+  assert.strictEqual(big.cellW, 8, 'the 8px floor wins for a huge doc')
+}
+
+// meshAt interpolates dx and dy independently (a dx-only mesh keeps dy at 0).
+{
+  const dxOnly: LiquifyMesh = { cols: 2, rows: 2, cellW: 10, cellH: 10, disp: new Float32Array([0, 0, 10, 0, 0, 0, 10, 0]) }
+  const d = meshAt(dxOnly, 5, 5)
+  assert.strictEqual(d.dx, 5, 'a dx-only mesh interpolates dx')
+  assert.strictEqual(d.dy, 0, 'a dx-only mesh keeps dy at zero')
+}
+
+// meshDirtyBounds clamps a corner node to the origin and spans multiple displaced nodes.
+{
+  const corner: LiquifyMesh = { cols: 3, rows: 3, cellW: 10, cellH: 10, disp: new Float32Array(18) }
+  corner.disp[0] = 5
+  assert.deepStrictEqual(meshDirtyBounds(corner), { x: 0, y: 0, w: 11, h: 11 }, 'a corner node clamps to the origin')
+  const span: LiquifyMesh = { cols: 3, rows: 3, cellW: 10, cellH: 10, disp: new Float32Array(18) }
+  span.disp[0] = 5; span.disp[(2 * 3 + 2) * 2] = 5
+  assert.deepStrictEqual(meshDirtyBounds(span), { x: 0, y: 0, w: 31, h: 31 }, 'two diagonal nodes span the grid')
+}
+
 console.log('liquify mesh: createMesh sizing, meshAt/meshAtOut interpolation+clamp, and meshDirtyBounds verified.')
