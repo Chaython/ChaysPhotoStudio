@@ -4,7 +4,7 @@
 // gates). Deterministic; complements validate-transform.ts (which covers
 // mapNormalizedPointThroughWarp / puppetWarpMesh).
 import assert from 'node:assert/strict'
-import { regularWarpMesh, cloneWarpMesh, validateWarpMesh } from '../src/editor/image-ops/transform'
+import { regularWarpMesh, cloneWarpMesh, validateWarpMesh, presetWarpMesh, resampleWarpMesh, warpMeshDestinationPoints } from '../src/editor/image-ops/transform'
 
 // regularWarpMesh(2,3): u has 3 stops, v has 4, points is a 4x3 row-major grid.
 {
@@ -65,5 +65,36 @@ import { regularWarpMesh, cloneWarpMesh, validateWarpMesh } from '../src/editor/
 // validateWarpMesh rejects null / non-array input.
 assert.strictEqual(validateWarpMesh(null), null, 'null is rejected')
 assert.strictEqual(validateWarpMesh({} as never), null, 'a mesh without arrays is rejected')
+
+// presetWarpMesh 'custom' returns the plain regular grid unchanged.
+{
+  assert.deepStrictEqual(presetWarpMesh(2, 2, 'custom').points, regularWarpMesh(2, 2).points, 'the custom preset is the regular grid')
+}
+
+// presetWarpMesh 'arc' with bend=0 is undistorted; bend=100 lifts the top interior points.
+{
+  assert.deepStrictEqual(presetWarpMesh(3, 3, 'arc', 0).points, regularWarpMesh(3, 3).points, 'an arc with zero bend is the regular grid')
+  const bent = presetWarpMesh(3, 3, 'arc', 100)
+  assert.deepStrictEqual(bent.points[0], { x: 0, y: 0 }, 'arc corners stay put')
+  assert.ok(bent.points[1].y < 0, 'the top interior point is lifted upward by the arc')
+  assert.ok(Math.abs(bent.points[1].x - 1 / 3) < 1e-9, 'the arc keeps the interior column at x=1/3')
+}
+
+// resampleWarpMesh re-samples an identity mesh onto the same grid unchanged.
+{
+  assert.deepStrictEqual(resampleWarpMesh(regularWarpMesh(2, 2), 2, 2).points, regularWarpMesh(2, 2).points, 'resampling an identity mesh to the same grid is the identity')
+}
+
+// warpMeshDestinationPoints maps mesh points through the unit-quad homography (identity here),
+// and returns [] for an invalid mesh or a quad that is not four points.
+{
+  const unit = [{ x: 0, y: 0 }, { x: 1, y: 0 }, { x: 1, y: 1 }, { x: 0, y: 1 }]
+  const mapped = warpMeshDestinationPoints(regularWarpMesh(2, 2), unit)
+  assert.deepStrictEqual(mapped[0], { x: 0, y: 0 }, 'the first mesh point maps to the origin')
+  assert.deepStrictEqual(mapped[4], { x: 0.5, y: 0.5 }, 'the centre point maps to the unit centre')
+  assert.deepStrictEqual(mapped[8], { x: 1, y: 1 }, 'the last mesh point maps to the unit corner')
+  assert.deepStrictEqual(warpMeshDestinationPoints(null as never, unit), [], 'an invalid mesh yields no points')
+  assert.deepStrictEqual(warpMeshDestinationPoints(regularWarpMesh(2, 2), unit.slice(0, 3)), [], 'a three-point quad yields no points')
+}
 
 console.log('Warp mesh: regularWarpMesh grid + clamping, cloneWarpMesh deep copy, validateWarpMesh accept/reject gates verified.')
