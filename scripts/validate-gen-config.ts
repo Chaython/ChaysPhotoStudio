@@ -21,4 +21,24 @@ assert.strictEqual(AI_GEN_MAX_PROMPT, 600, 'prompt character cap')
 assert.strictEqual(AI_FREE_MODELS.length, 3, 'three free models')
 assert.strictEqual(AI_FREE_MODELS[0].id, 'flux', 'first free model is flux')
 
+// With a localStorage double, the parse branches are exercised: a valid entry is
+// returned, missing apiKey/model default to '', and a non-string baseUrl, a
+// corrupted entry or a null parse all fall back to empty defaults.
+{
+  const withLS = (getItem: () => string | null, fn: () => unknown): unknown => {
+    (globalThis as any).localStorage = { getItem, setItem: () => {} }
+    try { return fn() } finally { delete (globalThis as any).localStorage }
+  }
+  assert.deepStrictEqual(withLS(() => '{"baseUrl":"http://x","apiKey":"k","model":"m"}', loadCustomGenConfig),
+    { baseUrl: 'http://x', apiKey: 'k', model: 'm' }, 'a valid entry is parsed')
+  assert.deepStrictEqual(withLS(() => '{"baseUrl":"http://x"}', loadCustomGenConfig),
+    { baseUrl: 'http://x', apiKey: '', model: '' }, 'missing apiKey/model default to empty strings')
+  assert.deepStrictEqual(withLS(() => '{"baseUrl":123}', loadCustomGenConfig),
+    { baseUrl: '', apiKey: '', model: '' }, 'a non-string baseUrl falls back to defaults')
+  assert.deepStrictEqual(withLS(() => 'not json', loadCustomGenConfig),
+    { baseUrl: '', apiKey: '', model: '' }, 'a corrupted entry falls back to defaults')
+  assert.deepStrictEqual(withLS(() => 'null', loadCustomGenConfig),
+    { baseUrl: '', apiKey: '', model: '' }, 'a null parse falls back to defaults')
+}
+
 console.log('generate: loadCustomGenConfig defaults, saveCustomGenConfig no-op fallback, and AI gen presets verified.')
