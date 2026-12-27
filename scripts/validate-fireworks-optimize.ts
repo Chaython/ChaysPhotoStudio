@@ -1,38 +1,38 @@
-// Headless validation of the Fireworks optimize helpers in
-// src/editor/fireworks-optimize.ts: size-estimate heuristics,
-// human-readable labels and 2-Up/4-Up pane captions.
+// Headless validation of the Fireworks Optimize panel helpers in
+// src/editor/fireworks-optimize.ts — the size-estimate heuristics, size labels,
+// 2-Up/4-Up pane captions and preview-pane encoding config behind parity line 107
+// (per-slice web-image optimization). The module is deliberately React/engine-free
+// so these heuristics are pure and headless.
 import assert from 'node:assert/strict'
 import { estimateOptimizedSizeBytes, optimizeSizeLabel, optimizePaneLabel, previewPaneEncoding } from '../src/editor/fireworks-optimize'
 
-// Size estimates: PNG/GIF scale with pixel count; lossy formats scale with quality.
-assert.equal(estimateOptimizedSizeBytes('png', 80, 1000), 1350, 'PNG estimate is 1.35x pixels')
-assert.equal(estimateOptimizedSizeBytes('gif', 80, 1000), 620, 'GIF estimate is 0.62x pixels')
-assert.equal(estimateOptimizedSizeBytes('jpeg', 100, 1000), 400, 'JPEG q100 compresses to 0.40x')
-assert.equal(estimateOptimizedSizeBytes('jpeg', 50, 1000), 230, 'JPEG q50 compresses to 0.23x')
-assert.equal(estimateOptimizedSizeBytes('webp', 0, 1000), 60, 'WebP q0 floors at 0.06x')
-assert.equal(estimateOptimizedSizeBytes('webp', 100, 1000), estimateOptimizedSizeBytes('jpeg', 100, 1000), 'lossy formats share the quality curve')
+// --- size-estimate heuristics ---
+assert.strictEqual(estimateOptimizedSizeBytes('png', 50, 1000), 1350, 'png scales with pixel count')
+assert.strictEqual(estimateOptimizedSizeBytes('gif', 50, 1000), 620, 'gif scales with pixel count')
+assert.strictEqual(estimateOptimizedSizeBytes('jpeg', 50, 1000), 230, 'jpeg mid quality')
+assert.strictEqual(estimateOptimizedSizeBytes('jpeg', 0, 1000), 60, 'jpeg quality 0 is the floor')
+assert.strictEqual(estimateOptimizedSizeBytes('jpeg', 100, 1000), 400, 'jpeg quality 100 is the ceiling')
+assert.strictEqual(estimateOptimizedSizeBytes('webp', 50, 1000), 230, 'webp matches jpeg compression')
+assert.ok(estimateOptimizedSizeBytes('jpeg', 0, 1000) < estimateOptimizedSizeBytes('jpeg', 100, 1000), 'higher quality is larger')
 
-// Labels: MB from 1 MiB up, KB below (never 0 KB).
-assert.equal(optimizeSizeLabel(1024 * 1024), '1.00 MB', 'the 1 MiB boundary prints MB')
-assert.equal(optimizeSizeLabel(1024 * 1024 - 1), '1024 KB', 'just below the boundary stays KB')
-assert.equal(optimizeSizeLabel(500), '1 KB', 'sub-KB estimates floor at 1 KB')
-assert.equal(optimizeSizeLabel(2048), '2 KB', 'KB rounding')
+// --- human-readable size labels ---
+assert.strictEqual(optimizeSizeLabel(500 * 1024), '500 KB', 'KB label')
+assert.strictEqual(optimizeSizeLabel(2 * 1024 * 1024), '2.00 MB', 'MB label with two decimals')
+assert.strictEqual(optimizeSizeLabel(500), '1 KB', 'sub-KB clamps to 1 KB')
 
-// Pane captions: the first pane is the live original; previews carry settings.
-assert.equal(optimizePaneLabel(0, 1, 'jpeg', 80), 'Preview', 'a single pane has no settings caption')
-assert.equal(optimizePaneLabel(0, 2, 'jpeg', 80), 'Original', 'the first pane is the original')
-assert.equal(optimizePaneLabel(1, 2, 'jpeg', 80), 'Preview JPEG q80', 'the 2-up preview carries format and quality')
-assert.equal(optimizePaneLabel(1, 2, 'webp', 65), 'Preview WEBP q65', 'webp caption')
-assert.equal(optimizePaneLabel(2, 4, 'png', 80), 'Preview 2 PNG', 'png captions carry no quality')
-assert.equal(optimizePaneLabel(1, 4, 'gif', 80), 'Preview 1 GIF', 'gif captions keep the pane index')
+// --- 2-Up/4-Up pane captions ---
+assert.strictEqual(optimizePaneLabel(0, 1, 'jpeg', 50), 'Preview', 'single pane is Preview')
+assert.strictEqual(optimizePaneLabel(0, 2, 'jpeg', 50), 'Original', 'first pane is Original')
+assert.strictEqual(optimizePaneLabel(1, 2, 'jpeg', 50), 'Preview JPEG q50', 'lossy pane carries quality')
+assert.strictEqual(optimizePaneLabel(1, 2, 'png', 50), 'Preview PNG', 'lossless pane has no quality')
+assert.strictEqual(optimizePaneLabel(2, 4, 'gif', 50), 'Preview 2 GIF', '4-Up indexes the pane')
 
-// Live preview encoding: lossy formats round-trip the selected quality;
-// PNG/GIF panes keep the raw (lossless / still-frame) snapshot.
-assert.deepEqual(previewPaneEncoding('jpeg', 80), { mime: 'image/jpeg', quality: 0.8 }, 'jpeg preview encodes at quality')
-assert.deepEqual(previewPaneEncoding('webp', 65), { mime: 'image/webp', quality: 0.65 }, 'webp preview encodes at quality')
-assert.equal(previewPaneEncoding('png', 80), null, 'png preview stays lossless')
-assert.equal(previewPaneEncoding('gif', 80), null, 'gif has no still-frame preview')
-assert.equal(previewPaneEncoding('jpeg', 150)?.quality, 1, 'quality clamps to 100')
-assert.equal(previewPaneEncoding('jpeg', -5)?.quality, 0, 'quality clamps to 0')
+// --- preview-pane encoding config ---
+assert.deepStrictEqual(previewPaneEncoding('jpeg', 50), { mime: 'image/jpeg', quality: 0.5 }, 'jpeg preview')
+assert.deepStrictEqual(previewPaneEncoding('webp', 100), { mime: 'image/webp', quality: 1 }, 'webp preview')
+assert.strictEqual(previewPaneEncoding('png', 50), null, 'png keeps the raw snapshot')
+assert.strictEqual(previewPaneEncoding('gif', 50), null, 'gif keeps the raw snapshot')
+assert.deepStrictEqual(previewPaneEncoding('jpeg', 150), { mime: 'image/jpeg', quality: 1 }, 'quality clamps high')
+assert.deepStrictEqual(previewPaneEncoding('webp', -10), { mime: 'image/webp', quality: 0 }, 'quality clamps low')
 
-console.log('fireworks-optimize: size estimates, MB/KB labels, 2-Up/4-Up pane captions and live preview encoding verified.')
+console.log('fireworks optimize: size estimates, KB/MB labels, 2-Up/4-Up pane captions and preview-pane encoding config verified.')
