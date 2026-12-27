@@ -5,6 +5,7 @@
 // the document model stays RGB and there is no separable/overprint/spot-plate output.
 
 import { rgbToLab, deltaE2000 } from '../image-ops/color'
+import { rgbCmyk } from '../tools/color-readout'
 
 export interface SpotColor {
   id: string
@@ -27,13 +28,10 @@ export function cmykToRgb(c: number, m: number, y: number, k: number): { r: numb
 
 /** Standard sRGB (0-255) -> CMYK (0-100). */
 export function rgbToCmyk(r: number, g: number, b: number): { c: number; m: number; y: number; k: number } {
-  const rr = r / 255, gg = g / 255, bb = b / 255
-  const k = 1 - Math.max(rr, gg, bb)
-  if (k >= 1) return { c: 0, m: 0, y: 0, k: 100 }
-  const c = (1 - rr - k) / (1 - k)
-  const m = (1 - gg - k) / (1 - k)
-  const y = (1 - bb - k) / (1 - k)
-  return { c: Math.round(c * 100), m: Math.round(m * 100), y: Math.round(y * 100), k: Math.round(k * 100) }
+  // Single source: the readout's naive display CMYK conversion, rounded to the
+  // integer percentages the swatch build values use.
+  const [c, m, y, k] = rgbCmyk(r, g, b)
+  return { c: Math.round(c), m: Math.round(m), y: Math.round(y), k: Math.round(k) }
 }
 
 const RAW: Array<{ id: string; name: string; cmyk: [number, number, number, number] }> = [
