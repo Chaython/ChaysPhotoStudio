@@ -56,6 +56,28 @@ function doc(guides: Guide[]): any { return { guides } }
   assert.strictEqual(gridStep(view(0.05), 0), 1000, 'at very low zoom the largest step wins')
 }
 
+// hitGuide: the nearest guide within the threshold wins; the boundary (d == threshold) hits.
+{
+  const two: Guide[] = [{ id: 'a', orientation: 'h', pos: 50 }, { id: 'b', orientation: 'h', pos: 60 }]
+  assert.strictEqual(hitGuide(doc(two), view(1), 10, 52, 5)?.id, 'a', 'nearest of two guides wins (pos 50)')
+  assert.strictEqual(hitGuide(doc(two), view(1), 10, 58, 5)?.id, 'b', 'nearest of two guides wins (pos 60)')
+  const one: Guide[] = [{ id: 'c', orientation: 'h', pos: 50 }]
+  assert.strictEqual(hitGuide(doc(one), view(1), 10, 55, 5)?.id, 'c', 'a point exactly at the threshold hits')
+  assert.strictEqual(hitGuide(doc(one), view(1), 10, 56, 5), null, 'a point beyond the threshold misses')
+  // zoom-aware screen distance: an h guide at pos 50 sits at screen y = 50 * zoom.
+  assert.strictEqual(hitGuide(doc(one), view(2), 0, 100, 5)?.id, 'c', 'zoom 2 places the guide at screen y 100')
+}
+
+// snapToGuides: the doc threshold is screenThreshold / zoom, and the nearest guide wins.
+{
+  const v40: Guide[] = [{ id: 'v', orientation: 'v', pos: 40 }]
+  // zoom 2 -> thresholdDoc = 6 / 2 = 3: x=42 (d 2) snaps, x=44 (d 4) does not.
+  assert.strictEqual(snapToGuides(doc(v40), view(2), 42, 0, 6).x, 40, 'zoom 2 snaps a point within the doc threshold')
+  assert.strictEqual(snapToGuides(doc(v40), view(2), 44, 0, 6).x, 44, 'zoom 2 keeps a point beyond the doc threshold')
+  const two: Guide[] = [{ id: 'p', orientation: 'v', pos: 40 }, { id: 'q', orientation: 'v', pos: 50 }]
+  assert.strictEqual(snapToGuides(doc(two), view(1), 42, 0, 6).x, 40, 'the nearest same-axis guide wins')
+}
+
 // The ruler strip is a fixed 18 px wide in screen space.
 assert.strictEqual(RULER_W, 18, 'ruler strip width')
 
