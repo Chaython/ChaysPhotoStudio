@@ -52,4 +52,23 @@ await assert.rejects(
   'a recognized file fails with its extension headlessly',
 )
 
+// fileExtension edge cases: dot-only / multi-dot / query-only / empty all resolve sanely.
+{
+  assert.strictEqual(fileExtension('a.'), '', 'trailing dot yields empty extension')
+  assert.strictEqual(fileExtension('a.b.png'), 'png', 'multi-dot takes the last segment')
+  assert.strictEqual(fileExtension('a?x=1'), '', 'query-only name has no extension')
+  assert.strictEqual(fileExtension(''), '', 'empty name yields empty extension')
+}
+
+// publishedFormatKind bucket priority and case-insensitivity.
+{
+  assert.strictEqual(publishedFormatKind('a.gif'), 'raster', 'gif is raster (animated group is not a kind)')
+  assert.strictEqual(publishedFormatKind('a.webm'), 'video', 'webm is video')
+  assert.strictEqual(publishedFormatKind('a.GIF'), 'raster', 'extension matching is case-insensitive')
+  assert.strictEqual(publishedFormatKind('a.cr2'), 'raw', 'cr2 is raw')
+}
+
+// isVideoImport: a video filename wins even when the MIME type says image.
+assert.strictEqual(isVideoImport({ name: 'a.mp4', type: 'image/png' }), true, 'video name beats image MIME')
+
 console.log('photopea-formats: fileExtension/publishedFormatKind/isVideoImport, extension tables, and structured document gate verified. Preview decoding names the extension when no decoder exists.')
