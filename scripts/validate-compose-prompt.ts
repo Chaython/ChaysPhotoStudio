@@ -34,4 +34,13 @@ assert.strictEqual(composePrompt('', ['photo']), modOf('photo'), 'an empty promp
 assert.strictEqual(composePrompt('   ', ['photo']), modOf('photo'), 'a whitespace-only prompt is dropped')
 assert.strictEqual(composePrompt('   ', []), '', 'a whitespace-only prompt with no styles is empty')
 
+// Duplicate style ids collapse to a single modifier (the preset list is iterated
+// once, so repeats in the input do not repeat the modifier).
+assert.strictEqual(composePrompt('a cat', ['photo', 'photo']), 'a cat, ' + modOf('photo'), 'duplicate style ids collapse to one modifier')
+assert.strictEqual(
+  composePrompt('a cat', ['photo', 'oil', 'photo']),
+  'a cat, ' + modOf('photo') + ', ' + modOf('oil'),
+  'interleaved duplicates still emit each style once in preset order',
+)
+
 console.log('composePrompt: trim, single/multi style (preset order), unknown-id ignore, and empty-prompt drop verified.')
