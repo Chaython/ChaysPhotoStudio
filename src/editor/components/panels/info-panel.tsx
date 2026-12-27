@@ -255,6 +255,7 @@ export function InfoPanel() {
                   <span className="text-muted-foreground">HSL</span><span>{Math.round(hsl[0])}°, {Math.round(hsl[1])}%, {Math.round(hsl[2])}%</span>
                   <span className="text-muted-foreground">Lab</span><span>{lab.map(n => n.toFixed(1)).join(', ')}</span>
                   <span className="text-muted-foreground">CMYK</span><span>{cmyk.map(n => Math.round(n) + '%').join(', ')}</span>
+                  <span className="text-muted-foreground">Ink</span><span>{Math.round(value.totalInk)}%</span>
                 </div>
               ) : (
                 <p className="text-[10px] text-muted-foreground">No sampled color (transparent or empty layer).</p>

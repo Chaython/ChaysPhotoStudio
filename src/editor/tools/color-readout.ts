@@ -7,6 +7,7 @@ export interface ColorReadout {
   hsl: [number, number, number]
   lab: [number, number, number]
   cmyk: [number, number, number, number]
+  totalInk: number
 }
 
 export function hexRgb(hex: string): [number, number, number] {
@@ -43,17 +44,26 @@ export function rgbCmyk(r: number, g: number, b: number): [number, number, numbe
   return [c * 100, m * 100, y * 100, k * 100]
 }
 
+/** Total ink coverage = C + M + Y + K (sum of the four ink percentages).
+ *  Print shops cap this (typical offset-press limit ~240-320%); over-limit ink
+ *  risks show-through, slow drying and set-off. */
+export function totalInkCoverage(cmyk: [number, number, number, number]): number {
+  return cmyk[0] + cmyk[1] + cmyk[2] + cmyk[3]
+}
+
 export function readColor(hex: string): ColorReadout {
   const rgb = hexRgb(hex)
   const hsl = rgbHsl(...rgb)
   const labOut = [0, 0, 0]
   rgbToLab(rgb[0], rgb[1], rgb[2], labOut)
+  const cmyk = rgbCmyk(...rgb)
   return {
     hex: hex.toUpperCase(),
     rgb,
     hsl,
     lab: [labOut[0], labOut[1], labOut[2]],
-    cmyk: rgbCmyk(...rgb),
+    cmyk,
+    totalInk: totalInkCoverage(cmyk),
   }
 }
 
@@ -67,12 +77,13 @@ export function colorReadoutLines(hex: string, mode = 'all'): string[] {
   if (mode === 'rgb') return [`RGB ${r}, ${g}, ${b}`]
   if (mode === 'hsl') return [`HSL ${Math.round(h)}°, ${Math.round(s)}%, ${Math.round(l)}%`]
   if (mode === 'lab') return [`Lab ${ll.toFixed(1)}, ${aa.toFixed(1)}, ${bb.toFixed(1)}`]
-  if (mode === 'cmyk') return [`CMYK ${Math.round(c)}%, ${Math.round(m)}%, ${Math.round(y)}%, ${Math.round(k)}%`]
+  if (mode === 'cmyk') return [`CMYK ${Math.round(c)}%, ${Math.round(m)}%, ${Math.round(y)}%, ${Math.round(k)}%`, `Total ink ${Math.round(totalInkCoverage(v.cmyk))}%`]
   return [
     v.hex,
     `RGB ${r}, ${g}, ${b}`,
     `HSL ${Math.round(h)}°, ${Math.round(s)}%, ${Math.round(l)}%`,
     `Lab ${ll.toFixed(1)}, ${aa.toFixed(1)}, ${bb.toFixed(1)}`,
     `CMYK ${Math.round(c)}%, ${Math.round(m)}%, ${Math.round(y)}%, ${Math.round(k)}%`,
+    `Total ink ${Math.round(totalInkCoverage(v.cmyk))}%`,
   ]
 }
