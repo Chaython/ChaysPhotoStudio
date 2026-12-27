@@ -17,6 +17,7 @@ import { canvasPixelCapabilities, fileToCanvas } from '../../utils/canvas'
 import { TOOL_MAP } from '../../constants/tools'
 import { DocumentTabs } from './document-tabs'
 import { FireworksDocumentBar, type FireworksViewMode } from './fireworks-document-bar'
+import { optimizePaneLabel, type OptimizeFormat } from '../../fireworks-optimize'
 import { NativeModuleShell } from '../panels/native-module-shell'
 
 export function CanvasWorkspace({ mobile = false }: { mobile?: boolean }) {
@@ -196,6 +197,20 @@ export function CanvasWorkspace({ mobile = false }: { mobile?: boolean }) {
 function FireworksPreviewGrid({ view }: { view: FireworksViewMode }) {
   const panes = view === '4-up' ? 4 : view === '2-up' ? 2 : 1
   const canvases = useRef<(HTMLCanvasElement | null)[]>([])
+  // The Optimize panel publishes its settings; preview panes caption them.
+  const [optimize, setOptimize] = useState<{ format: OptimizeFormat; quality: number }>({ format: 'jpeg', quality: 80 })
+  useEffect(() => {
+    const onOptimize = (event: Event) => {
+      const detail = (event as CustomEvent<unknown>).detail as { format?: OptimizeFormat; quality?: number } | undefined
+      if (!detail) return
+      setOptimize(prev => ({
+        format: detail.format ?? prev.format,
+        quality: typeof detail.quality === 'number' ? detail.quality : prev.quality,
+      }))
+    }
+    window.addEventListener('zphoto:fireworks-optimize', onOptimize as EventListener)
+    return () => window.removeEventListener('zphoto:fireworks-optimize', onOptimize as EventListener)
+  }, [])
 
   useEffect(() => {
     let raf = 0
@@ -232,11 +247,7 @@ function FireworksPreviewGrid({ view }: { view: FireworksViewMode }) {
     return () => cancelAnimationFrame(raf)
   }, [panes])
 
-  const label = (index: number) => {
-    if (panes === 1) return 'Preview'
-    if (index === 0) return 'Original'
-    return panes === 2 ? 'Preview' : `Preview ${index}`
-  }
+  const label = (index: number) => optimizePaneLabel(index, panes, optimize.format, optimize.quality)
 
   return (
     <div className="pointer-events-none absolute inset-0 z-10 bg-workspace p-2" data-fireworks-preview>

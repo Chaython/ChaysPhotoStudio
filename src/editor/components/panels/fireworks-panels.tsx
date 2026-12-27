@@ -24,6 +24,7 @@ import type { LayerContextMenuPreferences } from '../workspace/layer-context-men
 import { engine } from '../../engine/engine'
 import { useEditorStore, type LayerMeta } from '../../store'
 import { normalizeArtboards, partitionLayersByArtboardForDisplay, MAX_ARTBOARDS } from '../../artboards'
+import { estimateOptimizedSizeBytes, optimizeSizeLabel, type OptimizeFormat } from '../../fireworks-optimize'
 import { partitionLayersByPdfSourcePage } from '../../formats/pdf-page-groups'
 import type { LayerSelectionModifiers } from '../../layer-selection'
 import { uid } from '../../utils/canvas'
@@ -50,18 +51,18 @@ export function OptimizePanel() {
   const doc = engine.activeDoc
   void tick
 
+  const applyOptimize = (nextFormat: OptimizeFormat, nextQuality: number) => {
+    setFormat(nextFormat)
+    setQuality(nextQuality)
+    window.dispatchEvent(new CustomEvent('zphoto:fireworks-optimize', { detail: { format: nextFormat, quality: nextQuality } }))
+  }
+
   const estimate = useMemo(() => {
     if (!doc) return 0
-    const pixels = doc.width * doc.height
-    if (format === 'png') return Math.round(pixels * 1.35)
-    if (format === 'gif') return Math.round(pixels * 0.62)
-    const compression = 0.06 + (quality / 100) * 0.34
-    return Math.round(pixels * compression)
+    return estimateOptimizedSizeBytes(format, quality, doc.width * doc.height)
   }, [doc, format, quality])
 
-  const sizeLabel = estimate >= 1024 * 1024
-    ? `${(estimate / (1024 * 1024)).toFixed(2)} MB`
-    : `${Math.max(1, Math.round(estimate / 1024))} KB`
+  const sizeLabel = optimizeSizeLabel(estimate)
 
   if (!doc) {
     return <div className="p-3 text-[11px] text-muted-foreground">Open a document to optimize its export.</div>
@@ -79,7 +80,7 @@ export function OptimizePanel() {
         <select
           className="h-7 min-w-0 flex-1 rounded border border-border bg-background px-1.5 text-[11px]"
           value={format}
-          onChange={event => setFormat(event.target.value as typeof format)}
+          onChange={event => applyOptimize(event.target.value as OptimizeFormat, quality)}
           aria-label="Optimized export format"
         >
           <option value="jpeg">JPEG</option>
@@ -98,7 +99,7 @@ export function OptimizePanel() {
             min={10}
             max={100}
             value={quality}
-            onChange={event => setQuality(Number(event.target.value))}
+            onChange={event => applyOptimize(format, Number(event.target.value))}
             aria-label="Optimized export quality"
           />
           <span className="w-8 text-right tabular-nums">{quality}</span>

@@ -1187,6 +1187,9 @@ jobs:
       - name: Validate animation frames apng
         run: bun scripts/validate-animation-frames-apng.ts
 
+      - name: Validate fireworks optimize helpers
+        run: bun scripts/validate-fireworks-optimize.ts
+
       - name: Validate native host
         run: bun scripts/validate-native-host.ts
 
