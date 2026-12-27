@@ -230,6 +230,52 @@ export class SmartObjectManager {
     return true
   }
 
+  /** Dependency reporting: every object (including group children) whose linked
+   * source points at the given URL. */
+  getDependents(sourceUrl: string): SmartObjectLayer[] {
+    return this.getAllObjects().filter(obj => obj.source.url === sourceUrl)
+  }
+
+  /** Missing-source resolution: linked objects whose source cannot be resolved —
+   * no loaded data, or no URL to fetch from. */
+  findMissingLinks(): SmartObjectLayer[] {
+    return this.getAllObjects().filter(obj => {
+      if (obj.type !== 'linked') return false
+      const hasData = obj.source.data !== undefined && obj.source.data !== null
+      return !hasData || !obj.source.url
+    })
+  }
+
+  /** Relink every instance whose linked source points at oldUrl to newUrl — the
+   * move-project/source-folder, resolve-missing-links operation. Returns the number
+   * of instances relinked. */
+  relinkSource(oldUrl: string, newUrl: string): number {
+    let count = 0
+    for (const obj of this.getAllObjects()) {
+      if (obj.source.url === oldUrl) {
+        obj.source.url = newUrl
+        count++
+      }
+    }
+    if (count > 0) this.notify()
+    return count
+  }
+
+  /** Source-update propagation: push refreshed source data to every instance whose
+   * linked source points at the given URL so a changed file reaches all dependents.
+   * Returns the number of instances updated. */
+  propagateSourceUpdate(sourceUrl: string, data: HTMLCanvasElement | ImageBitmap | string): number {
+    let count = 0
+    for (const obj of this.getAllObjects()) {
+      if (obj.source.url === sourceUrl) {
+        obj.source.data = data
+        count++
+      }
+    }
+    if (count > 0) this.notify()
+    return count
+  }
+
   setTransform(id: string, transform: Partial<SmartTransform>): boolean {
     const obj = this.objects.get(id)
     if (!obj) return false
