@@ -63,4 +63,21 @@ function fimg(w: number, h: number, px: number[]): FloatPixelImage {
   assert.strictEqual(out.data[0], 100, 'a uniform image box-averages to the same value')
 }
 
+// sampleImage clamps out-of-range coordinates into the image: beyond the
+// bottom-right corner samples the last pixel, negatives sample the first.
+{
+  const img = fimg(2, 2, [100, 100, 100, 255, 200, 200, 200, 255, 50, 50, 50, 255, 150, 150, 150, 255])
+  assert.strictEqual(sampleImage(img, 5, 5)[0], 150, 'a sample past the corner clamps to the last pixel')
+  assert.strictEqual(sampleImage(img, -1, -1)[0], 100, 'a negative sample clamps to the first pixel')
+}
+
+// downsampleImage with maxDim >= the larger dimension has scale >= 1 and returns
+// the input image unchanged (same reference, no resample).
+{
+  const px: number[] = []
+  for (let i = 0; i < 16; i++) px.push(100, 100, 100, 255)
+  const img = fimg(4, 4, px)
+  assert.strictEqual(downsampleImage(img, 10), img, 'a maxDim above the image returns the input unchanged')
+}
+
 console.log('Core sampling: computeHistogram bins + alpha skip, sampleImage bilinear, and downsampleImage box average verified.')
