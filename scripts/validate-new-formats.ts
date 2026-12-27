@@ -948,6 +948,17 @@ check(hist.bins[0]===1&&hist.bins[255]===1&&hist.bins[256]===2,
 const histHigh=rawPreviewHistogram(mixSample)
 check(histHigh.pixels===3&&histHigh.bins[255]===1&&histHigh.bins[256+0]===2,
   'RAW histogram handles native 16-bit pixel buffers')
+// rawPreviewHistogram guards: an invalid source (zero dims / rgba length mismatch)
+// throws before binning, and clipping requires a full black or a full
+// white channel - a near-black pixel is neither.
+const grabHistThrow=(fn:()=>unknown):string=>{try{fn();return 'NO THROW'}catch(e){return String((e as Error).message)}}
+check(grabHistThrow(()=>rawPreviewHistogram({width:0,height:1,rgba:new Uint8ClampedArray(0)} as never))==='Invalid RAW histogram source' &&
+  grabHistThrow(()=>rawPreviewHistogram({width:2,height:1,rgba:new Uint8ClampedArray(4)} as never))==='Invalid RAW histogram source',
+  'An invalid RAW histogram source is rejected')
+check(rawPreviewHistogram({width:1,height:1,rgba:new Uint8ClampedArray([0,255,0,255])} as never).clippedHighlights===1 &&
+  rawPreviewHistogram({width:1,height:1,rgba:new Uint8ClampedArray([0,0,1,255])} as never).clippedShadows===0 &&
+  rawPreviewHistogram({width:1,height:1,rgba:new Uint8ClampedArray([0,0,1,255])} as never).clippedHighlights===0,
+  'Clipping needs a full black or full white channel; near-black is neither')
 check(downsampleRawPreview(mixSample)===mixSample,'Small RAW preview should reuse source')
 // downsampleRawPreview guards: an invalid source (zero dims or a length mismatch)
 // throws, a non-finite maxEdge falls back to 480, and a tiny maxEdge clamps up to 32.
