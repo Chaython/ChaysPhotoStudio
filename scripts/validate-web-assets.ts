@@ -84,4 +84,16 @@ assert.equal(fileStem('   '), '-', 'whitespace collapses to a dash')
   assert.equal(hotspot.quality, undefined, 'a hotspot never carries a quality override')
 }
 
+// Polygon slices: slices may be polygon (clipped on export); circles stay
+// hotspot-only, so a circle slice is forced back to rect.
+{
+  const polySlice = normalizeWebRegions([{ id: 'ps', kind: 'slice', name: 'x', x: 0, y: 0, width: 10, height: 10, shape: 'poly', points: [2, 2, 30, 4, 12, 24] }], 50, 40)
+  assert.equal(polySlice.length, 1, 'a polygon slice normalizes')
+  assert.equal(regionShape(polySlice[0]), 'poly', 'a polygon slice keeps its shape')
+  assert.deepStrictEqual(polySlice[0].points, [2, 2, 30, 4, 12, 24], 'a polygon slice keeps its vertices')
+  assert.deepStrictEqual({ x: polySlice[0].x, y: polySlice[0].y, width: polySlice[0].width, height: polySlice[0].height }, { x: 2, y: 2, width: 29, height: 23 }, 'a polygon slice bounding box is recomputed')
+  assert.equal(regionShape({ kind: 'slice', shape: 'circle' }), 'rect', 'a circle slice is forced to rect')
+  assert.equal(normalizeWebRegions([{ id: 'cs', kind: 'slice', name: 'x', x: 0, y: 0, width: 12, height: 12, shape: 'circle' }], 50, 40)[0].shape, undefined, 'a circle slice drops its circle shape')
+}
+
 console.log('Web slice/hotspot geometry, safe URL rules, HTML escaping (escapeWebHtml), image-map output and per-slice export overrides verified')

@@ -2,7 +2,7 @@
 // without creating new regions or touching hotspot annotations.
 import type { PointerInfo, Tool } from '../types'
 import { engine } from '../engine/engine'
-import { normalizeWebRegions, type WebRegion } from '../web-assets'
+import { normalizeWebRegions, regionShape, type WebRegion } from '../web-assets'
 import { moveRegionRect, rectChanged, regionPoint, type RegionRect } from './web-region-geometry'
 import { drawCross, getOptions } from './shared'
 
@@ -18,7 +18,7 @@ let drag: Drag | null = null
 
 function regions(): WebRegion[] {
   const doc = engine.activeDoc
-  return doc ? normalizeWebRegions(doc.webRegions, doc.width, doc.height).filter(r => r.kind === 'slice') : []
+  return doc ? normalizeWebRegions(doc.webRegions, doc.width, doc.height).filter(r => r.kind === 'slice' && regionShape(r) === 'rect') : []
 }
 function select(docId: string, id: string | null) {
   const doc = engine.docs.find(d => d.id === docId)

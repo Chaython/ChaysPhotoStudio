@@ -2,7 +2,7 @@
 // Exported image maps must stay at intrinsic pixel size: scaling the <img>
 // without recalculating <area> coords makes the clickable hotspots misalign.
 export type WebRegionKind = 'slice' | 'hotspot'
-// Slices stay rectangular; circle/polygon shapes apply to hotspots only.
+ // Slices are rect or polygon; circles apply to hotspots only.
 export type WebRegionShape = 'rect' | 'circle' | 'poly'
 /** Per-slice raster export format. Hotspots are image-map areas, never raster-exported. */
  export type WebRegionFormat = 'png' | 'jpeg' | 'webp'
@@ -30,7 +30,8 @@ export const MAX_WEB_REGIONS = 128
 export const MAX_WEB_REGION_POINTS = 60
 
 export function regionShape(r: Pick<WebRegion, 'kind' | 'shape'>): WebRegionShape {
-  return r.kind === 'hotspot' && r.shape ? r.shape : 'rect'
+  if (r.shape === 'poly') return 'poly'
+  return r.kind === 'hotspot' && r.shape === 'circle' ? 'circle' : 'rect'
 }
 
 /** Circle hotspots are stored as their square bounding box; derive center/radius. */
@@ -67,7 +68,7 @@ export function normalizeWebRegions(input: unknown, width: number, height: numbe
     if (w < 1 || h < 1 || x >= width || y >= height || x + w <= 0 || y + h <= 0) continue
     const kind = r.kind
     const shape: WebRegionShape = kind === 'hotspot' && r.shape === 'circle' ? 'circle'
-      : kind === 'hotspot' && r.shape === 'poly' ? 'poly' : 'rect'
+      : r.shape === 'poly' ? 'poly' : 'rect'
     let points: number[] | undefined
     if (shape === 'poly') {
       // Polygon vertices: flat integer pairs clamped to the document, with a

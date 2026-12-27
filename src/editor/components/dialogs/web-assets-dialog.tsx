@@ -93,7 +93,7 @@ export function WebAssetsDialog({ inst, onClose }: DialogProps) {
       y: Math.min(doc.height - 1, Math.max(0, Math.floor((event.clientY - b.top) * doc.height / b.height))),
     }
   }
-  const polyMode = drawKind === 'hotspot' && drawShape === 'poly'
+  const polyMode = drawShape === 'poly'
   const circleMode = drawKind === 'hotspot' && drawShape === 'circle'
   const addPolygonRegion = (points: number[]) => {
     if (!doc || points.length < 6) { setPolyDraft(null); setPolyCursor(null); return }
@@ -105,8 +105,9 @@ export function WebAssetsDialog({ inst, onClose }: DialogProps) {
       return
     }
     const r: WebRegion = {
-      id: uid(), kind: 'hotspot', shape: 'poly', points: points.slice(),
-      name: 'Hotspot ' + (regions.filter(x => x.kind === 'hotspot').length + 1),
+      id: uid(), kind: drawKind, shape: 'poly', points: points.slice(),
+      name: (drawKind === 'slice' ? 'Slice ' : 'Hotspot ')
+        + (regions.filter(x => x.kind === drawKind).length + 1),
       ...bounds, href: '', alt: '', target: '_self',
     }
     commitRegions([...regions, r])
@@ -224,7 +225,17 @@ export function WebAssetsDialog({ inst, onClose }: DialogProps) {
         const r = slices[i]
         store.setProgress({ active: true, label: 'Exporting web slice ' + (i + 1) + '/' + slices.length, value: (i + 1) / (slices.length + 2) })
         const crop = createCanvas(r.width, r.height)
-        ctx2d(crop).drawImage(flat, r.x, r.y, r.width, r.height, 0, 0, r.width, r.height)
+        const cropCtx = ctx2d(crop)
+        if (regionShape(r) === 'poly' && r.points) {
+          // Polygon slices clip to their vertices; png/webp keep the clipped
+          // area transparent and jpeg flattens onto the background.
+          cropCtx.beginPath()
+          cropCtx.moveTo(r.points[0] - r.x, r.points[1] - r.y)
+          for (let j = 2; j < r.points.length; j += 2) cropCtx.lineTo(r.points[j] - r.x, r.points[j + 1] - r.y)
+          cropCtx.closePath()
+          cropCtx.clip()
+        }
+        cropCtx.drawImage(flat, r.x, r.y, r.width, r.height, 0, 0, r.width, r.height)
         // Per-slice format/quality overrides fall back to the global controls.
         const sliceFormat = r.format ?? format
         const sliceQuality = r.quality ?? quality
@@ -297,22 +308,22 @@ export function WebAssetsDialog({ inst, onClose }: DialogProps) {
         <div className="flex items-center gap-2">
           <Label>Draw</Label>
           <select className="rounded border border-border bg-background p-1" value={drawKind} onChange={e => {
-            setDrawKind(e.target.value as WebRegionKind)
+            const nextKind = e.target.value as WebRegionKind
+            setDrawKind(nextKind)
             setPolyDraft(null); setPolyCursor(null)
+            if (nextKind === 'slice') setDrawShape(s => s === 'circle' ? 'rect' : s)
           }}>
             <option value="slice">Slice</option><option value="hotspot">Hotspot</option>
           </select>
-          {drawKind === 'hotspot' && <>
-            <Label>Shape</Label>
-            <select aria-label="Hotspot shape" className="rounded border border-border bg-background p-1" value={drawShape} onChange={e => {
-              setDrawShape(e.target.value as WebRegionShape)
-              setPolyDraft(null); setPolyCursor(null)
-            }}>
-              <option value="rect">Rectangle</option>
-              <option value="circle">Circle</option>
-              <option value="poly">Polygon</option>
-            </select>
-          </>}
+          <Label>Shape</Label>
+          <select aria-label={drawKind === 'slice' ? 'Slice shape' : 'Hotspot shape'} className="rounded border border-border bg-background p-1" value={drawShape} onChange={e => {
+            setDrawShape(e.target.value as WebRegionShape)
+            setPolyDraft(null); setPolyCursor(null)
+          }}>
+            <option value="rect">Rectangle</option>
+            {drawKind === 'hotspot' && <option value="circle">Circle</option>}
+            <option value="poly">Polygon</option>
+          </select>
           <span className="ml-auto text-muted-foreground">{regions.length}/{MAX_WEB_REGIONS} regions</span>
         </div>
         <div ref={previewBoxRef} tabIndex={0} className="relative mx-auto border border-border select-none touch-none cursor-crosshair overflow-hidden outline-none"
@@ -372,7 +383,7 @@ export function WebAssetsDialog({ inst, onClose }: DialogProps) {
             }}>Delete</Button>
           </div>
           <div className="grid grid-cols-4 gap-2">{(['x', 'y', 'width', 'height'] as const).map(numberField)}</div>
-          {regionShape(active) === 'poly' && active.points && <p className="text-[10px] text-muted-foreground">Polygon hotspot with {active.points.length / 2} vertices; X/Y translate and width/height rescale the vertices. Edit individual vertices with the Hotspot canvas tool.</p>}
+          {regionShape(active) === 'poly' && active.points && <p className="text-[10px] text-muted-foreground">Polygon region with {active.points.length / 2} vertices; X/Y translate and width/height rescale the vertices. Edit individual vertices with the Hotspot canvas tool.</p>}
           {regionShape(active) === 'circle' && <p className="text-[10px] text-muted-foreground">Circular image-map area; width and height stay square.</p>}
           {active.kind === 'hotspot' && <div className="grid grid-cols-2 gap-2">
             <div className="space-y-1"><Label>Link URL / relative path</Label><Input className="h-7 text-xs"
