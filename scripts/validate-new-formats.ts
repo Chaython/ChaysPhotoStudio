@@ -811,6 +811,17 @@ check(malformedMasks.length===8 && malformedMasks[0].x===0.5 &&
   malformedMasks[0].name==='Hello','Local mask recipe bounds and defaults')
 check(normalizeRawLocalMasks([{},null,{kind:'invalid'}]).length===0,
   'Reject invalid persisted mask records')
+// normalizeRawLocalMasks field guards: enabled/invert booleans, a duplicate id
+// falls back to a unique mask-N id (both kept), and an invalid id format falls back.
+const fieldGuard=normalizeRawLocalMasks([{...makeRawLocalMask('radial','fg'),enabled:false,invert:true}])[0]
+check(fieldGuard.enabled===false && fieldGuard.invert===true,
+  'Local mask enabled/invert booleans are preserved')
+check(normalizeRawLocalMasks([{...makeRawLocalMask('radial','dup')},{...makeRawLocalMask('radial','dup')}]).map(m=>m.id).join(',')==='dup,mask-2',
+  'A duplicate id falls back to a unique mask-N id')
+check(normalizeRawLocalMasks([{...makeRawLocalMask('radial','r'),id:'has space'}])[0].id==='mask-1',
+  'An invalid id format falls back to mask-N')
+check(normalizeRawLocalMasks([{...makeRawLocalMask('radial','r'),name:'  a\u0001b  '}])[0].name==='a b',
+  'safeName replaces control characters and trims')
 
 // Painted brush masks: bounded, serializable stroke geometry; erase order;
  // 16-bit full-resolution processing must preserve alpha and input image.
