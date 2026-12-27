@@ -1,6 +1,6 @@
 // Headless validation for the spot/swatch library and CMYK conversion.
 import assert from 'node:assert'
-import { getSpotSwatches, lookupSpot, cmykToRgb, rgbToCmyk } from '../src/editor/plugins/spot-colors'
+import { getSpotSwatches, lookupSpot, cmykToRgb, rgbToCmyk, nearestSpot } from '../src/editor/plugins/spot-colors'
 
 // 1. Swatch set is non-empty with unique ids and names.
 {
@@ -50,4 +50,17 @@ import { getSpotSwatches, lookupSpot, cmykToRgb, rgbToCmyk } from '../src/editor
   assert.deepStrictEqual(rgbToCmyk(255, 0, 0), { c: 0, m: 100, y: 100, k: 0 }, 'red is M+Y')
 }
 
-console.log('Spot color validation passes: swatch set, CMYK round-trip, known conversions, derived RGB, lookup.')
+// 6. nearestSpot: perceptually-nearest swatch (CIEDE2000) for an arbitrary color.
+{
+  assert.strictEqual(nearestSpot(255, 0, 0).id, 'coral', 'pure red maps to the nearest warm swatch')
+  assert.strictEqual(nearestSpot(0, 255, 255).id, 'process-cyan', 'cyan maps to process cyan')
+  assert.strictEqual(nearestSpot(255, 0, 255).id, 'process-magenta', 'magenta maps to process magenta')
+  assert.strictEqual(nearestSpot(255, 255, 0).id, 'process-yellow', 'yellow maps to process yellow')
+  assert.strictEqual(nearestSpot(0, 0, 0).id, 'process-black', 'black maps to process black')
+  // every swatch is its own nearest match (identity / determinism)
+  for (const s of getSpotSwatches()) {
+    assert.strictEqual(nearestSpot(s.rgb.r, s.rgb.g, s.rgb.b).id, s.id, `${s.id} is its own nearest match`)
+  }
+}
+
+console.log('Spot color validation passes: swatch set, CMYK round-trip, known conversions, derived RGB, lookup, nearestSpot.')

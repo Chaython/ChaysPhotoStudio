@@ -11,7 +11,7 @@ import { rgbToHex, hexToRgb, rgbToHsv, hsvToRgb, clamp } from '../../utils/canva
 import { cn } from '@/lib/utils'
 import { ArrowLeftRight, RotateCcw, Eraser, Upload, Plus, X } from 'lucide-react'
 import { parseGimpPalette, type ParsedGimpPalette } from '../../plugins/gimp-assets'
-import { getSpotSwatches, cmykToRgb, rgbToCmyk } from '../../plugins/spot-colors'
+import { getSpotSwatches, cmykToRgb, rgbToCmyk, nearestSpot } from '../../plugins/spot-colors'
 
 const SWATCHES = [
   '#000000', '#ffffff', '#ef4444', '#f97316', '#eab308', '#84cc16', '#22c55e',
@@ -117,6 +117,7 @@ export function ColorPanel() {
   const [r, g, b] = hexToRgb(current)
   const [h, s, v] = rgbToHsv(r, g, b)
   const [hDeg, sPct, lPct] = rgbToHsl(r, g, b)
+  const nearestSpotId = nearestSpot(r, g, b).id
 
   const applyHex = (hx: string, remember = false) => {
     setHex(hx)
@@ -317,9 +318,9 @@ export function ColorPanel() {
           {getSpotSwatches().map(sp => (
             <button
               key={sp.id}
-              className="w-full aspect-square rounded border"
+              className={cn('w-full aspect-square rounded border', sp.id === nearestSpotId && 'ring-2 ring-foreground')}
               style={{ background: rgbToHex(sp.rgb.r, sp.rgb.g, sp.rgb.b) }}
-              title={`${sp.name} — cmyk(${sp.cmyk.c},${sp.cmyk.m},${sp.cmyk.y},${sp.cmyk.k})`}
+              title={`${sp.name} — cmyk(${sp.cmyk.c},${sp.cmyk.m},${sp.cmyk.y},${sp.cmyk.k})${sp.id === nearestSpotId ? ' (nearest)' : ''}`}
               aria-label={sp.name}
               onClick={() => { applyHex(rgbToHex(sp.rgb.r, sp.rgb.g, sp.rgb.b), true) }}
             />

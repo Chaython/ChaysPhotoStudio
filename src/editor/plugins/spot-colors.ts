@@ -4,6 +4,8 @@
 // the two stay consistent by construction. Editing these is display/editing only:
 // the document model stays RGB and there is no separable/overprint/spot-plate output.
 
+import { rgbToLab, deltaE2000 } from '../image-ops/color'
+
 export interface SpotColor {
   id: string
   name: string
@@ -88,4 +90,21 @@ export function getSpotSwatches(): SpotColor[] {
 export function lookupSpot(key: string): SpotColor | null {
   const k = key.trim().toLowerCase()
   return getSpotSwatches().find(s => s.id === k || s.name.toLowerCase() === k) ?? null
+}
+
+/** The spot swatch perceptually nearest (CIEDE2000) to an sRGB color — maps an
+ *  arbitrary color onto the closest spot/swatch build. */
+export function nearestSpot(r: number, g: number, b: number): SpotColor {
+  const target: number[] = [0, 0, 0]
+  rgbToLab(r, g, b, target)
+  const swatches = getSpotSwatches()
+  let best = swatches[0]
+  let bestD = Infinity
+  for (const s of swatches) {
+    const lab: number[] = [0, 0, 0]
+    rgbToLab(s.rgb.r, s.rgb.g, s.rgb.b, lab)
+    const d = deltaE2000(target[0], target[1], target[2], lab[0], lab[1], lab[2])
+    if (d < bestD) { bestD = d; best = s }
+  }
+  return best
 }
