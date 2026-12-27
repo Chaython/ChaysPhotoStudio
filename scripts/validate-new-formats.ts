@@ -583,6 +583,10 @@ check(normalizeWbMultipliers([0,Infinity,20,3]).join(',')==='0.1,1,16,3' &&
   normalizeWbMultipliers([2,1]).join(',')==='1,1,1,1' &&
   normalizeCameraMatrix('invalid')==='embedded',
   'Malformed custom sensor WB and camera profile settings are bounded and neutral')
+// A non-number multiplier falls back to the default gain, and 'built-in' passes through.
+check(normalizeWbMultipliers(['a',null,1,1]).join(',')==='1,1,1,1' &&
+  normalizeCameraMatrix('built-in')==='built-in',
+  'Non-number multipliers default and built-in matrix passes through')
 check(DEFAULT_WB_MULTIPLIERS.join(',')==='1,1,1,1' &&
   DEFAULT_CAMERA_MATRIX==='embedded' &&
   normalizeWhiteBalance('auto')==='auto' &&
@@ -601,6 +605,10 @@ check(RAW_MIX_BANDS.length===8 && RAW_MIX_BANDS[0]==='red' && RAW_MIX_BANDS[7]==
   !hasRawColorMix(DEFAULT_RAW_COLOR_MIX) &&
   hasRawColorMix({ ...DEFAULT_RAW_COLOR_MIX, red: { hue: 10, saturation: 0, luminance: 0 } } as any),
   'RAW color mixer has eight hue bands and detects a non-neutral band')
+// normalized() coerces a numeric string and maps a missing band to neutral.
+check(normalizeRawColorMix({red:{hue:'50' as never}}).red.hue===50 &&
+  normalizeRawColorMix(undefined).red.hue===0 && normalizeRawColorMix(undefined).red.luminance===0,
+  'RAW color mixer coerces numeric strings and defaults a missing band')
 check(RAW_CURVE_CHANNELS.join(',')==='rgb,red,green,blue' &&
   !hasRawCurves(DEFAULT_RAW_CURVES) &&
   hasRawCurves({ ...DEFAULT_RAW_CURVES, rgb: [0,25,50,75,101] } as any),
