@@ -134,7 +134,7 @@ assert.ok(near(hexToRgbTriple('FF8000'), [255, 128, 0], 1e-9), 'a missing # pref
 // reference pairs (the industry-standard dE00 used for color-difference
 // tolerances), plus identity/symmetry and sRGB-space fixtures via rgbToLab.
 {
-  const dE = (l1: number[], l2: number[]) => deltaE2000(l1, l2)
+  const dE = (l1: number[], l2: number[]) => deltaE2000(l1[0], l1[1], l1[2], l2[0], l2[1], l2[2])
   assert.ok(Math.abs(dE([50, 2.6772, -79.7751], [50, 0, -82.7485]) - 2.0425) < 1e-3, 'Sharma pair 1 = 2.0425')
   assert.ok(Math.abs(dE([50, 3.1571, -77.2803], [50, 0, -82.7485]) - 2.8615) < 1e-3, 'Sharma pair 2 = 2.8615')
   assert.ok(Math.abs(dE([50, -1.1848, -84.8006], [50, 0, -82.7485]) - 1.0) < 1e-3, 'Sharma pair 3 = 1.0000')

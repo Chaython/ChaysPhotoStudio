@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
 import {
-  perceptualWandMask, suggestPerceptualWandTolerances, deltaE2000,
+  perceptualWandMask, suggestPerceptualWandTolerances,
   getWandLabCacheStats, resetWandLabCache,
 } from '../src/editor/image-ops/wand'
+import { deltaE2000 } from '../src/editor/image-ops/color'
 import { refineMask } from '../src/editor/image-ops/selection'
 import { TOOL_DEFS } from '../src/editor/constants/tools'
 import type { PointerInfo, PsDocument } from '../src/editor/types'

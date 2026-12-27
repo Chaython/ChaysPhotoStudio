@@ -17,7 +17,7 @@
 //    without the chain-reaction leakage of a neighbour-only flood fill.
 // ============================================================
 import { clamp } from '../utils/canvas'
-import { rgbToLab } from './color'
+import { rgbToLab, deltaE2000 } from './color'
 
 export type WandEdgeDetection = 'none' | 'lasso' | 'detach'
 export type WandSelectionMode = 'contiguous' | 'global' | 'background'
@@ -122,72 +122,6 @@ export interface PerceptualWandOptions {
 
 interface SeedModel { L: number; a: number; b: number; alpha: number }
 
-/** CIEDE2000 colour difference (kL = kC = kH = 1).
- *
- *  This is the same ΔE model GIMP's colour tools are built around. Compared
- *  with CIE76 it corrects for the non-uniformity of the Lab space: blues and
- *  near-neutrals get the smaller distance they deserve, while saturated reds
- *  and greens are no longer over- or under-penalised. For a selection tool
- *  that means far fewer "leaks" across a skin/sky boundary and far fewer
- *  holes inside a flat gradient. */
-export function deltaE2000(
-  L1: number, a1: number, b1: number,
-  L2: number, a2: number, b2: number,
-): number {
-  const C1 = Math.sqrt(a1 * a1 + b1 * b1)
-  const C2 = Math.sqrt(a2 * a2 + b2 * b2)
-  const Cbar = (C1 + C2) * 0.5
-  const Cbar7 = Math.pow(Cbar, 7)
-  const G = 0.5 * (1 - Math.sqrt(Cbar7 / (Cbar7 + 6103515625)))
-  const ap1 = (1 + G) * a1
-  const ap2 = (1 + G) * a2
-  const Cp1 = Math.sqrt(ap1 * ap1 + b1 * b1)
-  const Cp2 = Math.sqrt(ap2 * ap2 + b2 * b2)
-  const hp1 = Cp1 === 0 ? 0 : (Math.atan2(b1, ap1) * 180 / Math.PI + 360) % 360
-  const hp2 = Cp2 === 0 ? 0 : (Math.atan2(b2, ap2) * 180 / Math.PI + 360) % 360
-
-  const dL = L2 - L1
-  const dC = Cp2 - Cp1
-  let dh = 0
-  if (Cp1 !== 0 && Cp2 !== 0) {
-    dh = hp2 - hp1
-    if (dh > 180) dh -= 360
-    else if (dh < -180) dh += 360
-  }
-  const dH = 2 * Math.sqrt(Cp1 * Cp2) * Math.sin((dh * Math.PI / 180) / 2)
-
-  const Lbar = (L1 + L2) * 0.5
-  const Cbarp = (Cp1 + Cp2) * 0.5
-  let hbarp: number
-  if (Cp1 === 0 || Cp2 === 0) {
-    hbarp = hp1 + hp2
-  } else {
-    hbarp = hp1 + hp2
-    if (Math.abs(hp1 - hp2) > 180) {
-      if (hp1 + hp2 < 360) hbarp += 360
-      else hbarp -= 360
-    }
-  }
-  hbarp /= 2
-
-  const rad = Math.PI / 180
-  const T = 1
-    - 0.17 * Math.cos((hbarp - 30) * rad)
-    + 0.24 * Math.cos(2 * hbarp * rad)
-    + 0.32 * Math.cos((3 * hbarp + 6) * rad)
-    - 0.20 * Math.cos((4 * hbarp - 63) * rad)
-  const dTheta = 30 * Math.exp(-Math.pow((hbarp - 275) / 25, 2))
-  const Rc = 2 * Math.sqrt(Math.pow(Cbarp, 7) / (Math.pow(Cbarp, 7) + 6103515625))
-  const Sl = 1 + (0.015 * Math.pow(Lbar - 50, 2)) / Math.sqrt(20 + Math.pow(Lbar - 50, 2))
-  const Sc = 1 + 0.045 * Cbarp
-  const Sh = 1 + 0.015 * Cbarp * T
-  const Rt = -Math.sin(2 * dTheta * rad) * Rc
-
-  const dl = dL / Sl
-  const dc = dC / Sc
-  const dhh = dH / Sh
-  return Math.sqrt(dl * dl + dc * dc + dhh * dhh + Rt * dc * dhh)
-}
 
 /** Reduce the seed neighbourhood to a representative Lab + alpha model. */
 function sampledSeed(

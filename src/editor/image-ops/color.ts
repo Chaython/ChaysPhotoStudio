@@ -122,13 +122,14 @@ export function labToRgb(L: number, a: number, bb: number, out: number[]): void 
   out[2] = clamp(linearToSrgb(bl), 0, 255)
 }
 
-/** CIEDE2000 color difference between two CIE Lab (D65) triples [L,a,b].
- *  The industry-standard perceptual dE used for color-difference tolerances;
- *  verified against the Sharma 2005 reference pairs. kL=kC=kH=1 (graphic-arts
- *  defaults). Returns 0 for identical colors. */
-export function deltaE2000(lab1: number[], lab2: number[]): number {
-  const L1 = lab1[0], a1 = lab1[1], b1 = lab1[2]
-  const L2 = lab2[0], a2 = lab2[1], b2 = lab2[2]
+/** CIEDE2000 color difference between two CIE Lab (D65) colors, kL=kC=kH=1.
+ *  The single shared implementation — consumed by the Magic Wand / perceptual
+ *  selection engine and validated against the Sharma 2005 reference pairs.
+ *  Returns 0 for identical colors. */
+export function deltaE2000(
+  L1: number, a1: number, b1: number,
+  L2: number, a2: number, b2: number,
+): number {
   const C1 = Math.hypot(a1, b1), C2 = Math.hypot(a2, b2)
   const Cab = (C1 + C2) / 2, Cab7 = Cab ** 7
   const G = 0.5 * (1 - Math.sqrt(Cab7 / (Cab7 + 25 ** 7)))
