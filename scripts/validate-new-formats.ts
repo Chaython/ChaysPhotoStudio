@@ -677,6 +677,26 @@ check(sensorRoundTrip.whiteBalance==='custom' &&
   sensorRoundTrip.whiteBalanceMultipliers[0]===2.1 &&
   sensorRoundTrip.cameraMatrix==='built-in',
   'RAW Smart Objects preserve deliberate custom white balance for same-image redevelopment')
+// normalizeRawSettings boundaries: interpolation only accepts 0/4, exposure
+// clamps to [-5,5], highlight rounds within [0,9], denoise within [0,500],
+// and halfSize/smartObject use strict boolean checks.
+const nGuard=(o:object)=>normalizeRawSettings({...DEFAULT_RAW_SETTINGS,...o} as never)
+check(nGuard({interpolation:0}).interpolation===0 && nGuard({interpolation:1}).interpolation===3 &&
+  nGuard({interpolation:4}).interpolation===4 && nGuard({interpolation:99}).interpolation===3,
+  'Interpolation accepts only 0 and 4, otherwise defaults to 3')
+check(nGuard({exposureEv:-9}).exposureEv===-5 && nGuard({exposureEv:9}).exposureEv===5 &&
+  nGuard({exposureEv:'abc'}).exposureEv===0,
+  'Exposure clamps to [-5,5] and non-numbers fall back to 0')
+check(nGuard({highlight:2.6}).highlight===3 && nGuard({highlight:-3}).highlight===0 &&
+  nGuard({highlight:12}).highlight===9 && nGuard({highlight:'x'}).highlight===0,
+  'Highlight rounds within [0,9] and non-numbers fall back to 0')
+check(nGuard({denoise:-5}).denoise===0 && nGuard({denoise:900}).denoise===500 &&
+  nGuard({denoise:'y'}).denoise===0,
+  'Denoise clamps to [0,500] and non-numbers fall back to 0')
+check(nGuard({halfSize:'yes'}).halfSize===false && nGuard({halfSize:true}).halfSize===true &&
+  nGuard({smartObject:undefined}).smartObject===true && nGuard({smartObject:false}).smartObject===false &&
+  nGuard({smartObject:'no'}).smartObject===true,
+  'halfSize requires strict true and smartObject only turns off on false')
 
 // RAW tone curves: independent composite and RGB 16-bit LUTs, older recipes,
 // safe endpoints, alpha, neutral identity, and conservative input normalization.
