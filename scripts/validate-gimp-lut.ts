@@ -62,6 +62,18 @@ import { parseCubeFile, parse3dlFile, parseIccProfile, parseLookFile, createIden
   assert.strictEqual(back.size, 2, '3dl round-trip size')
   assert.ok(Array.from(back.data).every((v, i) => Math.abs(v - id.data[i]) < 1e-6), '3dl round-trip data')
 }
+// exportLutToCube falls back to 'Untitled LUT' when the title is empty,
+// and emits DOMAIN_MIN/DOMAIN_MAX only when a domain is present.
+{
+  const id = createIdentityLut(2) as import('../src/editor/plugins/gimp-lut').Lut3D
+  const noTitle = exportLutToCube({ ...id, title: '' })
+  assert.ok(noTitle.startsWith('TITLE "Untitled LUT"'), 'an empty title falls back to Untitled LUT')
+  const dom = exportLutToCube({ ...id, domainMin: [0, 0.2, 0.4], domainMax: [0.8, 0.9, 1] })
+  assert.ok(dom.includes('DOMAIN_MIN 0 0.2 0.4'), 'a domain min is emitted')
+  assert.ok(dom.includes('DOMAIN_MAX 0.8 0.9 1'), 'a domain max is emitted')
+  const plain = exportLutToCube(id)
+  assert.ok(plain.includes('DOMAIN_MIN 0 0 0') && plain.includes('DOMAIN_MAX 1 1 1'), 'the identity LUT emits its own unit domain')
+}
 
 // createLutFromAdjustments currently seeds an identity grid (adjustments are a
 // no-op in this simplified builder), so it matches createIdentityLut data.
