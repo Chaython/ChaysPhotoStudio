@@ -852,6 +852,17 @@ check(Math.abs(rawBrushCoverage(singleEraser,0.58,0.5,50,50)-
   'Repeated brush segments within one stroke must not compound erasure')
 check(rawBrushCoverage(erased,0.59,0.5,50,50)<1,
   'Erase stroke affects neighboring pixels inside its diameter')
+// normalizeRawBrushStrokes guards: a non-array input, an item without a points
+// array, and all-invalid/empty points are all rejected; a non-'erase' mode falls
+// back to 'add' and size/feather clamp to their bounds.
+check(normalizeRawBrushStrokes('nope' as never).length===0 &&
+  normalizeRawBrushStrokes([{points:'nope'} as never]).length===0 &&
+  normalizeRawBrushStrokes([{points:[{x:Number.NaN,y:0}]} as never]).length===0 &&
+  normalizeRawBrushStrokes([{points:[]} as never]).length===0,
+  'Malformed brush strokes are rejected')
+const strokeGuard=normalizeRawBrushStrokes([{mode:'weird',size:100,feather:2,points:[{x:0.5,y:0.5}]} as never])[0]
+check(strokeGuard.mode==='add' && strokeGuard.size===40 && strokeGuard.feather===1,
+  'Brush mode defaults to add and size/feather clamp to bounds')
 check(applyRawLocalMasks(localInput,[{...painted,strokes:[],invert:true}])===localInput,
   'Empty inverted brush mask must be a no-op')
 check(applyRawLocalMasks(localInput,[{
