@@ -303,3 +303,173 @@ export async function parseXcf(bytes:Uint8Array,fileName='GIMP XCF'):Promise<Par
     resolutionPpi:resolutionOf(mainProps),
   }
 }
+
+// ---- XCF writer -----------------------------------------------------------
+// Minimal writer that round-trips with parseXcf above: version 0 ("file"),
+// RGB+alpha layers at 8-bit precision, NONE compression (raw tile bytes),
+// one full-canvas hierarchy/level per layer with 64px tiles. Layer input is
+// bottom-first (the internal convention); the pointer list is written
+// top-first, matching the parser's reverse-on-read.
+
+export interface XcfWriteLayer {
+  name: string
+  width: number
+  height: number
+  x: number
+  y: number
+  /** width*height*4 RGBA bytes, row-major, 0-255. */
+  rgba: Uint8ClampedArray
+  visible?: boolean
+  /** 0-255 (GIMP stores 0-255 opacity). */
+  opacity?: number
+  /** GIMP blend mode id (0 = normal). */
+  blendMode?: number
+}
+
+const PROP_W = { END: 0, OPACITY: 6, MODE: 7, VISIBLE: 8, OFFSETS: 15, COMPRESSION: 17 } as const
+
+function propBytes(type: number, data: Uint8Array): Uint8Array {
+  const out = new Uint8Array(8 + data.length)
+  const v = new DataView(out.buffer)
+  v.setUint32(0, type, false)
+  v.setUint32(4, data.length, false)
+  out.set(data, 8)
+  return out
+}
+
+function writeLayerBlock(layer: XcfWriteLayer, blockStart: number): Uint8Array {
+  const { width: lw, height: lh, name } = layer
+  const nameBytes = new TextEncoder().encode(name + '\u0000')
+  const chunks: Uint8Array[] = []
+  const head = new Uint8Array(16)
+  const hv = new DataView(head.buffer)
+  hv.setUint32(0, lw, false)
+  hv.setUint32(4, lh, false)
+  hv.setUint32(8, 1, false) // RGB + alpha
+  hv.setUint32(12, nameBytes.length, false)
+  chunks.push(head, nameBytes)
+  // Properties: offsets, visible, mode, opacity, END.
+  const off = new Uint8Array(8)
+  const ov = new DataView(off.buffer)
+  ov.setInt32(0, layer.x, false)
+  ov.setInt32(4, layer.y, false)
+  const u32 = (n: number) => { const b = new Uint8Array(4); new DataView(b.buffer).setUint32(0, n, false); return b }
+  const opacity = Math.max(0, Math.min(255, Math.round(layer.opacity ?? 255)))
+  chunks.push(
+    propBytes(PROP_W.OFFSETS, off),
+    propBytes(PROP_W.VISIBLE, u32(layer.visible === false ? 0 : 1)),
+    propBytes(PROP_W.MODE, u32(layer.blendMode ?? 0)),
+    propBytes(PROP_W.OPACITY, u32(opacity)),
+    propBytes(PROP_W.END, new Uint8Array(0)),
+  )
+  // Record ends with hierarchy + mask pointers. Hierarchy/level/tiles follow
+  // immediately after the record; their offsets are block-relative.
+  // Record = head(16) + name + props(16+12+12+12+8) + hierarchy/mask ptrs(8).
+  const recLen = 16 + nameBytes.length + 60 + 8
+  const hierPtr = blockStart + recLen
+  const tail = new Uint8Array(4)
+  new DataView(tail.buffer).setUint32(0, hierPtr, false)
+  chunks.push(tail) // hierarchy ptr
+  chunks.push(new Uint8Array(4)) // mask ptr = 0
+  // Hierarchy: width, height, bpp, level pointer.
+  const hier = new Uint8Array(16)
+  const hierV = new DataView(hier.buffer)
+  hierV.setUint32(0, lw, false)
+  hierV.setUint32(4, lh, false)
+  hierV.setUint32(8, 4, false) // bpp = 4 (RGBA, 8-bit)
+  hierV.setUint32(12, blockStart + recLen + 16, false)
+  chunks.push(hier)
+  // Level: width, height, tile pointers, terminator. Tiles are 64px cells in
+  // row-major order with partial cells at the right/bottom edge.
+  const sizes = levelTileSizes(layer)
+  const tileCount = sizes.length
+  const levelLen = 12 + 4 * (tileCount + 1)
+  const tilesStart = blockStart + recLen + 16 + levelLen
+  const level = new Uint8Array(levelLen)
+  const lv = new DataView(level.buffer)
+  lv.setUint32(0, lw, false)
+  lv.setUint32(4, lh, false)
+  let cursor = tilesStart
+  for (let ti = 0; ti < tileCount; ti++) {
+    lv.setUint32(8 + ti * 4, cursor, false)
+    cursor += sizes[ti][0] * sizes[ti][1] * 4
+  }
+  chunks.push(level)
+  // Tile payloads.
+  const cols = Math.ceil(lw / 64)
+  for (let ti = 0; ti < tileCount; ti++) {
+    const [tw, th] = sizes[ti]
+    const tx = (ti % cols) * 64
+    const ty = Math.floor(ti / cols) * 64
+    const tile = new Uint8Array(tw * th * 4)
+    for (let y = 0; y < th; y++) {
+      const src = ((ty + y) * lw + tx) * 4
+      tile.set(layer.rgba.subarray(src, src + tw * 4), y * tw * 4)
+    }
+    chunks.push(tile)
+  }
+  return concat(chunks)
+}
+
+function levelTileSizes(layer: XcfWriteLayer): Array<[number, number]> {
+  const cols = Math.ceil(layer.width / 64)
+  const out: Array<[number, number]> = []
+  for (let ti = 0; ti < cols * Math.ceil(layer.height / 64); ti++) {
+    const tx = (ti % cols) * 64
+    const ty = Math.floor(ti / cols) * 64
+    out.push([Math.min(64, layer.width - tx), Math.min(64, layer.height - ty)])
+  }
+  return out
+}
+
+function concat(parts: Uint8Array[]): Uint8Array {
+  const total = parts.reduce((a, p) => a + p.length, 0)
+  const out = new Uint8Array(total)
+  let o = 0
+  for (const p of parts) { out.set(p, o); o += p.length }
+  return out
+}
+
+export function writeXcf(layers: XcfWriteLayer[], width: number, height: number): Uint8Array {
+  if (!layers.length) throw new Error('XCF writer needs at least one layer')
+  if (width < 1 || height < 1 || width * height > 268435456) throw new Error('Invalid XCF canvas dimensions')
+  for (const l of layers) {
+    if (l.width < 1 || l.height < 1) throw new Error(`XCF layer "${l.name}" has invalid dimensions`)
+    if (l.rgba.length !== l.width * l.height * 4) throw new Error(`XCF layer "${l.name}" rgba length does not match its dimensions`)
+    if (new TextEncoder().encode(l.name).length > 1024 * 1024) throw new Error('XCF layer name is too long')
+  }
+  const chunks: Uint8Array[] = []
+  const header = new Uint8Array(14)
+  header.set([0x67, 0x69, 0x6d, 0x70, 0x20, 0x78, 0x63, 0x66, 0x20], 0) // "gimp xcf "
+  header.set([0x66, 0x69, 0x6c, 0x65], 9) // "file" -> version 0
+  header[13] = 0
+  chunks.push(header)
+  const dims = new Uint8Array(12)
+  const dv = new DataView(dims.buffer)
+  dv.setUint32(0, width, false)
+  dv.setUint32(4, height, false)
+  dv.setUint32(8, 1, false) // RGB + alpha base type
+  chunks.push(dims)
+  // Main properties: NONE compression, END.
+  chunks.push(propBytes(PROP_W.COMPRESSION, new Uint8Array([0])), propBytes(PROP_W.END, new Uint8Array(0)))
+  // Layer pointers, top-first (input is bottom-first); terminated by 0.
+  const ptrs = new Uint8Array(4 * (layers.length + 1))
+  const pv = new DataView(ptrs.buffer)
+  for (let i = 0; i < layers.length; i++) {
+    // Placeholder offsets patched after the blocks are sized.
+    pv.setUint32(4 * i, 0, false)
+  }
+  chunks.push(ptrs)
+  chunks.push(new Uint8Array(4)) // empty channel pointer list
+  // Serialize blocks top-first, then patch the pointer list.
+  const blocks: Uint8Array[] = []
+  let offset = chunks.reduce((a, c) => a + c.length, 0) // file offset after the channel terminator
+  for (let i = layers.length - 1; i >= 0; i--) {
+    const block = writeLayerBlock(layers[i], offset)
+    pv.setUint32(4 * (layers.length - 1 - i), offset, false)
+    offset += block.length
+    blocks.push(block)
+  }
+  for (const b of blocks) chunks.push(b)
+  return concat(chunks)
+}
