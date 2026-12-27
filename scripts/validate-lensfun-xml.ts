@@ -45,6 +45,10 @@ check('PA vignetting rejects negative distance',
   hasRequiredLensfunCoefficients('vignetting',curve('pa',{aperture:4,distance:-1,k1:0.1,k2:0.01,k3:0.001})),false)
 check('PA vignetting rejects zero aperture',
   hasRequiredLensfunCoefficients('vignetting',curve('pa',{aperture:0,distance:1000,k1:0.1,k2:0.01,k3:0.001})),false)
+check('null model is unsupported for every kind',isSupportedLensfunModel('distortion',null)===false&&isSupportedLensfunModel('tca',null)===false&&isSupportedLensfunModel('vignetting',null)===false)
+check('non-finite coefficients are rejected',hasRequiredLensfunCoefficients('distortion',curve('poly3',{k1:Number.NaN})),false)
+check('PA vignetting allows distance 0',hasRequiredLensfunCoefficients('vignetting',curve('pa',{aperture:4,distance:0,k1:0.1,k2:0.01,k3:0.001})))
+check('PA vignetting still rejects zero aperture at distance 0',hasRequiredLensfunCoefficients('vignetting',curve('pa',{aperture:0,distance:0,k1:0.1,k2:0.01,k3:0.001})),false)
 
 console.log('Lensfun XML calibration validation: '+passed+' passed, '+failed+' failed')
 if(failed)process.exit(1)
