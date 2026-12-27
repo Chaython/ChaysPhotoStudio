@@ -70,4 +70,26 @@ function near(a: number[], b: number[]): boolean {
   assert.ok(near(rgba(img, 0), [0, 0, 0, 100]), 'an isolated fringe pixel is unchanged')
 }
 
+// A partial selection weight blends the propagated color (weight 128/255).
+{
+  const img = fimg(3, 1, [200, 100, 50, 255, 0, 0, 0, 100, 200, 100, 50, 255])
+  defringe(img, 1, new Uint8ClampedArray([255, 128, 255]))
+  assert.ok(Math.abs(rgba(img, 1)[0] - 200 * 128 / 255) < 1e-3, 'a partial selection weight blends the propagated color')
+  assert.equal(rgba(img, 1)[3], 100, 'the partial weight never changes alpha')
+}
+
+// A fringe pixel between two differently-colored interiors takes their mean.
+{
+  const img = fimg(3, 1, [100, 0, 0, 255, 0, 0, 0, 100, 0, 0, 100, 255])
+  defringe(img, 1)
+  assert.ok(near(rgba(img, 1), [50, 0, 50, 100]), 'a fringe pixel averages differently-colored neighbors')
+}
+
+// A zero width is floored to the one-pixel radius (behaves like width 1).
+{
+  const img = fimg(3, 1, [200, 100, 50, 255, 0, 0, 0, 100, 200, 100, 50, 255])
+  defringe(img, 0)
+  assert.ok(near(rgba(img, 1), [200, 100, 50, 100]), 'a zero width behaves like width 1')
+}
+
 console.log('defringe: interior repaint + alpha preservation, width-1 vs width-2 propagation, selection exclusion, isolated skip verified.')
