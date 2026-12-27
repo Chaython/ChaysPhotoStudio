@@ -1615,11 +1615,11 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
     if (eff === (s.panels.dockSide[id] ?? 'right') && !s.panels.floating[id]) {
       const panels = {
         ...s.panels,
-        // A cluster's home is not a dock tab, so an explicit right-dock
-        // selection must be recorded even though the inspector already
-        // renders it. Without this, generic dock healing would reset rightTab
-        // to the first ordinary panel.
-        dockSide: isToolClusterPanelId(id)
+        // An explicit side assignment must be recorded so generic dock healing
+        // keeps the panel where it was placed: a cluster's home is not a dock
+        // tab, and a panel whose defaultDock is not right (e.g. Color defaults
+        // left) would otherwise be healed back to its default rail.
+        dockSide: (isToolClusterPanelId(id) || side !== undefined)
           ? { ...s.panels.dockSide, [id]: eff }
           : s.panels.dockSide,
         rightTab: eff === 'right' ? id : s.panels.rightTab,
