@@ -101,6 +101,14 @@ function customProfile(id: string): ColorProfile {
   assert.strictEqual(cm.getActiveProfiles().input, 'adobe-rgb', 'a failed set leaves the active profile')
   assert.strictEqual(cm.setDisplayProfile('prophoto'), true, 'display profile set')
   assert.strictEqual(cm.setDocumentProfile('cmyk-us-web'), true, 'document profile set')
+  // The output slot setter and the unknown-id guards for display/document.
+  assert.strictEqual(cm.setOutputProfile('prophoto'), true, 'output profile set')
+  assert.strictEqual(cm.getActiveProfiles().output, 'prophoto', 'the active output profile updated')
+  assert.strictEqual(cm.setOutputProfile('nope'), false, 'an unknown output profile fails')
+  assert.strictEqual(cm.getActiveProfiles().output, 'prophoto', 'a failed output set leaves the active profile')
+  assert.strictEqual(cm.setDisplayProfile('nope'), false, 'an unknown display profile fails')
+  assert.strictEqual(cm.setDocumentProfile('nope'), false, 'an unknown document profile fails')
+  assert.strictEqual(cm.getActiveProfiles().display, 'prophoto', 'a failed display set leaves the active profile')
 
   const setup = { name: 'ISO Coated', profileId: 'srgb' } as never
   cm.setProofSetup(setup)
