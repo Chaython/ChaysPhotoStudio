@@ -51,4 +51,20 @@ function near(a: number, b: number, eps = 1e-6): boolean { return Math.abs(a - b
   assert.strictEqual(se.gy[1 * 3 + 1], 0, 'the vertical edge centre has gy 0')
 }
 
+// bilinearSample interpolates on BOTH axes over a 2D field (earlier cases were a 4x1 strip).
+{
+  const f = new Float32Array([0, 10, 20, 30])
+  assert.ok(near(bilinearSample(f, 2, 2, 0.5, 0.5), 15), 'the centre of a 2x2 field is its average')
+  assert.ok(near(bilinearSample(f, 2, 2, 0, -1), 0), 'a negative y clamps to the first row')
+  assert.ok(near(bilinearSample(f, 2, 2, 0, 10), 20), 'an over-range y clamps to the last row')
+}
+
+// sobel: a horizontal edge yields gy at the centre with gx zero (the transpose of the vertical-edge case).
+{
+  const edge = new Float32Array([0, 0, 0, 100, 100, 100, 100, 100, 100])
+  const s = sobel(edge, 3, 3)
+  assert.strictEqual(s.gy[1 * 3 + 1], 400, 'the horizontal edge centre has gy 400')
+  assert.strictEqual(s.gx[1 * 3 + 1], 0, 'the horizontal edge centre has gx 0')
+}
+
 console.log('blur fields: bilinearSample clamping/interp, resampleMask identity/upscale/downscale, maskToFloat, and sobel gradients verified.')
