@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { buildImageMapHtml, buildWebExportPlan, buildWebLayoutHtml, normalizeWebRegions, webSafeHref, fileStem, escapeWebHtml, regionShape, circleMetrics, webExportWarnings, MAX_WEB_REGION_POINTS } from '../src/editor/web-assets'
+import { buildImageMapHtml, buildWebExportPlan, buildWebLayoutHtml, normalizeWebRegions, webSafeHref, fileStem, escapeWebHtml, regionShape, circleMetrics, webExportWarnings, WEB_EXPORT_PRESETS, MAX_WEB_REGION_POINTS } from '../src/editor/web-assets'
 
 const sample = [
   { id: 's1', kind: 'slice', name: 'Logo', x: 3, y: 4, width: 12, height: 10 },
@@ -147,6 +147,20 @@ assert.equal(fileStem('   '), '-', 'whitespace collapses to a dash')
   assert.equal((lh.match(/<img /g) || []).length, 3, 'full image plus one img per slice')
 }
 
+// Named export presets: unique ids, valid formats, bounded quality.
+{
+  const ids = new Set(WEB_EXPORT_PRESETS.map(p => p.id))
+  assert.equal(ids.size, WEB_EXPORT_PRESETS.length, 'preset ids are unique')
+  for (const p of WEB_EXPORT_PRESETS) {
+    assert.ok(p.format === 'png' || p.format === 'jpeg' || p.format === 'webp', 'preset format is valid: ' + p.id)
+    assert.ok(p.quality >= 1 && p.quality <= 100, 'preset quality is bounded: ' + p.id)
+    assert.ok(p.label.length > 0, 'preset label is non-empty: ' + p.id)
+  }
+  assert.deepStrictEqual(WEB_EXPORT_PRESETS.map(p => p.id), ['png24', 'web-high', 'web-medium', 'jpeg-high', 'jpeg-medium'], 'preset order')
+  assert.deepStrictEqual(WEB_EXPORT_PRESETS[0], { id: 'png24', label: 'PNG 24', format: 'png', quality: 100 }, 'png24 preset')
+  assert.deepStrictEqual(WEB_EXPORT_PRESETS[3], { id: 'jpeg-high', label: 'JPEG High', format: 'jpeg', quality: 90 }, 'jpeg-high preset')
+}
+
 // Responsive positions are exact percentages on a clean document size.
 {
   const lp = buildWebExportPlan('art.zproj.json', [{ id: 'a', kind: 'slice', name: 'Hero', x: 25, y: 50, width: 50, height: 25 }], 100, 100, 'png', 90)
@@ -164,4 +178,4 @@ assert.equal(fileStem('   '), '-', 'whitespace collapses to a dash')
   assert.equal(jpg.slices[0].retinaFilename, 'art-slice-001-Btn@2x.jpg', 'the retina variant keeps the slice extension')
 }
 
-console.log('Web slice/hotspot geometry, safe URL rules, HTML escaping (escapeWebHtml), image-map output, per-slice export overrides, the deterministic export plan, hotspot loss reporting, the responsive layout export and retina slice variants verified')
+console.log('Web slice/hotspot geometry, safe URL rules, HTML escaping (escapeWebHtml), image-map output, per-slice export overrides, the deterministic export plan, hotspot loss reporting, the responsive layout export, retina slice variants and export presets verified')

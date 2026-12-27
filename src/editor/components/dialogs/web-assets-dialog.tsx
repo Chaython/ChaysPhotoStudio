@@ -11,7 +11,7 @@ import { encodeCanvas } from '../../formats'
 import { createCanvas, ctx2d, downloadBlob, uid } from '../../utils/canvas'
 import { useEditorStore } from '../../store'
 import {
-  MAX_WEB_REGIONS, MAX_WEB_REGION_POINTS, buildImageMapHtml, buildWebExportPlan, buildWebLayoutHtml, normalizeWebRegions, webExportWarnings,
+  MAX_WEB_REGIONS, MAX_WEB_REGION_POINTS, buildImageMapHtml, buildWebExportPlan, buildWebLayoutHtml, normalizeWebRegions, webExportWarnings, WEB_EXPORT_PRESETS,
   regionShape, type WebRegion, type WebRegionKind, type WebRegionShape,
 } from '../../web-assets'
 import {
@@ -424,6 +424,16 @@ export function WebAssetsDialog({ inst, onClose }: DialogProps) {
           </div>}
         </div>}
         <div className="flex items-center gap-2">
+          <Label>Preset</Label>
+          <select aria-label="Export preset" className="rounded border border-border bg-background p-1"
+            value={WEB_EXPORT_PRESETS.find(p => p.format === format && p.quality === quality)?.id ?? 'custom'}
+            onChange={e => {
+              const p = WEB_EXPORT_PRESETS.find(x => x.id === e.target.value)
+              if (p) { setFormat(p.format); setQuality(p.quality) }
+            }}>
+            <option value="custom">Custom</option>
+            {WEB_EXPORT_PRESETS.map(p => <option key={p.id} value={p.id}>{p.label}</option>)}
+          </select>
           <Label>Format</Label>
           <select className="rounded border border-border bg-background p-1" value={format}
             onChange={e => setFormat(e.target.value as ImageFormat)}>

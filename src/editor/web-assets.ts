@@ -185,6 +185,17 @@ export function buildWebExportPlan(docName: string, rawRegions: unknown, width: 
   return { fullName: stem + '-full.' + ext, htmlName: stem + '-web.html', layoutName: stem + '-layout.html', slices }
 }
 
+/** Named web export presets (Fireworks-style optimization presets). Each
+ *  applies a global format/quality pair; the @2x retina flag stays orthogonal. */
+export interface WebExportPreset { id: string; label: string; format: WebRegionFormat; quality: number }
+export const WEB_EXPORT_PRESETS: WebExportPreset[] = [
+  { id: 'png24', label: 'PNG 24', format: 'png', quality: 100 },
+  { id: 'web-high', label: 'WebP High', format: 'webp', quality: 90 },
+  { id: 'web-medium', label: 'WebP Medium', format: 'webp', quality: 75 },
+  { id: 'jpeg-high', label: 'JPEG High', format: 'jpeg', quality: 90 },
+  { id: 'jpeg-medium', label: 'JPEG Medium', format: 'jpeg', quality: 75 },
+]
+
 /** Loss reporting for web export: hotspots without a safe link are omitted
  *  from the image map, so surface them instead of failing silently (parity
  *  loss reporting). Pure so it is headless-testable. */
