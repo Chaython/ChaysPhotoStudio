@@ -299,3 +299,48 @@ export function removeGradientMeshColumn(mesh: GradientMeshSpec): GradientMeshSp
   const nodes = mesh.nodes.filter((_, index) => index % mesh.columns !== col)
   return { ...mesh, columns: mesh.columns - 1, nodes }
 }
+
+/** Stable JSON serialization of a gradient mesh for interchange (import/export).
+ * Key order is fixed so an export/import round trip is byte-stable. */
+export function exportGradientMeshJSON(mesh: GradientMeshSpec): string {
+  return JSON.stringify({
+    rows: mesh.rows,
+    columns: mesh.columns,
+    nodes: mesh.nodes.map(node => ({
+      u: node.u,
+      v: node.v,
+      color: node.color,
+      opacity: node.opacity,
+    })),
+  })
+}
+
+/** Parse and validate an exported gradient mesh for interchange. Returns null for
+ * malformed JSON, bad topology, missing/invalid node fields or a node count that does
+ * not match rows*columns, so a corrupt file never reaches pixel sampling. */
+export function importGradientMeshJSON(json: string): GradientMeshSpec | null {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(json)
+  } catch {
+    return null
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
+  const record = parsed as Record<string, unknown>
+  if (!Array.isArray(record.nodes)) return null
+  const nodes: GradientMeshNode[] = record.nodes.map(entry => {
+    const node = (entry ?? {}) as Record<string, unknown>
+    return {
+      u: Number(node.u),
+      v: Number(node.v),
+      color: String(node.color),
+      opacity: Number(node.opacity),
+    }
+  })
+  const spec: GradientMeshSpec = {
+    rows: Number(record.rows),
+    columns: Number(record.columns),
+    nodes,
+  }
+  return isValidGradientMeshSpec(spec) ? spec : null
+}
