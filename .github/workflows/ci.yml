@@ -728,6 +728,9 @@ jobs:
       - name: Validate measurement presets
         run: bun scripts/validate-measurement-presets.ts
 
+      - name: Validate measurement math
+        run: bun scripts/validate-measurement-math.ts
+
       - name: Validate pixel worker
         run: bun scripts/validate-pixel-worker.ts
 
