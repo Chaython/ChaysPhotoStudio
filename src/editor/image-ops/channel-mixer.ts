@@ -4,11 +4,11 @@
 
 export interface ChannelMixerOptions {
   /** Weights applied to (R, G, B) for the red output. */
-  red: [number, number, number]
+  red: readonly [number, number, number]
   /** Weights applied to (R, G, B) for the green output. */
-  green: [number, number, number]
+  green: readonly [number, number, number]
   /** Weights applied to (R, G, B) for the blue output. */
-  blue: [number, number, number]
+  blue: readonly [number, number, number]
 }
 
 /** Mix the RGB channels of an RGBA buffer per output using the given weights
