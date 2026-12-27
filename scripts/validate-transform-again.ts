@@ -294,6 +294,14 @@ assert.strictEqual(isValidToolBinding('x'), false, 'a reserved key is not a vali
 assert.strictEqual(isValidToolBinding('ctrl+b'), false, 'ctrl is command-only')
 assert.strictEqual(isValidToolBinding('shift+b'), true, 'shift+letter is allowed')
 assert.ok(RESERVED_TOOL_KEYS.has('x') && RESERVED_TOOL_KEYS.has('d'), 'reserved keys include x and d')
+assert.strictEqual(isValidToolBinding('5'), false, 'a digit is not a valid tool binding')
+assert.strictEqual(isValidToolBinding('abc'), false, 'a multi-character key is not a valid tool binding')
+assert.strictEqual(isValidToolBinding('alt+b'), false, 'alt is command-only')
+assert.strictEqual(isValidToolBinding(''), false, 'an empty combo is not a valid tool binding')
+assert.strictEqual(formatCombo('delete'), 'Delete', 'formatCombo maps the delete label')
+assert.strictEqual(formatCombo('s'), 'S', 'formatCombo uppercases a lone letter')
+assert.strictEqual(formatCombo('escape'), 'Esc', 'formatCombo maps the escape label')
+assert.strictEqual(comboKeyPart(''), '', 'comboKeyPart of an empty combo is empty')
 
 // Store-backed resolution: command combos, tool keys, the resolved keymap and conflicts.
 {
