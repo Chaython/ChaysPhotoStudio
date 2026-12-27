@@ -165,7 +165,7 @@ export function buildImageMapHtml(imageName: string, width: number, height: numb
  *  slice output file with its format and quality (per-slice overrides fall back
  *  to the globals). Pure so the export is reproducible and testable. */
 export interface WebExportSlicePlan { filename: string; format: WebRegionFormat; quality: number }
-export interface WebExportPlan { fullName: string; htmlName: string; slices: WebExportSlicePlan[] }
+export interface WebExportPlan { fullName: string; htmlName: string; layoutName: string; slices: WebExportSlicePlan[] }
 export function buildWebExportPlan(docName: string, rawRegions: unknown, width: number, height: number,
   globalFormat: WebRegionFormat, globalQuality: number): WebExportPlan {
   const stem = fileStem(docName)
@@ -179,7 +179,7 @@ export function buildWebExportPlan(docName: string, rawRegions: unknown, width: 
       format, quality,
     }
   })
-  return { fullName: stem + '-full.' + ext, htmlName: stem + '-web.html', slices }
+  return { fullName: stem + '-full.' + ext, htmlName: stem + '-web.html', layoutName: stem + '-layout.html', slices }
 }
 
 /** Loss reporting for web export: hotspots without a safe link are omitted
@@ -193,4 +193,27 @@ export function webExportWarnings(rawRegions: unknown, width: number, height: nu
     }
   }
   return warnings
+}
+
+/** Full layout export (Fireworks "HTML and images"): the document as a
+ *  positioned HTML layout — one absolutely-placed img per slice over the
+ *  full image. Hotspots stay in the image map, never in the layout. */
+export function buildWebLayoutHtml(plan: WebExportPlan, rawRegions: unknown, width: number, height: number): string {
+  const slices = normalizeWebRegions(rawRegions, width, height).filter(r => r.kind === 'slice')
+  const cells = slices.map((r, i) => {
+    const sp = plan.slices[i]
+    return '  <img src="' + escapeWebHtml(sp ? sp.filename : '') + '" alt="' + escapeWebHtml(r.alt || r.name)
+      + '" width="' + r.width + '" height="' + r.height
+      + '" style="position:absolute;left:' + r.x + 'px;top:' + r.y + 'px">'
+  })
+  return [
+    '<!doctype html>', '<html lang="en">', '<head>', '  <meta charset="utf-8">',
+    '  <meta name="viewport" content="width=device-width,initial-scale=1">',
+    '  <title>Exported web layout</title>', '</head>', '<body>',
+    '  <div style="position:relative;width:' + width + 'px;height:' + height + 'px">',
+    '    <img src="' + escapeWebHtml(plan.fullName) + '" alt="Exported artwork" width="'
+      + width + '" height="' + height + '">',
+    ...cells,
+    '  </div>', '</body>', '</html>', '',
+  ].join('\n')
 }

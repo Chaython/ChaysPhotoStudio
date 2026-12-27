@@ -11,7 +11,7 @@ import { encodeCanvas } from '../../formats'
 import { createCanvas, ctx2d, downloadBlob, uid } from '../../utils/canvas'
 import { useEditorStore } from '../../store'
 import {
-  MAX_WEB_REGIONS, MAX_WEB_REGION_POINTS, buildImageMapHtml, buildWebExportPlan, normalizeWebRegions, webExportWarnings,
+  MAX_WEB_REGIONS, MAX_WEB_REGION_POINTS, buildImageMapHtml, buildWebExportPlan, buildWebLayoutHtml, normalizeWebRegions, webExportWarnings,
   regionShape, type WebRegion, type WebRegionKind, type WebRegionShape,
 } from '../../web-assets'
 import {
@@ -239,8 +239,9 @@ export function WebAssetsDialog({ inst, onClose }: DialogProps) {
         await save(await encodeCanvas(crop, sp.format, { quality: sp.quality, background: '#ffffff', includeMetadata: false }), sp.filename)
       }
       await save(new Blob([buildImageMapHtml(plan.fullName, doc.width, doc.height, regions)], { type: 'text/html;charset=utf-8' }), plan.htmlName)
+      await save(new Blob([buildWebLayoutHtml(plan, regions, doc.width, doc.height)], { type: 'text/html;charset=utf-8' }), plan.layoutName)
       const omittedHotspots = webExportWarnings(regions, doc.width, doc.height).length
-      store.pushToast('Exported image, ' + slices.length + ' slice(s) and HTML image map'
+      store.pushToast('Exported image, ' + slices.length + ' slice(s), HTML image map and layout'
         + (omittedHotspots ? '; ' + omittedHotspots + ' hotspot(s) omitted (no valid link)' : ''), 'success')
       onClose()
     } catch (error) {

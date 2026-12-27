@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { buildImageMapHtml, buildWebExportPlan, normalizeWebRegions, webSafeHref, fileStem, escapeWebHtml, regionShape, circleMetrics, webExportWarnings, MAX_WEB_REGION_POINTS } from '../src/editor/web-assets'
+import { buildImageMapHtml, buildWebExportPlan, buildWebLayoutHtml, normalizeWebRegions, webSafeHref, fileStem, escapeWebHtml, regionShape, circleMetrics, webExportWarnings, MAX_WEB_REGION_POINTS } from '../src/editor/web-assets'
 
 const sample = [
   { id: 's1', kind: 'slice', name: 'Logo', x: 3, y: 4, width: 12, height: 10 },
@@ -127,4 +127,24 @@ assert.equal(fileStem('   '), '-', 'whitespace collapses to a dash')
   assert.equal(webExportWarnings([{ id: 'a', kind: 'hotspot', name: 'x', x: 0, y: 0, width: 5, height: 5, href: 'https://example.com' }], 50, 40).length, 0, 'a valid hotspot is not reported')
 }
 
-console.log('Web slice/hotspot geometry, safe URL rules, HTML escaping (escapeWebHtml), image-map output, per-slice export overrides, the deterministic export plan and hotspot loss reporting verified')
+// Full layout export: positioned slice imgs over the full image; hotspots
+// never appear in the layout.
+{
+  const layoutRegions = [
+    { id: 'a', kind: 'slice', name: 'Hero', x: 10, y: 20, width: 30, height: 15 },
+    { id: 'b', kind: 'slice', name: 'Btn', x: 0, y: 0, width: 5, height: 5, format: 'jpeg', quality: 60 },
+    { id: 'h', kind: 'hotspot', name: 'Link', x: 0, y: 0, width: 5, height: 5, href: 'https://example.com' },
+  ]
+  const lp = buildWebExportPlan('art.zproj.json', layoutRegions, 50, 40, 'png', 90)
+  assert.equal(lp.layoutName, 'art-layout.html', 'layout file name')
+  const lh = buildWebLayoutHtml(lp, layoutRegions, 50, 40)
+  assert.match(lh, /position:absolute;left:10px;top:20px/, 'slice positioned at its coordinates')
+  assert.match(lh, /src="art-slice-001-Hero.png"/, 'slice img uses the plan filename')
+  assert.match(lh, /src="art-slice-002-Btn.jpg"/, 'jpeg slice uses its jpg filename')
+  assert.match(lh, /width="30" height="15"/, 'slice img keeps its size')
+  assert.match(lh, /position:relative;width:50px;height:40px/, 'layout container matches the document')
+  assert.doesNotMatch(lh, /<area/, 'layout export has no image-map areas')
+  assert.equal((lh.match(/<img /g) || []).length, 3, 'full image plus one img per slice')
+}
+
+console.log('Web slice/hotspot geometry, safe URL rules, HTML escaping (escapeWebHtml), image-map output, per-slice export overrides, the deterministic export plan, hotspot loss reporting and the full layout export verified')
