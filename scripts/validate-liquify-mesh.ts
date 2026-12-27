@@ -102,4 +102,15 @@ function rampMesh(): LiquifyMesh {
   assert.strictEqual(loose.cols, 11, 'the loose spacing gives 11 columns')
 }
 
+// meshDirtyBounds counts a node displaced in only one axis (the dx||dy test) and
+// treats a negative displacement the same as a positive one.
+{
+  const dxOnly: LiquifyMesh = { cols: 3, rows: 3, cellW: 10, cellH: 10, disp: new Float32Array(18) }
+  dxOnly.disp[(1 * 3 + 1) * 2] = 5
+  assert.deepStrictEqual(meshDirtyBounds(dxOnly), { x: 0, y: 0, w: 21, h: 21 }, 'a dx-only node still dirties the bounds')
+  const neg: LiquifyMesh = { cols: 3, rows: 3, cellW: 10, cellH: 10, disp: new Float32Array(18) }
+  neg.disp[0] = -5
+  assert.deepStrictEqual(meshDirtyBounds(neg), { x: 0, y: 0, w: 11, h: 11 }, 'a negative displacement bounds the same as a positive one')
+}
+
 console.log('liquify mesh: createMesh sizing, meshAt/meshAtOut interpolation+clamp, and meshDirtyBounds verified.')
