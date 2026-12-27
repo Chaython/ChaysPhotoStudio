@@ -40,4 +40,17 @@ import { boxResampleMask } from '../src/editor/image-ops/seam-carve'
   assert.deepEqual(Array.from(out), [50, 228], 'each output cell averages its two source cells')
 }
 
+// Non-integer upscale 2x2 -> 3x3: each output cell averages its source box (nearest-box mapping).
+{
+  const out = boxResampleMask(new Uint8Array([10, 20, 30, 40]), 2, 2, 3, 3)
+  assert.deepEqual(Array.from(out), [10, 10, 20, 10, 10, 20, 30, 30, 40], 'a 2x2->3x3 upscale maps each cell to its source box')
+}
+
+// A full 3x3 -> 1x1 downscale averages all nine cells; axis-only resamples average their row/column.
+{
+  assert.strictEqual(boxResampleMask(new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8, 9]), 3, 3, 1, 1)[0], 5, 'a 3x3->1x1 downscale averages all nine cells')
+  assert.strictEqual(boxResampleMask(new Uint8Array([0, 100, 200, 255]), 4, 1, 1, 1)[0], 139, 'a horizontal-only resample averages the row (138.75 -> 139)')
+  assert.strictEqual(boxResampleMask(new Uint8Array([0, 10, 20, 30]), 1, 4, 1, 1)[0], 15, 'a vertical-only resample averages the column')
+}
+
 console.log('Box-resample mask: identity, downscale average/rounding, upscale, and non-square resample verified.')
