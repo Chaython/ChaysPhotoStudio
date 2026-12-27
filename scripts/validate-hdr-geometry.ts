@@ -27,6 +27,22 @@ assert.equal(scaled[4], 12, 'premultiplied interpolation must not make dark frin
 assert.ok(Math.abs(scaled[7] - .5) < 1e-6, 'resampled alpha is fractional')
 assert.throws(() => rotateHdrPixels(source, 2, 3, 45), /quarter turns/)
 assert.throws(() => cropHdrPixels(source, 4, 3, 1, 1, 0, 0), /Invalid HDR/)
+// rotateHdrPixels normalises 270 to the same permutation as -90, and 0 is the identity.
+assert.deepEqual(red(rotateHdrPixels(source, 2, 3, 270)), [2, 4, 12, 1, 3, 5], 'a 270 turn matches the -90 permutation')
+assert.deepEqual(red(rotateHdrPixels(source, 2, 3, 0)), red(source), 'a zero turn is the identity')
+
+// cropHdrPixels with the source origin fully outside the image yields zeros.
+assert.deepEqual(red(cropHdrPixels(source, 2, 3, 2, 2, 0, 5)), [0, 0, 0, 0], 'an out-of-bounds source y crops to zero')
+
+// resampleHdrPixels keeps a fully transparent region transparent (no colour halo).
+{
+  const t = image([5, 7])
+  t[3] = 0; t[7] = 0
+  const rs = resampleHdrPixels(t, 2, 1, 3, 1)
+  assert.deepEqual(red(rs), [0, 0, 0], 'a transparent resample keeps zero colour')
+  assert.deepEqual(Array.from({ length: 3 }, (_, i) => rs[i * 4 + 3]), [0, 0, 0], 'a transparent resample keeps zero alpha')
+}
+
 console.log('HDR crop, scale, flip and rotation keep 32-bit scene-linear pixels and alpha')
 
 const rotated90 = affineHdrPixels(source, 2, 3, 3, 2, {
