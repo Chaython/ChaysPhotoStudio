@@ -194,8 +194,9 @@ export async function exportGif(
   })
 }
 
-// Animated WebP export: the ANMF container encoder is not implemented.
-// Reject loudly instead of silently emitting a single-frame WebP.
+// Animated WebP export: the ANMF container assembler exists
+// (src/editor/animation/webp-anmf.ts) but per-frame VP8L/VP8 payload encoding
+// does not — reject loudly instead of silently emitting a single-frame WebP.
 export async function exportAnimatedWebP(
   _frames: AnimationFrame[],
   _settings: AnimationSettings,
