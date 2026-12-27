@@ -1844,3 +1844,30 @@ if (process.env.PSD_REAL_CORPUS === '1') {
   assert.deepEqual(failures, [], 'Independent PSD/PSB fixture compatibility regressions')
   console.log(`Independent PSD/PSB binary corpus: ${fixtures.length} files passed`)
 }
+
+// Large-dimension PSB: widths beyond the 30000 px PSD limit need the PSB
+// 8-byte section/row-length fields; round-trip one such document exactly.
+{
+  const wide = new TestCanvas()
+  wide.width = 30001
+  wide.height = 2
+  wide.pixels = new Uint8ClampedArray(wide.width * wide.height * 4)
+  for (let i = 0; i < wide.pixels.length; i += 4) {
+    wide.pixels[i] = 90
+    wide.pixels[i + 1] = 140
+    wide.pixels[i + 2] = 200
+    wide.pixels[i + 3] = 255
+  }
+  const wideCanvas = wide as unknown as HTMLCanvasElement
+  const binary = await buildPsd(30001, 2, [{
+    name: 'Wide', canvas: wideCanvas, left: 0, top: 0,
+    opacity: 100, blendMode: 'normal', visible: true,
+  }], wideCanvas, { format: 'psb' })
+  const decoded = await decodePsd(new Uint8Array(await binary.arrayBuffer()))
+  assert.equal(decoded.width, 30001, 'PSB keeps widths beyond the PSD limit')
+  assert.equal(decoded.height, 2, 'PSB height round-trips')
+  assert.equal(decoded.layers.length, 1, 'the wide layer survives')
+  assert.equal(decoded.layers[0].canvas.width, 30001, 'the wide layer canvas keeps its width')
+  assert.equal(psdPixelFingerprint(decoded.canvas), psdPixelFingerprint(wideCanvas),
+    'wide PSB pixels round-trip exactly')
+}
