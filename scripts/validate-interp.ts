@@ -67,4 +67,21 @@ assert.strictEqual(smoothRamp(15, 10, 10), 1, 'degenerate ramp at/above is 1')
   assert.notDeepEqual([c(), c(), c()], seqA, 'different seeds diverge')
 }
 
+// Duplicate x knots (within 0.5) collapse to the later point's y.
+{
+  const lut = buildCurveLUT([{ x: 0, y: 0 }, { x: 100, y: 200 }, { x: 100.3, y: 50 }, { x: 255, y: 255 }])
+  assert.ok(lut, 'duplicate-x curve builds a LUT')
+  assert.strictEqual(lut![100], 50, 'the later duplicate knot wins')
+}
+
+// Knot coordinates outside [0,255] are clamped before interpolation.
+{
+  const low = buildCurveLUT([{ x: -50, y: 10 }, { x: 255, y: 255 }])
+  assert.ok(low, 'low-clamped curve builds a LUT')
+  assert.strictEqual(low![0], 10, 'an x below 0 clamps to the first knot')
+  const high = buildCurveLUT([{ x: 0, y: 0 }, { x: 300, y: 200 }])
+  assert.ok(high, 'high-clamped curve builds a LUT')
+  assert.strictEqual(high![255], 200, 'an x above 255 clamps to the last knot')
+}
+
 console.log('Interp: curve LUT identity/monotone/flat/clamp, smoothstep ramps, and seeded PRNG determinism all verified.')
