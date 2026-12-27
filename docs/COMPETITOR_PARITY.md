@@ -221,7 +221,7 @@ This matrix is deliberately conservative; upgrade ✓/◐/— ratings **only aft
 | ACV/ALV curves and PAT patterns | ◐ | ✓ | Verify preset import/export, metadata and color-space semantics. | Deterministic preset previews and reopen. |
 | GEGL graph/runtime | ◐ | ✓ | 71-operation compatibility is not full GEGL graph semantics, node editor or plugin ABI. | Per-operation parameters, precision, graph serialization and output fixtures. |
 | Python-Fu / Script-Fu / PDB | ◐ | ✓ | Embedded Scheme and selected PDB/installed-GIMP bridge are partial; full Python-Fu/PDB compatibility is not present. | Script corpus, API tests, sandbox and headless execution. |
-| Total ink coverage / CMYK | ◐ | ✓ | Editable ink limits, separations, proofing and output-profile validation. Editable C/M/Y/K sliders in the color panel landed 2026-12-25 (`31d4c26`). | CMYK charts, ink limits and profile round trips. |
+| Total ink coverage / CMYK | ◐ | ✓ | Editable ink limits, separations, proofing and output-profile validation. Editable C/M/Y/K sliders in the color panel landed 2026-12-25 (`31d4c26`); the editable total-ink cap (default 300%, clamped 10-400%, over-limit label) landed 2026-12-27 (`6a790dd`). | CMYK charts, ink limits and profile round trips. |
 | RAW integration | ◐ | ✓ | Optional RAW paths do not prove equivalent external-editor handoff and sidecar preservation. | Camera corpus, handoff/return and metadata tests. |
 
 ### Expanded Fireworks CS6 parity matrix
