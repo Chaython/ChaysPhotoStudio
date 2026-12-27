@@ -634,8 +634,8 @@ function LayerRow({
   }, [tick, layer, doc])
 
   return (
-    <Fragment>
-      <ContextMenuTrigger>
+    <ContextMenu onOpenChange={setContextOpen}>
+      <ContextMenuTrigger asChild>
       <div
         role="listitem"
         draggable
@@ -643,7 +643,7 @@ function LayerRow({
         onDragOver={e => e.preventDefault()}
         onDrop={e => { e.preventDefault(); onDropAt(meta.id, isGroup) }}
         onClick={onActivate}
-        onContextMenu={e => { e.preventDefault(); onContextActivate(); setContextOpen(true) }}
+        onContextMenu={onContextActivate}
         onDoubleClick={onStartRename}
         style={{ paddingLeft: depth * 18 }}
         className={cn(
@@ -724,7 +724,7 @@ function LayerRow({
         <CanvasLayerMenuContent layerId={meta.id} preferences={preferences}
           onCustomize={onCustomize} onRename={onStartRename} stackScope="global" />
       )}
-    </Fragment>
+    </ContextMenu>
   )
 }
 
