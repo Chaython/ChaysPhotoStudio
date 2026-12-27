@@ -160,3 +160,24 @@ export function buildImageMapHtml(imageName: string, width: number, height: numb
     '</body>', '</html>', '',
   ].join('\n')
 }
+
+/** Deterministic web export plan: the full-image and HTML file names plus each
+ *  slice output file with its format and quality (per-slice overrides fall back
+ *  to the globals). Pure so the export is reproducible and testable. */
+export interface WebExportSlicePlan { filename: string; format: WebRegionFormat; quality: number }
+export interface WebExportPlan { fullName: string; htmlName: string; slices: WebExportSlicePlan[] }
+export function buildWebExportPlan(docName: string, rawRegions: unknown, width: number, height: number,
+  globalFormat: WebRegionFormat, globalQuality: number): WebExportPlan {
+  const stem = fileStem(docName)
+  const ext = globalFormat === 'jpeg' ? 'jpg' : globalFormat
+  const slices = normalizeWebRegions(rawRegions, width, height).filter(r => r.kind === 'slice').map((r, i) => {
+    const format = r.format ?? globalFormat
+    const quality = r.quality ?? globalQuality
+    const sliceExt = format === 'jpeg' ? 'jpg' : format
+    return {
+      filename: stem + '-slice-' + String(i + 1).padStart(3, '0') + '-' + fileStem(r.name) + '.' + sliceExt,
+      format, quality,
+    }
+  })
+  return { fullName: stem + '-full.' + ext, htmlName: stem + '-web.html', slices }
+}

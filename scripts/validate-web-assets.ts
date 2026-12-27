@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { buildImageMapHtml, normalizeWebRegions, webSafeHref, fileStem, escapeWebHtml, regionShape, circleMetrics, MAX_WEB_REGION_POINTS } from '../src/editor/web-assets'
+import { buildImageMapHtml, buildWebExportPlan, normalizeWebRegions, webSafeHref, fileStem, escapeWebHtml, regionShape, circleMetrics, MAX_WEB_REGION_POINTS } from '../src/editor/web-assets'
 
 const sample = [
   { id: 's1', kind: 'slice', name: 'Logo', x: 3, y: 4, width: 12, height: 10 },
@@ -96,4 +96,23 @@ assert.equal(fileStem('   '), '-', 'whitespace collapses to a dash')
   assert.equal(normalizeWebRegions([{ id: 'cs', kind: 'slice', name: 'x', x: 0, y: 0, width: 12, height: 12, shape: 'circle' }], 50, 40)[0].shape, undefined, 'a circle slice drops its circle shape')
 }
 
-console.log('Web slice/hotspot geometry, safe URL rules, HTML escaping (escapeWebHtml), image-map output and per-slice export overrides verified')
+// Deterministic export plan: full + slice filenames, per-slice format/quality
+// falling back to the globals, and the jpeg-to-jpg extension mapping.
+{
+  const plan = buildWebExportPlan('art.zproj.json', [
+    { id: 'a', kind: 'slice', name: 'Hero', x: 0, y: 0, width: 10, height: 10 },
+    { id: 'b', kind: 'slice', name: 'Btn', x: 0, y: 0, width: 5, height: 5, format: 'jpeg', quality: 60 },
+    { id: 'h', kind: 'hotspot', name: 'Link', x: 0, y: 0, width: 5, height: 5, href: 'https://example.com' },
+  ], 50, 40, 'png', 90)
+  assert.equal(plan.fullName, 'art-full.png', 'full image name uses the global format')
+  assert.equal(plan.htmlName, 'art-web.html', 'html file name')
+  assert.equal(plan.slices.length, 2, 'only slices appear in the plan')
+  assert.equal(plan.slices[0].filename, 'art-slice-001-Hero.png', 'slice 1 inherits the global png format')
+  assert.equal(plan.slices[0].format, 'png', 'slice 1 format')
+  assert.equal(plan.slices[0].quality, 90, 'slice 1 quality inherits the global')
+  assert.equal(plan.slices[1].filename, 'art-slice-002-Btn.jpg', 'slice 2 uses its jpeg override with a jpg extension')
+  assert.equal(plan.slices[1].format, 'jpeg', 'slice 2 format')
+  assert.equal(plan.slices[1].quality, 60, 'slice 2 quality override')
+}
+
+console.log('Web slice/hotspot geometry, safe URL rules, HTML escaping (escapeWebHtml), image-map output, per-slice export overrides and the deterministic export plan verified')

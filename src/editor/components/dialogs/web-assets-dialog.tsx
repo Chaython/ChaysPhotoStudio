@@ -11,7 +11,7 @@ import { encodeCanvas } from '../../formats'
 import { createCanvas, ctx2d, downloadBlob, uid } from '../../utils/canvas'
 import { useEditorStore } from '../../store'
 import {
-  MAX_WEB_REGIONS, MAX_WEB_REGION_POINTS, buildImageMapHtml, fileStem, normalizeWebRegions,
+  MAX_WEB_REGIONS, MAX_WEB_REGION_POINTS, buildImageMapHtml, buildWebExportPlan, normalizeWebRegions,
   regionShape, type WebRegion, type WebRegionKind, type WebRegionShape,
 } from '../../web-assets'
 import {
@@ -215,11 +215,9 @@ export function WebAssetsDialog({ inst, onClose }: DialogProps) {
       }
       if (engine.activeDoc?.id !== docId) throw Error('Active document changed')
       const flat = getFlatComposite(doc)
-      const ext = format === 'jpeg' ? 'jpg' : format
-      const stem = fileStem(doc.name)
-      const fullName = stem + '-full.' + ext
+      const plan = buildWebExportPlan(doc.name, regions, doc.width, doc.height, format, quality)
       const options = { quality, background: '#ffffff', includeMetadata: false }
-      await save(await encodeCanvas(flat, format, options), fullName)
+      await save(await encodeCanvas(flat, format, options), plan.fullName)
       const slices = normalizeWebRegions(regions, doc.width, doc.height).filter(r => r.kind === 'slice')
       for (let i = 0; i < slices.length; i++) {
         const r = slices[i]
@@ -236,14 +234,11 @@ export function WebAssetsDialog({ inst, onClose }: DialogProps) {
           cropCtx.clip()
         }
         cropCtx.drawImage(flat, r.x, r.y, r.width, r.height, 0, 0, r.width, r.height)
-        // Per-slice format/quality overrides fall back to the global controls.
-        const sliceFormat = r.format ?? format
-        const sliceQuality = r.quality ?? quality
-        const sliceExt = sliceFormat === 'jpeg' ? 'jpg' : sliceFormat
-        const name = stem + '-slice-' + String(i + 1).padStart(3, '0') + '-' + fileStem(r.name) + '.' + sliceExt
-        await save(await encodeCanvas(crop, sliceFormat, { quality: sliceQuality, background: '#ffffff', includeMetadata: false }), name)
+        // Filenames and per-slice format/quality come from the export plan.
+        const sp = plan.slices[i]
+        await save(await encodeCanvas(crop, sp.format, { quality: sp.quality, background: '#ffffff', includeMetadata: false }), sp.filename)
       }
-      await save(new Blob([buildImageMapHtml(fullName, doc.width, doc.height, regions)], { type: 'text/html;charset=utf-8' }), stem + '-web.html')
+      await save(new Blob([buildImageMapHtml(plan.fullName, doc.width, doc.height, regions)], { type: 'text/html;charset=utf-8' }), plan.htmlName)
       store.pushToast('Exported image, ' + slices.length + ' slice(s) and HTML image map', 'success')
       onClose()
     } catch (error) {
