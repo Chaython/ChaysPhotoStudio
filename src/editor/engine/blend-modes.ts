@@ -1,11 +1,16 @@
-// Pure CPU blend-mode compositing (the separable W3C/Photoshop modes). Operates
-// on sRGB 0-255; base = destination, blend = source. Pure math; no canvas/GPU.
+// Pure CPU blend-mode compositing (separable + non-separable W3C/Photoshop
+// modes). Operates on sRGB 0-255; base = destination, blend = source. Pure
+// math; no canvas/GPU.
+import { rgbToHsl, hslToRgb } from '../image-ops/color'
+
 export interface Rgb { r: number; g: number; b: number }
 
 export type SeparableBlendMode =
   | 'normal' | 'multiply' | 'screen' | 'overlay' | 'darken' | 'lighten'
   | 'color-dodge' | 'color-burn' | 'hard-light' | 'soft-light'
   | 'difference' | 'exclusion'
+
+export type NonSeparableBlendMode = 'hue' | 'saturation' | 'color' | 'luminosity'
 
 function clamp01(v: number): number { return Math.max(0, Math.min(1, v)) }
 
@@ -29,8 +34,22 @@ function blendChannel(cb: number, cs: number, mode: SeparableBlendMode): number 
   }
 }
 
-/** Blend `blend` (source) over `base` (destination) per channel with `mode`. */
-export function blendColors(base: Rgb, blend: Rgb, mode: SeparableBlendMode): Rgb {
+/** Blend `blend` (source) over `base` (destination) with `mode`. Separable modes
+ *  blend per channel; non-separable modes mix HSL components. */
+export function blendColors(base: Rgb, blend: Rgb, mode: SeparableBlendMode | NonSeparableBlendMode): Rgb {
+  if (mode === 'hue' || mode === 'saturation' || mode === 'color' || mode === 'luminosity') {
+    const bh = [0, 0, 0], sh = [0, 0, 0]
+    rgbToHsl(base.r, base.g, base.b, bh)
+    rgbToHsl(blend.r, blend.g, blend.b, sh)
+    let h: number, s: number, l: number
+    if (mode === 'hue') { h = sh[0]; s = bh[1]; l = bh[2] }
+    else if (mode === 'saturation') { h = bh[0]; s = sh[1]; l = bh[2] }
+    else if (mode === 'color') { h = sh[0]; s = sh[1]; l = bh[2] }
+    else { h = bh[0]; s = bh[1]; l = sh[2] }
+    const out = [0, 0, 0]
+    hslToRgb(h, s, l, out)
+    return { r: Math.round(out[0]), g: Math.round(out[1]), b: Math.round(out[2]) }
+  }
   const n = (v: number) => v / 255
   const out = (v: number) => Math.round(clamp01(v) * 255)
   return {

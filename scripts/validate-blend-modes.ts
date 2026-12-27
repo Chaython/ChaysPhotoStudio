@@ -36,4 +36,20 @@ assert.deepStrictEqual(blendColors(rgb(0, 0, 0), rgb(200, 200, 200), 'color-burn
 assert.deepStrictEqual(blendColors(rgb(0, 0, 0), rgb(200, 200, 200), 'soft-light'), rgb(0, 0, 0))
 assert.deepStrictEqual(blendColors(rgb(255, 255, 255), rgb(200, 200, 200), 'soft-light'), rgb(255, 255, 255))
 
-console.log('blend modes: normal, multiply, screen, darken/lighten, difference, exclusion, overlay, hard-light, dodge/burn and soft-light verified.')
+// --- non-separable: hue takes the blend's hue ---
+assert.deepStrictEqual(blendColors(rgb(0, 0, 255), rgb(255, 0, 0), 'hue'), rgb(255, 0, 0))
+
+// --- non-separable: luminosity takes the blend's luminosity ---
+assert.deepStrictEqual(blendColors(rgb(255, 0, 0), rgb(255, 255, 255), 'luminosity'), rgb(255, 255, 255))
+
+// --- non-separable: saturation/color make a gray base red ---
+{
+  const s = blendColors(rgb(128, 128, 128), rgb(255, 0, 0), 'saturation')
+  assert.strictEqual(s.r, 255, 'saturation red channel maxes out')
+  assert.ok(s.g <= 2 && s.b <= 2, 'saturation keeps it red')
+  const c = blendColors(rgb(128, 128, 128), rgb(255, 0, 0), 'color')
+  assert.strictEqual(c.r, 255, 'color red channel maxes out')
+  assert.ok(c.g <= 2 && c.b <= 2, 'color keeps it red')
+}
+
+console.log('blend modes: separable twelve plus non-separable hue/saturation/color/luminosity verified.')
