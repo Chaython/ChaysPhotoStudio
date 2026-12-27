@@ -96,6 +96,11 @@ const meta = (fields: [string, string][]): ImageMetadata => ({
   assert.strictEqual(sel.length, 1, 'one sample per matching focal')
   assert.strictEqual(sel[0].aperture, 2.8, 'selected aperture')
   assert.strictEqual(selectLensfunVignettingSamples([{ model: 'linear', focal: 50, aperture: 2.8 }], { ...exif, aperture: 0 }).length, 0, 'zero aperture returns nothing')
+  assert.strictEqual(selectLensfunVignettingSamples([{ model: 'linear', focal: 50, aperture: 2.8, distance: 3 }, { model: 'linear', focal: 50, aperture: 2.8, distance: 7 }], { ...exif, distance: 0 }).length, 0, 'without focus distance, multiple candidates are skipped')
+  assert.ok(selectLensfunVignettingSamples([{ model: 'linear', focal: 50, aperture: 2.8, distance: 150 }, { model: 'linear', focal: 50, aperture: 2.8, distance: 5 }], { ...exif, aperture: 2.8, distance: 200 })[0].distance === 150, 'infinity distance selects the far sample')
+  assert.ok(selectLensfunVignettingSamples([{ model: 'linear', focal: 50, aperture: 2.8, distance: 150 }, { model: 'linear', focal: 50, aperture: 2.8, distance: 5 }], { ...exif, aperture: 2.8, distance: 5 })[0].distance === 5, 'short distance selects the near sample')
+  assert.strictEqual(selectLensfunVignettingSamples([{ model: 'linear', focal: 50, aperture: 2.8, distance: 5 }, { model: 'linear', focal: 50, aperture: 2.8, distance: 5 }], { ...exif, aperture: 2.8, distance: 5 }).length, 0, 'identical candidates tie and are skipped')
+  assert.strictEqual(selectLensfunVignettingSamples([{ model: 'linear', focal: 50, aperture: 4.0, distance: 5 }], { ...exif, aperture: 2.8, distance: 5 }).length, 0, 'aperture outside the 0.35 tolerance is skipped')
 }
 
 // importLensfunXml guards fire before any DOM use; headlessly the database stays empty.
