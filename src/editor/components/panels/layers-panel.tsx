@@ -643,7 +643,7 @@ function LayerRow({
         onDragOver={e => e.preventDefault()}
         onDrop={e => { e.preventDefault(); onDropAt(meta.id, isGroup) }}
         onClick={onActivate}
-        onContextMenu={onContextActivate}
+        onContextMenu={e => { e.preventDefault(); onContextActivate(); setContextOpen(true) }}
         onDoubleClick={onStartRename}
         style={{ paddingLeft: depth * 18 }}
         className={cn(
