@@ -50,6 +50,16 @@ assert.strictEqual(otsuThreshold(new Uint32Array(256), 0), 128, 'otsu on an empt
   assert.deepStrictEqual(Array.from(img.data), before, 'identity kernel is a no-op')
 }
 
+// convolve3x3 applies the offset after dividing, clamped to 0..255.
+{
+  const img = mk(1, 1, new Uint8ClampedArray([100, 100, 100, 255]))
+  convolve3x3(img, [0, 0, 0, 0, 1, 0, 0, 0, 0], 1, 10)
+  assert.strictEqual(img.data[0], 110, 'the offset shifts the identity kernel result up')
+  const img2 = mk(1, 1, new Uint8ClampedArray([250, 250, 250, 255]))
+  convolve3x3(img2, [0, 0, 0, 0, 1, 0, 0, 0, 0], 1, 10)
+  assert.strictEqual(img2.data[0], 255, 'the offset clamps above white')
+}
+
 // computeHistogram counts per-channel bins and total visible pixels.
 {
   const img = mk(2, 2, new Uint8ClampedArray([255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255]))
@@ -57,6 +67,14 @@ assert.strictEqual(otsuThreshold(new Uint32Array(256), 0), 128, 'otsu on an empt
   assert.strictEqual(h.total, 4, 'four visible pixels')
   assert.strictEqual(h.r[255], 2, 'red and white both hit the r=255 bin')
   assert.strictEqual(h.g[255], 2, 'green and white both hit the g=255 bin')
+}
+
+// computeHistogram skips near-transparent pixels (alpha < 8) entirely.
+{
+  const h = computeHistogram(mk(1, 2, new Uint8ClampedArray([255, 0, 0, 255, 0, 255, 0, 3])))
+  assert.strictEqual(h.total, 1, 'a near-transparent pixel is not counted')
+  assert.strictEqual(h.r[255], 1, 'the visible red pixel is counted')
+  assert.strictEqual(h.g[255], 0, 'the transparent green pixel is skipped')
 }
 
 // histBin clamps a fractional 0..255 sample to an integer bin.
