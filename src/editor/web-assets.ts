@@ -199,23 +199,26 @@ export function webExportWarnings(rawRegions: unknown, width: number, height: nu
 }
 
 /** Full layout export (Fireworks "HTML and images"): the document as a
- *  positioned HTML layout — one absolutely-placed img per slice over the
- *  full image. Hotspots stay in the image map, never in the layout. */
+ *  responsive HTML layout — one absolutely-placed img per slice over the
+ *  full image, positioned in percentages so the layout scales. Hotspots
+ *  stay in the image map, never in the layout. */
 export function buildWebLayoutHtml(plan: WebExportPlan, rawRegions: unknown, width: number, height: number): string {
+  const pct = (value: number, dim: number) => Math.round(value * 100000 / dim) / 1000 + '%'
   const slices = normalizeWebRegions(rawRegions, width, height).filter(r => r.kind === 'slice')
   const cells = slices.map((r, i) => {
     const sp = plan.slices[i]
     return '  <img src="' + escapeWebHtml(sp ? sp.filename : '') + '" alt="' + escapeWebHtml(r.alt || r.name)
       + '" width="' + r.width + '" height="' + r.height
-      + '" style="position:absolute;left:' + r.x + 'px;top:' + r.y + 'px">'
+      + '" style="position:absolute;left:' + pct(r.x, width) + ';top:' + pct(r.y, height)
+      + ';width:' + pct(r.width, width) + ';height:' + pct(r.height, height) + '">'
   })
   return [
     '<!doctype html>', '<html lang="en">', '<head>', '  <meta charset="utf-8">',
     '  <meta name="viewport" content="width=device-width,initial-scale=1">',
     '  <title>Exported web layout</title>', '</head>', '<body>',
-    '  <div style="position:relative;width:' + width + 'px;height:' + height + 'px">',
+    '  <div style="position:relative;width:100%;max-width:' + width + 'px">',
     '    <img src="' + escapeWebHtml(plan.fullName) + '" alt="Exported artwork" width="'
-      + width + '" height="' + height + '">',
+      + width + '" height="' + height + '" style="width:100%;height:auto;display:block">',
     ...cells,
     '  </div>', '</body>', '</html>', '',
   ].join('\n')

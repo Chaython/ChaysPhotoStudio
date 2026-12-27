@@ -435,7 +435,7 @@ export function WebAssetsDialog({ inst, onClose }: DialogProps) {
           <label className="flex items-center gap-2"><input type="checkbox" checked={retina}
             onChange={e => setRetina(e.target.checked)} />@2x retina variants</label>
         </div>
-        <p className="text-[10px] text-muted-foreground">Exports the flattened full image, slice images (rect and polygon, with optional @2x retina variants), an HTML image map and a positioned HTML layout. Unsafe link schemes are excluded. Not a layered Fireworks PNG or an HDR/CMYK export. Browsers without File System Access may download files separately.</p>
+        <p className="text-[10px] text-muted-foreground">Exports the flattened full image, slice images (rect and polygon, with optional @2x retina variants), an HTML image map and a responsive HTML layout. Unsafe link schemes are excluded. Not a layered Fireworks PNG or an HDR/CMYK export. Browsers without File System Access may download files separately.</p>
       </div>
     )}
     <DialogFooter>

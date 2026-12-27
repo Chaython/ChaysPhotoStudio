@@ -127,8 +127,8 @@ assert.equal(fileStem('   '), '-', 'whitespace collapses to a dash')
   assert.equal(webExportWarnings([{ id: 'a', kind: 'hotspot', name: 'x', x: 0, y: 0, width: 5, height: 5, href: 'https://example.com' }], 50, 40).length, 0, 'a valid hotspot is not reported')
 }
 
-// Full layout export: positioned slice imgs over the full image; hotspots
-// never appear in the layout.
+// Full layout export: responsive, percentage-positioned slice imgs over the
+// full image; hotspots never appear in the layout.
 {
   const layoutRegions = [
     { id: 'a', kind: 'slice', name: 'Hero', x: 10, y: 20, width: 30, height: 15 },
@@ -138,13 +138,21 @@ assert.equal(fileStem('   '), '-', 'whitespace collapses to a dash')
   const lp = buildWebExportPlan('art.zproj.json', layoutRegions, 50, 40, 'png', 90)
   assert.equal(lp.layoutName, 'art-layout.html', 'layout file name')
   const lh = buildWebLayoutHtml(lp, layoutRegions, 50, 40)
-  assert.match(lh, /position:absolute;left:10px;top:20px/, 'slice positioned at its coordinates')
+  assert.match(lh, /position:absolute;left:20%;top:50%;width:60%;height:37.5%/, 'slice positioned at its percentage coordinates')
   assert.match(lh, /src="art-slice-001-Hero.png"/, 'slice img uses the plan filename')
   assert.match(lh, /src="art-slice-002-Btn.jpg"/, 'jpeg slice uses its jpg filename')
   assert.match(lh, /width="30" height="15"/, 'slice img keeps its size')
-  assert.match(lh, /position:relative;width:50px;height:40px/, 'layout container matches the document')
+  assert.match(lh, /position:relative;width:100%;max-width:50px/, 'layout container is responsive up to the document width')
   assert.doesNotMatch(lh, /<area/, 'layout export has no image-map areas')
   assert.equal((lh.match(/<img /g) || []).length, 3, 'full image plus one img per slice')
+}
+
+// Responsive positions are exact percentages on a clean document size.
+{
+  const lp = buildWebExportPlan('art.zproj.json', [{ id: 'a', kind: 'slice', name: 'Hero', x: 25, y: 50, width: 50, height: 25 }], 100, 100, 'png', 90)
+  const lh = buildWebLayoutHtml(lp, [{ id: 'a', kind: 'slice', name: 'Hero', x: 25, y: 50, width: 50, height: 25 }], 100, 100)
+  assert.match(lh, /position:absolute;left:25%;top:50%;width:50%;height:25%/, 'clean ratios render as exact percentages')
+  assert.doesNotMatch(lh, /position:absolute;left:\d+px/, 'no fixed-pixel slice positions remain')
 }
 
 // Retina @2x slice variants are opt-in; the variant keeps the slice extension.
@@ -156,4 +164,4 @@ assert.equal(fileStem('   '), '-', 'whitespace collapses to a dash')
   assert.equal(jpg.slices[0].retinaFilename, 'art-slice-001-Btn@2x.jpg', 'the retina variant keeps the slice extension')
 }
 
-console.log('Web slice/hotspot geometry, safe URL rules, HTML escaping (escapeWebHtml), image-map output, per-slice export overrides, the deterministic export plan, hotspot loss reporting, the full layout export and retina slice variants verified')
+console.log('Web slice/hotspot geometry, safe URL rules, HTML escaping (escapeWebHtml), image-map output, per-slice export overrides, the deterministic export plan, hotspot loss reporting, the responsive layout export and retina slice variants verified')
