@@ -164,19 +164,22 @@ export function buildImageMapHtml(imageName: string, width: number, height: numb
 /** Deterministic web export plan: the full-image and HTML file names plus each
  *  slice output file with its format and quality (per-slice overrides fall back
  *  to the globals). Pure so the export is reproducible and testable. */
-export interface WebExportSlicePlan { filename: string; format: WebRegionFormat; quality: number }
+export interface WebExportSlicePlan { filename: string; format: WebRegionFormat; quality: number; retinaFilename?: string }
 export interface WebExportPlan { fullName: string; htmlName: string; layoutName: string; slices: WebExportSlicePlan[] }
 export function buildWebExportPlan(docName: string, rawRegions: unknown, width: number, height: number,
-  globalFormat: WebRegionFormat, globalQuality: number): WebExportPlan {
+  globalFormat: WebRegionFormat, globalQuality: number, retina = false): WebExportPlan {
   const stem = fileStem(docName)
   const ext = globalFormat === 'jpeg' ? 'jpg' : globalFormat
   const slices = normalizeWebRegions(rawRegions, width, height).filter(r => r.kind === 'slice').map((r, i) => {
     const format = r.format ?? globalFormat
     const quality = r.quality ?? globalQuality
     const sliceExt = format === 'jpeg' ? 'jpg' : format
+    const base = stem + '-slice-' + String(i + 1).padStart(3, '0') + '-' + fileStem(r.name)
     return {
-      filename: stem + '-slice-' + String(i + 1).padStart(3, '0') + '-' + fileStem(r.name) + '.' + sliceExt,
+      filename: base + '.' + sliceExt,
       format, quality,
+      // Opt-in @2x variant for high-DPI screens (parity web-asset row).
+      ...(retina ? { retinaFilename: base + '@2x.' + sliceExt } : {}),
     }
   })
   return { fullName: stem + '-full.' + ext, htmlName: stem + '-web.html', layoutName: stem + '-layout.html', slices }

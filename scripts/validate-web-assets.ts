@@ -147,4 +147,13 @@ assert.equal(fileStem('   '), '-', 'whitespace collapses to a dash')
   assert.equal((lh.match(/<img /g) || []).length, 3, 'full image plus one img per slice')
 }
 
-console.log('Web slice/hotspot geometry, safe URL rules, HTML escaping (escapeWebHtml), image-map output, per-slice export overrides, the deterministic export plan, hotspot loss reporting and the full layout export verified')
+// Retina @2x slice variants are opt-in; the variant keeps the slice extension.
+{
+  const regions = [{ id: 'a', kind: 'slice', name: 'Hero', x: 0, y: 0, width: 10, height: 10 }]
+  assert.equal(buildWebExportPlan('art.zproj.json', regions, 50, 40, 'png', 90).slices[0].retinaFilename, undefined, 'no retina variant by default')
+  assert.equal(buildWebExportPlan('art.zproj.json', regions, 50, 40, 'png', 90, true).slices[0].retinaFilename, 'art-slice-001-Hero@2x.png', 'the retina variant uses an @2x suffix')
+  const jpg = buildWebExportPlan('art.zproj.json', [{ id: 'b', kind: 'slice', name: 'Btn', x: 0, y: 0, width: 5, height: 5, format: 'jpeg' }], 50, 40, 'png', 90, true)
+  assert.equal(jpg.slices[0].retinaFilename, 'art-slice-001-Btn@2x.jpg', 'the retina variant keeps the slice extension')
+}
+
+console.log('Web slice/hotspot geometry, safe URL rules, HTML escaping (escapeWebHtml), image-map output, per-slice export overrides, the deterministic export plan, hotspot loss reporting, the full layout export and retina slice variants verified')

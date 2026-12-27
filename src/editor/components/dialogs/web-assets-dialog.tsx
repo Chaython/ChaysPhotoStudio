@@ -37,6 +37,7 @@ export function WebAssetsDialog({ inst, onClose }: DialogProps) {
   const [drawShape, setDrawShape] = useState<WebRegionShape>('rect')
   const [format, setFormat] = useState<ImageFormat>('png')
   const [quality, setQuality] = useState(90)
+  const [retina, setRetina] = useState(false)
   const [busy, setBusy] = useState(false)
   const [drag, setDrag] = useState<{ x: number; y: number } | null>(null)
   const [cursor, setCursor] = useState<{ x: number; y: number } | null>(null)
@@ -215,13 +216,13 @@ export function WebAssetsDialog({ inst, onClose }: DialogProps) {
       }
       if (engine.activeDoc?.id !== docId) throw Error('Active document changed')
       const flat = getFlatComposite(doc)
-      const plan = buildWebExportPlan(doc.name, regions, doc.width, doc.height, format, quality)
+      const plan = buildWebExportPlan(doc.name, regions, doc.width, doc.height, format, quality, retina)
       const options = { quality, background: '#ffffff', includeMetadata: false }
       await save(await encodeCanvas(flat, format, options), plan.fullName)
       const slices = normalizeWebRegions(regions, doc.width, doc.height).filter(r => r.kind === 'slice')
       for (let i = 0; i < slices.length; i++) {
         const r = slices[i]
-        store.setProgress({ active: true, label: 'Exporting web slice ' + (i + 1) + '/' + slices.length, value: (i + 1) / (slices.length + 2) })
+        store.setProgress({ active: true, label: 'Exporting web slice ' + (i + 1) + '/' + slices.length, value: (i + 1) / (slices.length * (retina ? 2 : 1) + 2) })
         const crop = createCanvas(r.width, r.height)
         const cropCtx = ctx2d(crop)
         if (regionShape(r) === 'poly' && r.points) {
@@ -237,11 +238,25 @@ export function WebAssetsDialog({ inst, onClose }: DialogProps) {
         // Filenames and per-slice format/quality come from the export plan.
         const sp = plan.slices[i]
         await save(await encodeCanvas(crop, sp.format, { quality: sp.quality, background: '#ffffff', includeMetadata: false }), sp.filename)
+        if (sp.retinaFilename) {
+          // Opt-in @2x variant for high-DPI screens: same clip, doubled canvas.
+          const retinaCrop = createCanvas(r.width * 2, r.height * 2)
+          const retinaCtx = ctx2d(retinaCrop)
+          if (regionShape(r) === 'poly' && r.points) {
+            retinaCtx.beginPath()
+            retinaCtx.moveTo((r.points[0] - r.x) * 2, (r.points[1] - r.y) * 2)
+            for (let j = 2; j < r.points.length; j += 2) retinaCtx.lineTo((r.points[j] - r.x) * 2, (r.points[j + 1] - r.y) * 2)
+            retinaCtx.closePath()
+            retinaCtx.clip()
+          }
+          retinaCtx.drawImage(flat, r.x, r.y, r.width, r.height, 0, 0, r.width * 2, r.height * 2)
+          await save(await encodeCanvas(retinaCrop, sp.format, { quality: sp.quality, background: '#ffffff', includeMetadata: false }), sp.retinaFilename)
+        }
       }
       await save(new Blob([buildImageMapHtml(plan.fullName, doc.width, doc.height, regions)], { type: 'text/html;charset=utf-8' }), plan.htmlName)
       await save(new Blob([buildWebLayoutHtml(plan, regions, doc.width, doc.height)], { type: 'text/html;charset=utf-8' }), plan.layoutName)
       const omittedHotspots = webExportWarnings(regions, doc.width, doc.height).length
-      store.pushToast('Exported image, ' + slices.length + ' slice(s), HTML image map and layout'
+      store.pushToast('Exported image, ' + slices.length + ' slice(s)' + (retina ? ' and @2x variants' : '') + ', HTML image map and layout'
         + (omittedHotspots ? '; ' + omittedHotspots + ' hotspot(s) omitted (no valid link)' : ''), 'success')
       onClose()
     } catch (error) {
@@ -417,8 +432,10 @@ export function WebAssetsDialog({ inst, onClose }: DialogProps) {
           {format !== 'png' && <label className="flex items-center gap-2">Quality {quality}
             <input aria-label="Image quality" type="range" min={1} max={100} value={quality}
               onChange={e => setQuality(Number(e.target.value))} /></label>}
+          <label className="flex items-center gap-2"><input type="checkbox" checked={retina}
+            onChange={e => setRetina(e.target.checked)} />@2x retina variants</label>
         </div>
-        <p className="text-[10px] text-muted-foreground">Exports the flattened full image, rectangular slice images and HTML image-map links (rect, circle and polygon areas). Unsafe link schemes are excluded. Not a layered Fireworks PNG or an HDR/CMYK export. Browsers without File System Access may download files separately.</p>
+        <p className="text-[10px] text-muted-foreground">Exports the flattened full image, slice images (rect and polygon, with optional @2x retina variants), an HTML image map and a positioned HTML layout. Unsafe link schemes are excluded. Not a layered Fireworks PNG or an HDR/CMYK export. Browsers without File System Access may download files separately.</p>
       </div>
     )}
     <DialogFooter>
