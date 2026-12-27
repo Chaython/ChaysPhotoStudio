@@ -35,6 +35,25 @@ for (const [l, a, b] of [[50, 20, -30], [80, -10, 40]] as const) {
 assert.strictEqual(deltaE76([50, 20, -30], [50, 20, -30]), 0, 'identical Lab is 0 apart')
 assert.strictEqual(deltaE76([50, 0, 0], [50, 3, 4]), 5, 'a 3-4-5 Lab offset is 5 apart')
 
+// xyzToRgb clamps out-of-gamut channels into [0,1] after the gamma curve.
+{
+  const [r, g] = xyzToRgb(-0.2, 0.5, 0.5)
+  assert.ok(r === 0 && g === 1, 'xyzToRgb clamps out-of-gamut channels into the cube')
+  const [r2, g2] = xyzToRgb(1.5, 0.5, 0.5)
+  assert.ok(r2 === 1 && g2 === 0, 'xyzToRgb clamps a high XYZ into the cube')
+}
+
+// xyzToLab uses the linear low segment for very dark XYZ (t <= 0.008856).
+{
+  const [L, a, bb] = xyzToLab(0.005, 0.005, 0.005)
+  assert.ok(Math.abs(L - 4.51646) < 1e-4, 'xyzToLab dark L low segment: ' + L)
+  assert.ok(Math.abs(a - 1.014472) < 1e-4, 'xyzToLab dark a low segment: ' + a)
+  assert.ok(Math.abs(bb - 0.6352867) < 1e-4, 'xyzToLab dark b low segment: ' + bb)
+}
+
+// labToXyz uses the linear invF low segment at L=0 (fy <= 6/29).
+assert.deepStrictEqual(labToXyz(0, 0, 0), [0, 0, 0], 'labToXyz(0,0,0) is the black point')
+
 // DEFAULT_COLOR_MANAGEMENT: the shipped manager defaults.
 assert.equal(DEFAULT_COLOR_MANAGEMENT.profiles.size, Object.keys(BUILT_IN_PROFILES).length, 'manager starts with every built-in profile')
 assert.deepStrictEqual(
