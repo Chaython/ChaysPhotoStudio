@@ -28,4 +28,11 @@ assert.deepEqual(scaleRectAroundPivot(start, 'ne', { x: 130, y: 0 }, center), { 
 
 // A handle coincident with the pivot cannot change that axis and must not explode in size.
 assert.deepEqual(scaleRectAroundPivot(start, 'nw', { x: -100, y: -100 }, { x: 10, y: 20 }), start)
+// The minimum scale floor: a pointer sitting exactly on the pivot drives each
+// scaled axis to 0.01 (never zero), collapsing the rect toward the pivot.
+assert.deepEqual(scaleRectAroundPivot(start, 'se', center, center), { x: 49.6, y: 39.8, w: 0.8, h: 0.4 }, 'a pointer on the pivot hits the 0.01 minimum scale')
+// Vertical-only handles ('n'/'s') leave sx at 1; horizontal-only ('w'/'e') leave sy at 1.
+assert.deepEqual(scaleRectAroundPivot(start, 'n', { x: 50, y: 0 }, center), { x: 10, y: 0, w: 80, h: 80 }, 'the n handle scales only vertically')
+assert.deepEqual(scaleRectAroundPivot(start, 'w', { x: -30, y: 40 }, center), { x: -30, y: 20, w: 160, h: 40 }, 'the w handle scales only horizontally')
+
 console.log('Marquee transform pivot validation passed')
