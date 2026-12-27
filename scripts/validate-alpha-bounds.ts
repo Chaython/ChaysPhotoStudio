@@ -23,4 +23,13 @@ assert.deepStrictEqual(clampRectToSize({ x: -5, y: -5, w: 10, h: 10 }, 10, 10), 
 assert.deepStrictEqual(clampRectToSize({ x: 5, y: 5, w: 10, h: 10 }, 10, 10), { x: 5, y: 5, w: 5, h: 5 }, 'overflow clamps to the far edge')
 assert.deepStrictEqual(clampRectToSize({ x: 2, y: 3, w: 4, h: 4 }, 10, 10), { x: 2, y: 3, w: 4, h: 4 }, 'in-bounds rect is unchanged')
 
+// Non-square canvas: x = i % w, y = (i / w) | 0 (all earlier cases were 3x3).
+assert.deepStrictEqual(alphaBounds(new Uint8Array([0, 0, 0, 0, 0, 255, 0, 0]), 4, 2), { x: 1, y: 1, w: 1, h: 1 }, 'non-square single pixel indexes by width')
+assert.deepStrictEqual(alphaBounds(new Uint8Array([255, 0, 0, 0, 0, 0, 0, 255]), 4, 2), { x: 0, y: 0, w: 4, h: 2 }, 'non-square diagonal spans the canvas')
+assert.strictEqual(alphaBounds(new Uint8Array(0), 4, 2), null, 'empty alpha array -> null')
+
+// clampRectToSize floors the origin and ceils the far edge (fractional inputs).
+assert.deepStrictEqual(clampRectToSize({ x: 1.2, y: 2.7, w: 3.3, h: 4.4 }, 10, 10), { x: 1, y: 2, w: 4, h: 6 }, 'fractional rect floors origin / ceils edge')
+assert.deepStrictEqual(clampRectToSize({ x: 0.4, y: 0.6, w: 2.2, h: 1.1 }, 10, 10), { x: 0, y: 0, w: 3, h: 2 }, 'fractional rect near the origin edge')
+
 console.log('canvas: alphaBounds bbox/padding/clamping and clampRectToSize rect clamping verified.')
