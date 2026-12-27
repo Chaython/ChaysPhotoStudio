@@ -83,4 +83,27 @@ assert.strictEqual(
   'rgbDist2 is symmetric',
 )
 
+// Blue hue branch (mx === bn) in rgbToHsv/rgbToHsl — earlier cases only hit the rn/gn branches.
+{
+  const hsv: number[] = [0, 0, 0]
+  rgbToHsv(0, 0, 255, hsv)
+  assert.ok(near(hsv, [240, 1, 1], 1e-9), 'blue is hue 240, full saturation/value')
+  const hsl: number[] = [0, 0, 0]
+  rgbToHsl(0, 0, 255, hsl)
+  assert.ok(near(hsl, [240, 1, 0.5], 1e-9), 'blue is hue 240, full saturation, mid lightness')
+}
+
+// Hue wraparound and the remaining HSV/HSL sectors.
+{
+  const back: number[] = [0, 0, 0]
+  hsvToRgb(-60, 1, 1, back)
+  assert.ok(near(back, [255, 0, 255], 1e-6), 'negative hue wraps to 300 (magenta)')
+  hsvToRgb(180, 1, 1, back)
+  assert.ok(near(back, [0, 255, 255], 1e-6), 'hue 180 is cyan')
+  hslToRgb(240, 1, 0.5, back)
+  assert.ok(near(back, [0, 0, 255], 1e-6), 'HSL hue 240 is blue')
+  hslToRgb(120, 1, 0.5, back)
+  assert.ok(near(back, [0, 255, 0], 1e-6), 'HSL hue 120 is green')
+}
+
 console.log('Color space: luma, HSV/HSL/Lab conversions + round-trips, hexToRgbTriple, hue centers/weight, and rgbDist2 verified.')
