@@ -64,12 +64,12 @@ const descTag = (name: string): Uint8Array => {
   ascii(d, 12, name)
   return d
 }
-const buildProfile = (deviceClass: string, tags: [string, Uint8Array][]): Uint8Array => {
+const buildProfile = (deviceClass: string, tags: [string, Uint8Array][], illuminant = 'XYZ '): Uint8Array => {
   const header = aligned(128 + 4 + 12 * tags.length)
   let pos = header
   const offs = tags.map(([, data]) => { const o = pos; pos += aligned(data.length); return o })
   const out = new Uint8Array(pos)
-  ascii(out, 16, deviceClass); ascii(out, 36, 'acsp')
+  ascii(out, 16, deviceClass); ascii(out, 20, illuminant); ascii(out, 36, 'acsp')
   const dv = new DataView(out.buffer)
   dv.setUint32(128, tags.length, false)
   tags.forEach(([name], i) => { ascii(out, 132 + i * 12, name); dv.setUint32(136 + i * 12, offs[i], false); dv.setUint32(140 + i * 12, tags[i][1].length, false) })
@@ -92,10 +92,12 @@ const legacy = parseMatrixRgbIcc(srgb, 'Test sRGB')
 assert.ok(legacy && pRgb!.matrix!.every((v, i) => Math.abs(v - legacy.matrix[i]) < 1e-9), 'matrix matches parseMatrixRgbIcc')
 
 // ---- synthetic CMYK profile: A2B0 mft2 + B2A0 mft1 CLUTs, no matrix ----
-const cmyk = buildProfile('CMYK', [['desc', descTag('Test CMYK')], ['A2B0', buildMft2()], ['B2A0', buildMft1()]])
+const cmyk = buildProfile('CMYK', [['desc', descTag('Test CMYK')], ['A2B0', buildMft2()], ['B2A0', buildMft1()]], 'Lab ')
 const pCmyk = parseIccProfileBytes(cmyk, 'fallback.icc')
 assert.notEqual(pCmyk, null, 'CMYK CLUT-only profile parses')
 assert.equal(pCmyk!.deviceClass, 'CMYK', 'CMYK device class')
+assert.equal(pCmyk!.pcsIlluminant, 'Lab ', 'Lab PCS illuminant read from header offset 20')
+assert.equal(pRgb!.pcsIlluminant, 'XYZ ', 'XYZ PCS illuminant for generated sRGB')
 assert.equal(pCmyk!.matrix, null, 'CMYK profile has no matrix (the gap this closes)')
 assert.equal(pCmyk!.trc, null, 'CMYK profile has no TRC tags')
 assert.notEqual(pCmyk!.clut, null, 'CMYK profile CLUT parses')

@@ -5,7 +5,7 @@
 // so white PCS maps to no ink and black PCS to full K — proof results are exactly
 // predictable with an identity source matrix.
 import assert from 'node:assert/strict'
-import { parseIccProfileBytes, proofRgbIcc, cmykToRgbPreview, type Mat3 } from '../src/editor/engine/color-proof'
+import { parseIccProfileBytes, proofRgbIcc, cmykToRgbPreview, xyzToLabNormalized, type Mat3 } from '../src/editor/engine/color-proof'
 
 const ascii = (b: Uint8Array, o: number, s: string) => { for (let i = 0; i < s.length; i++) b[o + i] = s.charCodeAt(i) }
 const u32 = (b: Uint8Array, o: number, v: number) => new DataView(b.buffer, b.byteOffset, b.byteLength).setUint32(o, v >>> 0, false)
@@ -33,12 +33,12 @@ const buildMft1Cmyk = (): Uint8Array => {
   for (let ch = 0; ch < outCh; ch++) for (let j = 0; j < 256; j++) d[pos + ch * 256 + j] = j
   return d
 }
-const buildProfile = (deviceClass: string, tags: [string, Uint8Array][]): Uint8Array => {
+const buildProfile = (deviceClass: string, tags: [string, Uint8Array][], illuminant = 'XYZ '): Uint8Array => {
   const header = aligned(128 + 4 + 12 * tags.length)
   let pos = header
   const offs = tags.map(([, data]) => { const o = pos; pos += aligned(data.length); return o })
   const out = new Uint8Array(pos)
-  ascii(out, 16, deviceClass); ascii(out, 36, 'acsp')
+  ascii(out, 16, deviceClass); ascii(out, 20, illuminant); ascii(out, 36, 'acsp')
   const dv = new DataView(out.buffer)
   dv.setUint32(128, tags.length, false)
   tags.forEach(([name], i) => { ascii(out, 132 + i * 12, name); dv.setUint32(136 + i * 12, offs[i], false); dv.setUint32(140 + i * 12, tags[i][1].length, false) })
@@ -78,4 +78,27 @@ const both = proofRgbIcc([0.5, 0.5, 0.5], ID, ID, false, null, 'relative', inv, 
 assert.ok(Math.abs(both.rgb[0] - gray.rgb[0]) < 1e-6, 'invClut path used when both present')
 assert.ok(a2bOnly.rgb.every(v => v >= 0 && v <= 1), 'A2B fallback path stays in range')
 
-console.log('CLUT CMYK proofing: preview conversion, B2A identity proof (white/black/red/gray), precedence over A2B search, fallback range passed')
+// ---- Lab PCS: Lab-normalised CLUT input (header offset 20 = 'Lab ') ----
+near(xyzToLabNormalized([0.9642, 1.0, 0.8249]), [1, 0.5, 0.5])
+near(xyzToLabNormalized([0, 0, 0]), [0, 0.5, 0.5])
+const labProf = buildProfile('CMYK', [['B2A0', buildMft1Cmyk()]], 'Lab ')
+const labParsed = parseIccProfileBytes(labProf, 'Lab CMYK')
+assert.notEqual(labParsed, null, 'Lab CMYK fixture parses')
+assert.equal(labParsed!.pcsIlluminant, 'Lab ', 'Lab illuminant read from header')
+const labInv = labParsed!.invClut
+assert.notEqual(labInv, null, 'Lab fixture inverse CLUT parsed')
+// identity src matrix: white -> Lab (1, ~0.524, ~0.447) -> ink [0, ~0.476, ~0.553, 0]
+// -> preview equals the Lab-normalised channels (ink = 1 - input).
+const labWhite = proofRgbIcc([1, 1, 1], ID, ID, false, null, 'relative', null, labInv, true)
+near(labWhite.rgb, xyzToLabNormalized([1, 1, 1]))
+assert.equal(labWhite.out, false, 'Lab white not flagged out (forward table cannot detect clipping)')
+// flag off -> raw XYZ input (ink ~0 at the (1,1,1) corner) -> white preview;
+// proves the flag switches the input encoding.
+const xyzWhite = proofRgbIcc([1, 1, 1], ID, ID, false, null, 'relative', null, labInv, false)
+near(xyzWhite.rgb, [1, 1, 1])
+// black -> Lab (0, 0.5, 0.5) -> ink [1, 0.5, 0.5, 0.25] (K trilinear: only the
+// (0,0,0) corner has K=1) -> preview [0, 0.375, 0.375]
+const labBlack = proofRgbIcc([0, 0, 0], ID, ID, false, null, 'relative', null, labInv, true)
+near(labBlack.rgb, [0, 0.375, 0.375])
+
+console.log('CLUT CMYK proofing: preview conversion, B2A identity proof (white/black/red/gray), Lab PCS input (xyzToLabNormalized + dstPcsLab), precedence over A2B search, fallback range passed')

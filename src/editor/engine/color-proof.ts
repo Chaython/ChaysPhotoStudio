@@ -207,6 +207,7 @@ export function proofRgbIcc(
   intent: ProofSettings['intent'],
   dstClut: IccClut | null = null,
   dstInvClut: IccClut | null = null,
+  dstPcsLab: boolean = false,
 ): { rgb: [number, number, number]; out: boolean } {
   const inverse = inv(dstMatrix)
   if (!inverse) return { rgb, out: false }
@@ -219,10 +220,16 @@ export function proofRgbIcc(
   if (dstInvClut && dstInvClut.outCh >= 3) {
     // CLUT destination with a B2A table: PCS -> device directly (no search);
     // a 4-channel table is CMYK ink and becomes a display preview below.
-    const devOut = clutSample(dstInvClut, xyz)
+    // Lab-PCS profiles (header offset 20 = 'Lab ', e.g. GRACoL2006/RSWOP/SWOP)
+    // take Lab-normalised input — verified against their B2A tables (Lab white
+    // -> no ink, Lab black -> rich/K black); XYZ input would be garbage.
+    const devOut = clutSample(dstInvClut, dstPcsLab ? xyzToLabNormalized(xyz) : xyz)
     preview = dstInvClut.outCh === 4
     dev = preview ? cmykToRgbPreview(devOut) : [devOut[0], devOut[1], devOut[2]] as [number, number, number]
-    out = xyz.some((v, c) => v < dstInvClut.bounds[c * 2] - 1e-4 || v > dstInvClut.bounds[c * 2 + 1] + 1e-4)
+    // A forward B2A table clamps out-of-gamut ink internally, so clipping is not
+    // detectable here; the gamut warning for CLUT-only destinations stays off
+    // (follow-up: derive the gamut hull from the A2B0 table).
+    out = false
   } else if (dstClut) {
     // CLUT destination: PCS -> device via inverse sampling; out-of-gamut when
     // the PCS point falls outside the CLUT's per-channel output range.
@@ -268,6 +275,20 @@ export function cmykToRgbPreview(cmyk: number[]): [number, number, number] {
   const y = clamp01(cmyk[2] ?? 0)
   const k = clamp01(cmyk[3] ?? 0)
   return [clamp01((1 - c) * (1 - k)), clamp01((1 - m) * (1 - k)), clamp01((1 - y) * (1 - k))]
+}
+
+/** D50-adapted XYZ (Y-normalised) -> Lab normalised for ICC CLUT table input:
+ *  L* / 100, (a* + 128) / 256, (b* + 128) / 256 — the encoding Lab-PCS tables
+ *  use (verified against GRACoL2006/RSWOP/SWOP B2A: white -> (1, 0.5, 0.5),
+ *  a*=0/b*=0 -> 0.5, black -> (0, 0.5, 0.5)). */
+export function xyzToLabNormalized(xyz: [number, number, number]): [number, number, number] {
+  const Xn = 0.9642, Yn = 1.0, Zn = 0.8249 // D50
+  const f = (t: number) => (t > 0.008856 ? Math.cbrt(t) : 7.787 * t + 4 / 29)
+  const fx = f(xyz[0] / Xn), fy = f(xyz[1] / Yn), fz = f(xyz[2] / Zn)
+  const L = 116 * fy - 16
+  const a = 500 * (fx - fy)
+  const b = 200 * (fy - fz)
+  return [clamp01(L / 100), clamp01((a + 128) / 256), clamp01((b + 128) / 256)]
 }
 
 function compressToGamut(v: [number, number, number], intent: ProofSettings['intent']): [number, number, number] {
@@ -464,6 +485,9 @@ export function parseMatrixRgbIcc(bytes:Uint8Array,fileName='Custom RGB ICC'): {
 export function parseIccProfileBytes(bytes: Uint8Array, fileName = 'Custom ICC'): {
   name: string
   deviceClass: string | null
+  /** PCS illuminant from header offset 20: 'XYZ ' or 'Lab '. Lab PCS takes
+   *  Lab-normalised CLUT input (see xyzToLabNormalized / proofRgbIcc). */
+  pcsIlluminant: 'XYZ ' | 'Lab ' | null
   matrix: Mat3 | null
   trc: { r: Trc; g: Trc; b: Trc } | null
   clut: IccClut | null
@@ -473,6 +497,8 @@ export function parseIccProfileBytes(bytes: Uint8Array, fileName = 'Custom ICC')
   if (bytes.length < 132 || sig(bytes, 36) !== 'acsp') return null
   const deviceClass = sig(bytes, 16)
   if (deviceClass !== 'RGB ' && deviceClass !== 'CMYK' && deviceClass !== 'GRAY ') return null
+  const pcsRaw = sig(bytes, 20)
+  const pcsIlluminant = pcsRaw === 'XYZ ' || pcsRaw === 'Lab ' ? pcsRaw : null
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
   const count = Math.min(2048, view.getUint32(128, false))
   const xyz: Record<string, [number, number, number]> = {}
@@ -501,7 +527,7 @@ export function parseIccProfileBytes(bytes: Uint8Array, fileName = 'Custom ICC')
     ? [xyz.rXYZ[0], xyz.gXYZ[0], xyz.bXYZ[0], xyz.rXYZ[1], xyz.gXYZ[1], xyz.bXYZ[1], xyz.rXYZ[2], xyz.gXYZ[2], xyz.bXYZ[2]] as Mat3
     : null
   const trcOut = trc.rTRC && trc.gTRC && trc.bTRC ? { r: trc.rTRC, g: trc.gTRC, b: trc.bTRC } : null
-  return { name: profileName, deviceClass, matrix, trc: trcOut, clut: iccProfileClutFromBytes(bytes), invClut: iccProfileClutFromBytes(bytes, 'bToA') }
+  return { name: profileName, deviceClass, pcsIlluminant, matrix, trc: trcOut, clut: iccProfileClutFromBytes(bytes), invClut: iccProfileClutFromBytes(bytes, 'bToA') }
 }
 
 /** Read the RGB PCS matrix (rXYZ/gXYZ/bXYZ, row-major) from ICC profile bytes. */
