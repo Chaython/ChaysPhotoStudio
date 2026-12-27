@@ -151,8 +151,10 @@ pub fn run() {
             open_sponsors_page,
             update_runtime_info,
             check_update_channel
-        ])
-        .plugin(tauri_plugin_window_state::Builder::default().build())
+        ]);
+    #[cfg(desktop)]
+    let builder = builder.plugin(tauri_plugin_window_state::Builder::default().build());
+    let builder = builder
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init());
     #[cfg(desktop)]
