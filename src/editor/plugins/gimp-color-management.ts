@@ -166,6 +166,36 @@ const XYZ_TO_PROPHOTO = [
   [0.0000000, 0.0000000, 1.2118128],
 ]
 
+// Rec.2020 (BT.2020) to XYZ (D65) — derived from the BT.2020 primaries.
+const REC2020_TO_XYZ = [
+  [0.6369580, 0.1446169, 0.1688810],
+  [0.2627002, 0.6779981, 0.0593017],
+  [0.0000000, 0.0280727, 1.0609851],
+]
+
+// XYZ (D65) to Rec.2020 linear — the verified inverse of REC2020_TO_XYZ
+// (inv*fwd is the identity; D65 white maps to [1,1,1]).
+const XYZ_TO_REC2020 = [
+  [1.7166512, -0.3556708, -0.2533663],
+  [-0.6666844, 1.6164812, 0.0157685],
+  [0.0176399, -0.0427706, 0.9421031],
+]
+
+// DCI-P3 to XYZ (D65) — derived from the DCI-P3 primaries.
+const DCI_P3_TO_XYZ = [
+  [0.4865709, 0.2656677, 0.1982173],
+  [0.2289746, 0.6917385, 0.0792869],
+  [0.0000000, 0.0451134, 1.0439444],
+]
+
+// XYZ (D65) to DCI-P3 linear — the verified inverse of DCI_P3_TO_XYZ
+// (inv*fwd is the identity; D65 white maps to [1,1,1]).
+const XYZ_TO_DCI_P3 = [
+  [2.4934969, -0.9313836, -0.4027108],
+  [-0.8294890, 1.7626641, 0.0236247],
+  [0.0358458, -0.0761724, 0.9568845],
+]
+
 // Bradford white-point adaptation, precomposed as direct XYZ->XYZ matrices
 // (identical constants to color-proof.ts): D50<->D65.
 const BRADFORD_D50_TO_D65 = [
@@ -275,9 +305,15 @@ export function convertColorSpace(
   let xyz: number[]
   switch (fromSpace) {
     case 'sRGB':
-    case 'Rec2020':
-    case 'DCI-P3':
       xyz = multiplyMatrixVector(SRGB_TO_XYZ, linear)
+      break
+    case 'Rec2020':
+      // True colorimetric source: BT.2020 primaries, not sRGB.
+      xyz = multiplyMatrixVector(REC2020_TO_XYZ, linear)
+      break
+    case 'DCI-P3':
+      // True colorimetric source: DCI-P3 primaries, not sRGB.
+      xyz = multiplyMatrixVector(DCI_P3_TO_XYZ, linear)
       break
     case 'AdobeRGB':
       xyz = multiplyMatrixVector(ADOBERGB_TO_XYZ, linear)
@@ -306,6 +342,14 @@ export function convertColorSpace(
       // True colorimetric destination: adapt the D65 source XYZ to D50, then the
       // verified inverse of PROPHOTO_TO_XYZ_D50.
       destLinear = multiplyMatrixVector(XYZ_TO_PROPHOTO, adaptXYZ(xyz, false, true))
+      break
+    case 'Rec2020':
+      // True colorimetric destination: the verified inverse of REC2020_TO_XYZ.
+      destLinear = multiplyMatrixVector(XYZ_TO_REC2020, xyz)
+      break
+    case 'DCI-P3':
+      // True colorimetric destination: the verified inverse of DCI_P3_TO_XYZ.
+      destLinear = multiplyMatrixVector(XYZ_TO_DCI_P3, xyz)
       break
     default:
       destLinear = multiplyMatrixVector(XYZ_TO_SRGB, xyz)

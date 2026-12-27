@@ -107,6 +107,27 @@ assert.deepEqual(convertColorSpace(20, 20, 20, 'sRGB', 'ProPhotoRGB'), [16, 16, 
 assert.deepEqual(convertColorSpace(9, 9, 9, 'ProPhotoRGB', 'sRGB'), [8, 8, 8], 'ProPhoto 9 dark-band decode -> sRGB 8')
 assert.deepEqual(convertColorSpace(16, 16, 16, 'ProPhotoRGB', 'sRGB'), [20, 20, 20], 'ProPhoto 16 dark-band decode -> sRGB 20')
 
+// --- 2g. Rec2020 / DCI-P3 true colorimetric conversion ------------------------
+// These source/destination stages previously reused the sRGB primaries
+// (SRGB_TO_XYZ / XYZ_TO_SRGB), so they were gamma-only. Now they use matrices
+// derived from the BT.2020 and DCI-P3 primaries (verified inv*fwd = identity,
+// D65 white -> [1,1,1]). sRGB red maps to [202,59,19] in Rec.2020 and [237,69,53]
+// in DCI-P3 (gamma-only would leave red at 255); neutrals are unchanged.
+nearRGB(convertColorSpace(255, 0, 0, 'sRGB', 'Rec2020'), [202, 59, 19], 2, 'sRGB red -> Rec2020 colorimetric')
+nearRGB(convertColorSpace(0, 255, 0, 'sRGB', 'Rec2020'), [145, 245, 69], 2, 'sRGB green -> Rec2020 colorimetric')
+nearRGB(convertColorSpace(0, 0, 255, 'sRGB', 'Rec2020'), [43, 13, 241], 2, 'sRGB blue -> Rec2020 colorimetric')
+nearRGB(convertColorSpace(255, 0, 0, 'sRGB', 'DCI-P3'), [237, 69, 53], 2, 'sRGB red -> DCI-P3 colorimetric')
+nearRGB(convertColorSpace(0, 255, 0, 'sRGB', 'DCI-P3'), [131, 252, 93], 2, 'sRGB green -> DCI-P3 colorimetric')
+nearRGB(convertColorSpace(0, 0, 255, 'sRGB', 'DCI-P3'), [0, 0, 246], 2, 'sRGB blue -> DCI-P3 colorimetric')
+assert.deepEqual(convertColorSpace(255, 255, 255, 'sRGB', 'Rec2020'), [255, 255, 255], 'white -> Rec2020 neutral')
+assert.deepEqual(convertColorSpace(255, 255, 255, 'sRGB', 'DCI-P3'), [255, 255, 255], 'white -> DCI-P3 neutral')
+assert.deepEqual(convertColorSpace(128, 128, 128, 'sRGB', 'Rec2020'), [115, 115, 115], 'gray 128 -> Rec2020 neutral')
+assert.deepEqual(convertColorSpace(128, 128, 128, 'sRGB', 'DCI-P3'), [141, 141, 141], 'gray 128 -> DCI-P3 neutral')
+const r20Red = convertColorSpace(255, 0, 0, 'sRGB', 'Rec2020')
+nearRGB(convertColorSpace(r20Red[0], r20Red[1], r20Red[2], 'Rec2020', 'sRGB'), [255, 0, 0], 2, 'sRGB red -> Rec2020 -> sRGB round-trip')
+const p3Red = convertColorSpace(255, 0, 0, 'sRGB', 'DCI-P3')
+nearRGB(convertColorSpace(p3Red[0], p3Red[1], p3Red[2], 'DCI-P3', 'sRGB'), [255, 0, 0], 2, 'sRGB red -> DCI-P3 -> sRGB round-trip')
+
 // --- 3. HDR refusal logic ---------------------------------------------------
 assert.equal(hdrConversionAllowed(8).allowed, true, '8-bit conversion allowed')
 assert.equal(hdrConversionAllowed(16).allowed, true, '16-bit conversion allowed')
@@ -127,4 +148,4 @@ assignProfileToDocument(docB, SRGB_PROFILE)
 assert.equal(getAssignedProfile(docB)?.name, 'sRGB IEC61966-2.1', 'missing metadata is initialized on assign')
 assert.equal(getAssignedProfile(null), null, 'null document yields no profile')
 
-console.log('Convert/Assign profile wiring: assign-does-not-alter-pixels, convert-changes-pixels, ProPhoto D50 adaptation, Gray Gamma 2.2 encoding, encoding-curve self-consistency, AdobeRGB + ProPhoto colorimetric conversion, ProPhoto dark-band encode curve, HDR refusal and document metadata bridge passed')
+console.log('Convert/Assign profile wiring: assign-does-not-alter-pixels, convert-changes-pixels, ProPhoto D50 adaptation, Gray Gamma 2.2 encoding, encoding-curve self-consistency, AdobeRGB + ProPhoto + Rec2020 + DCI-P3 colorimetric conversion, ProPhoto dark-band encode curve, HDR refusal and document metadata bridge passed')
