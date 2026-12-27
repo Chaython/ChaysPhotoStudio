@@ -39,4 +39,20 @@ const nothing = splitHdrSelectionPixels(src, 3, 2, -1, 0,
   { x: 0, y: 0, w: 2, h: 2 }, new Uint8ClampedArray(4), true)
 assert.equal(nothing.hasPixels, false)
 assert.deepEqual(nothing.remaining, src)
+// A Cut combined with a layer mask scales the copied pixels by the mask, but the
+// remaining source is cut by the selection only (the mask never touches it).
+{
+  const cm = splitHdrSelectionPixels(src, 3, 2, -1, 0,
+    { x: 0, y: 0, w: 2, h: 2 }, selected, true, new Uint8ClampedArray([128, 255, 0, 255]))
+  assert.ok(Math.abs(cm.pixels[3] - .8 * 128 / 255) < 1e-6, 'a Cut with a mask scales the copied alpha')
+  assert.equal(cm.remaining![7], 0, 'the mask never attenuates the remaining cut source')
+}
+
+// Geometry guards: bad source dims, a zero region width, a wrong-length mask and
+// a non-integer offset are all rejected.
+assert.throws(() => splitHdrSelectionPixels(src, 0, 2, -1, 0, { x: 0, y: 0, w: 2, h: 2 }, selected), /Invalid HDR selection/, 'a zero source width is rejected')
+assert.throws(() => splitHdrSelectionPixels(src, 3, 2, -1, 0, { x: 0, y: 0, w: 0, h: 2 }, selected), /Invalid HDR selection/, 'a zero region width is rejected')
+assert.throws(() => splitHdrSelectionPixels(src, 3, 2, -1, 0, { x: 0, y: 0, w: 2, h: 2 }, selected, false, new Uint8ClampedArray(3)), /Invalid HDR selection/, 'a wrong-length layer mask is rejected')
+assert.throws(() => splitHdrSelectionPixels(src, 3, 2, 1.5, 0, { x: 0, y: 0, w: 2, h: 2 }, selected), /Invalid HDR selection/, 'a non-integer offset is rejected')
+
 console.log('Layer via Copy/Cut: feathered alpha, masks, HDR, offsets and source integrity passed')
