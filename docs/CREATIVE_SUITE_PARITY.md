@@ -207,7 +207,7 @@ These **are development targets, not implemented features**. Rank by usefulness 
 | Screentones/halftone | ◐ | ◐ | ◐ | ✓ | Editable tone layers, frequency/angle/dot shape, moiré-safe preview and print output. |
 | Story manager/multi-page comics | ◐ | — | ◐ | ✓ | Page-local trees, page order, story metadata and print/web export. |
 | 3D pose references | — | — | — | ✓ | Interactive model import, posing, lighting, camera and overlay; separate from generative image tools. |
-| Animation with audio/scenes | — | ✓ | — | ✓ | Timeline tracks, keyframes, interpolation, audio sync, scene management and codecs; pure keyframe-track sampling (`sampleKeyframeTrack`, endpoint-clamped linear/eased interpolation of numeric value tracks) landed 2026-12-27 (`8bef750`) via validate-keyframe-track.ts; GIF/APNG remains narrower. |
+| Animation with audio/scenes | — | ✓ | — | ✓ | Timeline tracks, keyframes, interpolation, audio sync, scene management and codecs; pure keyframe-track sampling (`sampleKeyframeTrack`, endpoint-clamped linear/eased interpolation of numeric value tracks) landed 2026-12-27 (`8bef750`) via validate-keyframe-track.ts; scene-timeline management (`buildSceneTimeline`/`activeSceneIndex`/`sceneProgress`, cumulative-start timeline with clamped active-scene resolution) landed 2026-12-27 (`07b363a`) via validate-scene-timeline.ts; GIF/APNG remains narrower. |
 
 ### Product boundaries — do not count these as core editor parity
 
