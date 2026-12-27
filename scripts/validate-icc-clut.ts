@@ -7,7 +7,7 @@
 // carrying a known identity CLUT (output == input at every grid corner) so
 // sampling is exactly predictable and ordering/interpolation bugs are caught.
 import assert from 'node:assert/strict'
-import { iccProfileClutFromBytes, clutSample, clutInverseSample, proofRgbIcc, type Mat3 } from '../src/editor/engine/color-proof'
+import { iccProfileClutFromBytes, iccProfileClutsByIntent, clutSample, clutInverseSample, proofRgbIcc, type Mat3 } from '../src/editor/engine/color-proof'
 
 const ascii = (b: Uint8Array, o: number, s: string) => { for (let i = 0; i < s.length; i++) b[o + i] = s.charCodeAt(i) }
 const u32 = (b: Uint8Array, o: number, v: number) => new DataView(b.buffer, b.byteOffset, b.byteLength).setUint32(o, v >>> 0, false)
@@ -158,4 +158,41 @@ const noClut = proofRgbIcc([0.5, 0.5, 0.5], D50, D50, false, null, 'relative', n
 assert.ok(withClut.rgb.some((v, i) => Math.abs(v - noClut.rgb[i]) > 1e-4), 'CLUT destination changes the proof result')
 assert.ok(withClut.rgb.every(v => v >= 0 && v <= 1), 'CLUT proof result stays in range')
 
-console.log('ICC CLUT: spec mft2 parse (2^3 + 3^3 grids, matrix, malformed-skip, A2B0 real-world tag naming), byte-offset cross-check, trilinear forward/inverse sampling, and proofRgbIcc wiring passed')
+
+// ---- iccProfileClutsByIntent: intent-keyed slots in one tag-table pass ----
+{
+  const byIntent = iccProfileClutsByIntent(buildProfileTags([
+    ['A2B0', mft2], ['A2B1', mft2], ['A2B2', mft2],
+  ]))
+  assert.notEqual(byIntent.relative, null, 'A2B0 fills relative')
+  assert.notEqual(byIntent.perceptual, null, 'A2B1 fills perceptual')
+  assert.notEqual(byIntent.saturation, null, 'A2B2 fills saturation')
+  assert.deepEqual(byIntent.relative!.grid, [2, 2, 2], 'relative grid')
+
+  // first tag per slot wins: a second A2B0 with a different grid is ignored
+  const pts3 = buildMft2({ inCh: 3, outCh: 3, pts: 3, inE: 2, outE: 2, samples: Array.from({ length: 27 }, (_, i) => [((i / 9) | 0) / 2, (((i / 3) | 0) % 3) / 2, (i % 3) / 2]) })
+  const dup = iccProfileClutsByIntent(buildProfileTags([['A2B0', mft2], ['A2B0', pts3]]))
+  assert.deepEqual(dup.relative!.grid, [2, 2, 2], 'the first A2B0 wins')
+
+  // aToB fallback: an unnamed mft2 tag fills relative only
+  const fallback = iccProfileClutsByIntent(buildProfileTags([['mft2', mft2]]))
+  assert.notEqual(fallback.relative, null, 'an unnamed mft2 fills relative')
+  assert.equal(fallback.perceptual, null, 'perceptual stays null')
+  assert.equal(fallback.saturation, null, 'saturation stays null')
+
+  // bToA: B2A0/B2A1/B2A2 keyed by tag-table name
+  const b2a = iccProfileClutsByIntent(buildProfileTags([['B2A0', mft2], ['B2A1', mft2], ['B2A2', mft2]]), 'bToA')
+  assert.notEqual(b2a.relative, null, 'B2A0 fills relative')
+  assert.notEqual(b2a.perceptual, null, 'B2A1 fills perceptual')
+  assert.notEqual(b2a.saturation, null, 'B2A2 fills saturation')
+
+  // guards: short buffer, truncated tag data, undersized entry, truncated table
+  assert.deepEqual(iccProfileClutsByIntent(new Uint8Array(100)), { relative: null, perceptual: null, saturation: null }, 'a short buffer yields nothing')
+  const cut = iccProfileClutsByIntent(buildProfileTags([['A2B0', mft2], ['A2B1', mft2], ['A2B2', mft2]]).slice(0, 420))
+  assert.notEqual(cut.relative, null, 'tag data inside the buffer still parses')
+  assert.notEqual(cut.perceptual, null, 'second intact tag still parses')
+  assert.equal(cut.saturation, null, 'truncated tag data is skipped')
+  assert.equal(iccProfileClutsByIntent(buildProfileTags([['A2B0', new Uint8Array(10)]]))?.relative, null, 'an entry smaller than 48 bytes is skipped')
+  assert.equal(iccProfileClutsByIntent(new Uint8Array(140)).relative, null, 'a tag table truncated before its first entry breaks out')
+}
+console.log('ICC CLUT: spec mft2 parse (2^3 + 3^3 grids, matrix, malformed-skip, A2B0 real-world tag naming), byte-offset cross-check, trilinear forward/inverse sampling, proofRgbIcc wiring and intent-keyed CLUT slots passed')
