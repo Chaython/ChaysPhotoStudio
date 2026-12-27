@@ -11,7 +11,7 @@ import { encodeCanvas } from '../../formats'
 import { createCanvas, ctx2d, downloadBlob, uid } from '../../utils/canvas'
 import { useEditorStore } from '../../store'
 import {
-  MAX_WEB_REGIONS, MAX_WEB_REGION_POINTS, buildImageMapHtml, buildWebExportPlan, normalizeWebRegions,
+  MAX_WEB_REGIONS, MAX_WEB_REGION_POINTS, buildImageMapHtml, buildWebExportPlan, normalizeWebRegions, webExportWarnings,
   regionShape, type WebRegion, type WebRegionKind, type WebRegionShape,
 } from '../../web-assets'
 import {
@@ -239,7 +239,9 @@ export function WebAssetsDialog({ inst, onClose }: DialogProps) {
         await save(await encodeCanvas(crop, sp.format, { quality: sp.quality, background: '#ffffff', includeMetadata: false }), sp.filename)
       }
       await save(new Blob([buildImageMapHtml(plan.fullName, doc.width, doc.height, regions)], { type: 'text/html;charset=utf-8' }), plan.htmlName)
-      store.pushToast('Exported image, ' + slices.length + ' slice(s) and HTML image map', 'success')
+      const omittedHotspots = webExportWarnings(regions, doc.width, doc.height).length
+      store.pushToast('Exported image, ' + slices.length + ' slice(s) and HTML image map'
+        + (omittedHotspots ? '; ' + omittedHotspots + ' hotspot(s) omitted (no valid link)' : ''), 'success')
       onClose()
     } catch (error) {
       store.pushToast('Web assets export failed: ' + (error instanceof Error ? error.message : String(error)), 'error')

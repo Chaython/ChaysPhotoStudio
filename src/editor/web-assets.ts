@@ -181,3 +181,16 @@ export function buildWebExportPlan(docName: string, rawRegions: unknown, width: 
   })
   return { fullName: stem + '-full.' + ext, htmlName: stem + '-web.html', slices }
 }
+
+/** Loss reporting for web export: hotspots without a safe link are omitted
+ *  from the image map, so surface them instead of failing silently (parity
+ *  loss reporting). Pure so it is headless-testable. */
+export function webExportWarnings(rawRegions: unknown, width: number, height: number): string[] {
+  const warnings: string[] = []
+  for (const r of normalizeWebRegions(rawRegions, width, height)) {
+    if (r.kind === 'hotspot' && !webSafeHref(r.href || '')) {
+      warnings.push('Hotspot "' + (r.name || r.id) + '" has no valid link and will be omitted from the image map')
+    }
+  }
+  return warnings
+}

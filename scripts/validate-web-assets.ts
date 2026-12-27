@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { buildImageMapHtml, buildWebExportPlan, normalizeWebRegions, webSafeHref, fileStem, escapeWebHtml, regionShape, circleMetrics, MAX_WEB_REGION_POINTS } from '../src/editor/web-assets'
+import { buildImageMapHtml, buildWebExportPlan, normalizeWebRegions, webSafeHref, fileStem, escapeWebHtml, regionShape, circleMetrics, webExportWarnings, MAX_WEB_REGION_POINTS } from '../src/editor/web-assets'
 
 const sample = [
   { id: 's1', kind: 'slice', name: 'Logo', x: 3, y: 4, width: 12, height: 10 },
@@ -115,4 +115,16 @@ assert.equal(fileStem('   '), '-', 'whitespace collapses to a dash')
   assert.equal(plan.slices[1].quality, 60, 'slice 2 quality override')
 }
 
-console.log('Web slice/hotspot geometry, safe URL rules, HTML escaping (escapeWebHtml), image-map output, per-slice export overrides and the deterministic export plan verified')
+// Loss reporting: hotspots without a safe link are reported as omitted.
+{
+  const w = webExportWarnings([
+    { id: 'a', kind: 'hotspot', name: 'Bad', x: 0, y: 0, width: 5, height: 5, href: 'javascript:alert(1)' },
+    { id: 'b', kind: 'hotspot', name: 'Good', x: 0, y: 0, width: 5, height: 5, href: 'https://example.com' },
+    { id: 'c', kind: 'slice', name: 'Slice', x: 0, y: 0, width: 5, height: 5 },
+  ], 50, 40)
+  assert.equal(w.length, 1, 'only the unsafe-link hotspot is reported')
+  assert.match(w[0], /Bad/, 'the warning names the offending hotspot')
+  assert.equal(webExportWarnings([{ id: 'a', kind: 'hotspot', name: 'x', x: 0, y: 0, width: 5, height: 5, href: 'https://example.com' }], 50, 40).length, 0, 'a valid hotspot is not reported')
+}
+
+console.log('Web slice/hotspot geometry, safe URL rules, HTML escaping (escapeWebHtml), image-map output, per-slice export overrides, the deterministic export plan and hotspot loss reporting verified')
