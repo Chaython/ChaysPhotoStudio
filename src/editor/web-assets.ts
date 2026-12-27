@@ -185,6 +185,28 @@ export function buildWebExportPlan(docName: string, rawRegions: unknown, width: 
   return { fullName: stem + '-full.' + ext, htmlName: stem + '-web.html', layoutName: stem + '-layout.html', slices }
 }
 
+/** Fireworks-style 2-Up/4-Up comparison page: one source rendered at several
+ *  export settings side by side. Only two or four panes are valid (the
+ *  competitor's two/four-pane layouts); captions carry size, format and quality. */
+export interface WebComparisonPane { title: string; filename: string; width: number; height: number; format: WebRegionFormat; quality: number }
+export function buildComparisonHtml(panes: WebComparisonPane[]): string {
+  if (panes.length !== 2 && panes.length !== 4) throw new Error('Comparison needs exactly 2 or 4 panes')
+  const cells = panes.map(p =>
+    '    <figure style="margin:0">'
+    + '<img src="' + escapeWebHtml(p.filename) + '" alt="' + escapeWebHtml(p.title) + '" width="' + p.width
+    + '" height="' + p.height + '" style="max-width:100%;height:auto;display:block">'
+    + '<figcaption style="font:12px sans-serif">' + escapeWebHtml(p.title) + ' · ' + p.width + '×' + p.height
+    + ' · ' + p.format + ' · q' + p.quality + '</figcaption></figure>')
+  return [
+    '<!doctype html>', '<html lang="en">', '<head>', '  <meta charset="utf-8">',
+    '  <meta name="viewport" content="width=device-width,initial-scale=1">',
+    '  <title>Export comparison</title>', '</head>', '<body>',
+    '  <main style="display:grid;grid-template-columns:1fr 1fr;gap:12px;max-width:1200px;margin:0 auto">',
+    ...cells,
+    '  </main>', '</body>', '</html>', '',
+  ].join('\n')
+}
+
 /** Named web export presets (Fireworks-style optimization presets). Each
  *  applies a global format/quality pair; the @2x retina flag stays orthogonal. */
 export interface WebExportPreset { id: string; label: string; format: WebRegionFormat; quality: number }

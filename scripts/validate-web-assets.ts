@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { buildImageMapHtml, buildWebExportPlan, buildWebLayoutHtml, normalizeWebRegions, webSafeHref, fileStem, escapeWebHtml, regionShape, circleMetrics, validateWebExportLinks, webExportWarnings, WEB_EXPORT_PRESETS, MAX_WEB_REGION_POINTS } from '../src/editor/web-assets'
+import { buildComparisonHtml, buildImageMapHtml, buildWebExportPlan, buildWebLayoutHtml, normalizeWebRegions, webSafeHref, fileStem, escapeWebHtml, regionShape, circleMetrics, validateWebExportLinks, webExportWarnings, WEB_EXPORT_PRESETS, MAX_WEB_REGION_POINTS } from '../src/editor/web-assets'
 
 const sample = [
   { id: 's1', kind: 'slice', name: 'Logo', x: 3, y: 4, width: 12, height: 10 },
@@ -158,6 +158,24 @@ assert.equal(fileStem('   '), '-', 'whitespace collapses to a dash')
   assert.deepStrictEqual(validateWebExportLinks('<img src="art&amp;full.png">', ['art&full.png']), [], 'escaped srcs match their escaped filenames')
 }
 
+// 2-Up/4-Up comparison pages: only 2 or 4 panes; captions carry the settings.
+{
+  const panes = [
+    { title: 'PNG 24', filename: 'a-compare-png24.png', width: 10, height: 5, format: 'png' as const, quality: 100 },
+    { title: 'WebP High', filename: 'a-compare-web-high.webp', width: 10, height: 5, format: 'webp' as const, quality: 90 },
+  ]
+  const two = buildComparisonHtml(panes)
+  assert.match(two, /grid-template-columns:1fr 1fr/, 'comparison uses a two-column grid')
+  assert.match(two, /PNG 24 · 10×5 · png · q100/, 'caption carries title, size, format and quality')
+  assert.throws(() => buildComparisonHtml(panes.slice(0, 1)), /2 or 4 panes/, 'one pane is rejected')
+  assert.throws(() => buildComparisonHtml([...panes, { ...panes[0], title: 'X' }]), /2 or 4 panes/, 'three panes are rejected')
+  const four = buildComparisonHtml([...panes,
+    { title: 'WebP Medium', filename: 'b.webp', width: 10, height: 5, format: 'webp' as const, quality: 75 },
+    { title: 'JPEG High', filename: 'c.jpg', width: 10, height: 5, format: 'jpeg' as const, quality: 90 }])
+  assert.equal((four.match(/<figure/g) || []).length, 4, 'four panes render')
+  assert.deepStrictEqual(validateWebExportLinks(four, [...panes.map(p => p.filename), 'b.webp', 'c.jpg']), [], 'comparison links validate against the package')
+}
+
 // Named export presets: unique ids, valid formats, bounded quality.
 {
   const ids = new Set(WEB_EXPORT_PRESETS.map(p => p.id))
@@ -189,4 +207,4 @@ assert.equal(fileStem('   '), '-', 'whitespace collapses to a dash')
   assert.equal(jpg.slices[0].retinaFilename, 'art-slice-001-Btn@2x.jpg', 'the retina variant keeps the slice extension')
 }
 
-console.log('Web slice/hotspot geometry, safe URL rules, HTML escaping (escapeWebHtml), image-map output, per-slice export overrides, the deterministic export plan, hotspot loss reporting, the responsive layout export, retina slice variants, export presets and package link validation verified')
+console.log('Web slice/hotspot geometry, safe URL rules, HTML escaping (escapeWebHtml), image-map output, per-slice export overrides, the deterministic export plan, hotspot loss reporting, the responsive layout export, retina slice variants, export presets, package link validation and 2-Up/4-Up comparison verified')

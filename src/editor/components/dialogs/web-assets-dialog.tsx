@@ -11,7 +11,7 @@ import { encodeCanvas } from '../../formats'
 import { createCanvas, ctx2d, downloadBlob, uid } from '../../utils/canvas'
 import { useEditorStore } from '../../store'
 import {
-  MAX_WEB_REGIONS, MAX_WEB_REGION_POINTS, buildImageMapHtml, buildWebExportPlan, buildWebLayoutHtml, normalizeWebRegions, validateWebExportLinks, webExportWarnings, WEB_EXPORT_PRESETS,
+  MAX_WEB_REGIONS, MAX_WEB_REGION_POINTS, buildComparisonHtml, buildImageMapHtml, buildWebExportPlan, buildWebLayoutHtml, normalizeWebRegions, validateWebExportLinks, webExportWarnings, WEB_EXPORT_PRESETS,
   regionShape, type WebRegion, type WebRegionKind, type WebRegionShape,
 } from '../../web-assets'
 import {
@@ -38,6 +38,7 @@ export function WebAssetsDialog({ inst, onClose }: DialogProps) {
   const [format, setFormat] = useState<ImageFormat>('png')
   const [quality, setQuality] = useState(90)
   const [retina, setRetina] = useState(false)
+  const [compare, setCompare] = useState(false)
   const [busy, setBusy] = useState(false)
   const [drag, setDrag] = useState<{ x: number; y: number } | null>(null)
   const [cursor, setCursor] = useState<{ x: number; y: number } | null>(null)
@@ -193,6 +194,21 @@ export function WebAssetsDialog({ inst, onClose }: DialogProps) {
     ? { ...draft, width: Math.min(draft.width, draft.height), height: Math.min(draft.width, draft.height) }
     : draft
 
+  // Crop a region (with polygon clipping when applicable) from the flat image.
+  const cropRegion = (flat: ReturnType<typeof getFlatComposite>, r: WebRegion): HTMLCanvasElement => {
+    const crop = createCanvas(r.width, r.height)
+    const cropCtx = ctx2d(crop)
+    if (regionShape(r) === 'poly' && r.points) {
+      cropCtx.beginPath()
+      cropCtx.moveTo(r.points[0] - r.x, r.points[1] - r.y)
+      for (let j = 2; j < r.points.length; j += 2) cropCtx.lineTo(r.points[j] - r.x, r.points[j + 1] - r.y)
+      cropCtx.closePath()
+      cropCtx.clip()
+    }
+    cropCtx.drawImage(flat, r.x, r.y, r.width, r.height, 0, 0, r.width, r.height)
+    return crop
+  }
+
   const exportAssets = async () => {
     if (!doc || engine.activeDoc?.id !== docId || busy) return
     const store = useEditorStore.getState()
@@ -224,7 +240,7 @@ export function WebAssetsDialog({ inst, onClose }: DialogProps) {
       const slices = normalizeWebRegions(regions, doc.width, doc.height).filter(r => r.kind === 'slice')
       for (let i = 0; i < slices.length; i++) {
         const r = slices[i]
-        store.setProgress({ active: true, label: 'Exporting web slice ' + (i + 1) + '/' + slices.length, value: (i + 1) / (slices.length * (retina ? 2 : 1) + 2) })
+        store.setProgress({ active: true, label: 'Exporting web slice ' + (i + 1) + '/' + slices.length, value: (i + 1) / (slices.length * (retina ? 2 : 1) + 2 + (compare ? 4 : 0)) })
         const crop = createCanvas(r.width, r.height)
         const cropCtx = ctx2d(crop)
         if (regionShape(r) === 'poly' && r.points) {
@@ -259,15 +275,30 @@ export function WebAssetsDialog({ inst, onClose }: DialogProps) {
       const layoutHtml = buildWebLayoutHtml(plan, regions, doc.width, doc.height)
       await save(new Blob([mapHtml], { type: 'text/html;charset=utf-8' }), plan.htmlName)
       await save(new Blob([layoutHtml], { type: 'text/html;charset=utf-8' }), plan.layoutName)
+      // 4-Up comparison (Fireworks): the first slice (or the full image) at the
+      // four preset encodings, plus the two-by-two comparison page.
+      let compareHtml = ''
+      if (compare) {
+        const stem = plan.htmlName.slice(0, -'-web.html'.length)
+        const source = slices.length > 0 ? cropRegion(flat, slices[0]) : flat
+        const panes: { title: string; filename: string; width: number; height: number; format: ImageFormat; quality: number }[] = []
+        for (const p of WEB_EXPORT_PRESETS.slice(0, 4)) {
+          const fname = stem + '-compare-' + p.id + '.' + (p.format === 'jpeg' ? 'jpg' : p.format)
+          await save(await encodeCanvas(source, p.format, { quality: p.quality, background: '#ffffff', includeMetadata: false }), fname)
+          panes.push({ title: p.label, filename: fname, width: source.width, height: source.height, format: p.format, quality: p.quality })
+        }
+        compareHtml = buildComparisonHtml(panes)
+        await save(new Blob([compareHtml], { type: 'text/html;charset=utf-8' }), stem + '-compare.html')
+      }
       // Link validation: every img src in the generated HTML must resolve to a
       // file this export actually wrote (clean-package acceptance).
-      const broken = [...validateWebExportLinks(mapHtml, written), ...validateWebExportLinks(layoutHtml, written)]
+      const broken = [...validateWebExportLinks(mapHtml, written), ...validateWebExportLinks(layoutHtml, written), ...(compareHtml ? validateWebExportLinks(compareHtml, written) : [])]
       if (broken.length) {
         store.pushToast('Web export link validation failed: ' + broken.join(', '), 'error')
         return
       }
       const omittedHotspots = webExportWarnings(regions, doc.width, doc.height).length
-      store.pushToast('Exported image, ' + slices.length + ' slice(s)' + (retina ? ' and @2x variants' : '') + ', HTML image map and layout'
+      store.pushToast('Exported image, ' + slices.length + ' slice(s)' + (retina ? ' and @2x variants' : '') + ', HTML image map and layout' + (compare ? ' and 4-up comparison' : '')
         + (omittedHotspots ? '; ' + omittedHotspots + ' hotspot(s) omitted (no valid link)' : ''), 'success')
       onClose()
     } catch (error) {
@@ -455,6 +486,8 @@ export function WebAssetsDialog({ inst, onClose }: DialogProps) {
               onChange={e => setQuality(Number(e.target.value))} /></label>}
           <label className="flex items-center gap-2"><input type="checkbox" checked={retina}
             onChange={e => setRetina(e.target.checked)} />@2x retina variants</label>
+          <label className="flex items-center gap-2"><input type="checkbox" checked={compare}
+            onChange={e => setCompare(e.target.checked)} />4-up comparison</label>
         </div>
         <p className="text-[10px] text-muted-foreground">Exports the flattened full image, slice images (rect and polygon, with optional @2x retina variants), an HTML image map and a responsive HTML layout. Unsafe link schemes are excluded. Not a layered Fireworks PNG or an HDR/CMYK export. Browsers without File System Access may download files separately.</p>
       </div>
