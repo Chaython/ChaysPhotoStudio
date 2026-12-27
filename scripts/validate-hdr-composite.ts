@@ -49,4 +49,29 @@ assert.throws(() => compositeHdrRasters(1,1,[{
   pixels: new Float32Array(4), width: 1, height: 1,
   offsetX: .5, offsetY: 0, opacity: 1,
 }]), /Invalid HDR composite layer/)
+// A layer positioned entirely off the document contributes nothing.
+const off = compositeHdrRasters(2, 2, [{
+  pixels: new Float32Array([9, 9, 9, 1, 9, 9, 9, 1]), width: 2, height: 1,
+  offsetX: 5, offsetY: 0, opacity: 1,
+}])
+assert.deepEqual([...off], [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], 'a fully off-canvas layer contributes nothing')
+// An HDR alpha above 1 is clamped to 1 (Math.min(1, rawAlpha)).
+const hdrA = compositeHdrRasters(1, 1, [{
+  pixels: new Float32Array([0.5, 0, 0, 2]), width: 1, height: 1,
+  offsetX: 0, offsetY: 0, opacity: 1,
+}])
+assert.ok(Math.abs(hdrA[3] - 1) < 1e-6, 'an HDR alpha above 1 is clamped to 1')
+assert.ok(Math.abs(hdrA[0] - 0.5) < 1e-6, 'a clamped-alpha layer keeps its scene-linear color')
+// A fully transparent layer contributes nothing.
+const zero = compositeHdrRasters(1, 1, [{
+  pixels: new Float32Array([50, 0, 0, 0]), width: 1, height: 1,
+  offsetX: 0, offsetY: 0, opacity: 1,
+}])
+assert.deepEqual([...zero], [0, 0, 0, 0], 'a fully transparent layer contributes nothing')
+// Opacity outside [0,1] or non-finite is rejected.
+for (const opacity of [1.5, -0.1, NaN]) {
+  assert.throws(() => compositeHdrRasters(1, 1, [{
+    pixels: new Float32Array(4), width: 1, height: 1, offsetX: 0, offsetY: 0, opacity,
+  }]), /Invalid HDR composite layer/, `opacity ${opacity} is rejected`)
+}
 console.log('HDR composite validates alpha, layer opacity, masks, offsets, and Float32 highlights')
