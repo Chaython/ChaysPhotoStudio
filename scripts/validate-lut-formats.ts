@@ -193,4 +193,20 @@ assert.equal(viaFile.size, 2, 'the dispatcher reaches the .3dl reader')
   assert.ok(!JSON.stringify(params).includes('table'), 'the table is never written into the params')
 }
 
+// sampleLUT edge clamp and trilinear paths: an identity N=2 LUT sampled at the
+// cube boundary (fx/fy/fz -> 1 via the x0 > N-2 clamp) and at an ordered interior
+// point must reconstruct the input exactly.
+{
+  const table = new Float32Array(24)
+  for (let z = 0; z < 2; z++) for (let y = 0; y < 2; y++) for (let x = 0; x < 2; x++) {
+    const i = ((z * 2 + y) * 2 + x) * 3
+    table[i] = x; table[i + 1] = y; table[i + 2] = z
+  }
+  const identity = { id: 'identity-2', name: 'identity', size: 2, table, builtin: false } as never
+  sampleLUT(identity, 1, 1, 1, out)
+  assert.ok(Math.abs(out[0] - 1) < 1e-9 && Math.abs(out[1] - 1) < 1e-9 && Math.abs(out[2] - 1) < 1e-9, 'the boundary sample clamps the upper neighbours and returns the last node: ' + out)
+  sampleLUT(identity, 0.75, 0.25, 0.5, out)
+  assert.ok(Math.abs(out[0] - 0.75) < 1e-9 && Math.abs(out[1] - 0.25) < 1e-9 && Math.abs(out[2] - 0.5) < 1e-9, 'an ordered interior sample (x>=z>=y) blends the identity cube: ' + out)
+}
+
 console.log('LUT formats: .3dl ordering + shaper, .look RGB/RGBA, UTF-16 and format dispatch passed')
