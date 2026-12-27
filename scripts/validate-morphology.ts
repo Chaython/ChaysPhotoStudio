@@ -22,7 +22,7 @@ import { dilateMask, erodeMask } from '../src/editor/image-ops/morphology'
   assert.strictEqual(out[2 * 5 + 2], 255, 'centre kept')
 }
 // Radius 0 is the identity; guards reject bad dims/short masks.',
-assert.deepStrictEqual(Array.from(dilateMask(new Uint8Array([0, 255, 0]), 3, 1, 0)), [0, 255, 0], 'radius 0 identity')
+assert.deepStrictEqual(Array.from(dilateMask(new Uint8Array([0, 255, 0]), 3, 1, 0)!), [0, 255, 0], 'radius 0 identity')
 assert.strictEqual(dilateMask(new Uint8Array(9), 0, 3, 1), null, 'zero width')
 assert.strictEqual(erodeMask(new Uint8Array(4), 3, 3, 1), null, 'short mask')
 console.log('morphology: dilate growth, erode shrink, radius-0 identity and guards verified.')
