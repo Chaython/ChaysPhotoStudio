@@ -12,6 +12,7 @@ import { cn } from '@/lib/utils'
 import { ArrowLeftRight, RotateCcw, Eraser, Upload, Plus, X } from 'lucide-react'
 import { parseGimpPalette, type ParsedGimpPalette } from '../../plugins/gimp-assets'
 import { getSpotSwatches, cmykToRgb, rgbToCmyk, nearestSpot } from '../../plugins/spot-colors'
+import { totalInkCoverage } from '../../tools/color-readout'
 
 const SWATCHES = [
   '#000000', '#ffffff', '#ef4444', '#f97316', '#eab308', '#84cc16', '#22c55e',
@@ -159,6 +160,7 @@ export function ColorPanel() {
 
   // CMYK editing (display/editing approximation — document stays RGB; no separations).
   const cmyk = rgbToCmyk(r, g, b)
+  const totalInkPct = totalInkCoverage([cmyk.c, cmyk.m, cmyk.y, cmyk.k])
   const commitCmyk = (ck: (typeof cmyk)) => {
     const { r: nr, g: ng, b: nb } = cmykToRgb(ck.c, ck.m, ck.y, ck.k)
     applyHex(rgbToHex(nr, ng, nb))
@@ -309,6 +311,14 @@ export function ColorPanel() {
             />
           </div>
         ))}
+      </div>
+
+      {/* Ink-limit readout (parity: editable ink limits) */}
+      <div className="flex items-center justify-between text-[10px]">
+        <span className="text-muted-foreground">Total ink</span>
+        <span className={cn('font-mono tabular-nums', totalInkPct > 300 ? 'text-destructive' : 'text-muted-foreground')}>
+          {Math.round(totalInkPct)}%{totalInkPct > 300 ? ' — over limit' : ''}
+        </span>
       </div>
 
       {/* Spot / swatch library (open set, not Pantone) */}
