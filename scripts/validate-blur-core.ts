@@ -289,4 +289,13 @@ console.log(`  box  ${bw}x${bh} r=8 : old ${oldBox.toFixed(1)} ms -> new ${newBo
 console.log(`  gauss ${bw}x${bh} s=4 : old ${oldGauss.toFixed(1)} ms -> new ${newGauss.toFixed(1)} ms`)
 console.log(`  rgb   ${bw}x${bh} s=4 : old ${oldRgb.toFixed(1)} ms -> new ${newRgb.toFixed(1)} ms`)
 
+// gaussianBlurFloat guards sigma < 0.4 (including 0, negative and NaN): the
+// buffer is returned unchanged (same reference), so the guard is a true no-op.
+{
+  const buf = Float32Array.from([10, 20, 30, 40, 50])
+  assert.strictEqual(gaussianBlurFloat(buf, 5, 1, 0), buf, 'sigma 0 returns the buffer unchanged')
+  assert.strictEqual(gaussianBlurFloat(buf, 5, 1, -1), buf, 'a negative sigma returns the buffer unchanged')
+  assert.strictEqual(gaussianBlurFloat(buf, 5, 1, NaN), buf, 'a NaN sigma returns the buffer unchanged')
+}
+
 console.log('Blur core: head/middle/tail row pass, transposed column strip and the fused RGB path are bit-identical to the previous kernels')
