@@ -200,6 +200,15 @@ function linearToProPhoto(c: number): number {
   return c <= E ? 16 * c : Math.pow(c, 1 / 1.8)
 }
 
+// Gray Gamma 2.2 (BUILT_IN_PROFILES.Gray) is a pure power curve; negatives
+// clamp to black instead of producing NaN through Math.pow.
+function grayToLinear(c: number): number {
+  return c <= 0 ? 0 : Math.pow(c, 2.2)
+}
+function linearToGray(c: number): number {
+  return c <= 0 ? 0 : Math.pow(c, 1 / 2.2)
+}
+
 // ============================================================
 // Public conversion functions
 // ============================================================
@@ -231,7 +240,8 @@ export function convertColorSpace(
       linear = rgb.map(c => Math.pow(c, 2.6))
       break
     case 'Gray':
-      linear = [rgb[0], rgb[0], rgb[0]]
+      // Gray Gamma 2.2 decode — stored values are gamma-encoded, not linear.
+      linear = [grayToLinear(rgb[0]), grayToLinear(rgb[0]), grayToLinear(rgb[0])]
       break
     default:
       linear = rgb
@@ -294,7 +304,9 @@ export function convertColorSpace(
       result = destLinear.map(c => Math.pow(c, 1 / 2.6))
       break
     case 'Gray':
-      result = [destLinear[0], destLinear[0], destLinear[0]]
+      // Gray Gamma 2.2 encode — writing raw linear values left the output
+      // ~2.2x too dark (gray 128 came out 55 instead of ~127).
+      result = [linearToGray(destLinear[0]), linearToGray(destLinear[0]), linearToGray(destLinear[0])]
       break
     default:
       result = destLinear.map(linearToSRGB)

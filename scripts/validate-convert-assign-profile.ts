@@ -50,6 +50,17 @@ nearRGB(convertColorSpace(ppGray[0], ppGray[1], ppGray[2], 'ProPhotoRGB', 'sRGB'
 // used for every non-sRGB destination — so only the neutral behaviour, which
 // the white-point adaptation guarantees exactly, is regression-guarded here.)
 
+// --- 2c. Gray Gamma 2.2 encoding --------------------------------------------
+// Gray source/target previously skipped the gamma curve (stored values treated
+// as linear): sRGB 128 -> Gray came out 55 instead of ~127, and Gray 128 ->
+// sRGB came out 188 instead of ~129. Guards pin the power-curve behaviour.
+nearRGB(convertColorSpace(128, 128, 128, 'Gray', 'Gray'), [128, 128, 128], 1, 'gray 128 Gray->Gray stable')
+nearRGB(convertColorSpace(128, 128, 128, 'sRGB', 'Gray'), [127, 127, 127], 2, 'sRGB 128 -> Gray Gamma 2.2 ~127')
+nearRGB(convertColorSpace(128, 128, 128, 'Gray', 'sRGB'), [129, 129, 129], 2, 'Gray 128 -> sRGB ~129')
+assert.deepEqual(convertColorSpace(0, 0, 0, 'Gray', 'sRGB'), [0, 0, 0], 'gray black -> black')
+assert.deepEqual(convertColorSpace(255, 255, 255, 'sRGB', 'Gray'), [255, 255, 255], 'white -> gray white')
+assert.deepEqual(convertColorSpace(-50, -50, -50, 'Gray', 'sRGB'), [0, 0, 0], 'negative gray clamps to black')
+
 // --- 3. HDR refusal logic ---------------------------------------------------
 assert.equal(hdrConversionAllowed(8).allowed, true, '8-bit conversion allowed')
 assert.equal(hdrConversionAllowed(16).allowed, true, '16-bit conversion allowed')
@@ -70,4 +81,4 @@ assignProfileToDocument(docB, SRGB_PROFILE)
 assert.equal(getAssignedProfile(docB)?.name, 'sRGB IEC61966-2.1', 'missing metadata is initialized on assign')
 assert.equal(getAssignedProfile(null), null, 'null document yields no profile')
 
-console.log('Convert/Assign profile wiring: assign-does-not-alter-pixels, convert-changes-pixels, HDR refusal and document metadata bridge passed')
+console.log('Convert/Assign profile wiring: assign-does-not-alter-pixels, convert-changes-pixels, ProPhoto D50 adaptation, Gray Gamma 2.2 encoding, HDR refusal and document metadata bridge passed')
