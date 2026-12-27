@@ -473,6 +473,17 @@ const cancelledBatch=await runRawBatchExport(batchInputs,'tiff8',async()=>{
 },{isCancelled:()=>cancelledFlag})
 check(cancelledBatch.cancelled&&cancelledBatch.exported===1&&cancelledBatch.failed===0,
   'RAW batch cancellation stops before beginning next file')
+// runRawBatchExport guards: over the cap throws before any file is processed,
+// exactly at the cap runs through, and a non-Error throw is stringified.
+const grabBatchThrow=async(fn:()=>Promise<unknown>):Promise<string>=>{try{await fn();return 'NO THROW'}catch(e){return String((e as Error).message)}}
+check(await grabBatchThrow(()=>runRawBatchExport(Array.from({length:151},(_,i)=>({name:'f'+i+'.dng'})),'tiff8',async()=>{}))==='Select at most 150 RAW photos per batch',
+  'Over-cap RAW batches throw before processing')
+const atCap=await runRawBatchExport(Array.from({length:150},(_,i)=>({name:'f'+i+'.dng'})),'tiff8',async()=>{})
+check(atCap.exported===150&&!atCap.cancelled,
+  'Exactly at the cap the RAW batch runs through')
+const strBatch=await runRawBatchExport([{name:'x.dng'}],'tiff8',async()=>{throw 'plain string boom'})
+check(strBatch.failed===1&&strBatch.errors[0]?.reason==='plain string boom',
+  'A non-Error throw is stringified as the failure reason')
 let excessiveBatchRejected=false
 try{
   await runRawBatchExport(Array.from({length:MAX_BATCH_RAW_FILES+1},
