@@ -34,6 +34,21 @@ export function rgbToCmyk(r: number, g: number, b: number): { c: number; m: numb
   return { c: Math.round(c), m: Math.round(m), y: Math.round(y), k: Math.round(k) }
 }
 
+export interface CmykInk { c: number; m: number; y: number; k: number }
+
+/** Combine an overprinting ink laid over an underlying ink. Knockout (overprint
+ *  false) replaces the destination; overprint sums the per-channel ink densities,
+ *  capped at 100% each. Pure 0-100 percentage math, no canvas. */
+export function overprintCombine(under: CmykInk, over: CmykInk, overprint: boolean): CmykInk {
+  if (!overprint) return { ...over }
+  return {
+    c: Math.min(100, under.c + over.c),
+    m: Math.min(100, under.m + over.m),
+    y: Math.min(100, under.y + over.y),
+    k: Math.min(100, under.k + over.k),
+  }
+}
+
 const RAW: Array<{ id: string; name: string; cmyk: [number, number, number, number] }> = [
   { id: 'process-cyan', name: 'Process Cyan', cmyk: [100, 0, 0, 0] },
   { id: 'process-magenta', name: 'Process Magenta', cmyk: [0, 100, 0, 0] },
