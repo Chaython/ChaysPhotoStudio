@@ -1,22 +1,28 @@
-// Aggregate validator runner (PLAN P3): runs every scripts/validate-*.ts in a
-// parallel pool and exits non-zero on any failure. Works under node (via the
-// ts loader) and bun (direct execution); the opt-in external-corpus validator
-// is skipped because it needs user-provided RAW files.
+// Aggregate validator runner (PLAN P3): runs every scripts/validate-*.{ts,mjs} in a
+// parallel pool and exits non-zero on any failure. Works under node (the .ts files
+// go through the ts loader; .mjs run directly) and bun (everything direct); the
+// opt-in external-corpus validator is skipped because it needs user RAW files.
 const { spawn } = require('child_process')
 const fs = require('fs')
 
 const isBun = /bun/i.test(process.execPath)
-const files = fs.readdirSync('scripts').filter(f => f.startsWith('validate-') && f.endsWith('.ts')).sort()
-const SKIP = new Set(['validate-camera-raw-corpus.ts'])
+const files = fs.readdirSync('scripts')
+  .filter(f => f.startsWith('validate-') && (f.endsWith('.ts') || f.endsWith('.mjs')))
+  .sort()
+// camera-raw-corpus is opt-in (needs user RAW files); sw-precache needs a
+// build-dir argument that CI supplies in its own step, so it runs argless-free here.
+const SKIP = new Set(['validate-camera-raw-corpus.ts', 'validate-sw-precache.mjs'])
 const queue = files.filter(f => !SKIP.has(f))
 const WORKERS = Math.min(8, queue.length)
 const failures = []
 let done = 0
 
 const run = (f) => new Promise((resolve) => {
-  const args = isBun ? ['scripts/' + f]
-    : [process.execPath, '--import', './scripts/runner.mjs', '--experimental-strip-types', 'scripts/' + f]
-  const child = spawn(args[0], args.slice(1), { stdio: ['ignore', 'pipe', 'pipe'] })
+  const isTs = f.endsWith('.ts')
+  // bun runs everything directly; node runs .mjs directly and .ts via the loader.
+  const cmdArgs = (isBun || !isTs) ? ['scripts/' + f]
+    : ['--import', './scripts/runner.mjs', '--experimental-strip-types', 'scripts/' + f]
+  const child = spawn(process.execPath, cmdArgs, { stdio: ['ignore', 'pipe', 'pipe'] })
   let out = '', err = ''
   child.stdout.on('data', d => { out += d })
   child.stderr.on('data', d => { err += d })
