@@ -31,5 +31,11 @@ assert.equal(normalizeCountMarkers([null,'str',42],20,20).length,0,'non-object e
 assert.equal(normalizeCountMarkers([{id:'ok',x:1,y:1,group:'1'}],0,80).length,0,'a zero width rejects everything')
 assert.equal(normalizeCountMarkers([{id:'ok',x:1,y:1,group:'1'}],20.5,80).length,0,'a non-integer width rejects everything')
 assert.equal(Object.keys(countByGroup([])).length,0,'an empty marker list groups to nothing')
+assert.equal(normalizeCountMarkers([{id:'a',x:1,y:1,group:'1'},{id:'a',x:2,y:2,group:'1'}],20,20).length,1,'a duplicate id is skipped')
+assert.equal(normalizeCountMarkers([{id:'',x:1,y:1,group:'1'}],20,20).length,0,'an empty id is skipped')
+const clampMarker=normalizeCountMarkers([{id:'c',x:19.6,y:19.6,group:'1'}],20,20)[0]
+assert.equal(clampMarker.x,19,'a rounded x clamps to width-1')
+assert.equal(clampMarker.y,19,'a rounded y clamps to height-1')
+assert.equal(normalizeCountMarkers([{id:'g',x:1,y:1,group:''}],20,20)[0].group,'1','an empty group defaults to 1')
 
 console.log('Count annotations: numeric validation, group counts, duplication and limits passed')
