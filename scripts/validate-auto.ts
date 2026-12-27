@@ -106,4 +106,24 @@ function px(img: FloatPixelImage, i: number): number[] {
   assert.deepEqual(px(img, 1), [255, 100, 100], 'autoTone remaps R independently of flat G/B (2)')
 }
 
+// matchColor skips near-transparent target pixels (alpha <= 8) in the transfer.
+{
+  const img = fimg(1, 2, [50, 50, 50, 255, 50, 50, 50, 3])
+  const src = fimg(1, 1, [150, 150, 150, 255])
+  matchColor(img, src, { luminance: 100, fade: 0, neutralize: false, intensity: 0 })
+  assert.deepEqual(px(img, 0), [150, 150, 150], 'the visible pixel takes the source luminance')
+  assert.deepEqual(px(img, 1), [50, 50, 50], 'a near-transparent pixel is skipped by the transfer')
+  assert.equal(img.data[7], 3, 'the skipped pixel keeps its alpha')
+}
+
+// matchColor scales contrast by the per-channel std ratio when the target is not
+// flat: a [0,100] target (std 50) matched to a [0,200] source (std 100) doubles.
+{
+  const img = fimg(1, 2, [0, 0, 0, 255, 100, 100, 100, 255])
+  const src = fimg(1, 2, [0, 0, 0, 255, 200, 200, 200, 255])
+  matchColor(img, src, { luminance: 100, fade: 0, neutralize: false, intensity: 100 })
+  assert.deepEqual(px(img, 0), [0, 0, 0], 'the std-ratio transfer keeps the low end')
+  assert.deepEqual(px(img, 1), [200, 200, 200], 'the std-ratio transfer expands the high end')
+}
+
 console.log('Auto corrections: autoTone/Contrast/Color and matchColor (self/fade/luminance/chroma) verified.')
