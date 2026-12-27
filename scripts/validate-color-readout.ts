@@ -49,4 +49,16 @@ assert.deepStrictEqual(colorReadoutLines('#ff0000', 'cmyk'), ['CMYK 0%, 100%, 10
   assert.strictEqual(all[0], '#FF0000', 'all mode leads with hex')
 }
 
+// rgbHsl negative-hue wraparound: magenta computes hue -60 then wraps to 300.
+assert.ok(near(rgbHsl(255, 0, 255), [300, 100, 50], 1e-6), 'magenta wraps to hue 300')
+
+// rgbCmyk with a non-trivial black key (gray), not just the white/black specials.
+assert.ok(near(rgbCmyk(128, 128, 128), [0, 0, 0, 49.8], 0.01), 'gray is no ink plus ~49.8% K')
+
+// hexRgb on an empty string pads to all zeros.
+assert.ok(near(hexRgb(''), [0, 0, 0]), 'an empty hex pads to black')
+
+// colorReadoutLines lab mode formats the Lab tuple to one decimal.
+assert.deepStrictEqual(colorReadoutLines('#ff0000', 'lab'), ['Lab 53.2, 80.1, 67.2'], 'lab mode')
+
 console.log('Color readout: hexRgb parsing, rgbHsl primaries/neutrals, rgbCmyk inks, readColor combination, and colorReadoutLines per-mode formatting verified.')
