@@ -5,7 +5,7 @@
 // getQuickExportMenu filters a fixed persona list to those that exist.
 import assert from 'node:assert/strict'
 import { getQuickExportMenu } from '../src/editor/plugins/gimp-export-personas'
-import { toMyPaintFormat, exportMyPaintBrush } from '../src/editor/plugins/gimp-paint-dynamics'
+import { toMyPaintFormat, exportMyPaintBrush, loadMyPaintBrush, DEFAULT_MYPAINT_SETTINGS } from '../src/editor/plugins/gimp-paint-dynamics'
 import type { AdvancedBrushSettings } from '../src/editor/plugins/gimp-paint-dynamics'
 
 // getQuickExportMenu keeps only the menu entries whose persona id is present.
@@ -42,4 +42,15 @@ import type { AdvancedBrushSettings } from '../src/editor/plugins/gimp-paint-dyn
   assert.deepStrictEqual(JSON.parse(json).radius, 3, 'export round-trips the record')
 }
 
-console.log('paint-dynamics: getQuickExportMenu persona filter, toMyPaintFormat mapping, and exportMyPaintBrush JSON verified.')
+
+// loadMyPaintBrush merges parsed JSON over the defaults; export/load round-trip.
+{
+  const partial = await loadMyPaintBrush(JSON.stringify({ radius: 42, hardness: 0.25 }))
+  assert.strictEqual(partial.radius, 42, 'partial radius wins')
+  assert.strictEqual(partial.hardness, 0.25, 'partial hardness wins')
+  assert.strictEqual(partial.opacity, DEFAULT_MYPAINT_SETTINGS.opacity, 'missing keys fall back to defaults')
+  const full = { ...DEFAULT_MYPAINT_SETTINGS, radius: 7, speed: 2 }
+  assert.deepStrictEqual(await loadMyPaintBrush(exportMyPaintBrush(full)), full, 'export/load round-trips a full record')
+  await assert.rejects(loadMyPaintBrush('{not json'), SyntaxError, 'invalid JSON rejects')
+}
+console.log('paint-dynamics: getQuickExportMenu persona filter, toMyPaintFormat mapping, exportMyPaintBrush JSON and loadMyPaintBrush merge/round-trip verified.')
