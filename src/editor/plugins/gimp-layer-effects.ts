@@ -637,3 +637,73 @@ export const LAYER_STYLE_PRESETS: Record<string, LayerEffects> = {
     ]
   },
 }
+
+/** Every effect type a persisted layer style may contain. */
+export const LAYER_EFFECT_TYPES: readonly LayerEffectType[] = [
+  'drop-shadow',
+  'inner-shadow',
+  'outer-glow',
+  'inner-glow',
+  'bevel-emboss',
+  'satin',
+  'color-overlay',
+  'gradient-overlay',
+  'pattern-overlay',
+  'stroke',
+  'stroke-gradient',
+  'stroke-pattern',
+]
+
+/** Stable JSON serialization of a layer style (effect stack + global light) for
+ * import/export. Key order is fixed so a round trip is byte-stable. */
+export function exportLayerStyleJSON(effects: LayerEffects): string {
+  return JSON.stringify({
+    globalLight: { angle: effects.globalLight.angle, altitude: effects.globalLight.altitude },
+    effects: effects.effects.map(effect => ({
+      type: effect.type,
+      enabled: effect.enabled,
+      params: effect.params,
+    })),
+  })
+}
+
+/** Parse and validate an exported layer style for import/export. Returns null for
+ * malformed JSON, a bad global light, a non-array effect list, an unknown effect type,
+ * a non-boolean enabled flag or non-object params, so a corrupt style never reaches
+ * the renderer. */
+export function importLayerStyleJSON(json: string): LayerEffects | null {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(json)
+  } catch {
+    return null
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
+  const record = parsed as Record<string, unknown>
+  const light = record.globalLight as Record<string, unknown> | undefined
+  if (!light || !Number.isFinite(Number(light.angle)) || !Number.isFinite(Number(light.altitude))) {
+    return null
+  }
+  if (!Array.isArray(record.effects)) return null
+  const effects: LayerEffect[] = []
+  for (const entry of record.effects) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return null
+    const effect = entry as Record<string, unknown>
+    if (typeof effect.type !== 'string' || !LAYER_EFFECT_TYPES.includes(effect.type as LayerEffectType)) {
+      return null
+    }
+    if (typeof effect.enabled !== 'boolean') return null
+    if (!effect.params || typeof effect.params !== 'object' || Array.isArray(effect.params)) {
+      return null
+    }
+    effects.push({
+      type: effect.type as LayerEffectType,
+      enabled: effect.enabled,
+      params: effect.params as Record<string, any>,
+    })
+  }
+  return {
+    globalLight: { angle: Number(light.angle), altitude: Number(light.altitude) },
+    effects,
+  }
+}
