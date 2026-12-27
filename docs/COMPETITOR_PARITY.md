@@ -210,7 +210,7 @@ This matrix is deliberately conservative; upgrade ✓/◐/— ratings **only aft
 
 | Workflow | Studio | GIMP 3.2 | Remaining gap / implementation detail | Acceptance evidence |
 |---|:---:|:---:|---|---|
-| XCF import/export | ◐ | ✓ | Supported raster-layer parsing is not a complete XCF writer or full object/effect semantics. | Groups, masks, paths, channels, text, filters, metadata and round-trip fixtures. |
+| XCF import/export | ◐ | ✓ | Supported raster-layer parsing; a minimal writeXcf writer (v0, RGB+alpha, NONE compression, 64px tiles, layer props) landed 2026-12-27 (`b8b92d5`) with byte-level and real-parser round-trip validation. Not a complete writer: groups, masks, paths, channels, text, filters, metadata. | Groups, masks, paths, channels, text, filters, metadata and round-trip fixtures. |
 | Non-destructive vector layers | — | ✓ | Editable vector layers, paths, stroke/fill, rasterize and revert-rasterize. | SVG/PDF-backed vector layers and non-destructive rasterization tests. |
 | Linked layers | — | ✓ | Shared source references, update propagation, link state and missing-link resolution. | Linked duplicate update and relink tests. |
 | Non-destructive channel filters | ◐ | ✓ | Editable channel filter stacks persisted across save/reopen. | Per-channel order, visibility and undo fixtures. |
