@@ -127,6 +127,8 @@ utf16be[0] = 0xfe
 utf16be[1] = 0xff
 for (let i = 2; i < utf16.length; i += 2) { utf16be[i] = utf16[i + 1]; utf16be[i + 1] = utf16[i] }
 assert.ok(decodeLutText(utf16be).includes('<size>'), 'a UTF-16BE BOM is honoured')
+// a BOM-less buffer decodes as plain UTF-8
+assert.strictEqual(decodeLutText(bytes('<size>2</size>')), '<size>2</size>', 'a BOM-less buffer is UTF-8')
 
 // ---------------------------------------------------------------- dispatch
 
@@ -136,9 +138,21 @@ assert.equal(detectLutFormat('look.cube', bytes('LUT_3D_SIZE 2')), 'cube')
 assert.equal(detectLutFormat('mystery', bytes('<size>2</size>')), 'look', 'XML is sniffed')
 assert.equal(detectLutFormat('mystery', bytes('3DMESH\n')), '3dl', 'a Mesh header is sniffed')
 assert.equal(detectLutFormat('mystery', bytes('LUT_3D_SIZE 2')), 'cube', 'anything else is a .cube')
+// the extension match is case-insensitive
+assert.equal(detectLutFormat('LOOK.3DL', bytes('0 0 0')), '3dl', 'an uppercase .3DL extension is honoured')
+assert.equal(detectLutFormat('x.LOOK', bytes('<size>2</size>')), 'look', 'an uppercase .LOOK extension is honoured')
+// a recognised extension wins over content sniffing
+assert.equal(detectLutFormat('a.cube', bytes('<size>2</size>')), 'cube', 'a .cube extension beats XML content')
 
 const viaFile = parseLutFile('anything.3dl', bytes(threeDlCube(2, 1)))
 assert.equal(viaFile.size, 2, 'the dispatcher reaches the .3dl reader')
+// the LUT name is the filename minus only the last extension
+{
+  const cube = new Array(8).fill('0 0 0').join('\n')
+  assert.equal(parseLutFile('a.b.3dl', bytes(cube)).name, 'a.b', 'a multi-dot name keeps the earlier dots')
+  assert.equal(parseLutFile('.3dl', bytes(cube)).name, 'Custom LUT', 'an extension-only name falls back')
+  assert.equal(parseLutFile('mylut.3dl', bytes(cube)).name, 'mylut', 'a plain name drops only the extension')
+}
 
 // ---------------------------------------------------------------- end to end
 
