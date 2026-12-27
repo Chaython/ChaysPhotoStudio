@@ -56,6 +56,13 @@ assert.deepStrictEqual({ width: normalizeWebRegions([{ id: 'c', kind: 'hotspot',
 // fileStem strips the project suffix and falls back for empty names.
 assert.equal(fileStem('artwork.zproj.json'), 'artwork', 'the project suffix is stripped')
 assert.equal(fileStem('...'), 'Artwork', 'a stem of only dots falls back')
+assert.equal(fileStem('A'.repeat(100)).length, 90, 'a long stem is capped at 90 chars')
+assert.equal(webSafeHref('mailto:a@b.com'), 'mailto:a@b.com', 'mailto links pass through')
+assert.equal(webSafeHref('foo:bar'), '', 'an unknown scheme is rejected')
+assert.equal(webSafeHref(''), '', 'an empty href is rejected')
+assert.equal(webSafeHref('  ok  '), 'ok', 'an href is trimmed')
+assert.equal(webSafeHref('a"b'), '', 'a quote in the href is rejected')
+assert.equal(webSafeHref('   '), '', 'a whitespace-only href is rejected')
 assert.equal(fileStem('   '), '-', 'whitespace collapses to a dash') 
 
 console.log('Web slice/hotspot geometry, safe URL rules, HTML escaping (escapeWebHtml) and image-map output verified')
