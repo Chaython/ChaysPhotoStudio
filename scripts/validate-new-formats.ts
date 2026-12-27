@@ -637,6 +637,18 @@ check(Math.abs(evaluateRawCurve([0,20,50,85,100],0.5)-0.5)<1e-8,
   'Midpoint curve hits its authored knot')
 check(evaluateRawCurve([0,20,50,85,100],0.75)===0.85,
   'Point curve reaches the authored highlight knot')
+// evaluateRawCurve guards: a non-finite x falls back to t=0 (the first knot), and
+// a non-monotonic curve zeroes the slope at its turning points so the segment
+// becomes a clean smoothstep (0.474 at x=0.3) instead of the monotonic 0.300.
+check(evaluateRawCurve([0,25,50,75,100],Number.NaN)===0 &&
+  evaluateRawCurve([0,25,50,75,100],Number.POSITIVE_INFINITY)===0,
+  'A non-finite x falls back to the first knot')
+check(Math.abs(evaluateRawCurve([0,50,25,75,100],0.3)-0.474)<1e-9,
+  'A turning point zeroes the slope into a smoothstep (no cubic overshoot)')
+// normalizeRawCurves rejects a wrong-length or non-array channel as identity.
+check(normalizeRawCurves({rgb:[1,2,3]}).rgb.join(',')==='0,25,50,75,100' &&
+  normalizeRawCurves({rgb:'nope' as never}).rgb.join(',')==='0,25,50,75,100',
+  'A wrong-length or non-array curve normalizes to identity')
 const brightCurve=normalizeRawCurves({rgb:[0,35,60,86,100]})
 const developedCurve=applyRawCurves(rawToneSample,brightCurve)
 check(developedCurve.rgba16![0]>rawToneSample.rgba16[0] &&
