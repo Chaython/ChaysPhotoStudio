@@ -12,7 +12,7 @@ const HEX_RE = /^#[0-9a-fA-F]{6}$/
 export function HsvColorPicker({ value, onChange, label }: { value: string; onChange: (hex: string) => void; label: string }) {
   const [hex, setHex] = useState(value)
   // keep the hex field in sync with external color changes (eyedropper, menus…)
-  useEffect(() => { if (value.toLowerCase() !== hex.toLowerCase()) setHex(value) }, [value]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (value.toLowerCase() !== hex.toLowerCase()) setHex(value) }, [value]) // eslint-disable-line react-hooks/set-state-in-effect
   const [r, g, b] = hexToRgb(hex)
   const [h, s, v] = rgbToHsv(r, g, b)
   const apply = (hx: string) => { setHex(hx); if (HEX_RE.test(hx)) onChange(hx) }
