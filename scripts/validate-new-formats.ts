@@ -777,6 +777,22 @@ check(extended.rgba16?.[0]===edge16[0]&&extended.rgba16?.[3]===65535,'Lens corre
 check(blackEdges.rgba16?.[0]===0&&blackEdges.rgba16?.[1]===0&&blackEdges.rgba16?.[2]===0&&blackEdges.rgba16?.[3]===65535,'Lens correction black edge fill is opaque black in 16-bit output')
 check(transparentEdges.rgba16?.[0]===0&&transparentEdges.rgba16?.[3]===0,'Lens correction transparent edge fill clears RGBA outside source bounds')
 check(normalizeLensProfile({edgeMode:'invalid' as never}).edgeMode==='extend'&&normalizeLensProfile({}).edgeMode==='extend','Lens edge mode safely defaults for legacy and malformed recipes')
+// normalizeLensProfile: name trims and caps at 120 (non-string -> ''), the
+// coefficient finite() clamps bound each slider, and only a source-matched
+// Lensfun calibration is cloned through; hasLensCorrections fires on its curves.
+const lensCal={source:'lensfun-xml' as const,lens:'L',maker:'M',focal:50,crop:1,distortion:{model:'poly3' as const,focal:50}}
+check(normalizeLensProfile({name:'A'.repeat(150)}).name.length===120 &&
+  normalizeLensProfile({name:'  x  '}).name==='x' && normalizeLensProfile({name:5 as never}).name==='',
+  'Lens name trims, caps at 120 chars, and rejects non-strings')
+check(normalizeLensProfile({k1:0.9}).k1===0.5 && normalizeLensProfile({k1:-0.9}).k1===-0.5 &&
+  normalizeLensProfile({k1:'abc'} as never).k1===0 && normalizeLensProfile({k2:0.5}).k2===0.25 &&
+  normalizeLensProfile({tca:0.1}).tca===0.05 && normalizeLensProfile({vignette:0.9}).vignette===0.6,
+  'Lens coefficients clamp to their finite bounds and non-numbers fall back to 0')
+check(!!normalizeLensProfile({lensfun:lensCal}).lensfun &&
+  normalizeLensProfile({lensfun:{...lensCal,source:'other' as never}}).lensfun===undefined,
+  'Only a source-matched Lensfun calibration is cloned through')
+check(hasLensCorrections({...DEFAULT_LENS_PROFILE,lensfun:lensCal}),
+  'A Lensfun distortion curve counts as a correction')
 check(edge16.every((v,i)=>v===edgeOriginal[i]),'Lens edge fill modes never mutate source samples')
 
 // Color Mixer: true 16-bit output, neutral identity, hue bands, safe alpha.
