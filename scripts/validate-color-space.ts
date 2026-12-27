@@ -106,4 +106,28 @@ assert.strictEqual(
   assert.ok(near(back, [0, 255, 0], 1e-6), 'HSL hue 120 is green')
 }
 
+// hslToRgb edge lightness: l=0 is black, l=1 is white, and s=0 is a gray.
+{
+  const o: number[] = [0, 0, 0]
+  hslToRgb(120, 1, 0, o)
+  assert.ok(near(o, [0, 0, 0], 1e-9), 'HSL lightness 0 is black')
+  hslToRgb(120, 1, 1, o)
+  assert.ok(near(o, [255, 255, 255], 1e-9), 'HSL lightness 1 is white')
+  hslToRgb(120, 0, 0.5, o)
+  assert.ok(near(o, [127.5, 127.5, 127.5], 1e-9), 'HSL saturation 0 is a mid gray')
+}
+
+// hexToRgbTriple: invalid characters fall back to black via parseInt || 0,
+// a partial hex pads with zeros, and a missing '#' is accepted.
+assert.ok(near(hexToRgbTriple('#GGHHII'), [0, 0, 0], 1e-9), 'invalid hex characters fall back to black')
+assert.ok(near(hexToRgbTriple('#FF'), [0, 0, 255], 1e-9), 'a partial hex pads with zero bytes')
+assert.ok(near(hexToRgbTriple('FF8000'), [255, 128, 0], 1e-9), 'a missing # prefix is accepted')
+
+// labToRgb clamps an out-of-gamut Lab into the sRGB cube.
+{
+  const o: number[] = [0, 0, 0]
+  labToRgb(50, 100, 50, o)
+  assert.ok(near(o, [255, 0, 43], 1.5), 'an out-of-gamut Lab clamps into the sRGB cube')
+}
+
 console.log('Color space: luma, HSV/HSL/Lab conversions + round-trips, hexToRgbTriple, hue centers/weight, and rgbDist2 verified.')
