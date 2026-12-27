@@ -51,6 +51,18 @@ export function totalInkCoverage(cmyk: [number, number, number, number]): number
   return cmyk[0] + cmyk[1] + cmyk[2] + cmyk[3]
 }
 
+/** Default total-ink cap for the color-panel readout (~offset press comfort limit). */
+export const INK_LIMIT_DEFAULT = 300
+
+/** Evaluate total ink coverage against an editable cap. The cap is clamped to
+ *  a sane 10-400% band so a bad input cannot disable the warning. Returns the
+ *  over-limit flag, a display label and the effective (clamped) cap. */
+export function evaluateInkLimit(totalInk: number, limit = INK_LIMIT_DEFAULT): { over: boolean; label: string; limit: number } {
+  const safeLimit = Math.max(10, Math.min(400, Math.round(limit)))
+  const over = totalInk > safeLimit
+  return { over, label: `${Math.round(totalInk)}%${over ? ` — over limit (${safeLimit}%)` : ''}`, limit: safeLimit }
+}
+
 export function readColor(hex: string): ColorReadout {
   const rgb = hexRgb(hex)
   const hsl = rgbHsl(...rgb)

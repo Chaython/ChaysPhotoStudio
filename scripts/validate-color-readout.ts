@@ -3,7 +3,7 @@
 // hexRgb (hex parsing), rgbHsl (RGB->HSL), rgbCmyk (RGB->CMYK), and readColor
 // (combined readout). Pure conversions, deterministic.
 import assert from 'node:assert/strict'
-import { hexRgb, rgbHsl, rgbCmyk, totalInkCoverage, readColor, colorReadoutLines } from '../src/editor/tools/color-readout'
+import { hexRgb, rgbHsl, rgbCmyk, totalInkCoverage, evaluateInkLimit, INK_LIMIT_DEFAULT, readColor, colorReadoutLines } from '../src/editor/tools/color-readout'
 
 function near(a: number[], b: number[], eps = 1e-6): boolean {
   return a.length === b.length && a.every((v, i) => Math.abs(v - b[i]) < eps)
@@ -33,6 +33,21 @@ assert.strictEqual(totalInkCoverage([0, 0, 0, 0]), 0, 'white has zero total ink'
 assert.strictEqual(totalInkCoverage([0, 0, 0, 100]), 100, 'black is 100% K')
 assert.strictEqual(totalInkCoverage([0, 100, 100, 0]), 200, 'red is 200% (M+Y)')
 assert.ok(Math.abs(totalInkCoverage(rgbCmyk(128, 128, 128)) - 49.8) < 0.01, 'gray 128 is ~49.8% K')
+
+// evaluateInkLimit: editable cap with clamping and over-limit labelling.
+{
+  assert.strictEqual(INK_LIMIT_DEFAULT, 300, 'default cap is 300%')
+  assert.strictEqual(evaluateInkLimit(200).over, false, '200% under the default cap')
+  assert.strictEqual(evaluateInkLimit(301).over, true, '301% over the default cap')
+  assert.strictEqual(evaluateInkLimit(300).over, false, 'exactly at the cap is not over')
+  assert.strictEqual(evaluateInkLimit(250, 240).over, true, 'a tighter cap flags 250%')
+  assert.strictEqual(evaluateInkLimit(500, 1).limit, 10, 'an absurd low cap clamps to 10')
+  assert.strictEqual(evaluateInkLimit(500, 9999).limit, 400, 'an absurd high cap clamps to 400')
+  assert.strictEqual(evaluateInkLimit(250.4, 240).limit, 240, 'a fractional cap rounds')
+  assert.strictEqual(evaluateInkLimit(200).label, '200%', 'under-cap label is the percentage')
+  assert.strictEqual(evaluateInkLimit(301).label, '301% \u2014 over limit (300%)', 'over-cap label names the limit')
+  assert.strictEqual(evaluateInkLimit(99.6).label, '100%', 'labels round to whole percentages')
+}
 
 // readColor: combined readout upper-cases the hex and exposes every model.
 {
