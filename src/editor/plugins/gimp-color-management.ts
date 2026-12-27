@@ -532,3 +532,36 @@ export function hdrConversionAllowed(workingBitDepth: 8 | 16 | 32): HdrCheck {
   }
   return { allowed: true }
 }
+
+export type EmbeddedProfileAction = 'assign' | 'convert' | 'discard'
+export type EmbeddedProfilePreference = 'use-embedded' | 'convert-to-working' | 'discard' | 'ask'
+
+export interface EmbeddedProfileDecision {
+  action: EmbeddedProfileAction
+  useEmbedded: boolean
+}
+
+/** Decide what to do with a file's embedded ICC profile when it is opened, per
+ *  the user's color-management preference (GIMP/Photoshop parity). The 'ask'
+ *  preference resolves to the conventional default: keep the working space when
+ *  the embedded profile matches it, otherwise adopt the embedded profile. */
+export function resolveEmbeddedProfilePolicy(opts: {
+  hasEmbeddedProfile: boolean
+  embeddedMatchesWorking: boolean
+  preference: EmbeddedProfilePreference
+}): EmbeddedProfileDecision {
+  if (!opts.hasEmbeddedProfile) return { action: 'discard', useEmbedded: false }
+  switch (opts.preference) {
+    case 'use-embedded':
+      return { action: 'assign', useEmbedded: true }
+    case 'convert-to-working':
+      return { action: 'convert', useEmbedded: false }
+    case 'discard':
+      return { action: 'discard', useEmbedded: false }
+    case 'ask':
+    default:
+      return opts.embeddedMatchesWorking
+        ? { action: 'discard', useEmbedded: false }
+        : { action: 'assign', useEmbedded: true }
+  }
+}

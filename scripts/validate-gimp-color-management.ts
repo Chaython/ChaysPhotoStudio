@@ -2,7 +2,7 @@
 // src/editor/plugins/gimp-color-management.ts: assignment copies the image and
 // leaves the source untouched.
 import assert from 'node:assert/strict'
-import { assignProfile, hdrConversionAllowed, getProfileMatrix, getProfileTrt, listColorSpaces, getColorSpaceInfo, type ColorManagedImage, type ICCProfile } from '../src/editor/plugins/gimp-color-management'
+import { assignProfile, hdrConversionAllowed, getProfileMatrix, getProfileTrt, listColorSpaces, getColorSpaceInfo, resolveEmbeddedProfilePolicy, type ColorManagedImage, type ICCProfile } from '../src/editor/plugins/gimp-color-management'
 
 const image: ColorManagedImage = { canvas: {} as ColorManagedImage['canvas'], profile: null, assignedProfile: null }
 const profile: ICCProfile = {
@@ -29,4 +29,15 @@ assert.strictEqual(getProfileTrt(emptyProfile), null, 'an empty profile has no T
 assert.ok(listColorSpaces().includes('sRGB'), 'the registry lists sRGB')
 assert.strictEqual(getColorSpaceInfo('sRGB').name, 'sRGB', 'sRGB info keeps its name')
 
-console.log('gimp-color-management: assignProfile copy, HDR guard, empty-profile guards and the space registry verified.')
+// Embedded-profile policy (parity: embedded-profile handling on open).
+{
+  const P = resolveEmbeddedProfilePolicy
+  assert.deepStrictEqual(P({ hasEmbeddedProfile: false, embeddedMatchesWorking: false, preference: 'ask' }), { action: 'discard', useEmbedded: false }, 'no embedded profile discards')
+  assert.deepStrictEqual(P({ hasEmbeddedProfile: true, embeddedMatchesWorking: false, preference: 'use-embedded' }), { action: 'assign', useEmbedded: true }, 'use-embedded assigns')
+  assert.deepStrictEqual(P({ hasEmbeddedProfile: true, embeddedMatchesWorking: false, preference: 'convert-to-working' }), { action: 'convert', useEmbedded: false }, 'convert-to-working converts')
+  assert.deepStrictEqual(P({ hasEmbeddedProfile: true, embeddedMatchesWorking: false, preference: 'discard' }), { action: 'discard', useEmbedded: false }, 'discard discards')
+  assert.deepStrictEqual(P({ hasEmbeddedProfile: true, embeddedMatchesWorking: true, preference: 'ask' }), { action: 'discard', useEmbedded: false }, 'ask + matching keeps working space')
+  assert.deepStrictEqual(P({ hasEmbeddedProfile: true, embeddedMatchesWorking: false, preference: 'ask' }), { action: 'assign', useEmbedded: true }, 'ask + differing adopts embedded')
+}
+
+console.log('gimp-color-management: assignProfile copy, HDR guard, empty-profile guards, space registry and embedded-profile policy verified.')
