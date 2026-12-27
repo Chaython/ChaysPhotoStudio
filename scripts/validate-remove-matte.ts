@@ -72,4 +72,23 @@ function near(a: number[], b: number[]): boolean {
   assert.ok(near(rgb(low, 0), [0, 0, 0]), 'an over-dark recovery clamps to 0')
 }
 
+// The opaque tolerance boundary: a pixel whose alpha is exactly 0.99999 is
+// treated as opaque and skipped, while one just below it is still corrected.
+{
+  const atTol = fimg(1, 1, [100, 100, 100, 255 * 0.99999])
+  removeMatte(atTol, 'white')
+  assert.ok(near(rgb(atTol, 0), [100, 100, 100]), 'alpha at the 0.99999 tolerance is skipped')
+  const belowTol = fimg(1, 1, [100, 100, 100, 254.99])
+  removeMatte(belowTol, 'white')
+  assert.ok(Math.abs(rgb(belowTol, 0)[0] - 99.9939) < 1e-3, 'alpha just below the tolerance is corrected')
+}
+
+// A full selection weight (255) applies the correction in full, matching the
+// no-selection result.
+{
+  const img = fimg(1, 1, [177.5, 202.5, 227.5, 127.5])
+  removeMatte(img, 'white', new Uint8ClampedArray([255]))
+  assert.ok(near(rgb(img, 0), [100, 150, 200]), 'a full selection weight applies the full correction')
+}
+
 console.log('removeMatte: white/black un-premultiply recovery, opaque/transparent skip, and selection exclusion verified.')
