@@ -61,4 +61,25 @@ assert.strictEqual(mgr.getEffects().globalLight.angle, 90, 'setEffects replaces 
 // --- DEFAULT_LAYER_EFFECTS is not mutated by manager use ---
 assert.deepStrictEqual(DEFAULT_LAYER_EFFECTS.effects, [], 'the shared default stays empty')
 
-console.log('layer effects manager: per-type upsert, stack order, enabled flag, remove, global light, subscribe/notify and wholesale replacement verified.')
+// --- multiple instances per effect type (parity: multi-instance FX) ---
+mgr.setEffects({ globalLight: { angle: 120, altitude: 30 }, effects: [] })
+const i0 = mgr.addEffect('drop-shadow', { distance: 3 })
+const i1 = mgr.addEffect('drop-shadow', { distance: 8 }, false)
+assert.strictEqual(i0, 0)
+assert.strictEqual(i1, 1)
+assert.strictEqual(mgr.getEffects().effects.filter(e => e.type === 'drop-shadow').length, 2, 'two drop-shadow instances')
+assert.deepStrictEqual(mgr.getEffects().effects.map(e => e.enabled), [true, false], 'per-instance enabled')
+// setEffect still upserts the first instance of the type
+mgr.setEffect('drop-shadow', { distance: 5 })
+assert.deepStrictEqual(mgr.getEffects().effects.map(e => e.params.distance), [5, 8], 'setEffect updates the first instance only')
+// indexed removal removes exactly one instance
+mgr.removeEffect('drop-shadow', 0)
+assert.strictEqual(mgr.getEffects().effects.length, 1, 'indexed remove removes one instance')
+assert.deepStrictEqual(mgr.getEffects().effects[0]!.params, { distance: 8 }, 'survivor is the second instance')
+// type-wide removal still removes all instances of the type
+mgr.addEffect('stroke', { size: 2 })
+mgr.addEffect('stroke', { size: 4 })
+mgr.removeEffect('stroke')
+assert.strictEqual(mgr.getEffects().effects.length, 1, 'type-wide remove clears all stroke instances')
+
+console.log('layer effects manager: per-type upsert, multi-instance add/indexed remove, stack order, enabled flag, global light, subscribe/notify and wholesale replacement verified.')

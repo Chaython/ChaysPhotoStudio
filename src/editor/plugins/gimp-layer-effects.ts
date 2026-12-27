@@ -577,8 +577,20 @@ export class LayerEffectsManager {
     this.notify()
   }
 
-  removeEffect(type: LayerEffectType): void {
-    this.effects.effects = this.effects.effects.filter(e => e.type !== type)
+  /** Add an additional instance of `type` (multi-instance FX); returns its index. */
+  addEffect(type: LayerEffectType, params: Record<string, any>, enabled = true): number {
+    this.effects.effects.push({ type, params, enabled })
+    this.notify()
+    return this.effects.effects.length - 1
+  }
+
+  /** Remove one instance by stack index, or every instance of `type` when no index is given. */
+  removeEffect(type: LayerEffectType, index?: number): void {
+    if (index === undefined) {
+      this.effects.effects = this.effects.effects.filter(e => e.type !== type)
+    } else {
+      this.effects.effects = this.effects.effects.filter((_, i) => i !== index)
+    }
     this.notify()
   }
 
