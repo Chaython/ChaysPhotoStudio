@@ -556,6 +556,16 @@ largeProfile.set(srgbIcc)
 const taggedLargeJpeg=embedSrgbIccJpeg(fakeJpeg,largeProfile)
 check(taggedLargeJpeg[18]===1&&taggedLargeJpeg[19]===2,
   'JPEG ICC large-profile APP2 splitting respects marker size and ordering')
+// embedSrgbIccJpeg input guards: a bad JPEG header, an undersized ICC profile,
+// and a malformed marker length all throw before any bytes are written.
+const grabIccThrow=(fn:()=>unknown):string=>{try{fn();return 'NO THROW'}catch(e){return String((e as Error).message)}}
+check(grabIccThrow(()=>embedSrgbIccJpeg(new Uint8Array([0xff,0xd8]),srgbIcc))==='Invalid JPEG header' &&
+  grabIccThrow(()=>embedSrgbIccJpeg(new Uint8Array([0,0xd8,0xff,0xe0,0,0,0,0,0xff,0xda,0,2,0,0,0,0xff,0xd9]),srgbIcc))==='Invalid JPEG header',
+  'A bad JPEG header is rejected')
+check(grabIccThrow(()=>embedSrgbIccJpeg(fakeJpeg,new Uint8Array(100)))==='Invalid ICC profile size',
+  'An undersized ICC profile is rejected')
+check(grabIccThrow(()=>embedSrgbIccJpeg(new Uint8Array([0xff,0xd8,0xff,0xe0,0x00,0x01,0x4a,0xff,0xda,0x00,0x02,0,0,0,0xff,0xd9]),srgbIcc))==='Malformed JPEG marker length',
+  'A malformed marker length is rejected')
 
 // LibRaw camera matrices: embedded DNG/file transforms must work even when
 // the user selects Auto or Daylight, which previously disabled matrix use for
