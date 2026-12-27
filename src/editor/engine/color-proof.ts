@@ -431,6 +431,52 @@ export function parseMatrixRgbIcc(bytes:Uint8Array,fileName='Custom RGB ICC'): {
   return result
 }
 
+/** Parse any ICC profile — matrix, TRC and CLUT — in one pass. Unlike
+ *  parseMatrixRgbIcc, no RGB matrix is required: CLUT-only profiles (e.g. CMYK
+ *  print profiles whose A2B0 tag carries an mft2 CLUT) return matrix: null with
+ *  the CLUT parsed — the metadata parity gap that blocked CMYK profiles from
+ *  being inspected at all. Device class is read from the header (offset 16). */
+export function parseIccProfileBytes(bytes: Uint8Array, fileName = 'Custom ICC'): {
+  name: string
+  deviceClass: string | null
+  matrix: Mat3 | null
+  trc: { r: Trc; g: Trc; b: Trc } | null
+  clut: IccClut | null
+} | null {
+  if (bytes.length < 132 || sig(bytes, 36) !== 'acsp') return null
+  const deviceClass = sig(bytes, 16)
+  if (deviceClass !== 'RGB ' && deviceClass !== 'CMYK' && deviceClass !== 'GRAY ') return null
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  const count = Math.min(2048, view.getUint32(128, false))
+  const xyz: Record<string, [number, number, number]> = {}
+  const trc: Record<string, Trc> = {}
+  let profileName = fileName.replace(/\.(icc|icm)$/i, '') || 'Custom ICC'
+  for (let i = 0; i < count; i++) {
+    const p = 132 + i * 12
+    if (p + 12 > bytes.length) break
+    const tag = sig(bytes, p), off = view.getUint32(p + 4, false), size = view.getUint32(p + 8, false)
+    if (off < 0 || size < 0 || off + size > bytes.length) continue
+    if ((tag === 'rXYZ' || tag === 'gXYZ' || tag === 'bXYZ') && size >= 20 && sig(bytes, off) === 'XYZ ') {
+      xyz[tag] = [s15Fixed16(view, off + 8), s15Fixed16(view, off + 12), s15Fixed16(view, off + 16)]
+    } else if ((tag === 'rTRC' || tag === 'gTRC' || tag === 'bTRC') && size >= 12) {
+      const parsed = trcFromCurv(bytes, off, size) ?? trcFromPara(bytes, off, size)
+      if (parsed) trc[tag] = parsed
+    } else if (tag === 'desc' && size >= 13 && sig(bytes, off) === 'desc') {
+      const n = Math.min(view.getUint32(off + 8, false), size - 12)
+      if (n > 1) {
+        let text = ''
+        for (let q = 0; q < n - 1 && off + 12 + q < bytes.length; q++) text += String.fromCharCode(bytes[off + 12 + q])
+        if (text.trim()) profileName = text.trim()
+      }
+    }
+  }
+  const matrix = xyz.rXYZ && xyz.gXYZ && xyz.bXYZ
+    ? [xyz.rXYZ[0], xyz.gXYZ[0], xyz.bXYZ[0], xyz.rXYZ[1], xyz.gXYZ[1], xyz.bXYZ[1], xyz.rXYZ[2], xyz.gXYZ[2], xyz.bXYZ[2]] as Mat3
+    : null
+  const trcOut = trc.rTRC && trc.gTRC && trc.bTRC ? { r: trc.rTRC, g: trc.gTRC, b: trc.bTRC } : null
+  return { name: profileName, deviceClass, matrix, trc: trcOut, clut: iccProfileClutFromBytes(bytes) }
+}
+
 /** Read the RGB PCS matrix (rXYZ/gXYZ/bXYZ, row-major) from ICC profile bytes. */
 export function iccProfileMatrixFromBytes(bytes: Uint8Array): Mat3 | null {
   const parsed = parseMatrixRgbIcc(bytes)

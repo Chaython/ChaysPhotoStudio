@@ -498,6 +498,9 @@ jobs:
       - name: Validate icc clut
         run: bun scripts/validate-icc-clut.ts
 
+      - name: Validate icc profile accessor
+        run: bun scripts/validate-icc-profile.ts
+
       - name: Validate icc export2
         run: bun scripts/validate-icc-export2.ts
 
