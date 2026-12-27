@@ -336,7 +336,10 @@ export function proofRgb(
   if (settings.profile === 'custom-cmyk' && settings.customIccKey) {
     const loaded = loadedIcc.get(settings.customIccKey)
     if (loaded && loaded.invClut && loaded.invClut.outCh >= 3) {
-      return proofRgbIcc(rgb, srcMatrix, IDENTITY_MAT3, false, loaded.trc, settings.intent, loaded.clut, loaded.invClut, loaded.pcsIlluminant === 'Lab ')
+      // srcMatrix is the browser-space D65 XYZ matrix; the profile's B2A table
+      // is D50, so the D65 -> D50 adaptation must run (customPcs) before the
+      // Lab normalisation — without it white/gray proofs come out tinted.
+      return proofRgbIcc(rgb, srcMatrix, IDENTITY_MAT3, true, loaded.trc, settings.intent, loaded.clut, loaded.invClut, loaded.pcsIlluminant === 'Lab ')
     }
   }
   const target=profileMatrix(settings)

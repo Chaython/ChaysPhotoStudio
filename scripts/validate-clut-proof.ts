@@ -150,8 +150,16 @@ near(curvedWhite.rgb, [1, 1, 1])
 const wiredKey = 'validator-cmyk-lab'
 assert.ok(registerIccProfile(labProf, wiredKey), 'registerIccProfile accepts the Lab CMYK fixture')
 const wiredSettings = { enabled: true, gamutWarning: false, profile: 'custom-cmyk' as const, intent: 'relative' as const, blackPointCompensation: false, simulatePaperColor: false, customIccKey: wiredKey }
+// production srcMatrix is the browser-space D65 XYZ matrix; proofRgb adapts
+// D65 -> D50 before Lab normalisation, so the expectation mirrors that chain.
+const D65_TO_D50: Mat3 = [1.0478112, 0.0228866, -0.0501270, 0.0295424, 0.9904844, -0.0170491, -0.0092345, 0.0150436, 0.7521316]
+const mul3 = (m: Mat3, v: [number, number, number]): [number, number, number] => [
+  m[0] * v[0] + m[1] * v[1] + m[2] * v[2],
+  m[3] * v[0] + m[4] * v[1] + m[5] * v[2],
+  m[6] * v[0] + m[7] * v[1] + m[8] * v[2],
+]
 const wiredWhite = proofRgb([1, 1, 1], ID, wiredSettings)
-near(wiredWhite.rgb, xyzToLabNormalized([1, 1, 1]))
+near(wiredWhite.rgb, xyzToLabNormalized(mul3(D65_TO_D50, [1, 1, 1])))
 const wiredBlack = proofRgb([0, 0, 0], ID, wiredSettings)
 near(wiredBlack.rgb, [0, 0.375, 0.375])
 // unknown key -> analytic passthrough (unchanged rgb, no crash)
