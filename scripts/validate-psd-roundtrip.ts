@@ -1673,6 +1673,35 @@ console.log('PSD/PSB 8-/16-/32-bit round-trip: version, layers, visibility, alph
 if (process.env.PSD_REAL_CORPUS === '1') {
   const { createHash } = await import('node:crypto')
   const upstream = 'b58704c1c9c9b2459f961560b1e368dfb102b513'
+  // Bounded retry for transient network/HTTP failures when fetching fixtures.
+  // 5xx and 429 are retried up to 3 attempts with backoff; permanent statuses
+  // such as 404 fail immediately on the first attempt.
+  const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
+  const isTransientStatus = (status: number) => status === 429 || (status >= 500 && status < 600)
+  const fetchWithRetry = async (url: string): Promise<Response> => {
+    let lastError: unknown
+    for (let attempt = 0; attempt < 3; attempt++) {
+      let response: Response
+      try {
+        response = await fetch(url, { signal: AbortSignal.timeout(20000) })
+      } catch (error) {
+        // Network/abort errors are transient: retry with backoff.
+        lastError = error
+        if (attempt === 2) throw error
+        await sleep(Math.min(500 * 2 ** attempt, 8000))
+        continue
+      }
+      if (response.ok) return response
+      const status = response.status
+      if (!isTransientStatus(status)) {
+        throw new Error(`HTTP ${status} fetching ${url}`) // 404 etc. fail immediately
+      }
+      lastError = new Error(`HTTP ${status} fetching ${url}`)
+      if (attempt === 2) throw lastError
+      await sleep(Math.min(500 * 2 ** attempt, 8000))
+    }
+    throw lastError ?? new Error(`fetch failed after 3 attempts: ${url}`)
+  }
   const fixtures = [
     { name: '1layer.psd', sha: '2420ee826ae9c2271cd80a0b01ec394d26b38c07', size: 6476 },
     { name: '2layers.psd', sha: '8e5f89d87d7c74e0e4ec59b03a3c64c1938e5a28', size: 14176 },
@@ -1702,8 +1731,7 @@ if (process.env.PSD_REAL_CORPUS === '1') {
   for (const fixture of fixtures) {
     try {
       const url = `https://raw.githubusercontent.com/psd-tools/psd-tools/${upstream}/tests/psd_files/${fixture.name}`
-      const response = await fetch(url, { signal: AbortSignal.timeout(20000) })
-      if (!response.ok) throw new Error(`HTTP ${response.status} fetching ${url}`)
+      const response = await fetchWithRetry(url)
       const data = new Uint8Array(await response.arrayBuffer())
       assert.equal(data.length, fixture.size, 'Pinned source size mismatch')
       const gitBlobHash = createHash('sha1')
