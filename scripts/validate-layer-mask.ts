@@ -10,6 +10,9 @@ assert.deepEqual(Array.from(createLayerMaskAlpha(2, 2, 'hide-selection', selecti
 assert.deepEqual(Array.from(selection), [0,64,128,255], 'creating a mask does not mutate selection')
 assert.throws(() => createLayerMaskAlpha(2, 2, 'reveal-selection'), /requires/)
 assert.throws(() => createLayerMaskAlpha(0, 2, 'hide-all'), /Invalid layer mask/)
+assert.throws(() => createLayerMaskAlpha(2 ** 30, 2 ** 30, 'hide-all'), /Invalid layer mask/, 'an overflowing dimension product is rejected before allocating')
+assert.throws(() => createLayerMaskAlpha(2.5, 2, 'hide-all'), /Invalid layer mask/, 'a fractional width is rejected')
+assert.throws(() => createLayerMaskAlpha(2, 2, 'reveal-selection', new Uint8ClampedArray(3)), /requires/, 'a wrong-length selection is rejected')
 
 // A 3×1 HDR layer at document offset (-1,1) crosses the document edge.
 // Mask must index document-space pixels, preserve HDR channel values and
