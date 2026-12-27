@@ -579,6 +579,12 @@ export interface IccClut {
   matrix: number[] | null
   /** outCh values per grid point, row-major over grid[0]xgrid[1]xgrid[2] */
   data: Float64Array
+  /** per-input-channel curve samples (normalised [0,1]); applied between the
+   *  matrix and the CLUT lookup (lcms pipeline order: matrix -> input tables ->
+   *  CLUT -> output tables). null when the tag carries no input curves. */
+  inCurves: number[][] | null
+  /** per-output-channel curve samples (normalised); applied after the CLUT lookup. */
+  outCurves: number[][] | null
   /** per-output-channel [min,max] over the whole table, for gamut testing */
   bounds: [number, number, number, number, number, number]
 }
@@ -629,6 +635,22 @@ function parseClutTagBody(bytes: Uint8Array, off: number, size: number): IccClut
   if (header + inCurves + clutCount * sampleBytes + outCurves !== size) return null
   const dataStart = off + header + inCurves
   if (dataStart + clutCount * sampleBytes > off + size) return null
+  // Curve samples (normalised). lcms reads them as pipeline stages; identity
+  // ramps interpolate exactly, so identity-curve fixtures are unaffected.
+  const readCurve = (start: number, chCount: number, entries: number): number[][] | null => {
+    if (entries <= 0) return null
+    const curves: number[][] = []
+    for (let ch = 0; ch < chCount; ch++) {
+      const arr = new Array(entries)
+      for (let j = 0; j < entries; j++) {
+        arr[j] = sampleBytes === 2 ? view.getUint16(start + (ch * entries + j) * 2, false) / scale : bytes[start + ch * entries + j] / scale
+      }
+      curves.push(arr)
+    }
+    return curves
+  }
+  const inCurveData = readCurve(off + header, inCh, type === 'mft2' ? view.getUint16(off + 48, false) : 256)
+  const outCurveData = readCurve(dataStart + clutCount * sampleBytes, outCh, type === 'mft2' ? view.getUint16(off + 50, false) : 256)
   const data = new Float64Array(clutCount)
   const bounds: [number, number, number, number, number, number] = [Infinity, -Infinity, Infinity, -Infinity, Infinity, -Infinity]
   for (let s = 0; s < clutCount; s++) {
@@ -638,7 +660,7 @@ function parseClutTagBody(bytes: Uint8Array, off: number, size: number): IccClut
     if (v < bounds[c * 2]) bounds[c * 2] = v
     if (v > bounds[c * 2 + 1]) bounds[c * 2 + 1] = v
   }
-  return { inCh, outCh, grid: [pts, pts, pts], matrix, data, bounds }
+  return { inCh, outCh, grid: [pts, pts, pts], matrix, data, inCurves: inCurveData, outCurves: outCurveData, bounds }
 }
 
 /** Read a CLUT from ICC profile bytes; null when absent/invalid.
@@ -668,6 +690,17 @@ export function iccProfileClutFromBytes(bytes: Uint8Array, direction: 'aToB' | '
   return null
 }
 
+/** Linear interpolation of normalised curve samples; an identity ramp (j/(n-1))
+ *  interpolates exactly, so identity curves are a no-op at every input. */
+function curveApply(curve: number[] | undefined, t: number): number {
+  if (!curve || curve.length === 0) return t
+  if (curve.length === 1) return curve[0]
+  const x = clamp01(t) * (curve.length - 1)
+  const i0 = Math.min(Math.floor(x), curve.length - 2)
+  const f = x - i0
+  return curve[i0] * (1 - f) + curve[i0 + 1] * f
+}
+
 /** Trilinear forward sample of an mft2 CLUT. `rgb01` is normalised device input
  *  in [0,1]; returns `outCh` interpolated values (for an RGB->PCS CLUT, XYZ).
  *  The embedded 3x3 matrix is applied first when inCh === 3 and it is not the
@@ -689,6 +722,12 @@ export function clutSample(clut: IccClut, rgb01: [number, number, number]): numb
       iy = clamp01(ny)
       iz = clamp01(nz)
     }
+  }
+  // Input curves (lcms pipeline order: matrix -> input tables -> CLUT -> output tables).
+  if (clut.inCurves) {
+    ix = curveApply(clut.inCurves[0], ix)
+    iy = curveApply(clut.inCurves[1] ?? clut.inCurves[0], iy)
+    iz = curveApply(clut.inCurves[2] ?? clut.inCurves[0], iz)
   }
   const fx = ix * (g0 - 1)
   const fy = iy * (g1 - 1)
@@ -714,6 +753,10 @@ export function clutSample(clut: IccClut, rgb01: [number, number, number]): numb
     const ly0 = lx0 + (lx1 - lx0) * ty
     const ly1 = lx2 + (lx3 - lx2) * ty
     out[c] = ly0 + (ly1 - ly0) * tz
+  }
+  // Output curves (post-CLUT device response, e.g. dot gain).
+  if (clut.outCurves) {
+    for (let c = 0; c < clut.outCh; c++) out[c] = curveApply(clut.outCurves[c] ?? clut.outCurves[0], out[c])
   }
   return out
 }

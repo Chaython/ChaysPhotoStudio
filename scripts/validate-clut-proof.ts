@@ -101,6 +101,26 @@ near(xyzWhite.rgb, [1, 1, 1])
 const labBlack = proofRgbIcc([0, 0, 0], ID, ID, false, null, 'relative', null, labInv, true)
 near(labBlack.rgb, [0, 0.375, 0.375])
 
+// ---- curve application: square input curve (lcms pipeline order) ----
+// Same naive-ink B2A, but the input curves are the square ramp ((j/255)^2):
+// gray 0.5 -> srgbDecode 0.214 -> square curve 0.046 -> grid 0.046 -> ink
+// [0.954, 0.866] -> preview 0.0061 (without curves: 0.1099 — clearly
+// distinguishable). Endpoints are exact, so white/black are unaffected.
+const buildMft1CmykCurved = (): Uint8Array => {
+  const d = buildMft1Cmyk()
+  for (let ch = 0; ch < 3; ch++) for (let j = 0; j < 256; j++) d[48 + ch * 256 + j] = Math.round(((j / 255) ** 2) * 255)
+  return d
+}
+const curvedProf = buildProfile('CMYK', [['B2A0', buildMft1CmykCurved()]], 'Lab ')
+const curvedInv = parseIccProfileBytes(curvedProf, 'Curved')!.invClut
+assert.notEqual(curvedInv, null, 'curved fixture parses')
+assert.equal(curvedInv!.inCurves!.length, 3, 'input curves parsed per channel')
+assert.equal(curvedInv!.inCurves![0].length, 256, 'mft1 curves are 256-entry')
+const curvedGray = proofRgbIcc([0.5, 0.5, 0.5], ID, ID, false, null, 'relative', null, curvedInv, false)
+for (const v of curvedGray.rgb) assert.ok(Math.abs(v - 0.0061) < 0.005, `curved gray ~ 0.0061, got ${v}`)
+const curvedWhite = proofRgbIcc([1, 1, 1], ID, ID, false, null, 'relative', null, curvedInv, false)
+near(curvedWhite.rgb, [1, 1, 1])
+
 // ---- settings wiring: custom-cmyk proof through proofRgb (dialog path) ----
 const wiredKey = 'validator-cmyk-lab'
 assert.ok(registerIccProfile(labProf, wiredKey), 'registerIccProfile accepts the Lab CMYK fixture')
