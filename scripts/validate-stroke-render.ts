@@ -3,6 +3,15 @@
 import assert from "node:assert/strict"
 import { renderStroke, renderStrokeFromProfile } from "../src/editor/engine/stroke-render"
 
+function wedgeArea(poly: Array<{ x: number; y: number }>): number {
+  let s = 0
+  for (let i = 0; i < poly.length; i++) {
+    const a = poly[i], b = poly[(i + 1) % poly.length]
+    s += a.x * b.y - b.x * a.y
+  }
+  return Math.abs(s) / 2
+}
+
 // --- straight stroke, round caps: outline + two cap fans, bounds extend past ends ---
 {
   const pts = [{ x: 0, y: 0, width: 4 }, { x: 10, y: 0, width: 4 }]
@@ -23,10 +32,12 @@ import { renderStroke, renderStrokeFromProfile } from "../src/editor/engine/stro
 {
   const pts = [{ x: 0, y: 0, width: 4 }, { x: 10, y: 0, width: 4 }, { x: 10, y: 10, width: 4 }]
   const r = renderStroke(pts, { cap: "butt" })
-  assert.strictEqual(r.polygons.length, 2, "outline + one wedge")
-  const wedge = r.polygons[1]
-  assert.strictEqual(wedge.length, 3, "wedge triangle")
-  assert.ok(wedge.some(p => p.x > 11), "wedge reaches the outer corner")
+  assert.strictEqual(r.polygons.length, 3, "outline + two side wedges")
+  for (const wedge of [r.polygons[1], r.polygons[2]]) {
+    assert.strictEqual(wedge.length, 3, "wedge triangle")
+    assert.ok(wedgeArea(wedge) > 0, "wedge has area (not degenerate)")
+  }
+  assert.ok(r.polygons.some(poly => poly.some(p => p.x > 11)), "wedge reaches the outer corner")
 }
 
 // --- reversal contributes no wedge ---
