@@ -38,7 +38,7 @@ function colorWithOpacity(color: string, opacity: number, transparency: boolean)
   return `#${h}${a.toString(16).padStart(2, '0')}`
 }
 
-interface GradientStopRGBA {
+export interface GradientStopRGBA {
   p: number
   r: number
   g: number
@@ -121,7 +121,7 @@ function oklabToRgbLocal(L: number, A: number, B: number): [number, number, numb
   ]
 }
 
-function parsedStops(stops: [number, string][]): GradientStopRGBA[] {
+export function parsedStops(stops: [number, string][]): GradientStopRGBA[] {
   return stops.map(([p, color]) => {
     const mm = /^#([0-9a-f]{6})([0-9a-f]{2})?$/i.exec(color)
     const hex = mm?.[1] ?? '000000'
@@ -141,7 +141,7 @@ function parsedStops(stops: [number, string][]): GradientStopRGBA[] {
   }).sort((a, b) => a.p - b.p)
 }
 
-function interpolateGradientStop(
+export function interpolateGradientStop(
   stops: GradientStopRGBA[],
   t: number,
   space: 'rgb' | 'hsl' | 'lab' | 'oklab',
