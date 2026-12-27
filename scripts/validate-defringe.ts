@@ -92,4 +92,20 @@ function near(a: number[], b: number[]): boolean {
   assert.ok(near(rgba(img, 1), [200, 100, 50, 100]), 'a zero width behaves like width 1')
 }
 
+// The width is rounded before the clamp, so a fractional width behaves like its
+// rounded integer: 1.5 acts as width 2 (fills the middle fringe) while 0.4 acts
+// as width 1 (leaves it). A negative width floors to 1 via Math.max(1, ...).
+{
+  const px = [200, 100, 50, 255, 0, 0, 0, 100, 0, 0, 0, 100, 0, 0, 0, 100, 200, 100, 50, 255]
+  const rounded = fimg(5, 1, px)
+  defringe(rounded, 1.5)
+  assert.ok(near(rgba(rounded, 2), [200, 100, 50, 100]), 'a fractional width rounds up to the next integer radius')
+  const low = fimg(5, 1, px)
+  defringe(low, 0.4)
+  assert.ok(near(rgba(low, 2), [0, 0, 0, 100]), 'a fractional width below 0.5 rounds down to width 1')
+  const neg = fimg(5, 1, px)
+  defringe(neg, -3)
+  assert.ok(near(rgba(neg, 2), [0, 0, 0, 100]), 'a negative width floors to the one-pixel radius')
+}
+
 console.log('defringe: interior repaint + alpha preservation, width-1 vs width-2 propagation, selection exclusion, isolated skip verified.')
