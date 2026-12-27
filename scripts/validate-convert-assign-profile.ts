@@ -33,6 +33,23 @@ const clamped = convertColorSpace(300, -50, 255, 'sRGB', 'sRGB')
 assert.deepEqual(clamped, [255, 0, 255], 'inputs clamp to 0-255')
 assert.equal(typeof convertCanvasColorSpace, 'function', 'convertCanvasColorSpace bridge helper is present (browser/DOM only)')
 
+// --- 2b. ProPhoto (D50) round-trip neutrality ------------------------------
+// ProPhoto XYZ is D50-referred; convertColorSpace Bradford-adapts D50->D65
+// before the D65 XYZ_TO_SRGB stage. Without the adaptation, neutrals tint
+// (white round-trips to [255,231,222]-style) — regression guard for that.
+const nearRGB = (got: [number, number, number], want: [number, number, number], tol: number, label: string) => {
+  for (let i = 0; i < 3; i++) assert.ok(Math.abs(got[i] - want[i]) <= tol, `${label}: channel ${i} ${got[i]} ~ ${want[i]} (±${tol})`)
+}
+const ppWhite = convertColorSpace(255, 255, 255, 'sRGB', 'ProPhotoRGB')
+nearRGB(convertColorSpace(ppWhite[0], ppWhite[1], ppWhite[2], 'ProPhotoRGB', 'sRGB'), [255, 255, 255], 2, 'white sRGB->ProPhoto->sRGB')
+nearRGB(convertColorSpace(255, 255, 255, 'ProPhotoRGB', 'sRGB'), [255, 255, 255], 2, 'ProPhoto white -> sRGB neutral')
+const ppGray = convertColorSpace(128, 128, 128, 'sRGB', 'ProPhotoRGB')
+nearRGB(convertColorSpace(ppGray[0], ppGray[1], ppGray[2], 'ProPhotoRGB', 'sRGB'), [128, 128, 128], 2, 'gray 128 sRGB->ProPhoto->sRGB')
+// (Chromatic round-trips are intentionally not asserted: the destination
+// side of convertColorSpace is a documented approximation — XYZ_TO_SRGB is
+// used for every non-sRGB destination — so only the neutral behaviour, which
+// the white-point adaptation guarantees exactly, is regression-guarded here.)
+
 // --- 3. HDR refusal logic ---------------------------------------------------
 assert.equal(hdrConversionAllowed(8).allowed, true, '8-bit conversion allowed')
 assert.equal(hdrConversionAllowed(16).allowed, true, '16-bit conversion allowed')

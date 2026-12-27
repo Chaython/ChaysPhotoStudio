@@ -148,10 +148,21 @@ const PROPHOTO_TO_XYZ_D50 = [
   [0.0000000, 0.0000000, 0.8252100],
 ]
 
-// D50 to D65 Bradford adaptation
+// Bradford white-point adaptation, precomposed as direct XYZ->XYZ matrices
+// (identical constants to color-proof.ts): D50<->D65.
+const BRADFORD_D50_TO_D65 = [
+  [0.9555766, -0.0230393, 0.0631636],
+  [-0.0282895, 1.0099416, 0.0210077],
+  [0.0122982, -0.0204830, 1.3299098],
+]
+const BRADFORD_D65_TO_D50 = [
+  [1.0478112, 0.0228866, -0.0501270],
+  [0.0295424, 0.9904844, -0.0170491],
+  [-0.0092345, 0.0150436, 0.7521316],
+]
 function adaptXYZ(xyz: number[], fromD50 = false, toD50 = false): number[] {
-  if (!fromD50 && !toD50) return xyz
-  // Simplified - would use full Bradford transform
+  if (fromD50 && !toD50) return multiplyMatrixVector(BRADFORD_D50_TO_D65, xyz)
+  if (!fromD50 && toD50) return multiplyMatrixVector(BRADFORD_D65_TO_D50, xyz)
   return xyz
 }
 
@@ -238,8 +249,9 @@ export function convertColorSpace(
       xyz = multiplyMatrixVector(ADOBERGB_TO_XYZ, linear)
       break
     case 'ProPhotoRGB':
-      // ProPhoto uses D50, would need adaptation
-      xyz = multiplyMatrixVector(PROPHOTO_TO_XYZ_D50, linear)
+      // ProPhoto XYZ is D50-referred; XYZ_TO_SRGB below is D65-referred, so the
+      // white point is Bradford-adapted D50 -> D65 (unadapted, neutrals tint).
+      xyz = adaptXYZ(multiplyMatrixVector(PROPHOTO_TO_XYZ_D50, linear), true, false)
       break
     default:
       xyz = multiplyMatrixVector(SRGB_TO_XYZ, linear)
