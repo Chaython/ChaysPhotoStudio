@@ -29,4 +29,15 @@ assert.equal(square[3 * 7 + 1], 0)
 assert.throws(() => selectionStrokeAlpha(square, 7, 7, 0, 'inside'), /width/)
 assert.throws(() => selectionStrokeAlpha(square, 7, 6, 1, 'inside'), /document-sized/)
 assert.throws(() => renderSelectionStroke(img, { width: 1, placement: 'outside', color: '#ggffff', opacity: 100 }), /color/)
+// An all-sub-128 selection has no stroke pixels (early return, all zeros).
+assert.equal(selectionStrokeAlpha(new Uint8ClampedArray(49).fill(100), 7, 7, 1, 'inside')[24], 0, 'a selection below the threshold strokes nothing')
+// Width guards above 200 and non-integer widths are rejected.
+assert.throws(() => selectionStrokeAlpha(new Uint8ClampedArray(49).fill(255), 7, 7, 201, 'inside'), /width/, 'a width above 200 is rejected')
+assert.throws(() => selectionStrokeAlpha(new Uint8ClampedArray(49).fill(255), 7, 7, 1.5, 'inside'), /width/, 'a non-integer width is rejected')
+// An unknown placement is rejected.
+assert.throws(() => selectionStrokeAlpha(new Uint8ClampedArray(49).fill(255), 7, 7, 1, 'diagonal' as never), /placement/, 'an unknown placement is rejected')
+// renderSelectionStroke opacity guards.
+assert.throws(() => renderSelectionStroke(img, { width: 1, placement: 'outside', color: '#2266aa', opacity: 101 }), /opacity/, 'an opacity above 100 is rejected')
+assert.throws(() => renderSelectionStroke(img, { width: 1, placement: 'outside', color: '#2266aa', opacity: -1 }), /opacity/, 'a negative opacity is rejected')
+
 console.log('Stroke Selection: placement, feather, canvas edges, opacity and validation passed')
