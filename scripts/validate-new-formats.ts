@@ -938,6 +938,16 @@ const histHigh=rawPreviewHistogram(mixSample)
 check(histHigh.pixels===3&&histHigh.bins[255]===1&&histHigh.bins[256+0]===2,
   'RAW histogram handles native 16-bit pixel buffers')
 check(downsampleRawPreview(mixSample)===mixSample,'Small RAW preview should reuse source')
+// downsampleRawPreview guards: an invalid source (zero dims or a length mismatch)
+// throws, a non-finite maxEdge falls back to 480, and a tiny maxEdge clamps up to 32.
+const grabPreviewThrow=(fn:()=>unknown):string=>{try{fn();return 'NO THROW'}catch(e){return String((e as Error).message)}}
+check(grabPreviewThrow(()=>downsampleRawPreview({width:0,height:1,rgba:new Uint8ClampedArray(0)} as never,32))==='Invalid RAW preview source' &&
+  grabPreviewThrow(()=>downsampleRawPreview({width:2,height:1,rgba:new Uint8ClampedArray(4)} as never,32))==='Invalid RAW preview source',
+  'An invalid RAW preview source is rejected')
+const bigPreview={width:2000,height:1000,rgba:new Uint8ClampedArray(2000*1000*4)}
+check(downsampleRawPreview(bigPreview,Number.NaN).width===480 && downsampleRawPreview(bigPreview,Number.NaN).height===240 &&
+  downsampleRawPreview(bigPreview,1).width===32 && downsampleRawPreview(bigPreview,1).height===16,
+  'A non-finite maxEdge falls back to 480 and a tiny maxEdge clamps up to 32')
 // Two separate TIFF IFDs, each containing an 8-bit grayscale page.
 const tiff=new Uint8Array(258);const tv=new DataView(tiff.buffer)
 tiff[0]=73;tiff[1]=73;tv.setUint16(2,42,true);tv.setUint32(4,8,true)
