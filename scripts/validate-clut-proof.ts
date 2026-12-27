@@ -5,7 +5,7 @@
 // so white PCS maps to no ink and black PCS to full K — proof results are exactly
 // predictable with an identity source matrix.
 import assert from 'node:assert/strict'
-import { parseIccProfileBytes, proofRgbIcc, proofRgb, registerIccProfile, cmykToRgbPreview, xyzToLabNormalized, type Mat3 } from '../src/editor/engine/color-proof'
+import { parseIccProfileBytes, proofRgbIcc, proofRgb, registerIccProfile, iccGamutHull, inGamut, cmykToRgbPreview, xyzToLabNormalized, type Mat3 } from '../src/editor/engine/color-proof'
 
 const ascii = (b: Uint8Array, o: number, s: string) => { for (let i = 0; i < s.length; i++) b[o + i] = s.charCodeAt(i) }
 const u32 = (b: Uint8Array, o: number, v: number) => new DataView(b.buffer, b.byteOffset, b.byteLength).setUint32(o, v >>> 0, false)
@@ -44,6 +44,31 @@ const buildProfile = (deviceClass: string, tags: [string, Uint8Array][], illumin
   tags.forEach(([name], i) => { ascii(out, 132 + i * 12, name); dv.setUint32(136 + i * 12, offs[i], false); dv.setUint32(140 + i * 12, tags[i][1].length, false) })
   tags.forEach(([, data], i) => out.set(data, offs[i]))
   return out
+}
+
+// mft2 A2B for the gamut hull: 4 in / 3 out, 2^4 grid; PCS = Lab-normalised
+// with L = 1 - 0.5*max(ink), a = 0.5 + 0.4*(m - c), b = 0.5 + 0.4*(y - k).
+// Two-entry ramp curves (true identity); single-entry curves would be constant.
+const buildMft2CmykA2b = (): Uint8Array => {
+  const inCh = 4, outCh = 3, pts = 2
+  const clutCount = outCh * pts ** inCh
+  const d = new Uint8Array(52 + inCh * 2 * 2 + clutCount * 2 + outCh * 2 * 2)
+  const dv = new DataView(d.buffer)
+  ascii(d, 0, 'mft2')
+  d[8] = inCh; d[9] = outCh; d[10] = pts; d[11] = 0
+  for (let i = 0; i < 9; i++) dv.setInt32(12 + i * 4, i % 4 === 0 ? 65536 : 0, false)
+  dv.setUint16(48, 2, false); dv.setUint16(50, 2, false)
+  let pos = 52
+  for (let ch = 0; ch < inCh; ch++) { dv.setUint16(pos + ch * 4, 0, false); dv.setUint16(pos + ch * 4 + 2, 65535, false) }
+  pos += inCh * 2 * 2
+  for (let i = 0; i < pts ** inCh; i++) {
+    const c = Math.floor(i / 8), m = Math.floor(i / 4) % 2, y = Math.floor(i / 2) % 2, k = i % 2
+    const pcs = [1 - 0.5 * Math.max(c, m, y, k), 0.5 + 0.4 * (m - c), 0.5 + 0.4 * (y - k)]
+    for (let ch = 0; ch < outCh; ch++) dv.setUint16(pos + (i * outCh + ch) * 2, Math.round(pcs[ch] * 65535), false)
+  }
+  pos += clutCount * 2
+  for (let ch = 0; ch < outCh; ch++) { dv.setUint16(pos + ch * 4, 0, false); dv.setUint16(pos + ch * 4 + 2, 65535, false) }
+  return d
 }
 
 // ---- cmykToRgbPreview unit behavior ----
@@ -135,4 +160,22 @@ near(wiredUnknown.rgb, [0.25, 0.5, 0.75])
 // non-ICC bytes rejected
 assert.equal(registerIccProfile(new Uint8Array([1, 2, 3]), 'bad'), false, 'registerIccProfile rejects non-ICC bytes')
 
-console.log('CLUT CMYK proofing: preview conversion, B2A identity proof (white/black/red/gray), Lab PCS input (xyzToLabNormalized + dstPcsLab), settings wiring (registerIccProfile + proofRgb custom-cmyk), precedence over A2B search, fallback range passed')
+// ---- gamut hull from the A2B table (out-of-gamut detection) ----
+const hullProf = buildProfile('CMYK', [['A2B0', buildMft2CmykA2b()], ['B2A0', buildMft1Cmyk()]], 'Lab ')
+const hullParsed = parseIccProfileBytes(hullProf, 'Hull')!
+assert.notEqual(hullParsed.clut, null, 'A2B CLUT present for hull')
+const hull = iccGamutHull(hullParsed.clut!)
+assert.notEqual(hull, null, 'A2B hull builds')
+assert.ok(hull!.polygon.length >= 3, 'polygon non-degenerate')
+assert.ok(Math.abs(hull!.lMin - 0.5) < 0.01 && Math.abs(hull!.lMax - 1) < 0.01, 'L range from samples')
+// square hull [0.1, 0.9]^2: centre in, outside-polygon out, L below range out
+assert.ok(inGamut(hull!, [0.75, 0.5, 0.5]), 'centre in gamut')
+assert.ok(!inGamut(hull!, [0.75, 0.95, 0.5]), 'outside polygon is out')
+assert.ok(!inGamut(hull!, [0.3, 0.5, 0.5]), 'L below range is out')
+// wiring through proofRgbIcc: gray stays in gamut, very dark source is out
+const hullIn = proofRgbIcc([0.5, 0.5, 0.5], ID, ID, false, null, 'relative', hullParsed.clut, hullParsed.invClut, true)
+assert.equal(hullIn.out, false, 'gray in gamut via hull')
+const hullOut = proofRgbIcc([0.02, 0.02, 0.02], ID, ID, false, null, 'relative', hullParsed.clut, hullParsed.invClut, true)
+assert.equal(hullOut.out, true, 'very dark source out of gamut via hull')
+
+console.log('CLUT CMYK proofing: preview conversion, B2A identity proof (white/black/red/gray), Lab PCS input (xyzToLabNormalized + dstPcsLab), settings wiring (registerIccProfile + proofRgb custom-cmyk), gamut hull (A2B polygon + L range + wiring), precedence over A2B search, fallback range passed')

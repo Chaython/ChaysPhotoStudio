@@ -238,13 +238,17 @@ export function proofRgbIcc(
     // Lab-PCS profiles (header offset 20 = 'Lab ', e.g. GRACoL2006/RSWOP/SWOP)
     // take Lab-normalised input — verified against their B2A tables (Lab white
     // -> no ink, Lab black -> rich/K black); XYZ input would be garbage.
-    const devOut = clutSample(dstInvClut, dstPcsLab ? xyzToLabNormalized(xyz) : xyz)
+    const pcs = dstPcsLab ? xyzToLabNormalized(xyz) : xyz
+    const devOut = clutSample(dstInvClut, pcs)
     preview = dstInvClut.outCh === 4
     dev = preview ? cmykToRgbPreview(devOut) : [devOut[0], devOut[1], devOut[2]] as [number, number, number]
-    // A forward B2A table clamps out-of-gamut ink internally, so clipping is not
-    // detectable here; the gamut warning for CLUT-only destinations stays off
-    // (follow-up: derive the gamut hull from the A2B0 table).
-    out = false
+    // Out-of-gamut: the source PCS point must lie inside the A2B table's gamut
+    // hull — no ink combination reproduces points outside it. A forward B2A
+    // clamps clipping internally, so the hull is the detection mechanism; with
+    // no A2B table the warning stays off (documented approximation: the hull of
+    // sampled points, convex in (a*, b*) plus an L* range).
+    const hull = dstClut ? iccGamutHull(dstClut) : null
+    out = hull ? !inGamut(hull, pcs) : false
   } else if (dstClut) {
     // CLUT destination: PCS -> device via inverse sampling; out-of-gamut when
     // the PCS point falls outside the CLUT's per-channel output range.
@@ -791,4 +795,102 @@ export function clutInverseSample(clut: IccClut, out: number[], steps = 16): [nu
     if (!improved) { step *= 0.5; if (step < 1e-4) break }
   }
   return best
+}
+
+/** Gamut hull of a device profile: the convex polygon traced by the A2B table's
+ *  PCS outputs in the (channel 1, channel 2) plane — (a*, b*) normalised for
+ *  Lab-PCS profiles — plus the channel-0 (L*) range seen. A source point
+ *  outside the hull cannot be produced by any ink combination, so it is
+ *  out-of-gamut. Samples every table point (output curves applied; stride
+ *  caps huge tables at ~20k points). The hull of samples is a subset of the
+ *  true gamut's convex hull, so convex gamuts never over-warn; concave
+ *  boundaries may under-warn slightly — the standard approximation for print
+ *  gamut warnings. Cached per CLUT object. */
+export interface IccGamutHull {
+  /** (channel 1, channel 2) normalised polygon vertices (monotone-chain order). */
+  polygon: [number, number][]
+  /** channel-0 (L*) range over the samples. */
+  lMin: number
+  lMax: number
+}
+
+const hullCache = new WeakMap<IccClut, IccGamutHull | null>()
+
+export function iccGamutHull(clut: IccClut): IccGamutHull | null {
+  if (clut.outCh < 3) return null
+  const cached = hullCache.get(clut)
+  if (cached !== undefined) return cached
+  const total = clut.grid[0] ** clut.inCh
+  const stride = total > 20000 ? Math.ceil(total / 20000) : 1
+  const abPoints: [number, number][] = []
+  let lMin = 2
+  let lMax = -1
+  for (let idx = 0; idx < total; idx += stride) {
+    const base = idx * clut.outCh
+    const l = clut.outCurves ? curveApply(clut.outCurves[0], clut.data[base]) : clut.data[base]
+    const a = clut.outCurves ? curveApply(clut.outCurves[1] ?? clut.outCurves[0], clut.data[base + 1]) : clut.data[base + 1]
+    const b = clut.outCurves ? curveApply(clut.outCurves[2] ?? clut.outCurves[0], clut.data[base + 2]) : clut.data[base + 2]
+    abPoints.push([a, b])
+    if (l < lMin) lMin = l
+    if (l > lMax) lMax = l
+  }
+  const hull: IccGamutHull = { polygon: convexHull2(abPoints), lMin, lMax }
+  hullCache.set(clut, hull)
+  return hull
+}
+
+/** Monotone-chain convex hull; collinear points are dropped. */
+function convexHull2(points: [number, number][]): [number, number][] {
+  const pts = [...points].sort((p, q) => p[0] - q[0] || p[1] - q[1])
+  const cross = (o: [number, number], a: [number, number], b: [number, number]) =>
+    (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+  const lower: [number, number][] = []
+  for (const p of pts) {
+    while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], p) <= 0) lower.pop()
+    lower.push(p)
+  }
+  const upper: [number, number][] = []
+  for (let i = pts.length - 1; i >= 0; i--) {
+    const p = pts[i]
+    while (upper.length >= 2 && cross(upper[upper.length - 2], upper[upper.length - 1], p) <= 0) upper.pop()
+    upper.push(p)
+  }
+  lower.pop()
+  upper.pop()
+  return lower.concat(upper)
+}
+
+/** Ray-casting point-in-polygon test. */
+function pointInPolygon(pt: [number, number], poly: [number, number][]): boolean {
+  let inside = false
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const xi = poly[i][0], yi = poly[i][1], xj = poly[j][0], yj = poly[j][1]
+    if ((yi > pt[1]) !== (yj > pt[1]) && pt[0] < ((xj - xi) * (pt[1] - yi)) / (yj - yi) + xi) inside = !inside
+  }
+  return inside
+}
+
+/** True when a normalised PCS point (L*, a*, b* encoding) lies inside the hull:
+ *  channel 0 within [lMin, lMax] plus a small margin, (channel 1, channel 2)
+ *  inside the polygon or within edgeMargin of one of its edges. The edge
+ *  tolerance absorbs sampling/boundary noise so in-gamut points on the boundary
+ *  never trigger a false gamut warning (under-warning near concave boundaries
+ *  is the documented direction of this approximation). */
+export function inGamut(hull: IccGamutHull, lab: [number, number, number], lMargin = 0.02, edgeMargin = 0.01): boolean {
+  if (lab[0] < hull.lMin - lMargin || lab[0] > hull.lMax + lMargin) return false
+  const pt: [number, number] = [lab[1], lab[2]]
+  if (pointInPolygon(pt, hull.polygon)) return true
+  for (let i = 0, j = hull.polygon.length - 1; i < hull.polygon.length; j = i++) {
+    if (segDist(pt, hull.polygon[j], hull.polygon[i]) <= edgeMargin) return true
+  }
+  return false
+}
+
+/** Distance from point p to segment a-b. */
+function segDist(p: [number, number], a: [number, number], b: [number, number]): number {
+  const dx = b[0] - a[0], dy = b[1] - a[1]
+  const len2 = dx * dx + dy * dy
+  const t = len2 === 0 ? 0 : Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / len2))
+  const qx = a[0] + t * dx - p[0], qy = a[1] + t * dy - p[1]
+  return Math.sqrt(qx * qx + qy * qy)
 }
