@@ -192,6 +192,21 @@ const trcByMatrix = new Map<string, { r: Trc; g: Trc; b: Trc }>()
  *  profile's CLUT is resolved by matrix identity without persisting the table. */
 const clutByMatrix = new Map<string, IccClut>()
 
+/** Parsed ICC profiles registered by key (the custom-cmyk proof path). Settings
+ *  carry only the key, so ProofSettings stays serializable. */
+const loadedIcc = new Map<string, NonNullable<ReturnType<typeof parseIccProfileBytes>>>()
+
+/** Parse and register an ICC profile under `key`; false when it is not a
+ *  supported profile (bad header/size). Used for CMYK CLUT destinations. */
+export function registerIccProfile(bytes: Uint8Array, key: string): boolean {
+  const parsed = parseIccProfileBytes(bytes)
+  if (!parsed) return false
+  loadedIcc.set(key, parsed)
+  return true
+}
+
+const IDENTITY_MAT3: Mat3 = [1, 0, 0, 0, 1, 0, 0, 0, 1]
+
 /** Real matrix+TRC simulation: source working space -> PCS -> destination device.
  *  Matrix+TRC, with an optional mft2 CLUT destination (`dstClut`). `dstTrc` may be null, which falls back to the
  *  sRGB TRC for encoding device values. Returns the simulated display RGB and
@@ -305,11 +320,21 @@ function compressToGamut(v: [number, number, number], intent: ProofSettings['int
   return out
 }
 
-function proofRgb(
+export function proofRgb(
   rgb: [number,number,number],
   srcMatrix: Mat3,
   settings: ProofSettings,
 ): { rgb: [number,number,number]; out: boolean } {
+  // Loaded CMYK (CLUT-only) destination: PCS -> device through the profile's
+  // B2A inverse CLUT; 4-channel ink becomes a display preview. Lab PCS
+  // (header offset 20) takes Lab-normalised input. Falls through to the
+  // analytic path when the key is unknown or there is no usable inverse CLUT.
+  if (settings.profile === 'custom-cmyk' && settings.customIccKey) {
+    const loaded = loadedIcc.get(settings.customIccKey)
+    if (loaded && loaded.invClut && loaded.invClut.outCh >= 3) {
+      return proofRgbIcc(rgb, srcMatrix, IDENTITY_MAT3, false, loaded.trc, settings.intent, loaded.clut, loaded.invClut, loaded.pcsIlluminant === 'Lab ')
+    }
+  }
   const target=profileMatrix(settings)
   if (!target) return { rgb, out:false }
   // Real ICC simulation for a loaded custom matrix RGB profile: source->

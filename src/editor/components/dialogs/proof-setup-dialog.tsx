@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { engine } from '../../engine/engine'
-import { DEFAULT_PROOF_SETTINGS, parseMatrixRgbIcc } from '../../engine/color-proof'
+import { DEFAULT_PROOF_SETTINGS, parseMatrixRgbIcc, parseIccProfileBytes, registerIccProfile } from '../../engine/color-proof'
 import { useEditorStore } from '../../store'
 import { DEFAULT_GAMUT_COLOR } from '../../engine/color-proof'
 import type { ProofProfileId, ProofSettings } from '../../types'
@@ -27,6 +27,7 @@ const PROFILE_LABELS: Record<ProofProfileId,string> = {
   'cmyk-swop':'Working CMYK — U.S. Web Coated (SWOP) approximation',
   'gray-20':'Working Gray — Dot Gain 20%',
   'custom-rgb':'Custom matrix RGB ICC',
+  'custom-cmyk':'Custom CMYK ICC (B2A CLUT)',
 }
 
 function CheckRow(props:{label:string;checked:boolean;onChange:(v:boolean)=>void;disabled?:boolean}) {
@@ -60,7 +61,7 @@ export function ProofSetupDialog({ onClose }: DialogProps) {
   },[initialDocId])
 
   const profileLabel=useMemo(()=>{
-    if(settings.profile==='custom-rgb') return settings.customProfileName || PROFILE_LABELS['custom-rgb']
+    if(settings.profile==='custom-rgb'||settings.profile==='custom-cmyk') return settings.customProfileName || PROFILE_LABELS[settings.profile]
     return PROFILE_LABELS[settings.profile]
   },[settings.profile,settings.customProfileName])
 
@@ -77,9 +78,22 @@ export function ProofSetupDialog({ onClose }: DialogProps) {
       if(!file)return
       try{
         const bytes=new Uint8Array(await file.arrayBuffer())
+        // CMYK (CLUT-only) destinations go through the B2A inverse CLUT; the
+        // settings carry only a registration key so ProofSettings stays serializable.
+        const probe=parseIccProfileBytes(bytes,file.name)
+        if(probe&&probe.deviceClass==='CMYK'&&probe.invClut&&probe.invClut.outCh>=3){
+          const key='icc:'+file.name+':'+bytes.length
+          if(!registerIccProfile(bytes,key)){
+            setIccMessage('ICC load failed: profile could not be parsed')
+            return
+          }
+          setSettings(cur=>({...cur,profile:'custom-cmyk',customIccKey:key,customProfileName:probe.name}))
+          setIccMessage('Loaded '+probe.name+' (CMYK proof)')
+          return
+        }
         const parsed=parseMatrixRgbIcc(bytes,file.name)
         if(!parsed){
-          setIccMessage('Unsupported ICC. This proof pass supports RGB matrix-shaper profiles with rXYZ/gXYZ/bXYZ tags; LUT and CMYK ICC profiles are not approximated as if they were exact.')
+          setIccMessage('Unsupported ICC. This proof pass supports RGB matrix-shaper profiles with rXYZ/gXYZ/bXYZ tags and CMYK profiles with a B2A CLUT tag.')
           return
         }
         setSettings(cur=>({
@@ -136,10 +150,12 @@ export function ProofSetupDialog({ onClose }: DialogProps) {
           </Select>
         </div>
 
-        {settings.profile==='custom-rgb' && (
+        {(settings.profile==='custom-rgb'||settings.profile==='custom-cmyk') && (
           <div className="rounded border border-border p-2 space-y-2">
             <div className="text-[10px] text-muted-foreground">
-              {settings.customMatrix ? 'Loaded: '+(settings.customProfileName||'Custom RGB ICC') : 'No custom RGB ICC loaded.'}
+              {settings.profile==='custom-cmyk'
+                ? (settings.customIccKey ? 'Loaded: '+(settings.customProfileName||'Custom CMYK ICC') : 'No custom CMYK ICC loaded.')
+                : (settings.customMatrix ? 'Loaded: '+(settings.customProfileName||'Custom RGB ICC') : 'No custom RGB ICC loaded.')}
             </div>
             <Button size="sm" variant="secondary" onClick={importIcc}>Load ICC / ICM…</Button>
             {iccMessage && <div className="text-[10px] text-muted-foreground leading-relaxed">{iccMessage}</div>}

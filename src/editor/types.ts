@@ -944,7 +944,7 @@ export interface ImageMetadata {
 }
 
 // ---------- Document ----------
-export type ProofProfileId = 'srgb' | 'display-p3' | 'adobe-rgb' | 'cmyk-swop' | 'gray-20' | 'custom-rgb'
+export type ProofProfileId = 'srgb' | 'display-p3' | 'adobe-rgb' | 'cmyk-swop' | 'gray-20' | 'custom-rgb' | 'custom-cmyk'
 
 export interface ProofSettings {
   enabled: boolean
@@ -956,6 +956,9 @@ export interface ProofSettings {
   /** Matrix-shaper RGB ICC primaries, row-major XYZ PCS matrix. */
   customMatrix?: [number, number, number, number, number, number, number, number, number]
   customProfileName?: string
+  /** Key into the engine's loaded-ICC registry (registerIccProfile) for
+   *  custom-cmyk destinations; keeps ProofSettings serializable. */
+  customIccKey?: string
   /** Gamut-warning fill colour as 0-255 RGB (Proof Setup, Photoshop parity);
    *  defaults to 50% gray. Display-only — never touches layer pixels. */
   gamutColor?: [number, number, number]

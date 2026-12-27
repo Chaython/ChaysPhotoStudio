@@ -5,7 +5,7 @@
 // so white PCS maps to no ink and black PCS to full K — proof results are exactly
 // predictable with an identity source matrix.
 import assert from 'node:assert/strict'
-import { parseIccProfileBytes, proofRgbIcc, cmykToRgbPreview, xyzToLabNormalized, type Mat3 } from '../src/editor/engine/color-proof'
+import { parseIccProfileBytes, proofRgbIcc, proofRgb, registerIccProfile, cmykToRgbPreview, xyzToLabNormalized, type Mat3 } from '../src/editor/engine/color-proof'
 
 const ascii = (b: Uint8Array, o: number, s: string) => { for (let i = 0; i < s.length; i++) b[o + i] = s.charCodeAt(i) }
 const u32 = (b: Uint8Array, o: number, v: number) => new DataView(b.buffer, b.byteOffset, b.byteLength).setUint32(o, v >>> 0, false)
@@ -101,4 +101,18 @@ near(xyzWhite.rgb, [1, 1, 1])
 const labBlack = proofRgbIcc([0, 0, 0], ID, ID, false, null, 'relative', null, labInv, true)
 near(labBlack.rgb, [0, 0.375, 0.375])
 
-console.log('CLUT CMYK proofing: preview conversion, B2A identity proof (white/black/red/gray), Lab PCS input (xyzToLabNormalized + dstPcsLab), precedence over A2B search, fallback range passed')
+// ---- settings wiring: custom-cmyk proof through proofRgb (dialog path) ----
+const wiredKey = 'validator-cmyk-lab'
+assert.ok(registerIccProfile(labProf, wiredKey), 'registerIccProfile accepts the Lab CMYK fixture')
+const wiredSettings = { enabled: true, gamutWarning: false, profile: 'custom-cmyk' as const, intent: 'relative' as const, blackPointCompensation: false, simulatePaperColor: false, customIccKey: wiredKey }
+const wiredWhite = proofRgb([1, 1, 1], ID, wiredSettings)
+near(wiredWhite.rgb, xyzToLabNormalized([1, 1, 1]))
+const wiredBlack = proofRgb([0, 0, 0], ID, wiredSettings)
+near(wiredBlack.rgb, [0, 0.375, 0.375])
+// unknown key -> analytic passthrough (unchanged rgb, no crash)
+const wiredUnknown = proofRgb([0.25, 0.5, 0.75], ID, { ...wiredSettings, customIccKey: 'no-such-key' })
+near(wiredUnknown.rgb, [0.25, 0.5, 0.75])
+// non-ICC bytes rejected
+assert.equal(registerIccProfile(new Uint8Array([1, 2, 3]), 'bad'), false, 'registerIccProfile rejects non-ICC bytes')
+
+console.log('CLUT CMYK proofing: preview conversion, B2A identity proof (white/black/red/gray), Lab PCS input (xyzToLabNormalized + dstPcsLab), settings wiring (registerIccProfile + proofRgb custom-cmyk), precedence over A2B search, fallback range passed')
