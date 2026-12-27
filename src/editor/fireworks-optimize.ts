@@ -28,3 +28,12 @@ export function optimizePaneLabel(index: number, panes: number, format: Optimize
   const settings = format === 'jpeg' || format === 'webp' ? ` ${format.toUpperCase()} q${quality}` : ` ${format.toUpperCase()}`
   return panes === 2 ? `Preview${settings}` : `Preview ${index}${settings}`
 }
+
+/** Live preview encoding: JPEG/WebP preview panes round-trip the snapshot
+ *  through the selected quality; PNG is lossless and GIF has no still-frame
+ *  preview, so those panes keep the raw snapshot. */
+export function previewPaneEncoding(format: OptimizeFormat, quality: number): { mime: string; quality: number } | null {
+  if (format !== 'jpeg' && format !== 'webp') return null
+  const q = Math.max(0, Math.min(100, quality)) / 100
+  return { mime: `image/${format}`, quality: q }
+}

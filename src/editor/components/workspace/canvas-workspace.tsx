@@ -17,7 +17,7 @@ import { canvasPixelCapabilities, fileToCanvas } from '../../utils/canvas'
 import { TOOL_MAP } from '../../constants/tools'
 import { DocumentTabs } from './document-tabs'
 import { FireworksDocumentBar, type FireworksViewMode } from './fireworks-document-bar'
-import { optimizePaneLabel, type OptimizeFormat } from '../../fireworks-optimize'
+import { optimizePaneLabel, previewPaneEncoding, type OptimizeFormat } from '../../fireworks-optimize'
 import { NativeModuleShell } from '../panels/native-module-shell'
 
 export function CanvasWorkspace({ mobile = false }: { mobile?: boolean }) {
@@ -197,6 +197,8 @@ export function CanvasWorkspace({ mobile = false }: { mobile?: boolean }) {
 function FireworksPreviewGrid({ view }: { view: FireworksViewMode }) {
   const panes = view === '4-up' ? 4 : view === '2-up' ? 2 : 1
   const canvases = useRef<(HTMLCanvasElement | null)[]>([])
+  const previewRef = useRef<HTMLImageElement | null>(null)
+  const encodePending = useRef(false)
   // The Optimize panel publishes its settings; preview panes caption them.
   const [optimize, setOptimize] = useState<{ format: OptimizeFormat; quality: number }>({ format: 'jpeg', quality: 80 })
   useEffect(() => {
@@ -220,6 +222,31 @@ function FireworksPreviewGrid({ view }: { view: FireworksViewMode }) {
         last = time
         const source = getViewport().canvas
         if (source) {
+          // Preview panes round-trip the snapshot through the selected lossy
+          // format so the comparison reflects the Optimize settings; pane 0
+          // stays the lossless original. PNG/GIF panes keep the raw snapshot.
+          const enc = previewPaneEncoding(optimize.format, optimize.quality)
+          if (panes > 1 && enc && !encodePending.current) {
+            encodePending.current = true
+            try {
+              const off = document.createElement('canvas')
+              off.width = source.width
+              off.height = source.height
+              const octx = off.getContext('2d')
+              if (!octx) {
+                encodePending.current = false
+              } else {
+                octx.drawImage(source, 0, 0)
+                const img = new Image()
+                img.onload = () => { previewRef.current = img; encodePending.current = false }
+                img.onerror = () => { encodePending.current = false }
+                img.src = off.toDataURL(enc.mime, enc.quality)
+              }
+            } catch {
+              encodePending.current = false
+            }
+          }
+          const preview = previewRef.current
           for (let i = 0; i < panes; i++) {
             const canvas = canvases.current[i]
             if (!canvas) continue
@@ -237,7 +264,8 @@ function FireworksPreviewGrid({ view }: { view: FireworksViewMode }) {
             const w = source.width * scale
             const h = source.height * scale
             ctx.imageSmoothingQuality = 'high'
-            ctx.drawImage(source, (width - w) / 2, (height - h) / 2, w, h)
+            const shown = i > 0 && preview ? preview : source
+            ctx.drawImage(shown, (width - w) / 2, (height - h) / 2, w, h)
           }
         }
       }
@@ -245,7 +273,7 @@ function FireworksPreviewGrid({ view }: { view: FireworksViewMode }) {
     }
     raf = requestAnimationFrame(draw)
     return () => cancelAnimationFrame(raf)
-  }, [panes])
+  }, [panes, optimize.format, optimize.quality])
 
   const label = (index: number) => optimizePaneLabel(index, panes, optimize.format, optimize.quality)
 
