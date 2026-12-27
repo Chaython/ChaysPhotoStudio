@@ -6,9 +6,17 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { runEmbeddedInterpreter, getEmbeddedWorkerSource } from '../src/editor/plugins/embedded-interpreters'
 
+// bun exposes a global Worker; the guard under test requires its absence, so
+// neutralize it for these headless guard checks and restore it afterwards.
+const originalWorker = (globalThis as { Worker?: unknown }).Worker
+Object.defineProperty(globalThis, 'Worker', { value: undefined, configurable: true, writable: true })
+
 assert.throws(() => runEmbeddedInterpreter('scheme', '   '), /Web Workers are unavailable/, 'the Worker guard fires before source validation')
 assert.throws(() => runEmbeddedInterpreter('scheme', 'x'.repeat(64001)), /Web Workers are unavailable/, 'the Worker guard precedes the size guard')
 assert.throws(() => runEmbeddedInterpreter('python', 'print(1)'), /Web Workers are unavailable/, 'the Worker guard precedes the python permission guard')
+
+// Restore the runtime's original Worker global.
+Object.defineProperty(globalThis, 'Worker', { value: originalWorker, configurable: true, writable: true })
 
 {
   const schemeSource = getEmbeddedWorkerSource('scheme')
