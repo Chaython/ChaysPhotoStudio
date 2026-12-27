@@ -101,8 +101,12 @@ export function LayersPanel() {
                   }
                   if (targetIsGroup && target) {
                     engine.moveLayersIntoGroup(targetId, [source], { scope: 'global' })
+                  } else if (doc && doc.selectedLayerIds?.includes(source) && doc.selectedLayerIds.length > 1 && !doc.selectedLayerIds.includes(targetId)) {
+                    // Dragging a multi-selection: anchor the move on the drop target
+                    engine.reorderSelectedLayersAt(targetId, { scope: 'global' })
                   } else {
-                    reorder(targetId, idxOf(targetId))
+                    // Move the DRAGGED layer to the drop target's display position
+                    reorder(source, idxOf(targetId))
                   }
                   dragId.current = null
                 }}
@@ -639,7 +643,7 @@ function LayerRow({
       <div
         role="listitem"
         draggable
-        onDragStart={e => { e.dataTransfer.effectAllowed = 'move'; onDragStart() }}
+        onDragStart={e => { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', meta.id); onDragStart() }}
         onDragOver={e => e.preventDefault()}
         onDrop={e => { e.preventDefault(); onDropAt(meta.id, isGroup) }}
         onClick={onActivate}

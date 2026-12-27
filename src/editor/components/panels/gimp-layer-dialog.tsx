@@ -83,8 +83,14 @@ export function GimpLayersDialog() {
     const sourceId = e.dataTransfer.getData('text/plain') || dragSource
     if (!sourceId || sourceId === targetId) { handleDragEnd(); return }
 
-    // Move layer in stack - would need engine method
-    pushToast('Layer reorder not yet implemented', 'info')
+    // Move the dragged layer to the drop target's stack position. The store's
+    // layers are display order (top = first); the engine stack is reversed.
+    const targetDisplayIdx = layers.findIndex(l => l.id === targetId)
+    const doc = engine.activeDoc
+    if (targetDisplayIdx >= 0 && doc) {
+      engine.reorderLayer(sourceId, doc.layers.length - 1 - targetDisplayIdx, { scope: 'global' })
+      syncFromEngine()
+    }
     handleDragEnd()
   }
 

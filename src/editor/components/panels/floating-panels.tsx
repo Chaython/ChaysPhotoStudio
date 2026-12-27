@@ -207,7 +207,10 @@ function onSessionMove(e: PointerEvent) {
   // capture of the original dock tab. A stale mouse drag must never be
   // updated by hover or right-click movement after the left button releases.
   if (e.pointerType === 'mouse' && (e.buttons & 1) === 0) {
-    commitSession(true)
+    // The button was released somewhere we never saw it (often outside the
+    // window). Keep whatever the gesture achieved — snapping back to the
+    // start rect reads as "the resize reset itself".
+    commitSession(false)
     return
   }
   const vw = window.innerWidth
@@ -266,6 +269,13 @@ function onSessionMove(e: PointerEvent) {
 function onSessionEnd(e: PointerEvent) {
   const s = session
   if (!s || e.pointerId !== s.pointerId) return
+  // A canceled gesture (browser takeover, focus loss mid-drag, pointer leaving
+  // the window) keeps the rect the gesture reached; canceling here snaps the
+  // window back to its start size, which reads as an unexpected reset.
+  if (e.type === 'pointercancel') {
+    commitSession(false)
+    return
+  }
   // Pointer IDs are reused across mouse buttons. A secondary-button release
   // from a context menu must not commit a previously started drag to the dock
   // currently under the pointer.
