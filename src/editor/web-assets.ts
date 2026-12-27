@@ -4,6 +4,8 @@
 export type WebRegionKind = 'slice' | 'hotspot'
 // Slices stay rectangular; circle/polygon shapes apply to hotspots only.
 export type WebRegionShape = 'rect' | 'circle' | 'poly'
+/** Per-slice raster export format. Hotspots are image-map areas, never raster-exported. */
+ export type WebRegionFormat = 'png' | 'jpeg' | 'webp'
 export interface WebRegion {
   id: string
   kind: WebRegionKind
@@ -18,6 +20,10 @@ export interface WebRegion {
   href?: string
   alt?: string
   target?: '_self' | '_blank'
+  /** Per-slice raster export overrides; only slices raster-export. */
+  format?: WebRegionFormat
+  /** Per-slice JPEG/WebP quality (1-100); png ignores quality. */
+  quality?: number
 }
 export const MAX_WEB_REGIONS = 128
 /** Polygon hotspots accept at most 60 vertices (120 coordinate entries). */
@@ -94,12 +100,22 @@ export function normalizeWebRegions(input: unknown, width: number, height: numbe
     x = Math.max(0, x); y = Math.max(0, y)
     w = right - x; h = bottom - y
     if (w < 1 || h < 1) continue
+    // Per-slice raster export overrides, slices only. Invalid values are
+    // dropped so export falls back to the dialog's global format/quality.
+    const rawFormat = r.format
+    const rawQuality = r.quality
+    const format = kind === 'slice' && (rawFormat === 'png' || rawFormat === 'jpeg' || rawFormat === 'webp')
+      ? rawFormat as WebRegionFormat : undefined
+    const quality = kind === 'slice' && typeof rawQuality === 'number' && Number.isSafeInteger(rawQuality)
+      && rawQuality >= 1 && rawQuality <= 100 ? rawQuality : undefined
     ids.add(r.id)
     out.push({
       id: r.id, kind, name: typeof r.name === 'string' ? r.name.slice(0, 120) : kind,
       x, y, width: w, height: h,
       ...(shape === 'circle' ? { shape: 'circle' as const }
         : shape === 'poly' && points ? { shape: 'poly' as const, points } : {}),
+      ...(format ? { format } : {}),
+      ...(quality !== undefined ? { quality } : {}),
       href: typeof r.href === 'string' ? r.href.slice(0, 2048) : '',
       alt: typeof r.alt === 'string' ? r.alt.slice(0, 280) : '',
       target: r.target === '_blank' ? '_blank' : '_self',

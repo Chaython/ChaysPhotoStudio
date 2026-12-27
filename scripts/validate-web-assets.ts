@@ -65,4 +65,23 @@ assert.equal(webSafeHref('a"b'), '', 'a quote in the href is rejected')
 assert.equal(webSafeHref('   '), '', 'a whitespace-only href is rejected')
 assert.equal(fileStem('   '), '-', 'whitespace collapses to a dash') 
 
-console.log('Web slice/hotspot geometry, safe URL rules, HTML escaping (escapeWebHtml) and image-map output verified')
+// Per-slice raster export overrides: slices may pin format/quality; hotspots
+// never raster-export, and invalid overrides are dropped so export falls back
+// to the dialog's global format/quality.
+{
+  const base = { id: 's', name: 'x', x: 0, y: 0, width: 10, height: 10 }
+  const one = (extra: object) => normalizeWebRegions([{ ...base, kind: 'slice', ...extra }], 50, 40)[0]
+  assert.equal(one({ format: 'jpeg' }).format, 'jpeg', 'a slice keeps its format override')
+  assert.equal(one({ quality: 80 }).quality, 80, 'a slice keeps its quality override')
+  assert.equal(one({ format: 'gif' }).format, undefined, 'an unknown format is dropped')
+  assert.equal(one({ quality: 0 }).quality, undefined, 'quality below 1 is dropped')
+  assert.equal(one({ quality: 101 }).quality, undefined, 'quality above 100 is dropped')
+  assert.equal(one({ quality: 12.5 }).quality, undefined, 'a fractional quality is dropped')
+  assert.equal(one({ format: 'webp', quality: 1 }).quality, 1, 'quality 1 is kept')
+  assert.equal(one({ format: 'png', quality: 100 }).format, 'png', 'png and quality 100 are kept')
+  const hotspot = normalizeWebRegions([{ id: 'h', kind: 'hotspot', name: 'x', x: 0, y: 0, width: 10, height: 10, href: 'https://example.com', format: 'jpeg', quality: 50 }], 50, 40)[0]
+  assert.equal(hotspot.format, undefined, 'a hotspot never carries a format override')
+  assert.equal(hotspot.quality, undefined, 'a hotspot never carries a quality override')
+}
+
+console.log('Web slice/hotspot geometry, safe URL rules, HTML escaping (escapeWebHtml), image-map output and per-slice export overrides verified')

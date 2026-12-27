@@ -225,8 +225,12 @@ export function WebAssetsDialog({ inst, onClose }: DialogProps) {
         store.setProgress({ active: true, label: 'Exporting web slice ' + (i + 1) + '/' + slices.length, value: (i + 1) / (slices.length + 2) })
         const crop = createCanvas(r.width, r.height)
         ctx2d(crop).drawImage(flat, r.x, r.y, r.width, r.height, 0, 0, r.width, r.height)
-        const name = stem + '-slice-' + String(i + 1).padStart(3, '0') + '-' + fileStem(r.name) + '.' + ext
-        await save(await encodeCanvas(crop, format, options), name)
+        // Per-slice format/quality overrides fall back to the global controls.
+        const sliceFormat = r.format ?? format
+        const sliceQuality = r.quality ?? quality
+        const sliceExt = sliceFormat === 'jpeg' ? 'jpg' : sliceFormat
+        const name = stem + '-slice-' + String(i + 1).padStart(3, '0') + '-' + fileStem(r.name) + '.' + sliceExt
+        await save(await encodeCanvas(crop, sliceFormat, { quality: sliceQuality, background: '#ffffff', includeMetadata: false }), name)
       }
       await save(new Blob([buildImageMapHtml(fullName, doc.width, doc.height, regions)], { type: 'text/html;charset=utf-8' }), stem + '-web.html')
       store.pushToast('Exported image, ' + slices.length + ' slice(s) and HTML image map', 'success')
@@ -377,6 +381,22 @@ export function WebAssetsDialog({ inst, onClose }: DialogProps) {
               value={active.alt || ''} onChange={e => update({ alt: e.target.value })} placeholder="Describe this link" /></div>
             <label className="col-span-2 flex gap-2 items-center"><input type="checkbox" checked={active.target === '_blank'}
               onChange={e => update({ target: e.target.checked ? '_blank' : '_self' })} />Open in new tab (noopener)</label>
+          </div>}
+          {active.kind === 'slice' && <div className="grid grid-cols-2 gap-2">
+            <div className="space-y-1"><Label>Export format</Label>
+              <select aria-label="Slice export format" className="h-7 w-full rounded border border-border bg-background p-1 text-xs"
+                value={active.format ?? ''}
+                onChange={e => update({ format: e.target.value ? e.target.value as ImageFormat : undefined })}>
+                <option value="">Inherit ({format})</option>
+                <option value="png">png</option>
+                <option value="jpeg">jpeg</option>
+                <option value="webp">webp</option>
+              </select></div>
+            {(active.format ?? format) !== 'png' && <div className="space-y-1">
+              <Label>Quality {active.quality ?? quality}</Label>
+              <input aria-label="Slice quality" type="range" min={1} max={100}
+                value={active.quality ?? quality}
+                onChange={e => update({ quality: Number(e.target.value) })} /></div>}
           </div>}
         </div>}
         <div className="flex items-center gap-2">
