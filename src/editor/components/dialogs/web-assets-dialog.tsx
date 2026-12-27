@@ -11,7 +11,7 @@ import { encodeCanvas } from '../../formats'
 import { createCanvas, ctx2d, downloadBlob, uid } from '../../utils/canvas'
 import { useEditorStore } from '../../store'
 import {
-  MAX_WEB_REGIONS, MAX_WEB_REGION_POINTS, buildComparisonHtml, buildImageMapHtml, buildWebExportPlan, buildWebLayoutHtml, normalizeWebRegions, validateWebExportLinks, webExportWarnings, WEB_EXPORT_PRESETS,
+  MAX_WEB_REGIONS, MAX_WEB_REGION_POINTS, buildComparisonHtml, buildImageMapHtml, buildWebExportPlan, buildWebLayoutCss, buildWebLayoutHtml, normalizeWebRegions, validateWebExportLinks, webExportWarnings, WEB_EXPORT_PRESETS,
   regionShape, type WebRegion, type WebRegionKind, type WebRegionShape,
 } from '../../web-assets'
 import {
@@ -275,6 +275,7 @@ export function WebAssetsDialog({ inst, onClose }: DialogProps) {
       const layoutHtml = buildWebLayoutHtml(plan, regions, doc.width, doc.height)
       await save(new Blob([mapHtml], { type: 'text/html;charset=utf-8' }), plan.htmlName)
       await save(new Blob([layoutHtml], { type: 'text/html;charset=utf-8' }), plan.layoutName)
+      await save(new Blob([buildWebLayoutCss(regions, doc.width, doc.height)], { type: 'text/css;charset=utf-8' }), plan.cssName)
       // 4-Up comparison (Fireworks): the first slice (or the full image) at the
       // four preset encodings, plus the two-by-two comparison page.
       let compareHtml = ''

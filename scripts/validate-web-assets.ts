@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { buildComparisonHtml, buildImageMapHtml, buildWebExportPlan, buildWebLayoutHtml, normalizeWebRegions, webSafeHref, fileStem, escapeWebHtml, regionShape, circleMetrics, validateWebExportLinks, webExportWarnings, WEB_EXPORT_PRESETS, MAX_WEB_REGION_POINTS } from '../src/editor/web-assets'
+import { buildComparisonHtml, buildImageMapHtml, buildWebExportPlan, buildWebLayoutCss, buildWebLayoutHtml, normalizeWebRegions, webSafeHref, fileStem, escapeWebHtml, regionShape, circleMetrics, validateWebExportLinks, webExportWarnings, WEB_EXPORT_PRESETS, MAX_WEB_REGION_POINTS } from '../src/editor/web-assets'
 
 const sample = [
   { id: 's1', kind: 'slice', name: 'Logo', x: 3, y: 4, width: 12, height: 10 },
@@ -138,11 +138,19 @@ assert.equal(fileStem('   '), '-', 'whitespace collapses to a dash')
   const lp = buildWebExportPlan('art.zproj.json', layoutRegions, 50, 40, 'png', 90)
   assert.equal(lp.layoutName, 'art-layout.html', 'layout file name')
   const lh = buildWebLayoutHtml(lp, layoutRegions, 50, 40)
-  assert.match(lh, /position:absolute;left:20%;top:50%;width:60%;height:37.5%/, 'slice positioned at its percentage coordinates')
+  const lc = buildWebLayoutCss(layoutRegions, 50, 40)
+  assert.equal(lp.cssName, 'art-web.css', 'stylesheet file name')
+  assert.match(lh, /<link rel="stylesheet" href="art-web.css"/, 'layout links the companion stylesheet')
+  assert.match(lh, /class="slice-001"/, 'slice img references its layout class')
   assert.match(lh, /src="art-slice-001-Hero.png"/, 'slice img uses the plan filename')
   assert.match(lh, /src="art-slice-002-Btn.jpg"/, 'jpeg slice uses its jpg filename')
   assert.match(lh, /width="30" height="15"/, 'slice img keeps its size')
-  assert.match(lh, /position:relative;width:100%;max-width:50px/, 'layout container is responsive up to the document width')
+  assert.match(lh, /<div class="studio-layout">/, 'responsive container uses the stylesheet class')
+  assert.doesNotMatch(lh, /style="position:absolute/, 'slice positioning moved out of inline styles')
+  assert.match(lc, /\.slice-001 \{position:absolute;left:20%;top:50%;width:60%;height:37\.5%\}/, 'stylesheet positions the slice in exact percentages')
+  assert.match(lc, /\.studio-layout \{position:relative;width:100%;max-width:50px\}/, 'stylesheet container is responsive up to the document width')
+  assert.match(lc, /\.studio-base \{width:100%;height:auto;display:block\}/, 'base image scales fluidly')
+  assert.doesNotMatch(lc, /slice-003/, 'hotspots never appear in the stylesheet')
   assert.doesNotMatch(lh, /<area/, 'layout export has no image-map areas')
   assert.equal((lh.match(/<img /g) || []).length, 3, 'full image plus one img per slice')
 }
@@ -151,7 +159,7 @@ assert.equal(fileStem('   '), '-', 'whitespace collapses to a dash')
 {
   const regions = [{ id: 'a', kind: 'slice', name: 'Hero', x: 0, y: 0, width: 10, height: 10 }]
   const p = buildWebExportPlan('art.zproj.json', regions, 50, 40, 'png', 90)
-  const files = [p.fullName, p.htmlName, p.layoutName, ...p.slices.map(s => s.filename)]
+  const files = [p.fullName, p.htmlName, p.layoutName, p.cssName, ...p.slices.map(s => s.filename)]
   assert.deepStrictEqual(validateWebExportLinks(buildImageMapHtml(p.fullName, 50, 40, regions), files), [], 'the generated image map validates against the package')
   assert.deepStrictEqual(validateWebExportLinks(buildWebLayoutHtml(p, regions, 50, 40), files), [], 'the generated layout validates against the package')
   assert.deepStrictEqual(validateWebExportLinks('<img src="missing.png">', ['other.png']), ['missing.png'], 'an unresolved src is reported')
@@ -193,9 +201,11 @@ assert.equal(fileStem('   '), '-', 'whitespace collapses to a dash')
 // Responsive positions are exact percentages on a clean document size.
 {
   const lp = buildWebExportPlan('art.zproj.json', [{ id: 'a', kind: 'slice', name: 'Hero', x: 25, y: 50, width: 50, height: 25 }], 100, 100, 'png', 90)
-  const lh = buildWebLayoutHtml(lp, [{ id: 'a', kind: 'slice', name: 'Hero', x: 25, y: 50, width: 50, height: 25 }], 100, 100)
-  assert.match(lh, /position:absolute;left:25%;top:50%;width:50%;height:25%/, 'clean ratios render as exact percentages')
-  assert.doesNotMatch(lh, /position:absolute;left:\d+px/, 'no fixed-pixel slice positions remain')
+  const regions = [{ id: 'a', kind: 'slice', name: 'Hero', x: 25, y: 50, width: 50, height: 25 }]
+  const lh = buildWebLayoutHtml(lp, regions, 100, 100)
+  const lc = buildWebLayoutCss(regions, 100, 100)
+  assert.match(lc, /\.slice-001 \{position:absolute;left:25%;top:50%;width:50%;height:25%\}/, 'clean ratios render as exact percentages')
+  assert.doesNotMatch(lh + lc, /position:absolute;left:\d+px/, 'no fixed-pixel slice positions remain')
 }
 
 // Retina @2x slice variants are opt-in; the variant keeps the slice extension.
@@ -207,4 +217,4 @@ assert.equal(fileStem('   '), '-', 'whitespace collapses to a dash')
   assert.equal(jpg.slices[0].retinaFilename, 'art-slice-001-Btn@2x.jpg', 'the retina variant keeps the slice extension')
 }
 
-console.log('Web slice/hotspot geometry, safe URL rules, HTML escaping (escapeWebHtml), image-map output, per-slice export overrides, the deterministic export plan, hotspot loss reporting, the responsive layout export, retina slice variants, export presets, package link validation and 2-Up/4-Up comparison verified')
+console.log('Web slice/hotspot geometry, safe URL rules, HTML escaping (escapeWebHtml), image-map output, per-slice export overrides, the deterministic export plan, hotspot loss reporting, the responsive layout export with companion stylesheet, retina slice variants, export presets, package link validation and 2-Up/4-Up comparison verified')
