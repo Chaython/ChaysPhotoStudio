@@ -118,3 +118,68 @@ export function clipBezierSegmentToConvex(
   }
   return segments
 }
+
+const BOUNDARY_EPS = 1e-6
+
+/** True when p lies on the convex clip boundary within BOUNDARY_EPS. */
+function onClipBoundary(p: PatchPoint, clip: ReadonlyArray<PatchPoint>): boolean {
+  for (let i = 0; i < clip.length; i++) {
+    const a = clip[i], b = clip[(i + 1) % clip.length]
+    const ex = b.x - a.x, ey = b.y - a.y
+    const len2 = ex * ex + ey * ey
+    if (len2 === 0) continue
+    const t = ((p.x - a.x) * ex + (p.y - a.y) * ey) / len2
+    if (t < -BOUNDARY_EPS || t > 1 + BOUNDARY_EPS) continue
+    const dx = p.x - (a.x + t * ex), dy = p.y - (a.y + t * ey)
+    if (dx * dx + dy * dy <= BOUNDARY_EPS * BOUNDARY_EPS) return true
+  }
+  return false
+}
+
+/** Straight Bézier segment (control points at 1/3 and 2/3) between two points. */
+function straightSegment(a: PatchPoint, b: PatchPoint): BezierSegment {
+  return {
+    p0: a,
+    p1: { x: a.x + (b.x - a.x) / 3, y: a.y + (b.y - a.y) / 3 },
+    p2: { x: a.x + 2 * (b.x - a.x) / 3, y: a.y + 2 * (b.y - a.y) / 3 },
+    p3: b,
+  }
+}
+
+/** Clip a whole Bézier path against convex `clip`: every segment is clipped,
+ *  consecutive inside runs are kept in order, and a straight connector is
+ *  inserted between two runs whose endpoints both lie on the clip boundary
+ *  (zero-length joins are skipped). `closed` also wraps the last run to the
+ *  first. null on degenerate or non-convex clip. */
+export function clipBezierPathToConvex(
+  path: ReadonlyArray<BezierSegment>,
+  clip: ReadonlyArray<PatchPoint>,
+  closed = false,
+): BezierSegment[] | null {
+  if (path.length === 0) return []
+  if (clip.length < 3) return null
+  if (!clip.every(p => Number.isFinite(p.x) && Number.isFinite(p.y))) return null
+  if (!isConvex(clip)) return null
+  const ccw = clip.map(p => ({ ...p }))
+  if (signedArea(ccw) < 0) ccw.reverse()
+  const runs: BezierSegment[] = []
+  for (const seg of path) {
+    const clipped = clipBezierSegmentToConvex(seg, ccw)
+    if (!clipped) return null
+    runs.push(...clipped)
+  }
+  if (runs.length === 0) return []
+  const out: BezierSegment[] = []
+  for (let i = 0; i < runs.length; i++) {
+    out.push(runs[i])
+    const next = closed ? runs[(i + 1) % runs.length] : (i + 1 < runs.length ? runs[i + 1] : undefined)
+    if (!next) continue
+    const end = runs[i].p3, start = next.p0
+    const dist = Math.hypot(end.x - start.x, end.y - start.y)
+    if (dist <= BOUNDARY_EPS) continue
+    if (onClipBoundary(end, ccw) && onClipBoundary(start, ccw)) {
+      out.push(straightSegment(end, start))
+    }
+  }
+  return out
+}
