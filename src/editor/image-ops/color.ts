@@ -122,6 +122,44 @@ export function labToRgb(L: number, a: number, bb: number, out: number[]): void 
   out[2] = clamp(linearToSrgb(bl), 0, 255)
 }
 
+/** CIEDE2000 color difference between two CIE Lab (D65) triples [L,a,b].
+ *  The industry-standard perceptual dE used for color-difference tolerances;
+ *  verified against the Sharma 2005 reference pairs. kL=kC=kH=1 (graphic-arts
+ *  defaults). Returns 0 for identical colors. */
+export function deltaE2000(lab1: number[], lab2: number[]): number {
+  const L1 = lab1[0], a1 = lab1[1], b1 = lab1[2]
+  const L2 = lab2[0], a2 = lab2[1], b2 = lab2[2]
+  const C1 = Math.hypot(a1, b1), C2 = Math.hypot(a2, b2)
+  const Cab = (C1 + C2) / 2, Cab7 = Cab ** 7
+  const G = 0.5 * (1 - Math.sqrt(Cab7 / (Cab7 + 25 ** 7)))
+  const a1p = (1 + G) * a1, a2p = (1 + G) * a2
+  const C1p = Math.hypot(a1p, b1), C2p = Math.hypot(a2p, b2)
+  let h1p = Math.atan2(b1, a1p) * 180 / Math.PI; if (h1p < 0) h1p += 360
+  let h2p = Math.atan2(b2, a2p) * 180 / Math.PI; if (h2p < 0) h2p += 360
+  const dLp = L2 - L1, dCp = C2p - C1p
+  let dhp = 0
+  if (C1p * C2p !== 0) {
+    let dh = h2p - h1p
+    if (dh > 180) dh -= 360; else if (dh < -180) dh += 360
+    dhp = 2 * Math.sqrt(C1p * C2p) * Math.sin(dh * Math.PI / 360)
+  }
+  const Lbp = (L1 + L2) / 2, Cbp = (C1p + C2p) / 2
+  let hbp: number
+  if (C1p * C2p === 0) hbp = h1p + h2p
+  else {
+    const hs = h1p + h2p, hd = Math.abs(h1p - h2p)
+    if (hd <= 180) hbp = hs / 2; else if (hs < 360) hbp = (hs + 360) / 2; else hbp = (hs - 360) / 2
+  }
+  const r = Math.PI / 180
+  const T = 1 - 0.17 * Math.cos((hbp - 30) * r) + 0.24 * Math.cos(2 * hbp * r) + 0.32 * Math.cos((3 * hbp + 6) * r) - 0.20 * Math.cos((4 * hbp - 63) * r)
+  const dth = 30 * Math.exp(-(((hbp - 275) / 25) ** 2))
+  const Cbp7 = Cbp ** 7, Rc = 2 * Math.sqrt(Cbp7 / (Cbp7 + 25 ** 7))
+  const Sl = 1 + (0.015 * (Lbp - 50) ** 2) / Math.sqrt(20 + (Lbp - 50) ** 2)
+  const Sc = 1 + 0.045 * Cbp, Sh = 1 + 0.015 * Cbp * T
+  const Rt = -Math.sin(2 * dth * r) * Rc
+  return Math.sqrt((dLp / Sl) ** 2 + (dCp / Sc) ** 2 + (dhp / Sh) ** 2 + Rt * (dCp / Sc) * (dhp / Sh))
+}
+
 // ---------------- misc ----------------
 export function hexToRgbTriple(hex: string): [number, number, number] {
   let h = (hex ?? '').replace('#', '')

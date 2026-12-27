@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict'
 import {
   luma, rgbToHsv, hsvToRgb, rgbToHsl, hslToRgb, rgbToLab, labToRgb,
-  hexToRgbTriple, HUE_CENTERS, hueFamilyWeight, rgbDist2,
+  hexToRgbTriple, HUE_CENTERS, hueFamilyWeight, rgbDist2, deltaE2000,
 } from '../src/editor/image-ops/color'
 
 function near(a: number[], b: number[], eps: number): boolean {
@@ -130,4 +130,22 @@ assert.ok(near(hexToRgbTriple('FF8000'), [255, 128, 0], 1e-9), 'a missing # pref
   assert.ok(near(o, [255, 0, 43], 1.5), 'an out-of-gamut Lab clamps into the sRGB cube')
 }
 
-console.log('Color space: luma, HSV/HSL/Lab conversions + round-trips, hexToRgbTriple, hue centers/weight, and rgbDist2 verified.')
+// CIEDE2000 perceptual color difference — verified against the Sharma 2005
+// reference pairs (the industry-standard dE00 used for color-difference
+// tolerances), plus identity/symmetry and sRGB-space fixtures via rgbToLab.
+{
+  const dE = (l1: number[], l2: number[]) => deltaE2000(l1, l2)
+  assert.ok(Math.abs(dE([50, 2.6772, -79.7751], [50, 0, -82.7485]) - 2.0425) < 1e-3, 'Sharma pair 1 = 2.0425')
+  assert.ok(Math.abs(dE([50, 3.1571, -77.2803], [50, 0, -82.7485]) - 2.8615) < 1e-3, 'Sharma pair 2 = 2.8615')
+  assert.ok(Math.abs(dE([50, -1.1848, -84.8006], [50, 0, -82.7485]) - 1.0) < 1e-3, 'Sharma pair 3 = 1.0000')
+  assert.ok(Math.abs(dE([50, 2.5, 0], [50, 3.2972, 0]) - 1.0) < 1e-3, 'Sharma pair 4 = 1.0000')
+  assert.strictEqual(dE([50, 20, -30], [50, 20, -30]), 0, 'identical Lab has zero dE')
+  assert.ok(Math.abs(dE([60, -1.2379, 0.9387], [60, -1.2377, 0.9386]) - dE([60, -1.2377, 0.9386], [60, -1.2379, 0.9387])) < 1e-9, 'dE is symmetric')
+  const lab = (r: number, g: number, b: number) => { const o: number[] = [0, 0, 0]; rgbToLab(r, g, b, o); return o }
+  assert.ok(Math.abs(dE(lab(255, 255, 255), lab(0, 0, 0)) - 100) < 0.5, 'white vs black dE is 100')
+  assert.ok(Math.abs(dE(lab(255, 0, 0), lab(0, 255, 0)) - 86.608) < 0.5, 'sRGB red vs green dE ~86.6')
+  assert.ok(Math.abs(dE(lab(255, 0, 0), lab(250, 5, 5)) - 1.053) < 0.5, 'near-identical sRGB reds have small dE')
+  assert.ok(dE(lab(255, 0, 0), lab(0, 0, 255)) > dE(lab(255, 0, 0), lab(250, 5, 5)), 'far colors have larger dE than near')
+}
+
+console.log('Color space: luma, HSV/HSL/Lab conversions + round-trips, hexToRgbTriple, hue centers/weight, rgbDist2, and CIEDE2000 deltaE verified.')
