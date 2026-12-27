@@ -200,7 +200,7 @@ These **are development targets, not implemented features**. Rank by usefulness 
 |---|:---:|:---:|:---:|:---:|---|
 | Brush engine/resources | ◐ | ✓ | ◐ | ✓ | Dynamics, texture, rotation, scatter, wet media, stabilization and resource packs; color dynamics, transfer, wet edges, build-up, pulled-string smoothing, pose and Define Brush from Selection (session tips, cap 8) landed 2026-12-13/14; benchmark pressure/tilt latency. |
 | Painting assistants/perspective | ◐ | ✓ | ◐ | ✓ | Perspective rulers, vanishing points, ellipse assistants, symmetry and constrained strokes. |
-| Vector objects/nodes | ◐ | ◐ | ✓ | ✓ | Point-level add/delete/convert-point tools landed 2026-12-13/14; object-level appearance, markers and SVG semantics still missing. |
+| Vector objects/nodes | ◐ | ◐ | ✓ | ✓ | Point-level add/delete/convert-point tools landed 2026-12-13/14; path marker geometry (`markerPolygon`, arrow/diamond/circle endpoint polygons from direction and size) landed 2026-12-27 (`901f6af`) via validate-path-markers.ts; object-level appearance and SVG semantics still missing. |
 | SVG filters/paint servers | ◐ | ◐ | ✓ | ◐ | Filter primitives, masks, patterns, gradients, markers, text paths and CSS styling without silent rasterization. |
 | Comic panels/gutters | — | — | — | ✓ | Semantic panel objects, gutters, splitting, clipping and page export. |
 | Speech balloons/lettering | — | — | — | ✓ | Editable balloons/tails, attached text, styles, font fallback and multilingual lettering. |
