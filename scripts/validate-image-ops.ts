@@ -17,6 +17,21 @@ const mk = (width: number, height: number, data: Uint8ClampedArray): PixelImage 
 
 // A uniform histogram has no separation and returns the default 128.
 assert.strictEqual(otsuThreshold(new Uint32Array(256), 0), 128, 'otsu on an empty histogram is 128')
+// A single-bin histogram breaks at wF === 0 before any update, so the default 128
+// is returned regardless of which bin holds the mass.
+{
+  const low = new Uint32Array(256); low[0] = 100
+  assert.strictEqual(otsuThreshold(low, 100), 128, 'a single bin at 0 falls through to the default')
+  const high = new Uint32Array(256); high[255] = 100
+  assert.strictEqual(otsuThreshold(high, 100), 128, 'a single bin at 255 falls through to the default')
+}
+
+// A trimodal histogram (peaks at 20/128/240) maximises the between-class
+// variance at the middle mode.
+{
+  const tri = new Uint32Array(256); tri[20] = 60; tri[128] = 60; tri[240] = 60
+  assert.strictEqual(otsuThreshold(tri, 180), 128, 'a trimodal histogram thresholds at the middle mode')
+}
 
 // convolve3x3 with a 3x3 box kernel (divisor 9) spreads a single bright pixel.
 {
