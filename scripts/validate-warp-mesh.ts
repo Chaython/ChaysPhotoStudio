@@ -4,7 +4,7 @@
 // gates). Deterministic; complements validate-transform.ts (which covers
 // mapNormalizedPointThroughWarp / puppetWarpMesh).
 import assert from 'node:assert/strict'
-import { regularWarpMesh, cloneWarpMesh, validateWarpMesh, presetWarpMesh, resampleWarpMesh, warpMeshDestinationPoints } from '../src/editor/image-ops/transform'
+import { regularWarpMesh, cloneWarpMesh, validateWarpMesh, presetWarpMesh, resampleWarpMesh, warpMeshDestinationPoints, splitWarpMesh, removeWarpSplit } from '../src/editor/image-ops/transform'
 
 // regularWarpMesh(2,3): u has 3 stops, v has 4, points is a 4x3 row-major grid.
 {
@@ -95,6 +95,43 @@ assert.strictEqual(validateWarpMesh({} as never), null, 'a mesh without arrays i
   assert.deepStrictEqual(mapped[8], { x: 1, y: 1 }, 'the last mesh point maps to the unit corner')
   assert.deepStrictEqual(warpMeshDestinationPoints(null as never, unit), [], 'an invalid mesh yields no points')
   assert.deepStrictEqual(warpMeshDestinationPoints(regularWarpMesh(2, 2), unit.slice(0, 3)), [], 'a three-point quad yields no points')
+}
+
+// splitWarpMesh inserts a new split line on an axis and resamples the grid.
+{
+  const s = splitWarpMesh(regularWarpMesh(3, 3), 'u', 0.5)
+  assert.strictEqual(s.u.length, 5, 'a u split adds one u stop')
+  assert.strictEqual(s.points.length, 20, 'the resampled grid is (v stops)*(u stops)')
+  assert.ok(s.u.some(v => Math.abs(v - 0.5) < 1e-9), 'the split line appears in u')
+}
+
+// splitWarpMesh refuses to split within 0.005 of an existing line (returns a clone).
+{
+  const s = splitWarpMesh(regularWarpMesh(3, 3), 'u', 0.333)
+  assert.strictEqual(s.u.length, 4, 'a split near an existing line does not add a stop')
+  assert.strictEqual(s.points.length, 16, 'a refused split keeps the point count')
+}
+
+// splitWarpMesh clamps the position into [0.01, 0.99].
+{
+  const s = splitWarpMesh(regularWarpMesh(3, 3), 'u', 0)
+  assert.ok(Math.abs(s.u[1] - 0.01) < 1e-9, 'a position below 0.01 clamps up to 0.01')
+}
+
+// removeWarpSplit drops an interior split line and its column of points.
+{
+  const r = removeWarpSplit(regularWarpMesh(3, 3), 'u', 1)
+  assert.strictEqual(r.u.length, 3, 'removing an interior u stop leaves three')
+  assert.strictEqual(r.points.length, 12, 'the removed column is dropped from the grid')
+}
+
+// removeWarpSplit keeps endpoint and too-short axes untouched, and falls back to a 3x3 grid for an invalid mesh.
+{
+  const endpoint = removeWarpSplit(regularWarpMesh(3, 3), 'u', 0)
+  assert.strictEqual(endpoint.u.length, 4, 'an endpoint line index is not removed')
+  const fallback = removeWarpSplit(null as never, 'u', 1)
+  assert.strictEqual(fallback.u.length, 4, 'an invalid mesh falls back to a 3x3 grid')
+  assert.strictEqual(fallback.points.length, 16, 'the fallback grid has 16 points')
 }
 
 console.log('Warp mesh: regularWarpMesh grid + clamping, cloneWarpMesh deep copy, validateWarpMesh accept/reject gates verified.')
