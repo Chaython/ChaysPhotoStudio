@@ -21,6 +21,7 @@
 #     (Intel + Apple Silicon), Linux AppImage + deb) — fully offline
 #   • System-webview shell (Tauri: deb/AppImage/dmg/nsis)
 #     — embeds the static editor by default; optional remote URL mode
+#   • Android APK (arm64) — native arm64 package built with Tauri; distinct from desktop bundles and the PWA
 #   • Browser plugin (Chrome MV3 + Firefox variant) — the full
 #     editor bundled inside, no server needed
 #   • GitHub Release with all assets + SHA256SUMS.txt
@@ -489,8 +490,9 @@ jobs:
           if-no-files-found: error
 
   # ---------------------------------------------------------
+  # ---------------------------------------------------------
   # Browser plugin (Chrome MV3 + Firefox variant zips) — the full
-  # editor webapp bundled inside; assembled from the static export
+  #     editor webapp bundled inside; assembled from the static export
   # ---------------------------------------------------------
   extension:
     runs-on: ubuntu-24.04
@@ -527,11 +529,95 @@ jobs:
           path: build/extension
           if-no-files-found: error
 
+  # System-webview shell for Android (Tauri v2 — arm64 APK,
+  # distinct from the desktop bundles and the installable PWA)
+  # ---------------------------------------------------------
+  webview-android:
+    needs: web
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Apply build version
+        run: node scripts/build-version.mjs --apply
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Set up JDK 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools platforms;android-34 build-tools;34.0.0'
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Install locked JavaScript tooling
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: 1
+        run: bun install --frozen-lockfile
+
+      - name: Restore icons
+        uses: actions/download-artifact@v7
+        with:
+          name: tauri-icons
+          path: webview/src-tauri/icons
+
+      - name: Restore static webapp for embedded webview
+        uses: actions/download-artifact@v7
+        with:
+          name: webapp-static-plugin
+          path: build/webapp-export
+
+      - name: Configure webview frontend
+        shell: bash
+        run: |
+          node scripts/webview-config.mjs
+        env:
+          WEBVIEW_APP_URL: ${{ vars.WEBVIEW_APP_URL }}
+          WEBVIEW_FRONTEND_DIST: ../../build/webapp-export
+
+      - name: Initialize Android project (gen/android)
+        working-directory: webview/src-tauri
+        shell: bash
+        run: bunx @tauri-apps/cli android init --ci --skip-targets-install --config tauri.conf.release.json
+
+      - name: Build arm64 Android APK
+        working-directory: webview/src-tauri
+        shell: bash
+        run: bunx @tauri-apps/cli android build --apk --ci --target aarch64 --ignore-version-mismatches --config tauri.conf.release.json
+
+      - name: Collect Android APKs
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p build/android-apk
+          while IFS= read -r -d '' apk; do
+            cp -- "$apk" "build/android-apk/$(basename -- "$apk")"
+          done < <(find webview/src-tauri/gen/android -name '*.apk' -type f -print0)
+          test -n "$(find build/android-apk -name '*.apk' -print -quit)"
+          find build/android-apk -name '*.apk' -printf '%f\n' | sort
+
+      - name: Upload Android APK
+        uses: actions/upload-artifact@v6
+        with:
+          name: webview-android-arm64
+          path: build/android-apk/*.apk
+          if-no-files-found: error
+
   # ---------------------------------------------------------
   # GitHub Release — everything above + checksums (every run)
   # ---------------------------------------------------------
   release:
-    needs: [version, web, electron, webview, extension]
+    needs: [version, web, electron, webview, extension, webview-android]
     # NOTE: `pages` is intentionally not a dependency — a Pages hiccup
     # (e.g. org policy) must never block artifact publishing.
     runs-on: ubuntu-24.04
@@ -590,6 +676,9 @@ jobs:
               electron-*)
                 name="$original"
                 ;;
+              webview-android-*)
+                name="$original"
+                ;;
               webview-*)
                 name="${artifact}--${original}"
                 ;;
@@ -613,7 +702,7 @@ jobs:
             cp "$file" "$dest"
           done < <(find dist -type f \( -name '*.exe' -o -name '*.dmg' -o -name '*.AppImage' \
             -o -name '*.deb' -o -name '*.zip' -o -name '*.tar.gz' -o -name '*.yml' \
-            -o -name '*.blockmap' -o -name '*.sig' \) -print0)
+            -o -name '*.blockmap' -o -name '*.sig' -o -name '*.apk' \) -print0)
           find release -maxdepth 1 -type f -printf '%f\n' | sort
 
       - name: Generate Tauri update manifest
@@ -650,6 +739,7 @@ jobs:
             | 🌐 Web app | Live on GitHub Pages from `main`; `web-standalone.tar.gz` for self-hosting |
             | 🖥️ Electron desktop (fully offline) | `ChaysPhotoStudio-Setup-*.exe`, `ChaysPhotoStudio-Portable-*.exe`, `ChaysPhotoStudio-*.AppImage`, `ChaysPhotoStudio-*.deb`, and macOS DMG/ZIP files; `latest*.yml` feeds enable automatic updates for supported installer targets |
             | 🪶 WebView shell (native system webview) | Release filenames start with `webview-<platform>-<arch>--`, e.g. `webview-windows-x64--Chays.Photo.Studio_*_x64-setup.exe` |
+            | 🤖 Android APK (arm64) | Native arm64 Android package built with Tauri; `*.apk` files collected into `build/android-apk` and published as `webview-android-arm64` — distinct from desktop bundles and the installable PWA |
             | 📴 Offline Windows installer | `webview-windows-offline-x64--*.exe` — includes the editor and offline WebView2 runtime installer; no internet needed to install |
             | 🧩 Browser plugin (self-contained — the whole editor bundled inside, works offline) | `chays-photo-studio-extension-*.zip` (Chrome) · `chays-photo-studio-extension-firefox-*.zip` |
             | 🏠 Self-hosting / PWA server | `web-standalone.tar.gz` (Node ≥ 20, `node server.js` — installable as an app from the browser) |

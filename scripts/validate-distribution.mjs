@@ -70,7 +70,7 @@ for (const icon of tauri.bundle?.icon ?? []) {
 }
 if ((tauri.bundle?.icon ?? []).length) ok(`found ${tauri.bundle.icon.length} Tauri bundle icons`)
 
-const requiredScripts = ['build','app:prepare','app:dist:win','app:dist:win:setup','app:dist:win:portable','ext:build','webview:config','webview:build','dist:validate']
+const requiredScripts = ['build','app:prepare','app:dist:win','app:dist:win:setup','app:dist:win:portable','ext:build','webview:config','webview:build','webview:apk','dist:validate']
 for (const name of requiredScripts) if (!pkg.scripts?.[name]) fail(`missing package script: ${name}`)
 
 
@@ -78,6 +78,27 @@ for (const name of requiredScripts) if (!pkg.scripts?.[name]) fail(`missing pack
 // WebView2 offline installer, while preserving the ordinary small setup.
 const offlineTauri = readJson('webview/src-tauri/tauri.conf.offline.json')
 const releaseWorkflow = fs.readFileSync(path.join(ROOT, '.github/workflows/release.yml'), 'utf8')
+
+const androidBundleConfig = tauri.bundle?.android
+if (androidBundleConfig?.minSdkVersion !== 24) fail('Tauri Android config must set bundle.android.minSdkVersion to 24')
+else ok('Tauri Android config targets Android API 24')
+const apkScript = pkg.scripts?.['webview:apk'] ?? ''
+const apkConfigRefs = apkScript.split('--config tauri.conf.release.json').length - 1
+if (!apkScript.includes('android init') || !apkScript.includes('android build --apk') || !apkScript.includes('--target aarch64')) fail('webview:apk must initialize and build an arm64 APK with Tauri android build --apk')
+else if (apkConfigRefs < 2) fail('webview:apk must pass tauri.conf.release.json to both android init and android build')
+else ok('webview:apk script uses the Tauri Android arm64 build with the release config overlay')
+for (const required of [
+  'webview-android:',
+  'android build --apk',
+  'build/android-apk',
+  'webview-android-arm64',
+  '*.apk',
+]) {
+  if (!releaseWorkflow.includes(required)) fail(`release workflow is missing Android APK setting: ${required}`)
+}
+const distributionDoc = fs.readFileSync(path.join(ROOT, 'DISTRIBUTION.md'), 'utf8')
+if (!distributionDoc.includes('Android APK') || !distributionDoc.includes('webview:apk')) fail('DISTRIBUTION.md must document the Android APK channel and webview:apk script')
+else ok('Android APK distribution channel is documented separately from the PWA')
 if (offlineTauri.bundle?.windows?.webviewInstallMode?.type !== 'offlineInstaller') {
   fail('offline Windows Tauri overlay must set bundle.windows.webviewInstallMode.type to offlineInstaller')
 } else {

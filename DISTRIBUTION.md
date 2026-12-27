@@ -1,16 +1,40 @@
 # Distributing Chay's Photo Studio
 
 Chay's Photo Studio is a web-first editor (Next.js, App Router), so it ships through
-**five channels** — everything below is automated by `.github/workflows/release.yml`:
+**six distribution channels, plus the browser plugin** — everything below is automated by `.github/workflows/release.yml`:
 
 | Channel | What it is | Best for |
 |---|---|---|
 | 🖥️ **Electron** | Bundles Chromium and a local Next.js standalone server; editor loads without external hosting | Desktop editing, file associations and Windows portable; network AI/providers still require their services |
 | 🪶 **Webview shell (Tauri)** | Native OS webview (WebView2/WKWebView/WebKitGTK), embedded static editor by default | Smaller package; OS webview runtime and codecs must be present |
+ | 🤖 **Android APK (Tauri)** | Separate Tauri Android bundle, `aarch64` APK signed for sideloading — distinct from the installable PWA, no browser or store required | Android API 24+ devices; sideloaded or store-distributed native app |
 | 📴 **Offline Windows WebView installer** | Separate NSIS installer with static editor and WebView2 runtime provisioning embedded | Clean/air-gapped Windows installations |
 | 🌐 **Self-hosted web** | `web-standalone.tar.gz` — the Next.js standalone server | Your own domain, intranets |
 | 📱 **PWA (installable web app)** | Install button on the welcome screen + manifest + service worker | Chrome/Edge "Install app", Android, iOS A2HS — no store needed |
 | 🧩 **Browser plugin** | Chrome MV3 extension (+ Firefox variant): right-click any image on the web → open it in Chay's Photo Studio | Browser-native workflow |
+
+
+### Android APK channel
+
+The Android APK is a native Tauri bundle built through Tauri's separate Android packaging path — it is distinct from the installable PWA (a browser install of the self-hosted web build) and is never added to the desktop `bundle.targets` (`deb`, `appimage`, `dmg`, `nsis`).
+
+Prerequisites (not installed locally; a full APK build is unverified on this machine):
+
+- **JDK 17**
+- **Android SDK** with command-line tools and an API 24+ platform, plus `ANDROID_HOME`/`ANDROID_SDK_ROOT`
+- **Gradle** (wrapped by `tauri android init`)
+- **Rust** target `aarch64-linux-android` (`rustup target add aarch64-linux-android`)
+
+Build locally:
+
+```bash
+bun run icons
+bun run webview:apk
+```
+
+`webview:apk` runs the existing webapp export/config steps (`export-webapp.mjs plugin`, `webview-config.mjs`), then `tauri android init --ci` (generates `webview/src-tauri/gen/android`) and `tauri android build --apk --target aarch64` using the generated `tauri.conf.release.json` overlay, merged with the default Tauri config.
+
+`webview/src-tauri/gen/` is Git-ignored (`webview/src-tauri/gen/` in `.gitignore`); the generated Android project and any `gen/android/` artifacts are prerequisites that must never be tracked.
 
 ---
 

@@ -32,6 +32,7 @@
     "webview:config": "node scripts/webview-config.mjs",
     "webview:dev": "cd webview/src-tauri && bunx @tauri-apps/cli dev",
     "webview:build": "node scripts/export-webapp.mjs plugin && node scripts/webview-config.mjs && cd webview/src-tauri && bunx @tauri-apps/cli build --config tauri.conf.release.json",
+    "webview:apk": "node scripts/export-webapp.mjs plugin && node scripts/webview-config.mjs && cd webview/src-tauri && bunx @tauri-apps/cli android init --ci --config tauri.conf.release.json && bunx @tauri-apps/cli android build --apk --ci --target aarch64 --config tauri.conf.release.json --ignore-version-mismatches",
     "dist:all": "node scripts/gen-icons.mjs && next build --webpack && node scripts/post-build.mjs && node scripts/prepare-electron-app.mjs && node scripts/build-extension.mjs",
     "app:dist:mac:x64": "node scripts/prepare-electron-app.mjs && electron-builder --mac --x64 --config electron-builder.yml --publish never",
     "app:dist:mac:arm64": "node scripts/prepare-electron-app.mjs && electron-builder --mac --arm64 --config electron-builder.yml --publish never",
