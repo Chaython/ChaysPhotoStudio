@@ -81,6 +81,11 @@ assert.deepStrictEqual(hsvToRgb(120, 100, 100).map(v => Math.round(v)), [0, 255,
   const back = hsvToRgb(h, s, v).map(x => Math.round(x))
   assert.deepStrictEqual(back, [200, 100, 50], 'HSV round-trip recovers the colour')
 }
+// The remaining hue sectors: each 60-degree band assigns a distinct component pair.
+assert.deepStrictEqual(hsvToRgb(90, 100, 100).map(v => Math.round(v)), [128, 255, 0], 'hue 90 is yellow-green (r=x, g=c)')
+assert.deepStrictEqual(hsvToRgb(150, 100, 100).map(v => Math.round(v)), [0, 255, 128], 'hue 150 is spring green (g=c, b=x)')
+assert.deepStrictEqual(hsvToRgb(210, 100, 100).map(v => Math.round(v)), [0, 128, 255], 'hue 210 is azure (g=x, b=c)')
+assert.deepStrictEqual(hsvToRgb(270, 100, 100).map(v => Math.round(v)), [128, 0, 255], 'hue 270 is violet (r=x, b=c)')
 
 // combineMaskAlpha combines two alpha buffers per mode (add=max, subtract=max(0,a-b), intersect=min).
 {
