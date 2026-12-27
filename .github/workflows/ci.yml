@@ -254,6 +254,9 @@ jobs:
       - name: Validate GIMP assets
         run: bun scripts/validate-gimp-assets.ts
 
+      - name: Validate GIMP asset guards
+        run: bun scripts/validate-gimp-asset-guards.ts
+
       - name: Validate asset formats
         run: bun scripts/validate-asset-formats.ts
 
