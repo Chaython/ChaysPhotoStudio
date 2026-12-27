@@ -86,4 +86,24 @@ function px(img: FloatPixelImage, i: number): number[] {
   assert.deepEqual(px(img, 0), [100, 50, 50], 'full-strength match reproduces the source mean')
 }
 
+// autoContrast leaves near-transparent pixels (alpha < 8) untouched while the
+// visible pixels stretch across the clip bounds.
+{
+  const img = fimg(1, 3, [50, 50, 50, 255, 150, 150, 150, 255, 100, 100, 100, 3])
+  autoContrast(img)
+  assert.deepEqual(px(img, 0), [0, 0, 0], 'autoContrast stretches the visible low end')
+  assert.deepEqual(px(img, 1), [255, 255, 255], 'autoContrast stretches the visible high end')
+  assert.deepEqual(px(img, 2), [100, 100, 100], 'autoContrast skips a near-transparent pixel')
+  assert.equal(img.data[11], 3, 'the skipped pixel keeps its alpha')
+}
+
+// autoTone remaps each colour channel with its own LUT: a stretching R channel
+// is remapped while flat G/B channels are left untouched.
+{
+  const img = fimg(1, 2, [50, 100, 100, 255, 150, 100, 100, 255])
+  autoTone(img)
+  assert.deepEqual(px(img, 0), [0, 100, 100], 'autoTone remaps R independently of flat G/B')
+  assert.deepEqual(px(img, 1), [255, 100, 100], 'autoTone remaps R independently of flat G/B (2)')
+}
+
 console.log('Auto corrections: autoTone/Contrast/Color and matchColor (self/fade/luminance/chroma) verified.')
