@@ -90,4 +90,16 @@ function rampMesh(): LiquifyMesh {
   assert.deepStrictEqual(meshDirtyBounds(span), { x: 0, y: 0, w: 31, h: 31 }, 'two diagonal nodes span the grid')
 }
 
+// createMesh spacing branches beyond the 8px floor: the long/224 node cap wins
+// for a very large doc at a high targetCells, and long/targetCells wins for a
+// small targetCells. Earlier cases only hit the 8px floor.
+{
+  const capped = createMesh(2000, 2000, 300)
+  assert.strictEqual(capped.cellW, 2000 / 224, 'the long/224 node cap sets the spacing on a huge doc')
+  assert.strictEqual(capped.cols, 225, 'the capped spacing gives 225 columns')
+  const loose = createMesh(2000, 2000, 10)
+  assert.strictEqual(loose.cellW, 200, 'a small targetCells lets long/targetCells set the spacing')
+  assert.strictEqual(loose.cols, 11, 'the loose spacing gives 11 columns')
+}
+
 console.log('liquify mesh: createMesh sizing, meshAt/meshAtOut interpolation+clamp, and meshDirtyBounds verified.')
