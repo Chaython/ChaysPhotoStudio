@@ -93,5 +93,9 @@ assert.equal(normalizeLayerArtboardId(123), undefined, 'a non-string id is rejec
 assert.equal(normalizeLayerArtboardId(null), undefined, 'null is rejected')
 assert.equal(normalizeLayerArtboardId('a'.repeat(100))?.length, 100, 'a 100-char id is kept')
 assert.equal(normalizeLayerArtboardId('a'.repeat(101)), undefined, 'a 101-char id is rejected')
+assert.deepEqual(normalizeArtboardLayerIds(['a'.repeat(101),'ok']),['ok'],'an over-long layer id is skipped')
+assert.deepEqual(normalizeArtboardRollover({normalCompId:'n',hoverCompId:'h',pressedCompId:'p'}),{normalCompId:'n',hoverCompId:'h',pressedCompId:'p'},'a valid pressed component id is kept')
+assert.equal(normalizeArtboardRollover([]),undefined,'an array rollover input is rejected')
+assert.equal(normalizeArtboards([{id:'a',name:'N'.repeat(130),x:0,y:0,width:10,height:10}],100,80)[0].name.length,120,'an artboard name is trimmed and capped at 120 chars')
 
 console.log('Artboard geometry, independent layers, rollover HTML safety, crop bounds and layer artboard id validation')
