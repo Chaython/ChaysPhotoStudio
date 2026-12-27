@@ -101,4 +101,23 @@ assert.deepStrictEqual(hsvToRgb(270, 100, 100).map(v => Math.round(v)), [128, 0,
   assert.strictEqual(combineMaskAlpha(a, b, 'add').length, 4, 'output length matches input')
 }
 
+// formatBytes boundaries: the KB/MB switch and one-decimal rounding.
+assert.strictEqual(formatBytes(1536), '1.5 KB', 'formatBytes rounds KB to one decimal')
+assert.strictEqual(formatBytes(1024 * 1024 - 1), '1024.0 KB', 'formatBytes keeps the last KB below the MB switch')
+assert.strictEqual(formatBytes(1572864), '1.5 MB', 'formatBytes renders 1.5 MB exactly')
+
+// linearToSrgb uses the low linear segment below 0.0031308 and clamps negatives to 0.
+assert.ok(Math.abs(linearToSrgb(0.001) - 3.2946) < 1e-9, 'linearToSrgb low segment scales by 12.92')
+assert.strictEqual(linearToSrgb(-0.1), 0, 'linearToSrgb clamps a negative input to 0')
+
+// srgbToLinear uses the low linear segment below 0.04045 (divides by 12.92).
+assert.ok(Math.abs(srgbToLinear(10) - 0.003035269835488375) < 1e-12, 'srgbToLinear low segment divides by 12.92')
+
+// luminance weights each linear channel by its Rec.709 coefficient.
+assert.ok(Math.abs(luminance(255, 0, 0) - 0.2126) < 1e-9, 'luminance weights red at 0.2126')
+assert.ok(Math.abs(luminance(0, 255, 0) - 0.7152) < 1e-9, 'luminance weights green at 0.7152')
+
+// rgbToHex pads a single-digit channel to two hex digits.
+assert.strictEqual(rgbToHex(1, 1, 1), '#010101', 'rgbToHex pads single-digit channels')
+
 console.log('canvas-helpers: lerp, rectFromPoints, rectsIntersect, inflateRect, clampRectToSize, unionRect, rgbToHex, hexToRgb, rgbToHsv, hsvToRgb, linearToSrgb, srgbToLinear, luminance, radialFalloff, formatBytes, uid, combineMaskAlpha verified.')
