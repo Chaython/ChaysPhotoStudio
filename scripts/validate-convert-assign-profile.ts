@@ -61,6 +61,24 @@ assert.deepEqual(convertColorSpace(0, 0, 0, 'Gray', 'sRGB'), [0, 0, 0], 'gray bl
 assert.deepEqual(convertColorSpace(255, 255, 255, 'sRGB', 'Gray'), [255, 255, 255], 'white -> gray white')
 assert.deepEqual(convertColorSpace(-50, -50, -50, 'Gray', 'sRGB'), [0, 0, 0], 'negative gray clamps to black')
 
+// --- 2d. Encoding-curve self-consistency (reachable spaces) ------------------
+// convertColorSpace is a gamma/encoding change, not a true colorimetric gamut
+// conversion: the XYZ stage is an identity round-trip, so sRGB -> X -> sRGB is
+// exact and same-space conversions are identity. These guards pin that
+// self-consistency (the Gray/ProPhoto bugs above were encoding-curve bugs).
+for (const space of ['Rec2020', 'DCI-P3', 'AdobeRGB', 'ProPhotoRGB', 'Gray'] as const) {
+  const enc = convertColorSpace(128, 128, 128, 'sRGB', space)
+  const back = convertColorSpace(enc[0], enc[1], enc[2], space, 'sRGB')
+  assert.deepEqual(back, [128, 128, 128], `sRGB 128 -> ${space} -> sRGB round-trips exactly`)
+}
+assert.deepEqual(convertColorSpace(128, 128, 128, 'Rec2020', 'Rec2020'), [128, 128, 128], 'Rec2020 same-space is identity')
+assert.deepEqual(convertColorSpace(128, 128, 128, 'DCI-P3', 'DCI-P3'), [128, 128, 128], 'DCI-P3 same-space is identity')
+assert.deepEqual(convertColorSpace(255, 255, 255, 'Rec2020', 'sRGB'), [255, 255, 255], 'Rec2020 white is neutral')
+assert.deepEqual(convertColorSpace(0, 0, 0, 'Rec2020', 'sRGB'), [0, 0, 0], 'Rec2020 black is neutral')
+assert.deepEqual(convertColorSpace(255, 255, 255, 'DCI-P3', 'sRGB'), [255, 255, 255], 'DCI-P3 white is neutral')
+assert.deepEqual(convertColorSpace(255, 255, 255, 'sRGB', 'Gray'), [255, 255, 255], 'white -> Gray is neutral')
+assert.deepEqual(convertColorSpace(0, 0, 0, 'sRGB', 'Gray'), [0, 0, 0], 'black -> Gray is neutral')
+
 // --- 3. HDR refusal logic ---------------------------------------------------
 assert.equal(hdrConversionAllowed(8).allowed, true, '8-bit conversion allowed')
 assert.equal(hdrConversionAllowed(16).allowed, true, '16-bit conversion allowed')
@@ -81,4 +99,4 @@ assignProfileToDocument(docB, SRGB_PROFILE)
 assert.equal(getAssignedProfile(docB)?.name, 'sRGB IEC61966-2.1', 'missing metadata is initialized on assign')
 assert.equal(getAssignedProfile(null), null, 'null document yields no profile')
 
-console.log('Convert/Assign profile wiring: assign-does-not-alter-pixels, convert-changes-pixels, ProPhoto D50 adaptation, Gray Gamma 2.2 encoding, HDR refusal and document metadata bridge passed')
+console.log('Convert/Assign profile wiring: assign-does-not-alter-pixels, convert-changes-pixels, ProPhoto D50 adaptation, Gray Gamma 2.2 encoding, encoding-curve self-consistency, HDR refusal and document metadata bridge passed')
