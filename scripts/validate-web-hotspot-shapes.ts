@@ -18,14 +18,15 @@ assert.equal(circle.width, 30)
 assert.equal(circle.height, 30, 'circles must normalize to square bounds')
 assert.deepEqual(circleMetrics(circle), { cx: 25, cy: 35, radius: 15 }, 'circle metrics derive from the square bounds')
 
-// Slices are always rectangular, even when fed polygon data.
+// Slices may be rect or polygon; circles stay hotspot-only.
 const slicePoly = normalizeWebRegions([{
   id: 's1', kind: 'slice', name: 'S', x: 5, y: 5, width: 20, height: 20,
   shape: 'poly', points: [5, 5, 25, 5, 25, 25, 5, 25],
 }], W, H)[0]
-assert.equal(regionShape(slicePoly), 'rect', 'slices must stay rectangular')
-assert.equal(slicePoly.shape, undefined)
-assert.equal(slicePoly.points, undefined, 'slice polygon data must be dropped')
+assert.equal(regionShape(slicePoly), 'poly', 'polygon slices keep their shape')
+assert.equal(slicePoly.shape, 'poly')
+assert.deepEqual(slicePoly.points, [5, 5, 25, 5, 25, 25, 5, 25], 'slice polygon data survives')
+assert.equal(regionShape({ kind: 'slice', shape: 'circle' }), 'rect', 'circle slices are forced to rect')
 
 // Legacy rect saves keep working.
 const legacy = normalizeWebRegions([{ id: 'l1', kind: 'hotspot', name: 'L', x: 1, y: 2, width: 10, height: 10 }], W, H)[0]
