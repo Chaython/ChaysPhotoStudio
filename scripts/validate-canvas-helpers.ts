@@ -72,6 +72,9 @@ assert.deepStrictEqual(rgbToHsv(255, 0, 0).map(v => Math.round(v)), [0, 100, 100
 assert.deepStrictEqual(rgbToHsv(0, 255, 0).map(v => Math.round(v)), [120, 100, 100], 'green is hue 120')
 assert.deepStrictEqual(rgbToHsv(255, 255, 255).map(v => Math.round(v)), [0, 0, 100], 'white is unsaturated')
 assert.deepStrictEqual(rgbToHsv(0, 0, 0).map(v => Math.round(v)), [0, 0, 0], 'black is value 0')
+// The max===b (blue) hue branch and the negative-hue wrap are untested above.
+assert.deepStrictEqual(rgbToHsv(0, 0, 255).map(v => Math.round(v)), [240, 100, 100], 'blue is hue 240')
+assert.ok(Math.abs(rgbToHsv(255, 0, 100)[0] - 336.47058823529414) < 1e-9, 'a negative hue wraps by +360')
 
 // hsvToRgb is the inverse; a round-trip recovers the source colour.
 assert.deepStrictEqual(hsvToRgb(0, 100, 100).map(v => Math.round(v)), [255, 0, 0], 'hsvToRgb red')
