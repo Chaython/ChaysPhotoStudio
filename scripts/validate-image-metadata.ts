@@ -24,4 +24,33 @@ import { readImageMetadata } from '../src/editor/formats/metadata'
   assert.ok(meta.fields.some(f => f.tag === 'Size' && /bytes/.test(f.value)), 'the size field is reported')
 }
 
-console.log('image-metadata: readImageMetadata reports file fields, detects containers headlessly and skips XMP fields headlessly.')
+{
+  // WebP with an embedded ICC profile: the profile name lives only in the
+  // 'desc' tag (no chunk name like PNG iCCP), so parseIcc must extract it.
+  const ascii = (s: string) => Array.from(s, c => c.charCodeAt(0))
+  const name = 'Test Profile'
+  const descBody = [...ascii('desc'), (name.length >>> 24) & 255, (name.length >>> 16) & 255, (name.length >>> 8) & 255, name.length & 255, ...ascii(name), 0]
+  const off = 144
+  const prof = new Uint8Array(off + descBody.length)
+  prof.set(ascii('acsp'), 36)
+  const dv = new DataView(prof.buffer)
+  dv.setUint32(128, 1, false)
+  prof.set(ascii('desc'), 132)
+  dv.setUint32(136, off, false)
+  dv.setUint32(140, descBody.length, false)
+  prof.set(descBody, off)
+  const webp = new Uint8Array(20 + prof.length)
+  webp.set(ascii('RIFF'), 0)
+  new DataView(webp.buffer).setUint32(4, webp.length - 8, true)
+  webp.set(ascii('WEBP'), 8)
+  webp.set(ascii('ICCP'), 12)
+  new DataView(webp.buffer).setUint32(16, prof.length, true)
+  webp.set(prof, 20)
+  const meta = await readImageMetadata(new File([webp], 'test.webp'))
+  assert.strictEqual(meta.format, 'WebP', 'the WebP container is detected')
+  const nameField = meta.fields.find(f => f.group === 'ICC Profile' && f.tag === 'name')
+  assert.ok(nameField && nameField.value === name, 'the embedded profile desc name is extracted')
+  assert.ok(meta.fields.some(f => f.group === 'ICC Tags' && f.tag === 'desc'), 'the desc tag is listed')
+}
+
+console.log('image-metadata: readImageMetadata reports file fields, detects containers headlessly, extracts embedded ICC profile names headlessly and skips XMP fields headlessly.')

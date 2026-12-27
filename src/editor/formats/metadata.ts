@@ -380,6 +380,20 @@ function u32be(bytes: Uint8Array, p: number): number {
   return p + 4 <= bytes.length ? ((bytes[p] * 0x1000000) + (bytes[p + 1] << 16) + (bytes[p + 2] << 8) + bytes[p + 3]) >>> 0 : 0
 }
 
+/** Extract the ASCII description (profile name) from an ICC 'desc' tag body.
+ *  Layout: 'desc' type sig, u32 ASCII length, ASCII bytes, NUL, then localized
+ *  entries. Returns '' when absent/malformed. The profile name is the primary
+ *  identifier; PNG iCCP carries it in the chunk, but WebP/TIFF/EXIF embedded
+ *  profiles only have it here. */
+function iccDescName(bytes: Uint8Array, off: number): string {
+  if (off + 8 > bytes.length || printableAscii(bytes, off, 4) !== 'desc') return ''
+  const len = u32be(bytes, off + 4)
+  if (len <= 0 || off + 8 + len > bytes.length) return ''
+  let s = ''
+  for (let i = 0; i < len; i++) { const c = bytes[off + 8 + i]; if (c === 0) break; s += String.fromCharCode(c) }
+  return s.trim()
+}
+
 function parseIcc(bytes: Uint8Array, add: AddField) {
   if (bytes.length < 128) return
   const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
@@ -413,6 +427,10 @@ function parseIcc(bytes: Uint8Array, add: AddField) {
       const tag = printableAscii(bytes, p, 4)
       const off = v.getUint32(p + 4, false)
       const size = v.getUint32(p + 8, false)
+      if (tag === 'desc') {
+        const name = iccDescName(bytes, off)
+        if (name) add('ICC Profile', 'name', 'Profile Name', name)
+      }
       if (tag) add('ICC Tags', tag, tag, 'offset ' + off + ' · ' + humanBytes(size))
     }
   }
