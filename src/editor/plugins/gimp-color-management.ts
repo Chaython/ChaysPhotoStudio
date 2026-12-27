@@ -141,6 +141,15 @@ const ADOBERGB_TO_XYZ = [
   [0.0270343, 0.0706872, 0.9911085],
 ]
 
+// XYZ to Adobe RGB linear — the verified inverse of ADOBERGB_TO_XYZ (inv*fwd is
+// the identity; D65 white maps to [1,1,1]). Used for a true colorimetric
+// Adobe RGB destination instead of the sRGB-inverse approximation.
+const XYZ_TO_ADOBERGB = [
+  [2.0413691, -0.5649466, -0.3446945],
+  [-0.9692661, 1.8760109, 0.0415560],
+  [0.0134473, -0.1183897, 1.0154096],
+]
+
 // ProPhoto RGB to XYZ (D50)
 const PROPHOTO_TO_XYZ_D50 = [
   [0.7976749, 0.1351917, 0.0313534],
@@ -187,7 +196,9 @@ function adobeRGBToLinear(c: number): number {
 }
 
 function linearToAdobeRGB(c: number): number {
-  return Math.pow(c, 1 / 2.19921875)
+  // The true colorimetric matrix can yield tiny-negative linear values from
+  // float noise; Math.pow(negative, fractional) is NaN, so clamp to black.
+  return c <= 0 ? 0 : Math.pow(c, 1 / 2.19921875)
 }
 
 function proPhotoToLinear(c: number): number {
@@ -274,8 +285,9 @@ export function convertColorSpace(
       destLinear = multiplyMatrixVector(XYZ_TO_SRGB, xyz)
       break
     case 'AdobeRGB':
-      // Would need inverse of ADOBERGB_TO_XYZ
-      destLinear = multiplyMatrixVector(XYZ_TO_SRGB, xyz) // Approximation
+      // True colorimetric destination: the verified inverse of ADOBERGB_TO_XYZ
+      // (D65 throughout, matching the source XYZ stage).
+      destLinear = multiplyMatrixVector(XYZ_TO_ADOBERGB, xyz)
       break
     case 'ProPhotoRGB':
       // Would need inverse of PROPHOTO_TO_XYZ_D50

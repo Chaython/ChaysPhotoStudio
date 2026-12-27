@@ -79,6 +79,18 @@ assert.deepEqual(convertColorSpace(255, 255, 255, 'DCI-P3', 'sRGB'), [255, 255, 
 assert.deepEqual(convertColorSpace(255, 255, 255, 'sRGB', 'Gray'), [255, 255, 255], 'white -> Gray is neutral')
 assert.deepEqual(convertColorSpace(0, 0, 0, 'sRGB', 'Gray'), [0, 0, 0], 'black -> Gray is neutral')
 
+// --- 2e. AdobeRGB true colorimetric conversion -------------------------------
+// The Adobe RGB destination uses the verified inverse of ADOBERGB_TO_XYZ
+// (colorimetric), not the sRGB-inverse gamma-only approximation. sRGB red maps
+// to ~219 in Adobe RGB (gamma-only would leave it at 255); linearToAdobeRGB
+// clamps the tiny-negative linear values the true matrix produces.
+nearRGB(convertColorSpace(255, 0, 0, 'sRGB', 'AdobeRGB'), [219, 0, 0], 2, 'sRGB red -> AdobeRGB colorimetric')
+nearRGB(convertColorSpace(0, 255, 0, 'sRGB', 'AdobeRGB'), [144, 255, 60], 2, 'sRGB green -> AdobeRGB colorimetric')
+nearRGB(convertColorSpace(0, 0, 255, 'sRGB', 'AdobeRGB'), [0, 0, 250], 2, 'sRGB blue -> AdobeRGB colorimetric')
+assert.deepEqual(convertColorSpace(255, 255, 255, 'sRGB', 'AdobeRGB'), [255, 255, 255], 'white -> AdobeRGB neutral')
+const adobeRed = convertColorSpace(255, 0, 0, 'sRGB', 'AdobeRGB')
+nearRGB(convertColorSpace(adobeRed[0], adobeRed[1], adobeRed[2], 'AdobeRGB', 'sRGB'), [255, 0, 0], 2, 'sRGB red -> AdobeRGB -> sRGB round-trip')
+
 // --- 3. HDR refusal logic ---------------------------------------------------
 assert.equal(hdrConversionAllowed(8).allowed, true, '8-bit conversion allowed')
 assert.equal(hdrConversionAllowed(16).allowed, true, '16-bit conversion allowed')
@@ -99,4 +111,4 @@ assignProfileToDocument(docB, SRGB_PROFILE)
 assert.equal(getAssignedProfile(docB)?.name, 'sRGB IEC61966-2.1', 'missing metadata is initialized on assign')
 assert.equal(getAssignedProfile(null), null, 'null document yields no profile')
 
-console.log('Convert/Assign profile wiring: assign-does-not-alter-pixels, convert-changes-pixels, ProPhoto D50 adaptation, Gray Gamma 2.2 encoding, encoding-curve self-consistency, HDR refusal and document metadata bridge passed')
+console.log('Convert/Assign profile wiring: assign-does-not-alter-pixels, convert-changes-pixels, ProPhoto D50 adaptation, Gray Gamma 2.2 encoding, encoding-curve self-consistency, AdobeRGB colorimetric conversion, HDR refusal and document metadata bridge passed')
