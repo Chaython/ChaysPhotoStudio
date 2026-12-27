@@ -186,4 +186,94 @@ assert.equal(hullIn.out, false, 'gray in gamut via hull')
 const hullOut = proofRgbIcc([0.02, 0.02, 0.02], ID, ID, false, null, 'relative', hullParsed.clut, hullParsed.invClut, true)
 assert.equal(hullOut.out, true, 'very dark source out of gamut via hull')
 
-console.log('CLUT CMYK proofing: preview conversion, B2A identity proof (white/black/red/gray), Lab PCS input (xyzToLabNormalized + dstPcsLab), settings wiring (registerIccProfile + proofRgb custom-cmyk), gamut hull (A2B polygon + L range + wiring), precedence over A2B search, fallback range passed')
+// ---- intent-keyed table variants (A2B0/1/2 + B2A0/1 selection in proofRgb) ----
+// Same fixture family, different hull coefficients: relative k=0.4 -> [0.1,0.9]^2,
+// perceptual k=0.2 -> [0.3,0.7]^2, saturation k=0.45 -> [0.05,0.95]^2. B2A1 uses
+// ink = [x, y, z, 0] (no K), so white previews differ from the naive B2A0.
+const buildMft2A2bVariant = (k: number): Uint8Array => {
+  const inCh = 4, outCh = 3, pts = 2
+  const clutCount = outCh * pts ** inCh
+  const d = new Uint8Array(52 + inCh * 2 * 2 + clutCount * 2 + outCh * 2 * 2)
+  const dv = new DataView(d.buffer)
+  ascii(d, 0, 'mft2')
+  d[8] = inCh; d[9] = outCh; d[10] = pts; d[11] = 0
+  for (let i = 0; i < 9; i++) dv.setInt32(12 + i * 4, i % 4 === 0 ? 65536 : 0, false)
+  dv.setUint16(48, 2, false); dv.setUint16(50, 2, false)
+  let pos = 52
+  for (let ch = 0; ch < inCh; ch++) { dv.setUint16(pos + ch * 4, 0, false); dv.setUint16(pos + ch * 4 + 2, 65535, false) }
+  pos += inCh * 2 * 2
+  for (let i = 0; i < pts ** inCh; i++) {
+    const c = Math.floor(i / 8), m = Math.floor(i / 4) % 2, y = Math.floor(i / 2) % 2, k2 = i % 2
+    const pcs = [1 - 0.5 * Math.max(c, m, y, k2), 0.5 + k * (m - c), 0.5 + k * (y - k2)]
+    for (let ch = 0; ch < outCh; ch++) dv.setUint16(pos + (i * outCh + ch) * 2, Math.round(pcs[ch] * 65535), false)
+  }
+  pos += clutCount * 2
+  for (let ch = 0; ch < outCh; ch++) { dv.setUint16(pos + ch * 4, 0, false); dv.setUint16(pos + ch * 4 + 2, 65535, false) }
+  return d
+}
+const buildMft1B2aVariant = (mode: 'naive' | 'xy'): Uint8Array => {
+  const inCh = 3, outCh = 4, pts = 2
+  const clutCount = outCh * pts ** inCh
+  const d = new Uint8Array(48 + inCh * 256 + clutCount + outCh * 256)
+  const dv = new DataView(d.buffer)
+  ascii(d, 0, 'mft1')
+  d[8] = inCh; d[9] = outCh; d[10] = pts; d[11] = 0
+  for (let i = 0; i < 9; i++) dv.setInt32(12 + i * 4, i % 4 === 0 ? 65536 : 0, false)
+  let pos = 48
+  for (let ch = 0; ch < inCh; ch++) for (let j = 0; j < 256; j++) d[pos + ch * 256 + j] = j
+  pos += inCh * 256
+  for (let i = 0; i < pts ** inCh; i++) {
+    const x = Math.floor(i / 4), y = Math.floor(i / 2) % 2, z = i % 2
+    const ink = mode === 'naive' ? [1 - x, 1 - y, 1 - z, 1 - Math.max(x, y, z)] : [x, y, z, 0]
+    for (let c = 0; c < outCh; c++) d[pos + i * outCh + c] = Math.round(ink[c] * 255)
+  }
+  pos += clutCount
+  for (let ch = 0; ch < outCh; ch++) for (let j = 0; j < 256; j++) d[pos + ch * 256 + j] = j
+  return d
+}
+const intentKey = 'validator-intent-cmyk'
+const intentProf = buildProfile('CMYK', [['A2B0', buildMft2A2bVariant(0.4)], ['A2B1', buildMft2A2bVariant(0.2)], ['A2B2', buildMft2A2bVariant(0.45)], ['B2A0', buildMft1B2aVariant('naive')], ['B2A1', buildMft1B2aVariant('xy')]], 'Lab ')
+assert.ok(registerIccProfile(intentProf, intentKey), 'intent fixture registers')
+const intentParsed = parseIccProfileBytes(intentProf, 'Intent')!
+const hullExtent = (c: typeof intentParsed.clut): [number, number] => {
+  const h = iccGamutHull(c!)
+  const xs = h!.polygon.map(p => p[0])
+  return [Math.min(...xs), Math.max(...xs)]
+}
+const relExt = hullExtent(intentParsed.clutsByIntent.relative)
+const perExt = hullExtent(intentParsed.clutsByIntent.perceptual)
+const satExt = hullExtent(intentParsed.clutsByIntent.saturation)
+assert.ok(Math.abs(relExt[0] - 0.1) < 0.01 && Math.abs(relExt[1] - 0.9) < 0.01, 'relative hull [0.1,0.9]')
+assert.ok(Math.abs(perExt[0] - 0.3) < 0.01 && Math.abs(perExt[1] - 0.7) < 0.01, 'perceptual hull [0.3,0.7]')
+assert.ok(Math.abs(satExt[0] - 0.05) < 0.01 && Math.abs(satExt[1] - 0.95) < 0.01, 'saturation hull [0.05,0.95]')
+assert.notEqual(intentParsed.invClutsByIntent.relative, null, 'B2A0 relative present')
+assert.notEqual(intentParsed.invClutsByIntent.perceptual, null, 'B2A1 perceptual present')
+assert.equal(intentParsed.invClutsByIntent.saturation, null, 'B2A2 absent -> null slot')
+// proofRgb selection: white previews differ per B2A variant; saturation falls
+// back to B2A0 (naive) since the fixture has no B2A2.
+const intentSettings = (intent: 'relative' | 'perceptual' | 'saturation') => ({ ...wiredSettings, customIccKey: intentKey, intent })
+const intentWhiteRel = proofRgb([1, 1, 1], ID, intentSettings('relative'))
+near(intentWhiteRel.rgb, xyzToLabNormalized(mul3(D65_TO_D50, [1, 1, 1])))
+// B2A1 ink = [x, y, z, 0]: at Lab white (x, y, z) the preview is [1-x, 1-y, 1-z].
+const labWhiteId = xyzToLabNormalized(mul3(D65_TO_D50, [1, 1, 1]))
+const intentWhitePer = proofRgb([1, 1, 1], ID, intentSettings('perceptual'))
+near(intentWhitePer.rgb, [1 - labWhiteId[0], 1 - labWhiteId[1], 1 - labWhiteId[2]])
+const intentWhiteSat = proofRgb([1, 1, 1], ID, intentSettings('saturation'))
+near(intentWhiteSat.rgb, xyzToLabNormalized(mul3(D65_TO_D50, [1, 1, 1]))) // fallback -> B2A0
+// out-flag selection: normalised Lab (0.5, 0.15, 0.5) = L*50, a*-89.6, b*0 —
+// inside the relative/saturation hulls, outside the perceptual one (a_n 0.15 < 0.3).
+const labToXyz = (lab: [number, number, number]): [number, number, number] => {
+  const L = lab[0] * 100, a = lab[1] * 256 - 128, b = lab[2] * 256 - 128
+  const fy = (L + 16) / 116, fx = fy + a / 500, fz = fy - b / 200
+  const fi = (t: number) => (t ** 3 > 0.008856 ? t ** 3 : (t - 4 / 29) / 7.787)
+  return [0.9642 * fi(fx), 1.0 * fi(fy), 0.8249 * fi(fz)]
+}
+const D50_TO_D65: Mat3 = [0.9555766, -0.0230393, 0.0631636, -0.0282895, 1.0099416, 0.0210077, 0.0122982, -0.0204830, 1.3299098]
+const enc = (v: number) => (v > 0.0031308 ? 1.055 * v ** (1 / 2.4) - 0.055 : 12.92 * v)
+const src = mul3(D50_TO_D65, labToXyz([0.5, 0.15, 0.5]))
+const outPt: [number, number, number] = [enc(src[0]), enc(src[1]), enc(src[2])]
+assert.equal(proofRgb(outPt, ID, intentSettings('relative')).out, false, 'relative: point in hull')
+assert.equal(proofRgb(outPt, ID, intentSettings('perceptual')).out, true, 'perceptual: point outside smaller hull')
+assert.equal(proofRgb(outPt, ID, intentSettings('saturation')).out, false, 'saturation: point in wider hull')
+
+console.log('CLUT CMYK proofing: preview conversion, B2A identity proof (white/black/red/gray), Lab PCS input (xyzToLabNormalized + dstPcsLab), settings wiring (registerIccProfile + proofRgb custom-cmyk), gamut hull (A2B polygon + L range + wiring), precedence over A2B search, fallback range passed, intent-keyed table variants (A2B0/1/2 + B2A0/1 selection, saturation fallback)')

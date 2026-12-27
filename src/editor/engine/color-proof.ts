@@ -331,15 +331,26 @@ export function proofRgb(
 ): { rgb: [number,number,number]; out: boolean } {
   // Loaded CMYK (CLUT-only) destination: PCS -> device through the profile's
   // B2A inverse CLUT; 4-channel ink becomes a display preview. Lab PCS
-  // (header offset 20) takes Lab-normalised input. Falls through to the
-  // analytic path when the key is unknown or there is no usable inverse CLUT.
+  // (header offset 20) takes Lab-normalised input. Intent selects the matching
+  // table variant (B2A1/A2B1 perceptual, B2A2/A2B2 saturation, absolute falls
+  // back to the B2A0/A2B0 relative variant); missing variants fall back to the
+  // relative table. Falls through to the analytic path when the key is unknown
+  // or there is no usable inverse CLUT.
   if (settings.profile === 'custom-cmyk' && settings.customIccKey) {
     const loaded = loadedIcc.get(settings.customIccKey)
-    if (loaded && loaded.invClut && loaded.invClut.outCh >= 3) {
-      // srcMatrix is the browser-space D65 XYZ matrix; the profile's B2A table
-      // is D50, so the D65 -> D50 adaptation must run (customPcs) before the
-      // Lab normalisation — without it white/gray proofs come out tinted.
-      return proofRgbIcc(rgb, srcMatrix, IDENTITY_MAT3, true, loaded.trc, settings.intent, loaded.clut, loaded.invClut, loaded.pcsIlluminant === 'Lab ')
+    if (loaded) {
+      const invClut = (settings.intent === 'perceptual' ? loaded.invClutsByIntent.perceptual
+        : settings.intent === 'saturation' ? loaded.invClutsByIntent.saturation
+        : null) ?? loaded.invClut
+      const dstClut = (settings.intent === 'perceptual' ? loaded.clutsByIntent.perceptual
+        : settings.intent === 'saturation' ? loaded.clutsByIntent.saturation
+        : null) ?? loaded.clut
+      if (invClut && invClut.outCh >= 3) {
+        // srcMatrix is the browser-space D65 XYZ matrix; the profile's B2A table
+        // is D50, so the D65 -> D50 adaptation must run (customPcs) before the
+        // Lab normalisation — without it white/gray proofs come out tinted.
+        return proofRgbIcc(rgb, srcMatrix, IDENTITY_MAT3, true, loaded.trc, settings.intent, dstClut, invClut, loaded.pcsIlluminant === 'Lab ')
+      }
     }
   }
   const target=profileMatrix(settings)
@@ -525,6 +536,10 @@ export function parseIccProfileBytes(bytes: Uint8Array, fileName = 'Custom ICC')
   clut: IccClut | null
   /** PCS->device CLUT from the B2A0/B2A1/B2A2 tags (mft1 8-bit or mft2) */
   invClut: IccClut | null
+  /** Intent-keyed variants: relative = A2B0/B2A0, perceptual = A2B1/B2A1,
+   *  saturation = A2B2/B2A2 (null when the profile lacks the variant). */
+  clutsByIntent: { relative: IccClut | null; perceptual: IccClut | null; saturation: IccClut | null }
+  invClutsByIntent: { relative: IccClut | null; perceptual: IccClut | null; saturation: IccClut | null }
 } | null {
   if (bytes.length < 132 || sig(bytes, 36) !== 'acsp') return null
   const deviceClass = sig(bytes, 16)
@@ -559,7 +574,12 @@ export function parseIccProfileBytes(bytes: Uint8Array, fileName = 'Custom ICC')
     ? [xyz.rXYZ[0], xyz.gXYZ[0], xyz.bXYZ[0], xyz.rXYZ[1], xyz.gXYZ[1], xyz.bXYZ[1], xyz.rXYZ[2], xyz.gXYZ[2], xyz.bXYZ[2]] as Mat3
     : null
   const trcOut = trc.rTRC && trc.gTRC && trc.bTRC ? { r: trc.rTRC, g: trc.gTRC, b: trc.bTRC } : null
-  return { name: profileName, deviceClass, pcsIlluminant, matrix, trc: trcOut, clut: iccProfileClutFromBytes(bytes), invClut: iccProfileClutFromBytes(bytes, 'bToA') }
+  const clutsByIntent = iccProfileClutsByIntent(bytes)
+  const invClutsByIntent = iccProfileClutsByIntent(bytes, 'bToA')
+  return { name: profileName, deviceClass, pcsIlluminant, matrix, trc: trcOut,
+    clut: clutsByIntent.relative ?? iccProfileClutFromBytes(bytes),
+    invClut: invClutsByIntent.relative ?? iccProfileClutFromBytes(bytes, 'bToA'),
+    clutsByIntent, invClutsByIntent }
 }
 
 /** Read the RGB PCS matrix (rXYZ/gXYZ/bXYZ, row-major) from ICC profile bytes. */
@@ -695,6 +715,44 @@ export function iccProfileClutFromBytes(bytes: Uint8Array, direction: 'aToB' | '
     if (parsed) return parsed
   }
   return null
+}
+
+/** Intent-keyed CLUT variants parsed in one tag-table pass: B2A0/A2B0 ->
+ *  relative (absolute colorimetric falls back here; A2B3 is rare),
+ *  A2B1/B2A1 -> perceptual, A2B2/B2A2 -> saturation; missing slots stay null.
+ *  direction 'aToB' also accepts any unnamed mft2 tag into the relative slot
+ *  (the legacy iccProfileClutFromBytes behaviour). First tag per slot wins. */
+export function iccProfileClutsByIntent(bytes: Uint8Array, direction: 'aToB' | 'bToA' = 'aToB'): {
+  relative: IccClut | null; perceptual: IccClut | null; saturation: IccClut | null
+} {
+  const out = { relative: null as IccClut | null, perceptual: null as IccClut | null, saturation: null as IccClut | null }
+  if (bytes.length < 132) return out
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  const count = Math.min(2048, view.getUint32(128, false))
+  for (let i = 0; i < count; i++) {
+    const p = 132 + i * 12
+    if (p + 12 > bytes.length) break
+    const off = view.getUint32(p + 4, false)
+    const size = view.getUint32(p + 8, false)
+    if (off < 0 || size < 48 || off + size > bytes.length) continue
+    const tagName = sig(bytes, p)
+    let slot: 'relative' | 'perceptual' | 'saturation' | null = null
+    if (direction === 'bToA') {
+      if (tagName === 'B2A0') slot = 'relative'
+      else if (tagName === 'B2A1') slot = 'perceptual'
+      else if (tagName === 'B2A2') slot = 'saturation'
+    } else {
+      if (sig(bytes, off) !== 'mft2') continue
+      if (tagName === 'A2B0') slot = 'relative'
+      else if (tagName === 'A2B1') slot = 'perceptual'
+      else if (tagName === 'A2B2') slot = 'saturation'
+      else if (!out.relative) slot = 'relative'
+    }
+    if (!slot || out[slot]) continue
+    const parsed = parseClutTagBody(bytes, off, size)
+    if (parsed) out[slot] = parsed
+  }
+  return out
 }
 
 /** Linear interpolation of normalised curve samples; an identity ramp (j/(n-1))
