@@ -229,6 +229,21 @@ assert.strictEqual(ns, 0, 'negative start fraction clamps to 0')
 ;[ns, ne] = commitTrim('end', 1.5, 0.2, 0.8)
 assert.strictEqual(ne, 1, 'oversized end fraction clamps to 1')
 
+// ---------- 6. Multi-segment junction ordering and off-axis drag mapping ----------
+const multi: SavedPath = { id: 'multi', name: 'Multi', anchors: [anchor(0, 0), anchor(50, 0), anchor(100, 0)], closed: false, visible: true }
+const mPts = [0, 0.25, 0.5, 0.75, 1].map(f => pathPointAtFraction(multi.anchors, false, f)!)
+assert.deepStrictEqual(mPts.map(p => p.x), [0, 25, 50, 75, 100], 'multi-segment x at quarter fractions')
+assert(mPts.every(p => p.y === 0), 'multi-segment stays on the chord')
+assert(mPts[2].x === 50 && mPts[2].y === 0, 'mid fraction lands exactly on the middle anchor junction')
+let mMono = true
+for (let i = 1; i < mPts.length; i++) if (mPts[i].x <= mPts[i - 1].x) mMono = false
+assert(mMono, 'multi-segment arc-length x strictly increases')
+
+// Off-axis drag on the arch maps to the nearest contour fraction.
+assert.strictEqual(pathFractionAtPoint(arch.anchors, false, 50, -15), 0.5, 'arch apex drag maps to mid fraction')
+assert.strictEqual(pathFractionAtPoint(arch.anchors, false, 0, 0), 0, 'arch start drag maps to 0')
+assert.strictEqual(pathFractionAtPoint(arch.anchors, false, 100, 0), 1, 'arch end drag maps to 1')
+
 console.log('PASS: validate-text-markers — marker positions track trim fractions on straight/curved paths, flip/side do not move markers, drag maps to [0,1] fractions with ordered trims')
 
 function clampv(v: number, lo: number, hi: number): number { return v < lo ? lo : v > hi ? hi : v }
