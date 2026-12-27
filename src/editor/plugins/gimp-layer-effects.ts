@@ -552,7 +552,12 @@ function hexWithAlpha(hex: string, opacity: number): string {
 
 /** Layer Effects Manager for UI */
 export class LayerEffectsManager {
-  private effects: LayerEffects = DEFAULT_LAYER_EFFECTS
+  // Copy the shared default so a manager instance never mutates the module-level
+  // DEFAULT_LAYER_EFFECTS (setEffect pushes into this.effects.effects).
+  private effects: LayerEffects = {
+    globalLight: { ...DEFAULT_LAYER_EFFECTS.globalLight },
+    effects: [...DEFAULT_LAYER_EFFECTS.effects],
+  }
   private listeners: Set<() => void> = new Set()
 
   getEffects(): LayerEffects {
