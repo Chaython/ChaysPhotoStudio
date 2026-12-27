@@ -755,6 +755,17 @@ check(rawMaskCoverage(gradient,0.1,0.5)===1 &&
   'Linear mask interpolates coverage between endpoints')
 check(rawMaskCoverage({...gradient,x2:gradient.x,y2:gradient.y},0.9,0.5)===0,
   'Degenerate gradient cannot accidentally alter the whole photo')
+// rawMaskCoverage guards: a brush mask needs frame dimensions (returns 0) and
+// strength scales coverage linearly.
+check(rawMaskCoverage(makeRawLocalMask('brush', 'b-guard'), 0.5, 0.5) === 0,
+  'A brush mask returns zero coverage without frame dimensions')
+check(rawMaskCoverage({ ...makeRawLocalMask('radial', 'r-guard'), radiusX: 0.35, radiusY: 0.35, strength: 50 }, 0.5, 0.5) === 0.5,
+  'Strength 50 halves the radial center coverage')
+// rawBrushCoverage guards: non-brush kinds and non-positive frame dimensions return 0.
+check(rawBrushCoverage(makeRawLocalMask('radial', 'r-guard2'), 0.5, 0.5, 50, 50) === 0,
+  'A radial mask returns zero brush coverage')
+check(rawBrushCoverage({ ...makeRawLocalMask('brush', 'b-guard2'), strokes: [{ mode: 'add', size: 28, feather: 0.3, points: [{ x: 0.5, y: 0.5 }, { x: 0.6, y: 0.5 }] }] }, 0.5, 0.5, 0, 50) === 0,
+  'A zero-width frame returns zero brush coverage')
 const localColor=applyRawLocalMasks(mixSample,[{...gradient,saturation:0,warmth:80}])
 check(localColor.rgba16![6]<mixSample.rgba16[6],
   'Local warmth changes selected pixels')
