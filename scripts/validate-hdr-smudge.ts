@@ -125,6 +125,15 @@ assert.equal(smear(fpInvalid, {
 }), false)
 assert.deepEqual(Array.from(fpInvalid), clean)
 
+// Geometry guards: a negative Finger Painting color, a fractional selection width,
+// a selection data-length mismatch and a non-integer layer width are all no-ops.
+{
+  assert.equal(smear(image(), { fingerPainting: { color: [-1, 0, 0], opacity: .2 } }), false, 'a negative Finger Painting color is rejected')
+  assert.equal(smear(image(), { selection: { x: 0, y: 0, width: 5.5, height: h, data: new Uint8ClampedArray(w * h * 4) }, hasSelection: true }), false, 'a fractional selection width is rejected')
+  assert.equal(smear(image(), { selection: { x: 0, y: 0, width: w, height: h, data: new Uint8ClampedArray(w * h * 4 - 4) }, hasSelection: true }), false, 'a selection data-length mismatch is rejected')
+  assert.equal(applyFloat32SmudgeDab({ pixels: image(), width: 6.5, height: h, offsetX: 0, offsetY: 0, previousX: 1, previousY: row, x: 2, y: row, radius: 1, strength: .75, alpha: () => 1 }), false, 'a non-integer layer width is rejected')
+}
+
 const code = readFileSync(new URL('../src/editor/tools/retouch.ts', import.meta.url), 'utf8')
 assert.match(code, /applyFloat32SmudgeDab\(/)
 assert.match(code, /id === 'smudge'\) && opts\.output === 'new'/)
