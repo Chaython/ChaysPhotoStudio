@@ -4,6 +4,7 @@
 
 import { createCanvas, ctx2d } from '../utils/canvas'
 import { encodeApng } from '../animation/apng-encoder'
+import { encodeGif } from '../animation/gif-encoder'
 
 export interface AnimationFrame {
   id: string
@@ -176,16 +177,21 @@ export function composeFrames(frames: AnimationFrame[], backgroundColor: string)
   return composed
 }
 
-// GIF export: a real multi-frame GIF89a encoder (LZW + palette quantization)
-// is not implemented. Reject loudly instead of silently emitting a
-// single-frame file under a .gif name (loss rule: reject, never flatten
-// silently).
+// GIF export: delegates to the dedicated animated GIF89a encoder (octree
+// quantizer, optional Floyd–Steinberg dithering, NETSCAPE2.0 looping).
 export async function exportGif(
-  _frames: AnimationFrame[],
-  _settings: AnimationSettings,
-  _options: GifExportOptions = {}
+  frames: AnimationFrame[],
+  settings: AnimationSettings,
+  options: GifExportOptions = {}
 ): Promise<Blob> {
-  throw new Error('Animated GIF encoding is not implemented — export APNG or a sprite sheet instead')
+  const visible = frames.filter(f => f.visible)
+  if (!visible.length) throw new Error('No visible frames to export')
+  const composed = composeFrames(visible, settings.backgroundColor)
+  return encodeGif(composed.map((canvas, i) => ({ canvas, delayMs: visible[i].duration })), {
+    colors: options.colors,
+    dither: options.dither,
+    loopForever: settings.loopCount === 0,
+  })
 }
 
 // Animated WebP export: the ANMF container encoder is not implemented.
