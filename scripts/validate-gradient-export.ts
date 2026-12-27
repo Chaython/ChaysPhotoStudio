@@ -7,7 +7,9 @@ import { exportGradientAsGgr, gradientToCss } from '../src/editor/plugins/gimp-p
 const twoStop = { name: 'Test', source: 'custom' as const, stops: [ { pos: 0, r: 1, g: 0, b: 0, a: 1 }, { pos: 1, r: 0, g: 0, b: 1, a: 1 } ] }
 
 // exportGradientAsGgr: header + segment count + one line per segment.
-assert.strictEqual(exportGradientAsGgr(twoStop), 'GIMP Gradient Test\nSegments: 1\n0.000000 0.500000 1.000000 255 0 0 255 0 0 255 255 0 0\n', 'ggr two-stop layout')
+// .ggr segment colors are 0..1 floats (GIMP serialization) — the exporter
+// was fixed from bytes to floats in cc499ce; this expected string followed.
+assert.strictEqual(exportGradientAsGgr(twoStop), 'GIMP Gradient Test\nSegments: 1\n0.000000 0.500000 1.000000 1.000000 0.000000 0.000000 1.000000 0.000000 0.000000 1.000000 1.000000 0 0\n', 'ggr two-stop layout')
 
 // Segment count is stops-1; a three-stop gradient has two segments.
 {
