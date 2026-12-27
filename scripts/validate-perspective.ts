@@ -66,4 +66,19 @@ assert.strictEqual(isValidPerspectiveQuad([{ x: 0, y: 0 }, { x: 10, y: 0 }, { x:
 // Wrong point count is rejected.
 assert.strictEqual(isValidPerspectiveQuad([{ x: 0, y: 0 }, { x: 1, y: 0 }, { x: 1, y: 1 }]), false, 'a three-point quad is rejected')
 
+// homography needs exactly four points on BOTH sides.
+assert.strictEqual(homography([{ x: 0, y: 0 }, { x: 1, y: 0 }, { x: 1, y: 1 }, { x: 0, y: 1 }], [{ x: 0, y: 0 }, { x: 1, y: 1 }, { x: 0, y: 1 }]), null, 'four source points with three targets yield null')
+
+// projectPoint: a zero denominator (point at the homography's vanishing plane) returns the origin.
+assert.deepStrictEqual(projectPoint([1, 0, 0, 0, 1, 0, 0, 0, 0], { x: 0, y: 0 }), { x: 0, y: 0 }, 'a zero denominator projects to the origin')
+// and a plain scale homography scales the point.
+assert.deepStrictEqual(projectPoint([2, 0, 0, 0, 2, 0, 0, 0, 1], { x: 3, y: 4 }), { x: 6, y: 8 }, 'a scale homography scales the point')
+
+// quadOutputSize clamps a sub-pixel quad to at least 1x1.
+assert.deepStrictEqual(quadOutputSize([{ x: 0, y: 0 }, { x: 0.2, y: 0 }, { x: 0.2, y: 0.2 }, { x: 0, y: 0.2 }]), { w: 1, h: 1 }, 'a sub-pixel quad clamps to 1x1')
+
+// isValidPerspectiveQuad rejects a convex quad whose doubled area is at most 1.
+assert.strictEqual(isValidPerspectiveQuad([{ x: 0, y: 0 }, { x: 0.5, y: 0 }, { x: 0.5, y: 0.5 }, { x: 0, y: 0.5 }]), false, 'a tiny convex quad is rejected')
+assert.strictEqual(isValidPerspectiveQuad([{ x: 0, y: 0 }, { x: 1, y: 0 }, { x: 1, y: 1 }, { x: 0, y: 1 }]), true, 'a unit convex quad is accepted')
+
 console.log('Perspective geometry: homography (identity/translation/scale), projectPoint, quadOutputSize, and quad validity verified.')
