@@ -1,0 +1,81 @@
+// Headless validation of CLUT-based CMYK proofing: the B2A inverse CLUT path in
+// proofRgbIcc (direct PCS->device sampling, 4-channel ink -> display preview via
+// cmykToRgbPreview) and its fallbacks. Fixture: a synthetic CMYK profile whose
+// B2A0 mft1 table is the naive CMYK identity (ink = 1 - PCS value, K = 1 - max),
+// so white PCS maps to no ink and black PCS to full K — proof results are exactly
+// predictable with an identity source matrix.
+import assert from 'node:assert/strict'
+import { parseIccProfileBytes, proofRgbIcc, cmykToRgbPreview, type Mat3 } from '../src/editor/engine/color-proof'
+
+const ascii = (b: Uint8Array, o: number, s: string) => { for (let i = 0; i < s.length; i++) b[o + i] = s.charCodeAt(i) }
+const u32 = (b: Uint8Array, o: number, v: number) => new DataView(b.buffer, b.byteOffset, b.byteLength).setUint32(o, v >>> 0, false)
+const aligned = (v: number) => (v + 3) & ~3
+
+// mft1 B2A identity: 3 in / 4 out, 2x2x2 grid; ink = [1-x, 1-y, 1-z, 1-max(x,y,z)].
+const corners2 = Array.from({ length: 8 }, (_, i) => [Math.floor(i / 4), Math.floor(i / 2) % 2, i % 2])
+const buildMft1Cmyk = (): Uint8Array => {
+  const inCh = 3, outCh = 4, pts = 2
+  const clutCount = outCh * pts ** inCh
+  const d = new Uint8Array(48 + inCh * 256 + clutCount + outCh * 256)
+  const dv = new DataView(d.buffer)
+  ascii(d, 0, 'mft1')
+  d[8] = inCh; d[9] = outCh; d[10] = pts; d[11] = 0
+  for (let i = 0; i < 9; i++) dv.setInt32(12 + i * 4, i % 4 === 0 ? 65536 : 0, false)
+  let pos = 48
+  for (let ch = 0; ch < inCh; ch++) for (let j = 0; j < 256; j++) d[pos + ch * 256 + j] = j
+  pos += inCh * 256
+  for (let i = 0; i < pts ** inCh; i++) {
+    const [x, y, z] = corners2[i]
+    const ink = [1 - x, 1 - y, 1 - z, 1 - Math.max(x, y, z)]
+    for (let c = 0; c < outCh; c++) d[pos + i * outCh + c] = Math.round(ink[c] * 255)
+  }
+  pos += clutCount
+  for (let ch = 0; ch < outCh; ch++) for (let j = 0; j < 256; j++) d[pos + ch * 256 + j] = j
+  return d
+}
+const buildProfile = (deviceClass: string, tags: [string, Uint8Array][]): Uint8Array => {
+  const header = aligned(128 + 4 + 12 * tags.length)
+  let pos = header
+  const offs = tags.map(([, data]) => { const o = pos; pos += aligned(data.length); return o })
+  const out = new Uint8Array(pos)
+  ascii(out, 16, deviceClass); ascii(out, 36, 'acsp')
+  const dv = new DataView(out.buffer)
+  dv.setUint32(128, tags.length, false)
+  tags.forEach(([name], i) => { ascii(out, 132 + i * 12, name); dv.setUint32(136 + i * 12, offs[i], false); dv.setUint32(140 + i * 12, tags[i][1].length, false) })
+  tags.forEach(([, data], i) => out.set(data, offs[i]))
+  return out
+}
+
+// ---- cmykToRgbPreview unit behavior ----
+const near = (a: number[], b: number[]) => a.forEach((v, i) => assert.ok(Math.abs(v - b[i]) < 1e-3, `preview ${a} ~ ${b}`))
+near(cmykToRgbPreview([0, 0, 0, 0]), [1, 1, 1])
+near(cmykToRgbPreview([0, 0, 0, 1]), [0, 0, 0])
+near(cmykToRgbPreview([0, 1, 1, 0]), [1, 0, 0])
+near(cmykToRgbPreview([0.5, 0.5, 0.5, 0]), [0.5, 0.5, 0.5])
+
+// ---- CMYK identity proof through the B2A inverse CLUT ----
+const prof = buildProfile('CMYK', [['B2A0', buildMft1Cmyk()]])
+const parsed = parseIccProfileBytes(prof, 'Test CMYK')
+assert.notEqual(parsed, null, 'CMYK fixture parses')
+const inv = parsed!.invClut
+assert.notEqual(inv, null, 'B2A inverse CLUT parsed')
+assert.equal(inv!.outCh, 4, 'inverse CLUT is 4-channel CMYK')
+const ID: Mat3 = [1, 0, 0, 0, 1, 0, 0, 0, 1]
+const white = proofRgbIcc([1, 1, 1], ID, ID, false, null, 'relative', null, inv)
+near(white.rgb, [1, 1, 1])
+assert.equal(white.out, false, 'white in gamut')
+const black = proofRgbIcc([0, 0, 0], ID, ID, false, null, 'relative', null, inv)
+near(black.rgb, [0, 0, 0])
+const red = proofRgbIcc([1, 0, 0], ID, ID, false, null, 'relative', null, inv)
+near(red.rgb, [1, 0, 0])
+const gray = proofRgbIcc([0.5, 0.5, 0.5], ID, ID, false, null, 'relative', null, inv)
+assert.ok(Math.abs(gray.rgb[0] - gray.rgb[1]) < 1e-3 && Math.abs(gray.rgb[1] - gray.rgb[2]) < 1e-3, 'gray stays gray')
+assert.ok(gray.rgb.every(v => v >= 0 && v <= 1), 'gray preview in range')
+
+// ---- dstInvClut takes precedence over the A2B search path when both given ----
+const a2bOnly = proofRgbIcc([0.5, 0.5, 0.5], ID, ID, false, null, 'relative', inv, null)
+const both = proofRgbIcc([0.5, 0.5, 0.5], ID, ID, false, null, 'relative', inv, inv)
+assert.ok(Math.abs(both.rgb[0] - gray.rgb[0]) < 1e-6, 'invClut path used when both present')
+assert.ok(a2bOnly.rgb.every(v => v >= 0 && v <= 1), 'A2B fallback path stays in range')
+
+console.log('CLUT CMYK proofing: preview conversion, B2A identity proof (white/black/red/gray), precedence over A2B search, fallback range passed')

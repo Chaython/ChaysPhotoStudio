@@ -206,6 +206,7 @@ export function proofRgbIcc(
   dstTrc: { r: Trc; g: Trc; b: Trc } | null,
   intent: ProofSettings['intent'],
   dstClut: IccClut | null = null,
+  dstInvClut: IccClut | null = null,
 ): { rgb: [number, number, number]; out: boolean } {
   const inverse = inv(dstMatrix)
   if (!inverse) return { rgb, out: false }
@@ -214,7 +215,15 @@ export function proofRgbIcc(
   if (customPcs) xyz = mul(D65_TO_D50, xyz)
   let dev: [number, number, number]
   let out: boolean
-  if (dstClut) {
+  let preview = false
+  if (dstInvClut && dstInvClut.outCh >= 3) {
+    // CLUT destination with a B2A table: PCS -> device directly (no search);
+    // a 4-channel table is CMYK ink and becomes a display preview below.
+    const devOut = clutSample(dstInvClut, xyz)
+    preview = dstInvClut.outCh === 4
+    dev = preview ? cmykToRgbPreview(devOut) : [devOut[0], devOut[1], devOut[2]] as [number, number, number]
+    out = xyz.some((v, c) => v < dstInvClut.bounds[c * 2] - 1e-4 || v > dstInvClut.bounds[c * 2 + 1] + 1e-4)
+  } else if (dstClut) {
     // CLUT destination: PCS -> device via inverse sampling; out-of-gamut when
     // the PCS point falls outside the CLUT's per-channel output range.
     dev = clutInverseSample(dstClut, xyz)
@@ -226,7 +235,9 @@ export function proofRgbIcc(
   const devC = compressToGamut(dev, intent)
   const t = dstTrc ?? { r: srgbTrc, g: srgbTrc, b: srgbTrc }
   return {
-    rgb: [t.r.encode(devC[0]), t.g.encode(devC[1]), t.b.encode(devC[2])],
+    // Preview values (CMYK ink -> display RGB) are already display-referred;
+    // device-light values go through the TRC encode.
+    rgb: preview ? devC : [t.r.encode(devC[0]), t.g.encode(devC[1]), t.b.encode(devC[2])] as [number, number, number],
     out,
   }
 }
@@ -243,6 +254,20 @@ function profileMatrix(settings: ProofSettings): { matrix: Mat3; customPcs: bool
 
 function sourceMatrix(doc: PsDocument): Mat3 {
   return doc.workingColorSpace === 'display-p3' ? P3_TO_XYZ : SRGB_TO_XYZ
+}
+
+/** Naive CMYK -> display-RGB preview conversion (no GCR/UCR decomposition):
+ *  R = (1-C)(1-K), G = (1-M)(1-K), B = (1-Y)(1-K), channels in [0,1].
+ *  Photoshop's CMYK proof preview uses profile-aware decomposition; this is the
+ *  documented approximation for CLUT-only destinations until a decomposition
+ *  model lands. Identity behavior: white ink (0,0,0,0) -> white, full black
+ *  (0,0,0,1) -> black, (0,1,1,0) -> red. */
+export function cmykToRgbPreview(cmyk: number[]): [number, number, number] {
+  const c = clamp01(cmyk[0] ?? 0)
+  const m = clamp01(cmyk[1] ?? 0)
+  const y = clamp01(cmyk[2] ?? 0)
+  const k = clamp01(cmyk[3] ?? 0)
+  return [clamp01((1 - c) * (1 - k)), clamp01((1 - m) * (1 - k)), clamp01((1 - y) * (1 - k))]
 }
 
 function compressToGamut(v: [number, number, number], intent: ProofSettings['intent']): [number, number, number] {
