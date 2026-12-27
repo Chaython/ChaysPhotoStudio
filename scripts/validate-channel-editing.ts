@@ -209,6 +209,12 @@ function makeDoc(w = 8, h = 8, bitDepth: number = 8, channelTarget: ChannelTarge
   assert.equal(parseChannelTarget('composite'), 'composite')
   assert.equal(parseChannelTarget('bogus'), null)
   assert.equal(parseChannelTarget(undefined), null)
+  assert.deepEqual(protectedPlanes('g'), [0, 2, 3])
+  assert.deepEqual(protectedPlanes('rg'), [2, 3])
+  assert.equal(parseChannelTarget('gb'), 'gb')
+  assert.equal(parseChannelTarget(5 as unknown), null)
+  assert.equal(parseChannelTarget({} as unknown), null)
+  assert.equal(parseChannelTarget(null), null)
   console.log('plane math passed')
 }
 
@@ -283,6 +289,9 @@ function makeDoc(w = 8, h = 8, bitDepth: number = 8, channelTarget: ChannelTarge
   assert.deepEqual(docRectToLayerRect({ x: 10, y: 10, w: 20, h: 20 }, 100, 100, 5, 5), { x: 5, y: 5, w: 20, h: 20 })
   assert.equal(docRectToLayerRect({ x: 200, y: 200, w: 20, h: 20 }, 100, 100, 0, 0), null)
   assert.equal(docRectToLayerRect({ x: -50, y: -50, w: 10, h: 10 }, 100, 100, 0, 0), null)
+  // a rect that straddles an edge is clipped to the canvas, not rejected
+  assert.deepEqual(docRectToLayerRect({ x: 90, y: 90, w: 20, h: 20 }, 100, 100, 0, 0), { x: 90, y: 90, w: 10, h: 10 }, 'a rect past the far edge is clipped')
+  assert.deepEqual(docRectToLayerRect({ x: 0, y: 0, w: 20, h: 20 }, 100, 100, 10, 10), { x: 0, y: 0, w: 10, h: 10 }, 'a layer offset clips the near edge')
   console.log('docRectToLayerRect passed')
 }
 
