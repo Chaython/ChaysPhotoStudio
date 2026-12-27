@@ -66,6 +66,30 @@ const transparent = single([0.4, 0.2, 0.1], 0)
 assert.equal(apply(transparent, { range: 'midtones' }), false)
 assert.deepEqual(Array.from(transparent), Array.from(single([0.4, 0.2, 0.1], 0)))
 
+// The shadows range weights a dark pixel so Dodge lifts it (rangeWeight 'shadows').
+{
+  const sh = single([0.2, 0.1, 0.05])
+  assert.ok(apply(sh, { mode: 'dodge', range: 'shadows' }), 'a shadows-range Dodge edits a dark pixel')
+  assert.ok(sh[0] > 0.2, 'the shadows Dodge lifts the dark red channel')
+}
+
+// Vibrance softens the Sponge on an already-saturated pixel (vibranceWeight < 1).
+{
+  const vib = single([1.8, 0.7, 0.12])
+  const novib = single([1.8, 0.7, 0.12])
+  assert.ok(apply(vib, { mode: 'sponge', saturate: true, vibrance: true, range: 'midtones' }))
+  assert.ok(apply(novib, { mode: 'sponge', saturate: true, range: 'midtones' }))
+  assert.ok(vib[0] < novib[0], 'vibrance weakens the sponge on a saturated pixel')
+}
+
+// Geometry guards: a non-positive radius, a pixel-buffer mismatch and an invalid selection are all no-ops.
+{
+  const px = single([1, 1, 1])
+  assert.equal(apply(px, { radius: 0 }), false, 'a non-positive radius is a no-op')
+  assert.equal(apply(px, { width: 2 }), false, 'a pixel-buffer size mismatch is a no-op')
+  assert.equal(apply(px, { selection: { x: 0, y: 0, width: 0, height: 1, data: new Uint8ClampedArray(0) }, hasSelection: true }), false, 'an invalid selection region is a no-op')
+}
+
 const read = (path: string) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8')
 const retouch = read('src/editor/tools/retouch.ts')
 assert.match(retouch, /applyFloat32RetouchDab\(/)
