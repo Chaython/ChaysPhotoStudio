@@ -63,6 +63,29 @@ export function evaluateInkLimit(totalInk: number, limit = INK_LIMIT_DEFAULT): {
   return { over, label: `${Math.round(totalInk)}%${over ? ` — over limit (${safeLimit}%)` : ''}`, limit: safeLimit }
 }
 
+/** Print separations: split an RGBA buffer into four 8-bit C/M/Y/K plates.
+ *  Each plate is a grayscale Uint8ClampedArray (pixels*4) whose value is the
+ *  plate density (0-255) in every channel — the per-plate raster a separations
+ *  preview or plate export would use. Pure buffer math, no canvas.
+ *  */
+export function cmykSeparationPlates(
+  rgba: Uint8ClampedArray,
+  pixels: number,
+): [Uint8ClampedArray, Uint8ClampedArray, Uint8ClampedArray, Uint8ClampedArray] {
+  const plates = [0, 1, 2, 3].map(() => new Uint8ClampedArray(pixels * 4))
+  for (let p = 0; p < pixels; p++) {
+    const i = p * 4
+    const [c, m, y, k] = rgbCmyk(rgba[i], rgba[i + 1], rgba[i + 2])
+    const densities = [c, m, y, k].map(v => Math.round(v * 2.55))
+    for (let plate = 0; plate < 4; plate++) {
+      const d = densities[plate]
+      const buf = plates[plate]
+      buf[i] = buf[i + 1] = buf[i + 2] = buf[i + 3] = d
+    }
+  }
+  return plates as [Uint8ClampedArray, Uint8ClampedArray, Uint8ClampedArray, Uint8ClampedArray]
+}
+
 export function readColor(hex: string): ColorReadout {
   const rgb = hexRgb(hex)
   const hsl = rgbHsl(...rgb)
