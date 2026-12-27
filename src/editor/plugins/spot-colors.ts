@@ -49,6 +49,19 @@ export function overprintCombine(under: CmykInk, over: CmykInk, overprint: boole
   }
 }
 
+/** Build a tint of an ink: every CMYK density is scaled by `percent` percent
+ *  (a 50% tint of 100% cyan is 50% cyan). Percent clamps to 0-100; results are
+ *  rounded to integer densities. Pure percentage math, no canvas. */
+export function tintCmyk(ink: CmykInk, percent: number): CmykInk {
+  const p = Math.min(100, Math.max(0, percent)) / 100
+  return {
+    c: Math.round(ink.c * p),
+    m: Math.round(ink.m * p),
+    y: Math.round(ink.y * p),
+    k: Math.round(ink.k * p),
+  }
+}
+
 const RAW: Array<{ id: string; name: string; cmyk: [number, number, number, number] }> = [
   { id: 'process-cyan', name: 'Process Cyan', cmyk: [100, 0, 0, 0] },
   { id: 'process-magenta', name: 'Process Magenta', cmyk: [0, 100, 0, 0] },
