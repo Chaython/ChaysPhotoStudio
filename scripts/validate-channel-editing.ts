@@ -215,6 +215,7 @@ function makeDoc(w = 8, h = 8, bitDepth: number = 8, channelTarget: ChannelTarge
   assert.equal(parseChannelTarget(5 as unknown), null)
   assert.equal(parseChannelTarget({} as unknown), null)
   assert.equal(parseChannelTarget(null), null)
+  assert.deepEqual(protectedPlanes('b'), [0, 1, 3], 'the blue target protects R, G and alpha')
   console.log('plane math passed')
 }
 
@@ -279,6 +280,8 @@ function makeDoc(w = 8, h = 8, bitDepth: number = 8, channelTarget: ChannelTarge
   const out = erasePaintData(stroke, { r: 10, g: 20, b: 30 })
   assert.deepEqual(Array.from(out), [10, 20, 30, 128, 10, 20, 30, 0])
   assert.deepEqual(Array.from(stroke), [100, 50, 25, 128, 200, 100, 50, 0], 'source untouched')
+  // Uint8ClampedArray clamps an out-of-range erase background.
+  assert.deepEqual(Array.from(erasePaintData(new Uint8ClampedArray([100, 50, 25, 128]), { r: 300, g: -5, b: 25 })), [255, 0, 25, 128], 'an out-of-range erase background is clamped')
   console.log('erasePaintData passed')
 }
 
@@ -292,6 +295,10 @@ function makeDoc(w = 8, h = 8, bitDepth: number = 8, channelTarget: ChannelTarge
   // a rect that straddles an edge is clipped to the canvas, not rejected
   assert.deepEqual(docRectToLayerRect({ x: 90, y: 90, w: 20, h: 20 }, 100, 100, 0, 0), { x: 90, y: 90, w: 10, h: 10 }, 'a rect past the far edge is clipped')
   assert.deepEqual(docRectToLayerRect({ x: 0, y: 0, w: 20, h: 20 }, 100, 100, 10, 10), { x: 0, y: 0, w: 10, h: 10 }, 'a layer offset clips the near edge')
+  // a rect that only touches the far edge (x1 === x0) has no overlap
+  assert.equal(docRectToLayerRect({ x: 100, y: 0, w: 20, h: 20 }, 100, 100, 0, 0), null, 'a rect touching only the far edge is rejected')
+  // a negative layer offset shifts the rect into positive layer space
+  assert.deepEqual(docRectToLayerRect({ x: 0, y: 0, w: 20, h: 20 }, 100, 100, -5, -5), { x: 5, y: 5, w: 20, h: 20 }, 'a negative layer offset shifts the rect')
   console.log('docRectToLayerRect passed')
 }
 
