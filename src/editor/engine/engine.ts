@@ -3748,13 +3748,38 @@ export class Engine {
     if (!r || r.w < 1 || r.h < 1) { this.ui?.toast('This layer has no expandable content', 'error'); return null }
     this.syncPendingHdrCanvasEdits(doc)
     const s = Math.max(doc.width / r.w, doc.height / r.h)
-    if (Math.abs(s - 1) < 0.001) { this.ui?.toast('Layer already covers the frame', 'info'); return null }
-    // target rect: the scaled bounds, centered on the document
-    const nw = r.w * s, nh = r.h * s
-    const tx = (doc.width - nw) / 2, ty = (doc.height - nh) / 2
+    if (s <= 1) { this.ui?.toast('Layer already covers the frame', 'info'); return null }
+    // Scale about the old content center c: map doc-space point p ->
+    // docCenter + s * (p - c) (CSS cover semantics, centered on the frame).
+    const c = { x: r.x + r.w / 2, y: r.y + r.h / 2 }
+    const dc = { x: doc.width / 2, y: doc.height / 2 }
+    const map = (p: Point2) => ({ x: dc.x + s * (p.x - c.x), y: dc.y + s * (p.y - c.y) })
+    // Map an anchor point geometrically; control-point offsets are pure vectors
+    // and scale by s only.
+    const mapAnchor = (a: PathAnchor): PathAnchor => {
+      const pa = map({ x: a.x, y: a.y })
+      return { ...a, x: pa.x, y: pa.y, inX: a.inX * s, inY: a.inY * s, outX: a.outX * s, outY: a.outY * s }
+    }
+    // Map every anchor of a saved path (point/path/vertical text geometry).
+    const mapSavedPath = (p: SavedPath): SavedPath => ({
+      ...p,
+      anchors: p.anchors.map(mapAnchor),
+    })
+    // Redraw a document-space pixel mask so its silhouette follows the same map.
+    const mapMask = (mask: HTMLCanvasElement): HTMLCanvasElement => {
+      const next = createCanvas(doc.width, doc.height, canvasProfile(mask))
+      const mx = ctx2d(next)
+      mx.save()
+      mx.translate(dc.x, dc.y)
+      mx.scale(s, s)
+      mx.translate(-c.x, -c.y)
+      mx.drawImage(mask, 0, 0)
+      mx.restore()
+      return next
+    }
     if (layer.kind === 'raster' && layer.canvas) {
-      const newW = Math.max(1, Math.round(layer.canvas.width * s))
-      const newH = Math.max(1, Math.round(layer.canvas.height * s))
+      const newW = Math.max(1, Math.ceil(layer.canvas.width * s))
+      const newH = Math.max(1, Math.ceil(layer.canvas.height * s))
       if (layer.hdrPixels) {
         layer.hdrPixels = resampleHdrPixels(layer.hdrPixels, layer.canvas.width, layer.canvas.height, newW, newH)
         layer.canvas = hdrFloat32ToPreviewCanvas(layer.hdrPixels, newW, newH, 'srgb')
@@ -3762,15 +3787,69 @@ export class Engine {
       } else {
         layer.canvas = resampleCanvas(layer.canvas, newW, newH)
       }
-      layer.offsetX = Math.round(tx)
-      layer.offsetY = Math.round(ty)
+      // registration offset: old top-left corner o maps to docCenter + s*(o-c)
+      const o = map({ x: layer.offsetX ?? 0, y: layer.offsetY ?? 0 })
+      layer.offsetX = Math.ceil(o.x)
+      layer.offsetY = Math.ceil(o.y)
+      if (layer.mask) {
+        layer.mask = mapMask(layer.mask)
+        layer._mv++
+      }
     } else if (layer.kind === 'smart' && layer.source) {
-      const t = layer.transform ?? { x: doc.width / 2, y: doc.height / 2, scale: 1, rotation: 0 }
-      layer.transform = { ...t, scale: t.scale * s, x: doc.width / 2, y: doc.height / 2 }
+      const t = layer.transform ?? { x: dc.x, y: dc.y, scale: 1, rotation: 0 }
+      const next: TransformSpec = { ...t, scale: t.scale * s, x: map({ x: t.x, y: t.y }).x, y: map({ x: t.x, y: t.y }).y }
+      if (t.quad?.length === 4) next.quad = t.quad.map(map) as TransformSpec['quad']
+      layer.transform = next
     } else if (layer.kind === 'text' && layer.text) {
-      layer.text = { ...layer.text, fontSize: Math.max(1, layer.text.fontSize * s), x: tx, y: ty }
+      const t = layer.text
+      const origin = map({ x: t.x, y: t.y })
+      const extra: Partial<TextSpec> = {
+        fontSize: Math.max(1, t.fontSize * s),
+        tracking: t.tracking * s,
+        wordSpacing: (t.wordSpacing ?? 0) * s,
+        baselineShift: (t.baselineShift ?? 0) * s,
+        x: origin.x,
+        y: origin.y,
+      }
+      if (t.boxWidth) {
+        extra.boxWidth = Math.max(1, t.boxWidth * s)
+        extra.boxHeight = Math.max(1, (t.boxHeight ?? t.fontSize * (t.lineHeight || 1.2)) * s)
+      }
+      // Map a referenced saved path so point/path/vertical text keeps covering.
+      if (t.pathId) {
+        const paths = doc.savedPaths
+        if (paths) {
+          const found = paths.find(p => p.id === t.pathId)
+          if (found) doc.savedPaths = paths.map(p => p.id === t.pathId ? mapSavedPath(p) : p)
+        }
+      }
+      layer.text = { ...t, ...extra }
     } else if (layer.kind === 'shape' && layer.shape) {
-      layer.shape = { ...layer.shape, x: tx, y: ty, w: layer.shape.w * s, h: layer.shape.h * s }
+      const sh = layer.shape
+      const x = Math.min(sh.x, sh.x + sh.w), y = Math.min(sh.y, sh.y + sh.h)
+      const w = Math.abs(sh.w), h = Math.abs(sh.h)
+      const nw = w * s, nh = h * s
+      const nx = dc.x - nw / 2, ny = dc.y - nh / 2
+      const next: ShapeSpec = {
+        ...sh,
+        x: nx, y: ny, w: nw, h: nh,
+        radius: sh.radius * s,
+        strokeWidth: sh.strokeWidth * s,
+        dashLength: sh.dashLength ? sh.dashLength * s : undefined,
+        gapLength: sh.gapLength ? sh.gapLength * s : undefined,
+      }
+      if (sh.shape === 'path' && sh.pathAnchors?.length) {
+        next.pathAnchors = sh.pathAnchors.map(mapAnchor)
+        next.pathClosed = sh.pathClosed
+      }
+      // Geometry is mapped by mapAnchor; the third argument is the intended
+      // stroke-width scale, not a geometry scale.
+      next.vectorPaint = sh.vectorPaint ? mapVectorPaintGeometry(sh.vectorPaint, mapAnchor, s) : undefined
+      // Gradient-mesh nodes live in shape-local normalized coordinates. The
+      // scaled shape frame carries them, so the nodes themselves are unchanged.
+      if (layer.vectorMask) layer.vectorMask = mapVectorMask(layer.vectorMask, mapAnchor)
+      if (layer.mask) layer.mask = mapMask(layer.mask)
+      layer.shape = next
     }
     layer._v++
     invalidateFlat(doc)

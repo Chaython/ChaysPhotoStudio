@@ -9,6 +9,8 @@ export const LAYER_CONTEXT_MENU_SECTIONS = [
   ] },
   { id: 'operations', label: 'Layer operations', entries: [
     { id: 'expand', label: 'Expand to Fill Frame' },
+    { id: 'write-below', label: 'Write Below' },
+    { id: 'center', label: 'Center Layer' },
     { id: 'transform', label: 'Free Transform' },
     { id: 'style', label: 'Layer Style' },
     { id: 'copy-style', label: 'Copy Layer Style' },

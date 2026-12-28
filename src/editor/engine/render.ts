@@ -805,6 +805,25 @@ export class Viewport {
       e.preventDefault()
       return
     }
+    // Ctrl/Cmd+D with the Move tool: release the active layer instead of the
+    // pixel selection. The tool gets first crack at the keystroke; if it
+    // returns false (no layer focus) the event is not consumed and the global
+    // ctrl+d deselect runs. Every other modified shortcut is untouched — it
+    // still bypasses tools and reaches the command registry as before.
+    if (e.code === 'KeyD' && (e.ctrlKey || e.metaKey) && !e.altKey) {
+      const target = e.target as HTMLElement
+      const activeEl = document.activeElement as HTMLElement | null
+      const typing = target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable
+        || !!activeEl && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA' || activeEl.tagName === 'SELECT')
+      if (!typing) {
+        const tool = getTool(currentToolId() as ToolId)
+        if (tool?.id === 'move' && tool?.onKeyDown) {
+          const handled = tool.onKeyDown(e)
+          if (handled) e.preventDefault()
+          return
+        }
+      }
+    }
     // route keys to the active tool (Enter/Escape/Backspace for lassos, crop,
     // measure, magnetic lasso…). This listener registers BEFORE the global
     // shortcut hook (React child effects run first), so a tool handling a key

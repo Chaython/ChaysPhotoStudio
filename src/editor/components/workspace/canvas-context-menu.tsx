@@ -8,7 +8,7 @@ import { ContextMenuContent, ContextMenuItem, ContextMenuLabel, ContextMenuSepar
 import { engine, type LayerStackScope } from '../../engine/engine'
 import { openPrompt } from '../dialogs/prompt-dialog'
 import { useEditorStore } from '../../store'
-import { Frame, Copy, Trash2, FlipHorizontal, FlipVertical, Combine, SquareDashed, Sparkles, ClipboardPaste, Scaling, ArrowUpDown, Pencil, SlidersHorizontal, ArrowUp, ArrowUpToLine, ArrowDown, ArrowDownToLine, Image as ImageIcon, Type, Shapes, Layers } from 'lucide-react'
+import { Frame, Copy, Trash2, FlipHorizontal, FlipVertical, Combine, SquareDashed, Sparkles, ClipboardPaste, Scaling, ArrowUpDown, Pencil, SlidersHorizontal, ArrowUp, ArrowUpToLine, ArrowDown, ArrowDownToLine, AlignCenter, Image as ImageIcon, Type, Shapes, Layers } from 'lucide-react'
 import type { Rect } from '../../types'
 import { layersForActiveArtboard } from '../../artboards'
 import { Settings2, Undo2, Redo2, Scissors, Square, Stamp, PenTool, CornerDownRight, ScanLine } from 'lucide-react'
@@ -119,6 +119,30 @@ export function CanvasLayerMenuContent({
       <ContextMenuItem disabled={!canEdit} onClick={act(() => engine.expandLayerToFrame(layer.id, stackScope))}>
         <Frame />
         Expand to Fill Frame
+      </ContextMenuItem>
+    ),
+    'write-below': (
+      <ContextMenuItem disabled={!canMutateStructuralStack} onClick={act(() => {
+        const doc = engine.activeDoc
+        if (!doc) return
+        const idx = doc.layers.findIndex(l => l.id === layer.id)
+        if (idx < 0) return
+        const created = engine.addTextLayer({ content: '', x: 0, y: 0 })
+        if (!created) return
+        // Insert the new empty text layer immediately below the clicked layer.
+        engine.reorderLayer(created.id, idx, { scope: structuralScope })
+      })}>
+        <ArrowDown />
+        Write Below
+      </ContextMenuItem>
+    ),
+    'center': (
+      <ContextMenuItem disabled={!canEdit} onClick={act(() => {
+        engine.focusLayerFromContextMenu(layer.id)
+        engine.alignSelected('hcenter', 'canvas', stackScope)
+        engine.alignSelected('vcenter', 'canvas', stackScope)
+      })}><AlignCenter />
+        Center Layer
       </ContextMenuItem>
     ),
     'transform': (

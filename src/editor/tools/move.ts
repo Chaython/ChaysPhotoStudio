@@ -781,6 +781,20 @@ export const moveTool: Tool = {
   },
 
   onKeyDown(e: KeyboardEvent) {
+    // Ctrl/Cmd+D releases the active layer focus. With no layer focus it is
+    // not consumed here, so the global ctrl+d deselect clears the pixel
+    // selection instead. Alt is excluded: ctrl+alt+d is the global
+    // deselect-layer command (engine.deselectActiveLayer via shortcuts.ts).
+    if (e.code === 'KeyD' && (e.ctrlKey || e.metaKey) && !e.altKey) {
+      const doc = engine.activeDoc
+      const focused = doc && (doc.activeLayerId || (doc.selectedLayerIds?.length ?? 0) > 0)
+      if (focused) {
+        engine.deselectActiveLayer()
+        e.preventDefault()
+        return true
+      }
+      return false
+    }
     // Arrow keys nudge the selected layer set by one document pixel;
     // Shift+Arrow uses Photoshop's accelerated ten-pixel step.
     if (!e.altKey && !e.ctrlKey && !e.metaKey && !groupMove && !tdrag) {
